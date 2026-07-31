@@ -57,16 +57,10 @@ The result matches the AutoMapper adapter:
 ## SimpleMapper
 
 `Schemata.Mapping.Mapster.SimpleMapper` wraps a `MapsterMapper.Mapper` built from the singleton
-`TypeAdapterConfig`. The fresh-instance and typed overloads delegate straight to the engine; the
-in-place overloads delegate through the foundation helpers:
-
-```csharp
-public void Map<TSource, TDestination>(TSource source, TDestination destination)
-    => SimpleMapperHelper.MapMerging(source, destination, (s, d) => _mapper.Map(s, d));
-
-public void Map<TSource, TDestination>(TSource source, TDestination destination, IEnumerable<string> fields)
-    => SimpleMapperHelper.MapWithMask(source, destination, fields, (s, d) => _mapper.Map(s, d));
-```
+`TypeAdapterConfig`. When mapping into an existing target, Mapster can return a different
+instance for a record. `SimpleMapperHelper.ReconcileReplacement` copies writable properties
+back to the supplied target when the result is a different, non-null object. Both merge and
+field-mask mapping use this step.
 
 ## Declaring mappings
 
