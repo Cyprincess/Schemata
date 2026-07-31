@@ -11,7 +11,7 @@ Schemata.Abstractions/
 ├── Unit.cs                # void-equivalent value type for generic pipelines
 ├── Advisors/              # IAdvisor + AdviceContext + AdviseResult
 ├── Entities/              # trait marker interfaces + Operations / Ordering enums
-├── Errors/                # Google AIP error model (ErrorBody, *Detail records)
+├── Errors/                # AIP error model (ErrorBody, *Detail records)
 ├── Exceptions/            # SchemataException + per-status subclasses
 ├── Json/                  # PolymorphicAttribute (consumed by Schemata.Core)
 ├── Modular/               # IModule, ModuleBase, ModuleAttribute
@@ -32,7 +32,7 @@ All in [Entities/](Entities/). A trait is a marker interface; advisors react to 
 | `IExpiration` | `ExpireTime` filtering |
 | `IStateful` | `State` enum + transition support |
 | `ITransition` | history of state transitions |
-| `IDescriptive` | AIP-148 `DisplayName` / `Description` plus localized `DisplayNames` / `Descriptions` maps (`Dictionary<string, string?>?`) |
+| `IDescriptive` | AIP-148 `display_name` plus a `Description` and localized `DisplayNames` / `Descriptions` maps (`Dictionary<string, string?>?`); declared via stock `[DisplayName]` / `[Description]` and the repeatable `[Localized(locale, displayName, description?)]` in [Entities/LocalizedAttribute.cs](Entities/LocalizedAttribute.cs) |
 | `IAnnotatable` | AIP-148 `Annotations` map (`Dictionary<string, string?>`) |
 | `ISourceReference` | external system back-link |
 | `ICanonicalName` | AIP resource name parsing (paired with `[CanonicalName]`) |
@@ -40,7 +40,7 @@ All in [Entities/](Entities/). A trait is a marker interface; advisors react to 
 
 Two enums power query semantics: [Operations.cs](Entities/Operations.cs) (`Create`/`Get`/`List`/`Update`/`Delete`/...), [Ordering.cs](Entities/Ordering.cs) (`Ascending`/`Descending`).
 
-## Resource Contracts (Google AIP)
+## Resource Contracts (AIP)
 
 All in [Resource/](Resource/). Attributes are how a controller / handler is wired to a resource type.
 
