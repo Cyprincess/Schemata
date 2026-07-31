@@ -71,6 +71,10 @@ selection local and supplies a child collection in its raw parent rows when it s
 
 ## Local pipeline
 
+Local filters, joins, computed fields and projected expressions use
+`ExpressionCache.GetOrAddDelegate` to reuse compiled delegates. This cache holds executable
+expressions, not the rows returned by a query.
+
 `LocalPipelineExecutor` works over alias-nested dictionaries:
 
 ```text
