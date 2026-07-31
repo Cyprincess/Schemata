@@ -1,7 +1,7 @@
 # JSON Serialization
 
 `SchemataJsonSerializerFeature` configures `System.Text.Json` with opinionated defaults aligned to
-Google AIP conventions. It applies one set of settings to up to three options instances — the
+AIP conventions. It applies one set of settings to up to three options instances — the
 global `JsonSerializerOptions`, the minimal-API `JsonOptions`, and (when controllers are enabled)
 the MVC `JsonOptions` — so every endpoint serializes the same way.
 
@@ -87,7 +87,9 @@ derived types:
 | `UnknownDerivedTypeHandling`           | `JsonUnknownDerivedTypeHandling.FailSerialization` |
 
 The discriminator is emitted directly as `@type`; there is no separate rename step. The resolver
-is a singleton, `PolymorphicTypeResolver.Instance`, applied by the HTTP transport.
+is a singleton, `PolymorphicTypeResolver.Instance`. The Core JSON configuration installs it
+before the application callback. An `ErrorInfoDetail` serialized through the base detail
+contract retains its `reason` and `@type` discriminator.
 
 ## SchemataJsonTraits
 
