@@ -95,7 +95,7 @@ Skeleton/Foundation arrows are intra-domain; siblings without arrows do not depe
 - Three entities: `SchemataReport` → `SchemataReportSnapshot` → `SchemataReportSnapshotChunk`
 - Nothing in `src/` consumes Report — it sits at the top of the dependency graph.
 
-### Resource (Google AIP CRUD)
+### Resource (AIP CRUD)
 
 - `Foundation` is the hub (no separate `Skeleton`).
 - `Foundation` ← `Http`, `Grpc`
@@ -103,7 +103,7 @@ Skeleton/Foundation arrows are intra-domain; siblings without arrows do not depe
 ### Scheduling (cron / periodic / one-time jobs)
 
 - `Skeleton` ← `Foundation` ← `Http`, `Grpc`, `Event`
-- `Foundation` pulls `Mapping.Skeleton`, `Resource.Foundation`
+- `Foundation` pulls `Core`, `Entity.Repository`, `Mapping.Skeleton`
 - `Http` pulls `Resource.Http`; `Grpc` pulls `Resource.Grpc`
 - `Event` pulls `Event.Foundation`
 - Intentionally in no meta-package (like `Flow.Bpmn`): consumers add an explicit `PackageReference`.
