@@ -2,9 +2,8 @@ using System;
 using System.Collections.Concurrent;
 using System.Threading;
 using System.Threading.Tasks;
-using Schemata.Common;
 
-namespace Schemata.Event.RabbitMq.Internal;
+namespace Schemata.Transport.RabbitMq;
 
 /// <summary>Tracks in-flight RabbitMQ request/response calls by correlation identifier.</summary>
 public sealed class CorrelationTracker : IDisposable
@@ -12,6 +11,7 @@ public sealed class CorrelationTracker : IDisposable
     private readonly ConcurrentDictionary<string, Pending> _pending = new();
     private readonly TimeProvider                          _timeProvider;
 
+    /// <summary>Initializes a tracker, optionally over a test-controlled clock.</summary>
     public CorrelationTracker(TimeProvider? timeProvider = null) {
         _timeProvider = timeProvider ?? TimeProvider.System;
     }
@@ -19,36 +19,40 @@ public sealed class CorrelationTracker : IDisposable
     #region IDisposable Members
 
     public void Dispose() {
+        // Only the path that wins the dictionary removal releases a pending entry's CTS; a racing
+        // timeout continuation finds the entry gone and never touches the transferred resources.
         foreach (var kvp in _pending) {
-            kvp.Value.Source.TrySetCanceled();
-            kvp.Value.Timeout.Dispose();
+            if (!_pending.TryRemove(kvp.Key, out var pending)) continue;
+            pending.Timeout.Cancel();
+            pending.Timeout.Dispose();
+            pending.Source.TrySetCanceled();
         }
-
-        _pending.Clear();
     }
 
     #endregion
 
     /// <summary>Registers a pending response and returns the broker correlation identifier.</summary>
     public string Track<TResponse>(TaskCompletionSource<TResponse> tcs, TimeSpan timeout) {
-        var correlationId = Identifiers.NewUid().ToString("n");
+        // A correlation id lives only until its reply arrives and is never persisted or ordered,
+        // so an unsequenced GUID is sufficient here.
+        var correlationId = Guid.NewGuid().ToString("n");
         var wrapper       = new TaskCompletionSource<object?>();
         var cts           = new CancellationTokenSource();
 
         _pending[correlationId] = new(wrapper, cts);
 
         _ = Task.Delay(timeout, _timeProvider, cts.Token).ContinueWith(task => {
-            // Replies and disposal cancel the delay before it elapses; an elapsed timeout fails
-            // the request if it wins the race to remove the entry.
+            // A canceled delay means a reply, an abandon, or disposal removed the entry first and
+            // owns the CTS; the losing side of the race never touches the transferred resources.
             if (task.IsCanceled) {
                 return;
             }
 
-            if (_pending.TryRemove(correlationId, out _)) {
-                wrapper.TrySetException(new TimeoutException("Request timed out waiting for response."));
+            // The timeout releases the entry only together with the dictionary removal it wins.
+            if (_pending.TryRemove(correlationId, out var pending)) {
+                pending.Source.TrySetException(new TimeoutException("Request timed out waiting for response."));
+                pending.Timeout.Dispose();
             }
-
-            cts.Dispose();
         }, TaskScheduler.Default);
 
         _ = wrapper.Task.ContinueWith(t => {
@@ -57,7 +61,7 @@ public sealed class CorrelationTracker : IDisposable
                     if (t.Result is TResponse response) {
                         tcs.TrySetResult(response);
                     } else if (t.Result is null) {
-                        tcs.TrySetResult(default!);
+                        tcs.TrySetResult(default!); // nullable response contract: a null reply is a valid result
                     } else {
                         tcs.TrySetException(new InvalidCastException(
                                                 $"Response type mismatch: expected '{
@@ -95,6 +99,34 @@ public sealed class CorrelationTracker : IDisposable
         pending.Timeout.Cancel();
         pending.Timeout.Dispose();
         pending.Source.TrySetResult(result);
+
+        return true;
+    }
+
+    /// <summary>Fails the tracked request for <paramref name="correlationId" /> with a remote error.</summary>
+    public bool Fail(string correlationId, Exception exception) {
+        if (!_pending.TryRemove(correlationId, out var pending)) {
+            return false;
+        }
+
+        // Release the pending timeout's delay timer.
+        pending.Timeout.Cancel();
+        pending.Timeout.Dispose();
+        pending.Source.TrySetException(exception);
+
+        return true;
+    }
+
+    /// <summary>Cancels and removes a pending request that the caller abandoned.</summary>
+    public bool Abandon(string correlationId) {
+        if (!_pending.TryRemove(correlationId, out var pending)) {
+            return false;
+        }
+
+        // Release the pending timeout's delay timer.
+        pending.Timeout.Cancel();
+        pending.Timeout.Dispose();
+        pending.Source.TrySetCanceled();
 
         return true;
     }
