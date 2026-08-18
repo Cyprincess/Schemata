@@ -174,8 +174,7 @@ public sealed class RabbitMqConsumerHost : BackgroundService
         var method        = typeof(HandlerResolver).GetMethod(nameof(HandlerResolver.InvokeEventHandlersAsync))!;
         var genericMethod = method.MakeGenericMethod(eventType);
 
-        var routing = scope.ServiceProvider.GetRequiredService<IOptions<SchemataEventOptions>>()
-                           .Value.RoutingTable.GetValueOrDefault(eventType, EventRouting.Broadcast);
+        var routing = registry.GetRouting(eventType);
 
         var eventForCtx = (IEvent)eventInstance;
         var eventCtx = new EventContext(eventForCtx, eventTypeName) {
