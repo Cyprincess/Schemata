@@ -31,6 +31,8 @@
       href: entity/overview.md
     - name: Traits
       href: entity/traits.md
+    - name: Pending Events
+      href: entity/pending-events.md
     - name: Query Cache
       href: entity/query-cache.md
 - name: Repository
@@ -150,6 +152,16 @@
       href: flow/http.md
     - name: gRPC Transport
       href: flow/grpc.md
+- name: Actor
+  href: actor/overview.md
+  items:
+    - name: Overview
+      href: actor/overview.md
+- name: Messaging
+  href: messaging/overview.md
+  items:
+    - name: Overview
+      href: messaging/overview.md
 - name: Push
   href: push/overview.md
   items:
