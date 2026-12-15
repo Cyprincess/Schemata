@@ -1,152 +1,43 @@
-# Advice Generator
+# Advice source generator
 
-`Schemata.Advice.Generator` is a Roslyn incremental source generator that emits the boilerplate
-`RunAsync` extension methods. For every interface whose base list contains `IAdvisor`, it emits a
-`RunAsync` extension on `AdvicePipeline<TAdvisor>` that delegates to the matching `AdviceRunner<...>`.
-A new advisor interface needs only its declaration.
+`Schemata.Advice.Generator` binds advisor interfaces declared in a compilation to generated `RunAsync` extensions. It also generates the runner family in the compilation that owns `AdvicePipeline<TAdvisor>`.
 
 ## Where the code lives
 
-| Package                     | Key files                                               |
-| --------------------------- | ------------------------------------------------------- |
-| `Schemata.Advice.Generator` | `AdvicePipelineGenerator.cs`, `AdvisorInterfaceInfo.cs` |
+| Concern | Source |
+| --- | --- |
+| Discovery, binding, diagnostic and emission | `generators/Schemata.Advice.Generator/AdvicePipelineGenerator.cs`, `generators/Schemata.Advice.Generator/AdvisorInterfaceInfo.cs` |
+| Analyzer target and wiring | `generators/Schemata.Advice.Generator/Schemata.Advice.Generator.csproj`, `Directory.Build.props`, `targets/Directory.Build.targets` |
+| Runtime token and contracts | `src/Schemata.Advice/AdvicePipeline.cs`, `src/Schemata.Abstractions/Advisors/IAdvisor.cs` |
 
-The generator targets `netstandard2.0`, references `Microsoft.CodeAnalysis.CSharp`, and is
-injected as an analyzer into every `src/` project through `Directory.Build.props`.
+## Activation and outputs
 
-## Activation guard
+The analyzer targets `netstandard2.0`. The repository adds it to `src/` projects in `Directory.Build.props`; Schemata target packages pack it as an analyzer. A project using a generated extension for an existing public interface can reference the assembly containing that extension. A project declaring a new advisor interface needs the analyzer active when that project compiles.
 
-The generator emits only when `Schemata.Advice.AdvicePipeline\`1` is present in the compilation:
+| Compilation when the analyzer runs | Output |
+| --- | --- |
+| Declares `Schemata.Advice.AdvicePipeline<TAdvisor>` | `AdviceRunner.Arity1.g.cs` through `AdviceRunner.Arity16.g.cs`, plus extensions for eligible interfaces declared in that compilation. |
+| References `Schemata.Advice.AdvicePipeline<TAdvisor>` | Extensions for eligible interfaces declared in that compilation; the runner types come from the reference. |
+| Has only the Abstractions reference | Neither family. |
 
-```csharp
-var hasInfrastructure = context.CompilationProvider.Select(
-    static (compilation, _) =>
-        compilation.GetTypeByMetadataName("Schemata.Advice.AdvicePipeline`1") is not null);
-```
+## Interface matching
 
-A project that references only `Schemata.Abstractions` produces no source, so the generated code
-never references a type the project lacks.
+The syntax pass selects interface declarations with a base list. The semantic pass looks for a constructed `IAdvisor<T1, …, TN>` whose generic definition directly implements the `Schemata.Abstractions.Advisors.IAdvisor` marker. Aliases and inherited contracts participate; unrelated types with the same simple name do not. If several contracts match, the generator takes the first matching direct base or, failing that, the first matching inherited interface. It emits one overload for the selected signature.
 
-## Candidate detection
-
-A fast syntactic filter precedes semantic analysis:
-
-```csharp
-private static bool IsAdvisorCandidate(SyntaxNode node) {
-    if (node is not InterfaceDeclarationSyntax iface) return false;
-    if (iface.BaseList is null) return false;
-
-    foreach (var baseType in iface.BaseList.Types) {
-        if (baseType.Type.ToString().Contains("IAdvisor")) return true;
-    }
-
-    return false;
-}
-```
-
-Any interface whose base-list text contains `"IAdvisor"` is a candidate. The check is textual, so
-it runs before the semantic model is consulted.
-
-## Semantic analysis
-
-For each candidate, `GetAdvisorInfo` resolves the symbol and walks `AllInterfaces` then
-`Interfaces` to find the `IAdvisor<...>` generic base. The match is metadata-based: the generator
-resolves `Schemata.Abstractions.Advisors.IAdvisor` through `GetTypeByMetadataName` and accepts any
-generic interface whose `OriginalDefinition.Interfaces` contains that symbol, so `IAdvisor<...>`
-implementations in any namespace are recognized without name heuristics:
-
-1. Extracts the type arguments of the `IAdvisor<T1, ..., TN>` base.
-2. Collects the interface's own type parameters and their constraints.
-3. Builds the `RunAsync` parameter list: `AdviceContext ctx`, one parameter per type argument
-   (`a1`, `a2`, ...), then `CancellationToken ct = default`.
-4. Builds the `AdviceRunner<...>` type-argument list: the advisor interface, then each argument
-   type.
-
-The result is an `AdvisorInterfaceInfo` carrying every string needed to emit the method.
-
-## Code emission
-
-Each `AdvisorInterfaceInfo` contributes to a partial `AdvicePipelineExtensions` class in the
-`Schemata.Advice` namespace:
-
-```csharp
-// <auto-generated/>
-#nullable enable
-
-namespace Schemata.Advice;
-
-public static partial class AdvicePipelineExtensions
-{
-    public static global::System.Threading.Tasks.Task<global::Schemata.Abstractions.Advisors.AdviseResult>
-        RunAsync<TEntity>(
-            this global::Schemata.Advice.AdvicePipeline<
-                global::Schemata.Entity.Repository.Advisors.IRepositoryAddAdvisor<TEntity>> _,
-            global::Schemata.Abstractions.Advisors.AdviceContext ctx,
-            global::Schemata.Entity.Repository.IRepository<TEntity> a1,
-            TEntity a2,
-            global::System.Threading.CancellationToken ct = default)
-        where TEntity : class
-        => global::Schemata.Advice.AdviceRunner<
-               global::Schemata.Entity.Repository.Advisors.IRepositoryAddAdvisor<TEntity>,
-               global::Schemata.Entity.Repository.IRepository<TEntity>,
-               TEntity>
-           .RunAsync(ctx, a1, a2, ct);
-}
-```
-
-All type references use `global::` fully-qualified names.
-
-## Hint name generation
-
-Each file registers via `spc.AddSource(hintName, source)`, with the hint name derived from
-`AdvisorInterfaceInfo.InterfaceMinimalName`:
-
-```csharp
-var hintName = info.InterfaceMinimalName
-    .Replace("global::", "")
-    .Replace("<", "_")
-    .Replace(">", "_")
-    .Replace(", ", "_")
-    .Replace(".", "_");
-spc.AddSource($"{hintName}.g.cs", sb.ToString());
-```
-
-`InterfaceMinimalName` is the simple name plus a `_TypeParam` suffix for generics (e.g.
-`IRepositoryAddAdvisor_TEntity`). Two interfaces with the same simple name in different namespaces
-produce the same hint name; Roslyn treats duplicate hint names as a conflict. Give advisor
-interfaces unique simple names across a compilation.
-
-## Type parameter forwarding
-
-When the advisor interface has its own type parameters (e.g. `IRepositoryAddAdvisor<TEntity>`), the
-generator forwards them — and their constraints — to the emitted `RunAsync` and to the
-`AdviceRunner<...>` type arguments, resolving them by name so the emitted code uses `TEntity` rather
-than a concrete type.
+The extension is emitted in `Schemata.Advice`. It takes `AdvicePipeline<TAdvisor>`, `AdviceContext`, the advisor's domain arguments in order, and an optional `CancellationToken`. Repository update, add, and remove advisors pass `MutationOptions` before cancellation. The generator includes type parameters and constraints from the interface and its enclosing types, disambiguates repeated parameter names, and qualifies argument types. It deduplicates partial declarations and encodes namespaces, containing types, and generic arities into hint identities so equal simple names in different scopes do not collide.
 
 ## Extension points
 
-- Define a new advisor interface extending `IAdvisor<T1>` (or any arity up to 16); the generator
-  emits its `RunAsync` on the next build.
-- Set `<SchemataSkipGenerators>true</SchemataSkipGenerators>` to remove the analyzer reference that
-  `Directory.Build.props` injects.
-
-## Design rationale
-
-The incremental generator re-runs only for interfaces that changed. The syntactic pre-filter keeps
-semantic-model queries minimal. The activation guard keeps the generator silent in projects without
-the runtime package.
+Declare one public or internal interface that inherits a supported advisor contract, import `Schemata.Advice` at the call site, and call `Advisor.For<TAdvisor>().RunAsync(...)`. The generator binds the call; DI registration supplies the implementations at runtime. See the [runtime reference](runtime.md) for how the runner consumes them.
 
 ## Caveats
 
-- Candidate detection is textual (`Contains("IAdvisor")`), so an interface mentioning `IAdvisor`
-  elsewhere in its base-list text is subjected to a harmless semantic pass.
-- The walk takes `AllInterfaces` first, then `Interfaces` (direct bases), and the last direct
-  `IAdvisor` base wins when an interface has several.
-- Hint-name collisions (same simple name in different namespaces) can drop one generated file. Keep
-  advisor simple names unique.
+- `SKA001` is an error on an advisor declaration inaccessible to the generated top-level class. Internal or protected-internal declarations cap the generated extension at internal; private, protected and private-protected declarations do not receive it. The containing types also affect accessibility.
+- The generated runner family covers 1 through 16 domain arguments. Group additional arguments into a typed stage context.
+- `SchemataSkipGenerators=true` disables the repository's `src/` analyzer project reference. `docs/docfx.json` sets it for metadata generation, so consult this reference or generated source for these members rather than relying on the DocFX signatures.
 
 ## See also
 
-- [Advice Overview](overview.md) — `AdvicePipeline`, `Advisor`, short-circuit semantics
-- [Advice Runtime](runtime.md) — the `AdviceRunner` family, arity 1..16
-- [Advice Pipeline](../core/advice-pipeline.md) — `IAdvisor`, `AdviceContext`, `AdviseResult`
+- [Advice overview](overview.md)
+- [Advice runtime](runtime.md)
+- [Advice pipeline](../core/advice-pipeline.md)
