@@ -1,166 +1,99 @@
-# Multi-Tenancy
+# Multi-tenancy
 
-Scope each request to a specific tenant and resolve downstream services from a tenant-isolated DI container. This
-is a feature branch after [gRPC Transport](grpc-transport.md): it works from [Getting Started](getting-started.md)
-and does not add a tenant filter to `Student` rows by itself.
+Resolve a request to a catalog tenant and inspect the selected execution identity. Start with the [Student application](getting-started.md). The exercise scopes services; it leaves Student data shared until you configure repository isolation.
 
-## Add the package
+## Enable tenancy
 
-`Schemata.Application.Complex.Targets` already includes `Schemata.Tenancy.Foundation`. If you are composing packages manually:
+`Schemata.Application.Complex.Targets` includes `Schemata.Tenancy.Foundation`. In a manually composed host, add the package explicitly:
 
 ```shell
 dotnet add package --prerelease Schemata.Tenancy.Foundation
 ```
 
-## Enable tenancy
-
-Add `UseTenancy()` and pick a resolver:
+Inside the existing `UseSchemata` callback, configure a request resolver and register the default tenant and host repositories alongside the Student repository:
 
 ```csharp
-schema.UseTenancy()
-      .UseHeaderResolver();
-```
-
-`UseTenancy()` uses `SchemataTenant` as the default tenant entity. On each request, the tenancy middleware resolves the tenant and swaps the request's service provider for a tenant-scoped one for the duration of the request. Register repositories for the tenant entity and `SchemataTenantHost` so the default tenant manager can resolve them. The middleware position and feature ordering are covered in [Tenancy](../documents/tenancy.md).
-
-## Choose a resolver
-
-Five built-in resolver strategies ship with the foundation:
-
-| Method                   | Source                                          | Header / Parameter |
-| ------------------------ | ----------------------------------------------- | ------------------ |
-| `UseHeaderResolver()`    | HTTP request header                             | `x-tenant-id`      |
-| `UseHostResolver()`      | `Host` header matched against tenant host names | (none)             |
-| `UsePathResolver()`      | Route parameter                                 | `{Tenant}`         |
-| `UsePrincipalResolver()` | Authenticated user claim                        | `Tenant`           |
-| `UseQueryResolver()`     | Query string parameter                          | `Tenant`           |
-
-Only the first `UseXxxResolver()` call wins — later calls are ignored, and the accessor asks a single `ITenantResolver` once per request. For "header overrides path" semantics, implement a composite `ITenantResolver` and register it directly.
-
-## Custom tenant entity
-
-`SchemataTenant` carries `Uid` (Guid primary key), `Name`, `CanonicalName`, `DisplayName` / `DisplayNames`, `Description` / `Descriptions`, `Timestamp`, `CreateTime`, `UpdateTime`, and a `Hosts` navigation to `SchemataTenantHost`. Add tenant-specific data by subclassing:
-
-```csharp
-using Schemata.Tenancy.Skeleton.Entities;
-
-public class Tenant : SchemataTenant
-{
-    public string? Plan { get; set; }
-}
-```
-
-Pass the custom type when enabling tenancy:
-
-```csharp
-schema.UseTenancy<Tenant>()
-      .UseHeaderResolver();
-```
-
-Register the custom tenant and host repositories in the existing `ConfigureServices` callback. They
-reuse the `AppDbContext` factory already registered for `Student`:
-
-```csharp
+using Microsoft.AspNetCore.Builder;
 using Schemata.Entity.EntityFrameworkCore;
 using Schemata.Tenancy.Skeleton.Entities;
 
+// Inside the UseSchemata callback.
+schema.UseTenancy().UseHeaderResolver();
 schema.ConfigureServices(services => {
-    services.AddRepository<Tenant, EfCoreRepository<AppDbContext, Tenant>>();
+    services.AddRepository<SchemataTenant, EfCoreRepository<AppDbContext, SchemataTenant>>();
     services.AddRepository<SchemataTenantHost, EfCoreRepository<AppDbContext, SchemataTenantHost>>();
 });
 ```
 
-The default `SchemataTenantManager<Tenant>` dispatches its lookups to the closed handlers that resolve
-these repositories. Replace `Tenant` with `SchemataTenant` when you use the non-generic
-`UseTenancy()` overload.
-
-## Per-tenant DI overrides
-
-`ForAll` and `ForTenant` on the builder register services that participate in tenant resolution. They have very different lifetime contracts:
-
-| Method                                         | Where the registrations land                                                                        | Allowed lifetimes                                                                                                                              |
-| ---------------------------------------------- | --------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------- |
-| `ForAll(configure)`                            | Root `IServiceCollection`                                                                           | Any (Singleton / Scoped / Transient) — these become normal host services that every tenant sees through the composite provider's root fallback |
-| `ForTenant(tenantId, configure)`               | Per-tenant override container, applied at provider build time                                       | **Singleton only**                                                                                                                             |
-| `ForTenant((tenantId, services, root) => ...)` | Same as above but applied to every tenant container, with the tenant id and root provider available | **Singleton only**                                                                                                                             |
-
-Scoped or transient registrations in either `ForTenant` overload throw `InvalidOperationException` at provider-build time. `ForAll` adds host registrations visible to every tenant; a host service's constructor still resolves from the host container, so tenant-aware host services must consult `ITenantContextAccessor<TTenant>` while performing their work.
+Add the sets to `AppDbContext`. For the local SQLite exercise, start with a fresh database so the existing `EnsureCreatedAsync` call creates all three tables.
 
 ```csharp
-public interface IFeatureGate
-{
-    bool IsEnabled(string feature);
-}
+using Microsoft.EntityFrameworkCore;
+using Schemata.Tenancy.Skeleton.Entities;
 
-public sealed class AcmeFeatureGate : IFeatureGate
+public class AppDbContext(DbContextOptions<AppDbContext> options) : DbContext(options)
 {
-    public bool IsEnabled(string feature) => feature == "advanced-reporting";
+    public DbSet<Student> Students => Set<Student>();
+    public DbSet<SchemataTenant> Tenants => Set<SchemataTenant>();
+    public DbSet<SchemataTenantHost> TenantHosts => Set<SchemataTenantHost>();
 }
-
-schema.UseTenancy<Tenant>()
-      .ForTenant("00000000-0000-0000-0000-000000000001", overrides => {
-          overrides.AddSingleton<IFeatureGate, AcmeFeatureGate>();
-      })
-      .UseHeaderResolver();
 ```
 
-Lookups hit the per-tenant overrides first, then fall through to the host root. This gives the Acme tenant a distinct `IFeatureGate`; it does not replace dependencies captured by root-registered repositories. Add row ownership, a tenant discriminator, or an application-specific context factory when Student data itself needs isolation. Tenant providers are cached with bounded capacity and sliding expiration; the composite-provider internals and cache tuning options are in [Tenancy](../documents/tenancy.md).
+The header resolver accepts one nonempty tenant GUID in `x-tenant-id`. Without a resolver result, the request uses host scope. Tenant selection is not authorization; protect endpoints and verify the caller may use the selected tenant in a deployed application.
 
-## Access the current tenant
+## Seed the catalog and expose a local probe
 
-Inject the generic accessor anywhere to read the resolved tenant:
+After the schema is ready and before `app.Run()`, seed a tenant through the manager and add this development endpoint:
 
 ```csharp
+using System;
+using Microsoft.AspNetCore.Builder;
+using Microsoft.AspNetCore.Http;
+using Microsoft.Extensions.DependencyInjection;
 using Schemata.Tenancy.Skeleton;
+using Schemata.Tenancy.Skeleton.Entities;
+using Schemata.Tenancy.Skeleton.Tenancy;
 
-public sealed class StudentService(ITenantContextAccessor<Tenant> accessor)
+var tenantId = Guid.Parse("00000000-0000-0000-0000-000000000001");
+await using (var scope = app.Services.CreateAsyncScope())
 {
-    public string? GetTenantName() => accessor.Tenant?.DisplayName;
+    var manager = scope.ServiceProvider.GetRequiredService<ITenantManager<SchemataTenant>>();
+    if (await manager.FindByTenantId(tenantId, default) is null)
+    {
+        await manager.CreateAsync(new SchemataTenant {
+            Uid = tenantId,
+            Name = "acme",
+            DisplayName = "Acme",
+        }, default);
+    }
 }
+
+app.MapGet("/tenant-check", async (HttpContext http) => {
+    var identity = http.RequestServices.GetRequiredService<TenantIdentity>();
+    await http.Response.WriteAsync(identity.Uid?.ToString("D") ?? "host");
+});
 ```
 
-The `Tenant` property is `null` until middleware initialization completes for the current request.
+Resolve `TenantIdentity` from the final request provider. A service constructed by host DI does not acquire the current tenant's constructor dependencies just because it was requested from a tenant provider.
 
 ## Verify
 
-Seed the tenant before sending a request:
+Start the app and substitute its actual listening address:
 
-```csharp
-using Microsoft.Extensions.DependencyInjection;
-using Schemata.Tenancy.Skeleton;
-
-using var scope = app.Services.CreateScope();
-var manager = scope.ServiceProvider.GetRequiredService<ITenantManager<Tenant>>();
-var tenantId = Guid.Parse("00000000-0000-0000-0000-000000000001");
-
-if (await manager.FindByTenantId(tenantId, default) is null)
-{
-    await manager.CreateAsync(new Tenant {
-        Uid = tenantId,
-        Name = tenantId.ToString("N"),
-    }, default);
-}
+```http
+GET /tenant-check
+x-tenant-id: 00000000-0000-0000-0000-000000000001
 ```
 
-```shell
-dotnet run
-```
-
-```shell
-# Resolve a tenant-scoped service for the configured tenant
-curl http://localhost:5000/v1/students \
-     -H "x-tenant-id: 00000000-0000-0000-0000-000000000001"
-```
-
-After you seed a `Tenant` with this `Uid`, the request resolves that tenant and the `AcmeFeatureGate` is available from the request service provider. The base Student repository still uses its configured database until you add an isolation strategy.
+Expect the probe to return the seeded GUID. The same request without the header returns `host`; a malformed or unknown GUID fails tenant resolution. Remove the probe when finished.
 
 ## Next steps
 
-- [Flow](flow.md) — use the resolved tenant context in a BPMN application
-- [Event Bus](event-bus.md) — publish events from tenant-aware services
-- [gRPC Transport](grpc-transport.md) — tenant resolution works the same on gRPC
+- Add [tenant overrides and multiple resolvers](../cookbook/multi-tenant-cookbook.md).
+- Configure [repository isolation](../documents/tenancy.md#repository-isolation) before using shared tables for private tenant data.
+- Enable [tenant messaging](../documents/tenancy.md#messaging-bridge) if work crosses execution scopes.
 
 ## See also
 
-- [Tenancy](../documents/tenancy.md) — per-tenant DI, resolver architecture, `ITenantContextAccessor`
-- [Multi-Tenant Setup](../cookbook/multi-tenant-cookbook.md) — combined resolvers and per-tenant DI overrides
+- [Tenancy reference](../documents/tenancy.md)
+- [Security](../documents/security.md)
