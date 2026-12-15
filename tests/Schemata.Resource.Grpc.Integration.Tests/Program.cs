@@ -26,8 +26,7 @@ builder.UseSchemata(schema => {
     // Disable validation so freshness behavior remains isolated.
     resource.WithoutCreateValidation().WithoutUpdateValidation();
 
-    schema.Services.AddDistributedMemoryCache();
-    schema.Services.AddDistributedCache();
+    schema.Services.AddMemoryCacheProvider();
 
     schema.Services.AddDbContextFactory<TestDbContext>(opts => opts.UseSqlite(connection));
 
