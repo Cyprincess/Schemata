@@ -10,14 +10,20 @@ The Schemata Modeling Language (SKM) defines entities, traits, and enums in `.sk
 
 | Declaration | Generated C#                                                                                 |
 | ----------- | -------------------------------------------------------------------------------------------- |
-| `Entity`    | `public record` with one init-set auto-property per field; trait interfaces in the base list |
-| `Trait`     | `public interface I{Name}` with one property per field                                       |
+| `Entity` | `public record`; declared/local-trait fields emit `get; set;`, imported interface properties follow their required accessors |
+| `Trait` | `public interface I{Name}` with mutable `get; set;` properties |
 | `Enum`      | `public enum` with one member per value                                                      |
 
-`Object` blocks, `Index` declarations, field options, and field properties are parsed into
-the AST and carried on their declarations, but produce no C# output. The parser accepts them
-so a model can record indexing and projection intent; only entities, traits, and enums reach
-the compiler.
+`Object` blocks (Views), `Index` declarations (Pointers), field options, and field properties are
+parsed into the AST but produce no projection classes, indexes, validation, or persistence mapping.
+`DocumentGenerator.Generate` invokes only enum, trait, and entity generation. Views have no generated
+type inference or expression evaluation. Pointers have no generated index names or database effect.
+
+Sources: `generators/Schemata.Modeling.Generator/Generators/DocumentGenerator.cs`,
+`EntityGenerator.cs`, `InterfaceProperties.cs`, and `TraitGenerator.cs`.
+
+An entity can also implement properties from accessible, closed C# interfaces. See
+[Composition](entities.md#composition) for how the generator resolves these contracts.
 
 ## Document structure
 
@@ -49,15 +55,27 @@ and `/* */` for a block.
 
 ## Activating the generator
 
-Reference `Schemata.Modeling.Generator` as an analyzer and add each model file as
-`<AdditionalFiles>`. The generator runs on every additional file whose path ends in `.skm`.
+Install [Schemata.Modeling.Generator](https://www.nuget.org/packages/Schemata.Modeling.Generator)
+in the C# project that owns the models. The Business Complex and Module Complex targets also
+package the analyzer. Add each model to the consuming project as an `AdditionalFiles` item;
+`Generator.Initialize` selects paths ending in lowercase `.skm`.
 
 ```xml
 <ItemGroup>
-  <PackageReference Include="Schemata.Modeling.Generator" PrivateAssets="all" />
   <AdditionalFiles Include="Models.skm" />
 </ItemGroup>
 ```
+
+## Diagnostics
+
+| Code | Cause and scope |
+| --- | --- |
+| `SKM001` | Invalid entity interface contract: unresolved, open, inaccessible or unsupported interface, cyclic local composition, or conflicting fields or properties. The affected entity record is skipped. |
+| `SKM002` | Unreadable input or rejected document syntax. An unknown field, view or index option points to the start of the option; ordinary parse failures use the file start. The document is skipped. |
+| `SKM003` | An enum assignment is not a decimal integer in the `Int32` range. The invalid enum is skipped. |
+
+`InterfaceProperties.cs` and `DocumentGenerator.cs` receive the file-start location for contract
+and enum diagnostics; the messages name the entity or the enum and value.
 
 ## Language reference
 
@@ -70,4 +88,4 @@ Reference `Schemata.Modeling.Generator` as an analyzer and add each model file a
 | [Enums](enums.md)             | Named constant types, value assignment             |
 | [Objects](objects.md)         | `Object` projection blocks (parsed, not emitted)   |
 | [Expressions](expressions.md) | Literals, function calls, references               |
-| [Grammar](grammar.md)         | Complete EBNF, derived from `Parser.cs`            |
+| [Grammar](grammar.md)         | Parser rules and language boundaries              |

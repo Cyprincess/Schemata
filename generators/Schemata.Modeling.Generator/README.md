@@ -1,156 +1,83 @@
-# Schemata DSL (Schemata Modeling Language, aka SKM)
+# Schemata Modeling Generator
 
-A Roslyn source generator that compiles `.skm` schema files into C# entity records, trait interfaces, and enums at build time.
+Generate C# entity records, reusable trait interfaces, and enums from `.skm` files at build time.
 
-[![GitHub Workflow Status](https://img.shields.io/github/actions/workflow/status/Cyprincess/Schemata/build.yml)](https://github.com/Cyprincess/Schemata/actions/workflows/build.yml)
-[![Codecov](https://img.shields.io/codecov/c/github/Cyprincess/Schemata.svg)](https://codecov.io/gh/Cyprincess/Schemata)
-[![license](https://img.shields.io/github/license/Cyprincess/Schemata.svg)](https://github.com/Cyprincess/Schemata/blob/master/LICENSE)
+## Install and add a model
 
-## Quick Start
+Use a C# project with a current .NET SDK. Install the analyzer package in the project that will
+own the generated types:
 
 ```shell
-dotnet add package --prerelease Schemata.Modeling.Generator
+dotnet add package Schemata.Modeling.Generator --prerelease
 ```
 
-Add `.skm` files to your project with **Build Action: `AdditionalFiles`** (or use one of the business/module target packages that configure this automatically). The generator runs at compile time and produces C# files in `obj/`.
+The [Business Complex Targets](https://www.nuget.org/packages/Schemata.Business.Complex.Targets) and [Module Complex Targets](https://www.nuget.org/packages/Schemata.Module.Complex.Targets) packages also contain the analyzer. If you already use one, skip the separate package reference.
 
-## What Gets Generated
+Create `Catalog.skm` in the project and register it as a compiler input in the project file:
 
-For each `.skm` file the generator produces C# source files placed in `obj/` and automatically compiled into your assembly:
-
-- **Entity record** — a C# `record` with all declared fields as properties.
-- **Trait interfaces** — a C# `interface` per `Trait` block.
-- **Enums** — a C# `enum` per `Enum` block.
-
-## Grammar Overview
-
-### Namespace
-
-Every `.skm` file begins with a namespace declaration:
-
-```
-Namespace My.Project
+```xml
+<ItemGroup>
+  <AdditionalFiles Include="Catalog.skm" />
+</ItemGroup>
 ```
 
-### Traits
+Use a lowercase `.skm` extension. Add this model to `Catalog.skm`:
 
-Traits are reusable field groups. Entities compose them with `Use`:
+```text
+Namespace Catalog.Models
 
-```
 Trait Identifier {
-  long id [primary key]
+    guid uid
 }
 
-Trait Timestamp {
-  timestamp? create_time
-  timestamp? update_time
-}
-
-Trait SoftDelete {
-  timestamp? delete_time
-  timestamp? purge_time
-}
-
-Trait Entity {
-  Use Identifier, Timestamp
-}
-```
-
-### Entities
-
-Entities map to database tables. They generate a C# entity class and one C# record per `Object` block:
-
-```
-Entity Book {
-  Use Entity, SoftDelete
-
-  string title [not null] { Length: 500 }
-  string? author
-  string? isbn [unique]
-  int page_count
-
-  Object detail {
-    id
-    title
-    author
-    page_count
-    create_time
-    update_time
-  }
-
-  Object summary {
-    id
-    title
-    author
-  }
-}
-```
-
-### Enums
-
-```
 Enum BookStatus {
-  BookStatusUnspecified = 0
-  Draft                 = 1
-  Published             = 2
-  Archived              = 3
+    Draft = 0
+    Published = 1
+}
+
+Entity Book : Identifier {
+    string title
+    string? author
+    BookStatus status
 }
 ```
 
-## Field Types
+The next build compiles `Catalog.Models.IIdentifier`, `BookStatus`, and `Book` into the project assembly. Add a C# file in the same project to consume them:
 
-| SKM Type                             | C# Type                      |
-| ------------------------------------ | ---------------------------- |
-| `string`                             | `string`                     |
-| `text`                               | `string`                     |
-| `int` / `integer` / `int32` / `int4` | `int`                        |
-| `long` / `int64` / `int8`            | `long`                       |
-| `biginteger` / `bigint`              | `System.Numerics.BigInteger` |
-| `float` / `float32` / `float4`       | `float`                      |
-| `double` / `float64` / `float8`      | `double`                     |
-| `decimal` / `numeric` / `number`     | `decimal`                    |
-| `boolean` / `bool`                   | `bool`                       |
-| `datetime` / `timestamp`             | `DateTimeOffset`             |
-| `guid` / `uuid`                      | `Guid`                       |
+```csharp
+using System;
+using Catalog.Models;
 
-Append `?` for nullable: `string? author`, `timestamp? delete_time`.
-
-## Field Options
-
-Declared in square brackets after the field name. Multiple options are comma-separated.
-
-| Option                  | Effect                        |
-| ----------------------- | ----------------------------- |
-| `primary key`           | Primary key constraint        |
-| `auto increment`        | Auto-incrementing primary key |
-| `not null` / `required` | Non-nullable constraint       |
-| `unique`                | Unique index                  |
-| `b tree`                | B-tree index                  |
-| `hash`                  | Hash index                    |
-
-```
-long   id    [primary key]
-string email [unique, not null]
-string? bio  [b tree]
+public static class CatalogExample
+{
+    public static Book Create(Guid uid) => new() {
+        Uid = uid,
+        Title = "The Left Hand of Darkness",
+        Status = BookStatus.Published,
+    };
+}
 ```
 
-## Field Properties
+To inspect the generated `.g.cs` files on disk, set `<EmitCompilerGeneratedFiles>true</EmitCompilerGeneratedFiles>` in a project `PropertyGroup`. Otherwise the build compiles the generated source without writing these files to the default intermediate directory. Do not include a disk copy of the generated files in the project's `Compile` items.
 
-Declared in curly braces after options. Provide column-level metadata:
+## Model declarations and limits
 
-| Property         | Effect                             |
-| ---------------- | ---------------------------------- |
-| `Length N`       | Maximum string length              |
-| `Precision N`    | Decimal precision                  |
-| `Default value`  | Default column value               |
-| `Algorithm name` | Hash algorithm (for hashed fields) |
+- `Namespace` is optional and, when supplied, goes first. Keywords are case-insensitive. Declaration names and external CLR names retain their casing; a field such as `publication_year` becomes `PublicationYear`.
+- `Trait Identifier` emits `IIdentifier`. Use `Entity Book : Identifier` or put `Use Identifier` inside the entity to implement it. Local trait resolution is per file; use `Identifier` or `IIdentifier` in that file. You can also compose accessible, closed C# interfaces visible to the consuming compilation. Use fully qualified names for external contracts.
+- A field type can be a built-in token such as `string`, `long`, `guid`, or `timestamp`, or a C# type name such as `BookStatus`. Add `?` for nullable fields; `timestamp` maps to `System.DateTimeOffset`.
+- `Object` blocks, `Index` declarations, field options and field metadata are parsed only. `[primary key]` and `{ Length 500 }` do not configure a database or validation. Define mappings, request and response DTOs, resource registration, and resource names in your application.
 
-```
-string  title [not null] { Length 500 }
-decimal price            { Precision 2 }
-```
+## Troubleshoot a build
 
-## See Also
+| Diagnostic | What to check |
+| --- | --- |
+| `SKM001` | An entity's trait composition or imported interface cannot be implemented. Check that the interface is accessible and closed, required members are supported instance properties, and fields agree in type, nullability, and accessor requirements. |
+| `SKM002` | The model could not be parsed. Check declaration syntax, trailing input, and unknown options. The diagnostic points at the start of an unknown option when its position is available. |
+| `SKM003` | An enum assignment is not a decimal integer in the `Int32` range. Use an integer or omit the assignment for automatic numbering. |
 
-- [Schemata.Business.Complex.Targets](https://nuget.org/packages/Schemata.Business.Complex.Targets) — includes DSL for business libraries
-- [Schemata.Module.Complex.Targets](https://nuget.org/packages/Schemata.Module.Complex.Targets) — includes DSL for module libraries
+## See also
+
+- [SKM reference](https://github.com/Cyprincess/Schemata/blob/master/docs/modeling/overview.md)
+- [Type mappings](https://github.com/Cyprincess/Schemata/blob/master/docs/modeling/types.md)
+- [Grammar](https://github.com/Cyprincess/Schemata/blob/master/docs/modeling/grammar.md)
+- [Project and package selection](https://github.com/Cyprincess/Schemata)

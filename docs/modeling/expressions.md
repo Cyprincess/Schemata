@@ -1,8 +1,8 @@
 # Expressions
 
-Expressions appear in field property values (`{ Default 'Draft' }`), `Object` ViewField
-assignments (`= category.id`), and enum value assignments (`Draft = 1`). An expression is a
-literal, a function call, or a reference. There are no operators or precedence.
+Field property values and `Object` field assignments accept literals, calls and references.
+They are parsed but not evaluated. Enum assignments have a separate, literal-only parser rule
+and must pass the integer check in [Enums](enums.md).
 
 ```text
 expression = literal | function call | reference
@@ -62,3 +62,9 @@ A reference is a dot-separated qualified name that is neither a literal nor foll
 
 Enum value assignments use the `Literal` sub-parser, so a function call or reference after `=` in
 an enum value is a parse error.
+
+## See also
+
+- [Grammar](grammar.md)
+- [Fields](fields.md)
+- [Objects](objects.md)

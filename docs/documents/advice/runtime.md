@@ -1,130 +1,46 @@
-# Advice Runtime
+# Advice runtime
 
-The advice runtime is the set of static `AdviceRunner` classes that execute the advisor
-chain-of-responsibility. Each class covers one arity of the `IAdvisor<T1, ..., TN>` family. The
-runtime supports arities **1 through 16** — every advisor receives at least one domain argument
-beyond `AdviceContext` and `CancellationToken`.
+An advice runner resolves advisors from the calling operation's service provider, orders them, and invokes them with the same context and arguments. It returns a control result to the operation that owns the stage.
 
 ## Where the code lives
 
-| Package                 | Key files                                                                       |
-| ----------------------- | ------------------------------------------------------------------------------- |
-| `Schemata.Advice`       | the `AdviceRunner` family (arities 1..16)                                       |
-| `Schemata.Advice`       | `AdvicePipeline.cs`, `Advisor.cs`                                               |
-| `Schemata.Abstractions` | `Advisors/IAdvisor.cs`, `Advisors/AdviceContext.cs`, `Advisors/AdviseResult.cs` |
+| Concern | Source |
+| --- | --- |
+| Token and entry point | `src/Schemata.Advice/AdvicePipeline.cs`, `src/Schemata.Advice/Advisor.cs` |
+| Execution loop | `generators/Schemata.Advice.Generator/AdvicePipelineGenerator.cs` (`BuildRunnerSource`) |
+| Result and stage context | `src/Schemata.Abstractions/Advisors/AdviseResult.cs`, `src/Schemata.Abstractions/Advisors/AdviceContext.cs` |
+| Handled output validation | `src/Schemata.Abstractions/Advisors/HandledResponseRunner.cs` |
 
-## AdviceRunner family
+## Dispatch
 
-Each `AdviceRunner<TAdvisor, T1, ..., TN>` is a static class with a single `RunAsync` method, and
-its class constraint pins `TAdvisor` to the matching `IAdvisor<T1, ..., TN>`.
+`Advisor.For<TAdvisor>()` returns a stateless `readonly struct` token, `AdvicePipeline<TAdvisor>`. A generated `RunAsync` extension binds that token to the runner for the chosen interface. The token carries neither a provider nor operation state. The invocation supplies the `AdviceContext` and the domain arguments; see [Generator](generator.md) for the signatures and arities.
 
-### Arity 1
+## Execution order
 
-```csharp
-public static class AdviceRunner<TAdvisor, T1>
-    where TAdvisor : IAdvisor<T1>
-{
-    public static async Task<AdviseResult> RunAsync(
-        AdviceContext     ctx,
-        T1                a1,
-        CancellationToken ct = default)
-    {
-        var advisors = ctx.ServiceProvider.GetServices<TAdvisor>()
-                                          .OrderBy(a => a.Order)
-                                          .ToList();
-        foreach (var advisor in advisors)
-        {
-            ct.ThrowIfCancellationRequested();
-            var result = await advisor.AdviseAsync(ctx, a1, ct);
-            if (result is not AdviseResult.Continue) return result;
-        }
+1. Resolve all registered implementations of the stage interface from `ctx.ServiceProvider`.
+2. Sort by ascending `Order` and materialize the sequence. Equal order values preserve the order supplied by DI.
+3. Check the cancellation token immediately before invoking each advisor, then await its result.
+4. Return the first result other than `Continue`. If the list is empty or all advisors continue, return `Continue`.
 
-        return AdviseResult.Continue;
-    }
-}
-```
+Advisor exceptions propagate to the caller. An empty chain returns `Continue` without reaching the per-advisor cancellation check. The runner does not create scopes, reuse a resolved advisor list across calls, or commit writes.
 
-Higher arities follow the same shape, adding `T2 a2`, `T3 a3`, up to `T16 a16`.
+## Stage outcomes
 
-### File naming
+| Result | What the runner does |
+| --- | --- |
+| `Continue` | Advance to the next advisor, or return control to the caller when the chain ends. |
+| `Block` | Stop the chain and return `Block`. |
+| `Handle` | Stop the chain and return `Handle`. The stage contract determines whether the owning caller expects a typed output, skips a write, or takes another action. |
 
-The file names track the CLR generic arity (`TAdvisor` plus the argument type parameters). The
-nine-argument runner lives in the unsuffixed `AdviceRunner.cs`, so there is no `AdviceRunner\`10.cs`.
-
-| File                                         | Type parameters                            | Advisor interface                          | Argument arity |
-| -------------------------------------------- | ------------------------------------------ | ------------------------------------------ | -------------- |
-| `AdviceRunner\`2.cs`                         | `TAdvisor, T1`                             | `IAdvisor<T1>`                             | 1              |
-| `AdviceRunner\`3.cs`                         | `TAdvisor, T1, T2`                         | `IAdvisor<T1, T2>`                         | 2              |
-| `AdviceRunner\`4.cs`..`AdviceRunner\`9.cs`   | `TAdvisor, T1..T3` .. `TAdvisor, T1..T8`   | `IAdvisor<T1..T3>` .. `IAdvisor<T1..T8>`   | 3..8           |
-| `AdviceRunner.cs`                            | `TAdvisor, T1..T9`                         | `IAdvisor<T1..T9>`                         | 9              |
-| `AdviceRunner\`11.cs`..`AdviceRunner\`17.cs` | `TAdvisor, T1..T10` .. `TAdvisor, T1..T16` | `IAdvisor<T1..T10>` .. `IAdvisor<T1..T16>` | 10..16         |
-
-The minimum arity is 1; there is no zero-argument runner or `IAdvisor` zero-argument variant.
-
-## Execution algorithm
-
-1. **Resolve** — `ctx.ServiceProvider.GetServices<TAdvisor>()`.
-2. **Sort** — `OrderBy(a => a.Order)` ascending; ties run in DI registration order.
-3. **Cancel** — `ct.ThrowIfCancellationRequested()` before each advisor.
-4. **Short-circuit** — return the first non-`Continue` result.
-5. **Default** — return `Continue` when every advisor continues.
-
-## Generated extension methods
-
-`Schemata.Advice.Generator` emits `RunAsync` extensions on `AdvicePipeline<TAdvisor>` that delegate
-to the right runner:
-
-```csharp
-// Generated for IRepositoryAddAdvisor<TEntity> : IAdvisor<IRepository<TEntity>, TEntity>
-public static Task<AdviseResult> RunAsync<TEntity>(
-    this AdvicePipeline<IRepositoryAddAdvisor<TEntity>> _,
-    AdviceContext        ctx,
-    IRepository<TEntity> a1,
-    TEntity              a2,
-    CancellationToken    ct = default)
-    where TEntity : class
-    => AdviceRunner<IRepositoryAddAdvisor<TEntity>, IRepository<TEntity>, TEntity>
-        .RunAsync(ctx, a1, a2, ct);
-```
-
-The `_` parameter (the `AdvicePipeline<TAdvisor>` token) is discarded; it exists only so the
-extension resolves on the correct type.
-
-## AdvicePipeline\<TAdvisor\>
-
-`AdvicePipeline<TAdvisor>` is a zero-size `readonly struct` in `Schemata.Advice`:
-
-```csharp
-public readonly struct AdvicePipeline<TAdvisor>
-    where TAdvisor : IAdvisor;
-```
-
-`Advisor.For<TAdvisor>()` returns `default`. The struct is a compile-time dispatch token only.
+The control result contains no response payload. When the chain returns `Handle`, a stage that uses `HandledResponseRunner` reads `IHandledResponse<TResponse>` on the stage argument. Other stages define their own outcomes. The [repository mutation pipeline](../repository/mutation-pipeline.md) distinguishes a replacement write staged by an advisor from a handled operation with no write.
 
 ## Extension points
 
-- A new advisor interface with an existing arity (e.g. `IMyAdvisor<T1, T2> : IAdvisor<T1, T2>`)
-  needs no runtime change; the generator emits its `RunAsync` and the matching runner already
-  exists.
-- A new advisor for an existing interface needs only an implementation plus a `TryAddEnumerable`
-  registration.
-- Beyond 16 domain arguments, wrap them in a context object and use arity 1.
-
-## Design rationale
-
-Static classes with a single `RunAsync` avoid virtual dispatch on the runner. The zero-size token
-avoids heap allocation per invocation. Keeping the runner separate from the token lets the
-generator emit extensions without knowing the runner's internals.
-
-## Caveats
-
-- `GetServices<TAdvisor>()` runs on every invocation; on hot paths consider caching the sorted list
-  if your container allows it.
-- Advisors resolve from `AdviceContext.ServiceProvider`, the request scope; singleton advisors
-  resolve from the root scope.
+Register implementations as enumerable services under the exact interface used at the call site. Use a scoped registration when the advisor consumes operation-scoped state. Choose an order relative to the advisors for that stage; the runner compares integers and reserves no range. The caller selects the provider, so invocation inside a repository may resolve services from a different provider than invocation by the request dispatcher.
 
 ## See also
 
-- [Advice Overview](overview.md) — `AdvicePipeline`, `Advisor`, short-circuit semantics
-- [Advice Generator](generator.md) — how `RunAsync` extensions are emitted
-- [Advice Pipeline](../core/advice-pipeline.md) — `IAdvisor`, `AdviceContext`, `AdviseResult`
+- [Advice overview](overview.md)
+- [Advice generator](generator.md)
+- [Advice pipeline](../core/advice-pipeline.md)
+- [Custom advisor recipe](../../cookbook/custom-advisor.md)

@@ -11,22 +11,19 @@ Enum <Name> {
     [<EnumValue> [,] ...]
 }
 
-EnumValue = <Name> [= <literal>] [{ <notes> }]
+EnumValue = <Name> [= <integer literal>] [{ <notes> }]
 ```
 
-The right-hand side of `=` is a [literal](expressions.md) — string, number, boolean, or `null`.
-Function calls and references are not accepted there. Commas between values are optional.
+The generator accepts decimal integers within `Int32` range, including negative values. The
+parser accepts string, boolean, `null`, fractional and out-of-range literals, but the generator
+reports `SKM003` and skips that enum. Commas between values are optional; a trailing comma is
+rejected by the document parser.
 
 ```text
 Enum Priority {
     Low    = 1
     Medium = 2
     High   = 3
-}
-
-Enum Format {
-    Json = 'json'
-    Xml  = 'xml'
 }
 
 Enum Color { Red Green Blue }
@@ -39,12 +36,9 @@ Enum Color { Red Green Blue }
 | Assignment     | SKM                 | Emitted C#           |
 | -------------- | ------------------- | -------------------- |
 | number literal | `Draft = 0`         | `Draft = 0,`         |
-| string literal | `Json = 'json'`     | `Json = "json",`     |
-| reference      | `Alias = Other.Val` | `Alias = Other.Val,` |
 | none           | `Red`               | `Red,`               |
 
-A value with no assignment takes the next sequential integer from the C# compiler. Any other
-literal kind falls back to its raw string form.
+A value with no assignment takes the next sequential integer from the C# compiler.
 
 ```text
 Namespace My.Models
@@ -83,3 +77,9 @@ Entity Post {
     Status status { Default 'Draft' }
 }
 ```
+
+## See also
+
+- [Entities](entities.md)
+- [Expressions](expressions.md)
+- [Diagnostics](overview.md#diagnostics)
