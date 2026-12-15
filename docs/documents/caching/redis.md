@@ -1,100 +1,49 @@
-# Redis Cache Provider
+# Redis cache provider
 
-`RedisCacheProvider` is the `ICacheProvider` implementation backed by Redis via StackExchange.Redis. It is the correct choice for multi-process and cluster deployments because its collection operations use native Redis Set commands, which are atomic at the Redis server level.
+`RedisCacheBackend` implements `ICacheBackend` over Redis through StackExchange.Redis. `AddRedisCache()` selects it behind the shared `ICacheProvider` outlet. Processes that use the same Redis database and normalized keys share state.
 
 ## Where the code lives
 
-| Item                 | Path                                               |
-| -------------------- | -------------------------------------------------- |
-| `RedisCacheProvider` | `src/Schemata.Caching.Redis/RedisCacheProvider.cs` |
+| Item | Path |
+| --- | --- |
+| Key framing, expiration and commands | `src/Schemata.Caching.Redis/RedisCacheBackend.cs` |
+| Physical key prefixes | `src/Schemata.Caching.Redis/RedisConstants.cs` |
+| Backend selection | `src/Schemata.Caching.Redis/Extensions/RedisCacheExtensions.cs` |
 
-## Mechanism
+## Key framing and cluster placement
 
-`RedisCacheProvider` holds an `IDatabase` reference obtained from `IConnectionMultiplexer.GetDatabase()` at construction time.
+The backend receives the logical key after outlet normalization. It stores a value or set under `__data__:` and, when sliding expiration is configured, its expiration metadata under `__meta__:`. The two physical namespaces are disjoint. Use separate logical keys for a value and a set.
 
-### Key-value operations
+- A nonempty key without braces uses the key itself as a hash tag: `entry:42` becomes `__data__:{entry:42}` and `__meta__:{entry:42}`.
+- For an empty key or any key containing `{` or `}`, the backend generates a tag from the first 16 bytes of SHA-256 over the UTF-8 key. It appends `:` and the original key after the closing brace. The original text therefore remains part of the physical key even if two tags match.
 
-`GetAsync` calls `StringGetAsync`. On a non-null result, it calls `RefreshAsync` to extend the sliding expiration window.
+Each pair uses the same nonempty tag. The [Redis Cluster specification](https://redis.io/docs/latest/operate/oss_and_stack/reference/cluster-spec/#hash-tags) hashes the text inside the first qualifying brace pair, so two-key scripts and deletion stay in a single slot. The backend owns this placement; callers do not add their own cluster tags.
 
-`SetAsync` uses a Redis transaction (`IDatabase.CreateTransaction()`) to atomically set the value and its expiration, then store the serialized `CacheEntryOptions` in a companion metadata key (`key + ":__meta__"`).
+## Operations and expiration
 
-`TryAddAsync` uses `StringSetAsync(key, value, expiry, When.NotExists)` — a single-round-trip atomic insert-if-absent (`SET key value EX <expiry> NX`).
+Conditional insert, replacement and removal use Lua scripts with the comparison and update in one server-side execution. Replacement and removal compare the stored bytes. Collection operations use Redis Sets. Removing members processes up to 512 member arguments per `SREM` within one script and removes the metadata if the set becomes empty. Clear and unconditional remove delete both keys.
 
-`TryReplaceAsync` (compare-and-swap) and `TryRemoveAsync` (compare-and-delete) run server-side Lua
-scripts that read the current value, compare it to the expected bytes, and apply the change only on a
-match — value key and metadata key together — returning whether the change occurred. Running the
-compare and the write in one script makes each operation atomic across processes.
-
-`RemoveAsync` deletes both the value key and the metadata key in a transaction.
-
-### Collection operations
-
-Collection operations use native Redis Set commands:
-
-| Operation                | Redis command |
-| ------------------------ | ------------- |
-| `CollectionAddAsync`     | `SADD`        |
-| `CollectionMembersAsync` | `SMEMBERS`    |
-| `CollectionRemoveAsync`  | `SREM`        |
-| `CollectionClearAsync`   | `DEL`         |
-
-These commands are atomic at the Redis server level, so collection operations stay safe across multiple processes and cluster nodes without in-process locking.
-
-### Sliding expiration via metadata key
-
-Redis does not natively support sliding expiration. `RedisCacheProvider` emulates it by storing the serialized `CacheEntryOptions` in a companion key (`key + ":__meta__"`). On every read (`GetAsync`, `CollectionMembersAsync`, `CollectionRemoveAsync`), `RefreshAsync` is called:
-
-1. Reads the metadata key.
-2. Deserializes `CacheEntryOptions`.
-3. If `SlidingExpiration` is set, computes the new TTL as `min(SlidingExpiration, AbsoluteExpiration - now)`.
-4. Calls `KeyExpireAsync` on both the value key and the metadata key in a transaction.
-
-The metadata key shares the same TTL as the value key, so both expire together.
-
-## Concurrency safety
-
-**Scope: cluster-safe.** Collection operations are atomic at the Redis server level (`SADD`,
-`SMEMBERS`, `SREM`, `DEL`); multiple application instances can add and remove members from the
-same set concurrently. Key-value operations are also cluster-safe: `TryAddAsync` uses `SET NX`,
-and the compare-and-swap operations run server-side Lua scripts.
-
-Cache and database commits are not atomic together: there is no distributed transaction spanning
-Redis and the application database. Consumers can defer cache writes until after the database
-transaction commits, but a process crash between commit and the cache write can leave stale cache
-entries until TTL expires.
+Writes choose the earlier of the absolute and relative absolute deadlines when both are present, then cap the initial TTL at the sliding interval if configured. Only sliding entries need a companion key. Its metadata stores the sliding interval and, when present, the absolute deadline. Reads and explicit refresh run the sliding refresh in the same script as the value lookup or membership operation, using the backend clock and capping refresh at the remaining deadline. Absolute-only hits do not extend the TTL.
 
 ## Registration
 
 ```csharp
-services.AddSingleton<IConnectionMultiplexer>(
-    ConnectionMultiplexer.Connect("localhost:6379"));
-services.AddSingleton<ICacheProvider, RedisCacheProvider>();
-```
+using Microsoft.Extensions.DependencyInjection;
+using StackExchange.Redis;
 
-Or use the extension method from `Schemata.Caching.Redis`:
-
-```csharp
 services.AddSingleton<IConnectionMultiplexer>(
-    ConnectionMultiplexer.Connect("localhost:6379"));
+    _ => ConnectionMultiplexer.Connect("localhost:6379"));
 services.AddRedisCache();
 ```
 
-## Extension points
-
-- **Custom database selection**: subclass `RedisCacheProvider` and override the constructor to call `multiplexer.GetDatabase(dbIndex)` for a specific database number.
-- **Key prefix**: wrap `RedisCacheProvider` in a decorator that prepends a tenant or environment prefix to all keys.
-
-## Design motivation
-
-Using native Redis Set commands for collection operations eliminates the read-modify-write race that affects `DistributedCacheProvider`. The metadata key pattern for sliding expiration is a pragmatic workaround for Redis's lack of native sliding TTL support; it adds one extra key per cached entry. The atomic compare-and-swap operations use Lua scripts because they need to read, compare, and write the value and metadata keys as a single server-side step.
+The backend uses `IConnectionMultiplexer.GetDatabase()` to select the configured default database. Choose the backend and logical namespace through the [cache outlet](overview.md#registration).
 
 ## Caveats
 
-- Cache and database are not atomic together. A crash between database commit and cache eviction leaves stale entries until TTL expires. This is an inherent limitation of any cache-aside pattern.
-- The metadata key (`key + ":__meta__"`) doubles the number of Redis keys. Plan key eviction policies accordingly.
-- `RedisCacheProvider` uses `IDatabase`, not `IServer`. Cluster-mode Redis routes commands by key slot; all operations on a single key are routed to the correct node automatically. Cross-slot operations (e.g., multi-key transactions) are not used.
+- Sliding entries consume up to two physical keys each. Keep both namespaces available under your Redis eviction policy.
+- Cache publication and database commit are separate. See [query cache](../entity/query-cache.md#commit-time-eviction) for the effect of a publication failure after a database write.
 
 ## See also
 
-- [overview.md](overview.md) — `ICacheProvider` abstraction and provider selection
-- [distributed.md](distributed.md) — `DistributedCacheProvider` for single-process deployments
+- [Caching overview](overview.md)
+- [Distributed cache recipe](../../cookbook/distributed-cache.md)

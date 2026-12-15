@@ -36,8 +36,7 @@ builder.UseSchemata(schema => {
     resource.MapGrpc().Use<Trash, Trash, Trash, Trash>();
     resource.WithoutCreateValidation().WithoutUpdateValidation().WithoutFreshness();
 
-    schema.Services.AddDistributedMemoryCache();
-    schema.Services.AddDistributedCache();
+    schema.Services.AddMemoryCacheProvider();
 
     schema.Services.AddDbContextFactory<TestDbContext>(opts => opts.UseSqlite(connectionString)
                                                                    .ReplaceService<IModelCustomizer, SchemataModelCustomizer>());

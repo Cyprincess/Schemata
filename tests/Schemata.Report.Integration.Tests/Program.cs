@@ -34,8 +34,7 @@ builder.UseSchemata(schema => {
     schema.Services.AddRepository<SchemataJobExecution, EfCoreRepository<TestDbContext, SchemataJobExecution>>();
     schema.Services.TryAddEnumerable(ServiceDescriptor.Scoped<IRepositoryAddAdvisor<SchemataReport>, AdviceAddReportName>());
     schema.Services.Configure<SchemataSchedulingOptions>(options => options.OperationPollInterval = TimeSpan.FromMilliseconds(10));
-    schema.Services.AddDistributedMemoryCache();
-    schema.Services.AddDistributedCache();
+    schema.Services.AddMemoryCacheProvider();
 
     var mapper = schema.UseMapster();
     mapper.Map<SchemataReport, SchemataReport>();

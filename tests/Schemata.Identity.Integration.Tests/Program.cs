@@ -16,8 +16,7 @@ connection.Open();
 builder.UseSchemata(schema => {
     schema.UseMapster().Map<SchemataUser, SchemataUser>();
     schema.UseMapster().Map<SchemataRole, SchemataRole>();
-    schema.Services.AddDistributedMemoryCache();
-    schema.Services.AddDistributedCache();
+    schema.Services.AddMemoryCacheProvider();
     schema.Services.AddDbContextFactory<IdentityDbContext>(options => options.UseSqlite(connectionString).ReplaceService<IModelCustomizer, SchemataModelCustomizer>());
     schema.Services.AddRepository<SchemataUser, EfCoreRepository<IdentityDbContext, SchemataUser>>();
     schema.Services.AddRepository<SchemataRole, EfCoreRepository<IdentityDbContext, SchemataRole>>();
