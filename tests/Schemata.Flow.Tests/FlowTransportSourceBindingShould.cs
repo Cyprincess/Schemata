@@ -1,4 +1,4 @@
-using Microsoft.Extensions.Options;
+﻿using Microsoft.Extensions.Options;
 using Schemata.Flow.Skeleton;
 using System;
 using System.Collections.Generic;
@@ -16,10 +16,13 @@ using Schemata.Abstractions.Exceptions;
 using Schemata.Abstractions.Resource;
 using Schemata.Entity.Repository;
 using Schemata.Flow.Foundation;
+using Schemata.Flow.Foundation.Commands;
 using Schemata.Flow.Skeleton.Entities;
 using Schemata.Flow.Skeleton.Models;
 using Schemata.Flow.Skeleton.Observers;
 using Schemata.Flow.Skeleton.Runtime;
+using Schemata.Messaging.Skeleton;
+using Schemata.Messaging.Skeleton.Advisors;
 using Xunit;
 
 namespace Schemata.Flow.Tests;
@@ -28,10 +31,11 @@ public class FlowTransportSourceBindingShould
 {
     [Fact]
     public async Task Start_Loads_Source_Entity_And_Persists_Binding() {
-        var harness = new Harness();
-        var handler = new FlowStartProcessHandler(harness.Runner, new(harness.Resolver.Object, harness.Registry.Object, harness.Services));
+        var harness   = new Harness();
+        var principal = Mock.Of<ClaimsPrincipal>();
 
-        var process = await handler.InvokeAsync(null, Request(), null, Mock.Of<ClaimsPrincipal>(), CancellationToken.None);
+        var process = await harness.StartHandler.HandleAsync(
+            Request(principal), new AdviceContext(harness.Services), CancellationToken.None);
 
         Assert.Equal("approval", process.DefinitionName);
         var source = Assert.Single(harness.Sources);
@@ -40,33 +44,31 @@ public class FlowTransportSourceBindingShould
         Assert.Equal(typeof(Order).FullName, source.SourceType);
         Assert.Equal("orders/o1", source.Source);
         Assert.Equal(harness.Order.Timestamp, source.SourceTimestamp);
+        Assert.Same(principal, harness.StartPrincipalAdvisor.Principal);
     }
 
     [Fact]
     public async Task Start_Returns_NotFound_When_Source_Name_Does_Not_Resolve() {
         var harness = new Harness(false);
-        var handler = new FlowStartProcessHandler(harness.Runner, new(harness.Resolver.Object, harness.Registry.Object, harness.Services));
 
         await Assert.ThrowsAsync<NotFoundException>(() =>
-            handler.InvokeAsync(null, Request(), null, Mock.Of<ClaimsPrincipal>(), CancellationToken.None).AsTask());
+            harness.StartHandler.HandleAsync(Request(Mock.Of<ClaimsPrincipal>()), new AdviceContext(harness.Services), CancellationToken.None));
     }
 
     [Fact]
     public async Task Start_Returns_NotFound_When_Source_Type_Is_Not_Registered() {
         var harness = new Harness(resolvedType: typeof(Customer));
-        var handler = new FlowStartProcessHandler(harness.Runner, new(harness.Resolver.Object, harness.Registry.Object, harness.Services));
 
         await Assert.ThrowsAsync<NotFoundException>(() =>
-            handler.InvokeAsync(null, Request(), null, Mock.Of<ClaimsPrincipal>(), CancellationToken.None).AsTask());
+            harness.StartHandler.HandleAsync(Request(Mock.Of<ClaimsPrincipal>()), new AdviceContext(harness.Services), CancellationToken.None));
     }
 
     [Fact]
     public async Task Start_Fails_When_Resolved_Source_Repository_Is_Not_Registered() {
         var harness = new Harness(registerOrderRepository: false);
-        var handler = new FlowStartProcessHandler(harness.Runner, new(harness.Resolver.Object, harness.Registry.Object, harness.Services));
 
         var exception = await Assert.ThrowsAsync<InvalidOperationException>(() =>
-            handler.InvokeAsync(null, Request(), null, Mock.Of<ClaimsPrincipal>(), CancellationToken.None).AsTask());
+            harness.StartHandler.HandleAsync(Request(Mock.Of<ClaimsPrincipal>()), new AdviceContext(harness.Services), CancellationToken.None));
 
         Assert.Contains(nameof(IRepository<Order>), exception.Message);
     }
@@ -123,8 +125,29 @@ public class FlowTransportSourceBindingShould
         Assert.Contains(nameof(IRepository<Order>), exception.Message);
     }
 
-    private static StartProcessInstanceRequest Request() {
-        return new() { DefinitionName = "approval", Source = "orders/o1" };
+    [Fact]
+    public async Task Dispatch_Passes_One_Context_Into_Source_Advisors() {
+        var observed = (AdviceContext?)null;
+        var advisor  = new Mock<IFlowSourceAdvisor<Order>>();
+        advisor.Setup(a => a.AdviseAsync(
+                          It.IsAny<AdviceContext>(),
+                          It.IsAny<FlowTransitionContext>(),
+                          It.IsAny<Order>(),
+                          It.IsAny<CancellationToken>()))
+               .Returns((AdviceContext ctx, FlowTransitionContext _, Order _, CancellationToken _) => {
+                   observed = ctx;
+                   return Task.FromResult(AdviseResult.Continue);
+               });
+        var harness = new Harness(runtime: DuplicateTransitionRuntime(), sourceAdvisor: advisor.Object);
+
+        await harness.Runner.StartAsync("approval", harness.Order);
+
+        Assert.NotNull(observed);
+        Assert.Same(harness.StartPrincipalAdvisor.Context, observed);
+    }
+
+    private static StartProcessInstanceRequest Request(ClaimsPrincipal? principal = null) {
+        return new() { DefinitionName = "approval", Source = "orders/o1", Principal = principal };
     }
 
     private sealed class Harness
@@ -143,7 +166,11 @@ public class FlowTransportSourceBindingShould
             Resolver.Setup(r => r.Resolve("orders/o1")).Returns(resolveSource ? resolvedType ?? typeof(Order) : null);
             Registry = RegistryMock(sourceTypes);
 
-            var services = new ServiceCollection();
+            var services = new ServiceCollection()
+                          .AddLogging()
+                          .AddScoped(typeof(IResourceMutation<>), typeof(ResourceMutation<>))
+                          .AddSingleton(Registry.Object)
+                          .AddSingleton<IOptions<SchemataFlowOptions>>(Options.Create(new SchemataFlowOptions()));
             if (registerOrderRepository) {
                 services.AddSingleton(Repository([Order]).Object);
             }
@@ -155,12 +182,16 @@ public class FlowTransportSourceBindingShould
             if (sourceAdvisor is not null) {
                 services.AddSingleton(sourceAdvisor);
             }
+            StartPrincipalAdvisor = new();
+            services.AddSingleton<IRequestPipelineAdvisor<StartProcessRequest, SchemataProcess>>(StartPrincipalAdvisor);
 
             services.AddKeyedSingleton<IFlowRuntime>("StateMachine", runtime ?? DefaultRuntime());
+            services.AddSchemataFlow();
             Services = services.BuildServiceProvider();
-            Runner = new(Registry.Object, new(), Notifier(), Services,
-                         Services.GetRequiredService<IServiceScopeFactory>(),
-                         Options.Create(new SchemataFlowOptions()));
+            Runner = Services.GetRequiredService<FlowRunner>();
+            StartHandler = new(
+                Services.GetRequiredService<IRequestDispatcher>(),
+                new(Resolver.Object, Registry.Object, Services));
         }
 
         public Order Order { get; }
@@ -174,6 +205,29 @@ public class FlowTransportSourceBindingShould
         public IServiceProvider Services { get; }
 
         public FlowRunner Runner { get; }
+        public RecordingStartPrincipalAdvisor StartPrincipalAdvisor { get; }
+
+
+        public FlowStartProcessHandler StartHandler { get; }
+    }
+
+    private sealed class RecordingStartPrincipalAdvisor : IRequestPipelineAdvisor<StartProcessRequest, SchemataProcess>
+    {
+        public int Order => 0;
+
+        public AdviceContext? Context { get; private set; }
+
+        public ClaimsPrincipal? Principal { get; private set; }
+
+        public Task<SchemataProcess> AdviseAsync(
+            AdviceContext                             ctx,
+            StartProcessRequest                       request,
+            RequestHandlerContinuation<SchemataProcess> next,
+            CancellationToken                         ct = default) {
+            Context   = ctx;
+            Principal = request.Principal;
+            return next(ct);
+        }
     }
 
     private static Mock<IProcessRegistry> RegistryMock(IReadOnlyDictionary<string, FlowSourceDescriptor>? sourceTypes = null) {
@@ -181,12 +235,11 @@ public class FlowTransportSourceBindingShould
             Name          = "approval",
             Engine        = "StateMachine",
             Definition    = new() { Name = "approval" },
-            Configuration = new() { Name = "approval" },
             SourceTypes = sourceTypes ?? new Dictionary<string, FlowSourceDescriptor> { ["order"] = Descriptor("order") },
         };
 
         var registry = new Mock<IProcessRegistry>(MockBehavior.Strict);
-        registry.Setup(r => r.GetRegistration("approval")).Returns(registration);
+        registry.Setup(r => r.GetRegistration("approval", "1")).Returns(registration);
         return registry;
     }
 
@@ -208,25 +261,25 @@ public class FlowTransportSourceBindingShould
         var uow = UnitOfWork();
         repository.SetupGet(r => r.AdviceContext).Returns(new AdviceContext(new ServiceCollection().BuildServiceProvider()));
         if (begin) {
-            repository.Setup(r => r.Begin()).Returns(uow.Object);
+            repository.Setup(r => r.Begin(It.IsAny<System.Data.IsolationLevel?>())).Returns(uow.Object);
         }
 
         repository.Setup(r => r.Join(It.IsAny<IUnitOfWork>()));
-        repository.Setup(r => r.SuppressQuerySoftDelete()).Returns(Mock.Of<IDisposable>());
-        repository.Setup(r => r.SingleOrDefaultAsync(It.IsAny<Func<IQueryable<T>, IQueryable<T>>>(), It.IsAny<CancellationToken>()))
-                  .Returns((Func<IQueryable<T>, IQueryable<T>> predicate, CancellationToken _) =>
+        repository.Setup(r => r.SingleOrDefaultAsync(It.IsAny<Func<IQueryable<T>, IQueryable<T>>>(), It.IsAny<CancellationToken>(), It.IsAny<QueryOptions>()))
+                  .Returns((Func<IQueryable<T>, IQueryable<T>> predicate, CancellationToken _, QueryOptions _) =>
                       new(predicate(data.AsQueryable()).SingleOrDefault()));
-        repository.Setup(r => r.FirstOrDefaultAsync(It.IsAny<Func<IQueryable<T>, IQueryable<T>>>(), It.IsAny<CancellationToken>()))
-                  .Returns((Func<IQueryable<T>, IQueryable<T>> predicate, CancellationToken _) =>
+        repository.Setup(r => r.FirstOrDefaultAsync(It.IsAny<Func<IQueryable<T>, IQueryable<T>>>(), It.IsAny<CancellationToken>(), It.IsAny<QueryOptions>()))
+                  .Returns((Func<IQueryable<T>, IQueryable<T>> predicate, CancellationToken _, QueryOptions _) =>
                       new(predicate(data.AsQueryable()).FirstOrDefault()));
-        repository.Setup(r => r.ListAsync(It.IsAny<Func<IQueryable<T>, IQueryable<T>>>(), It.IsAny<CancellationToken>()))
-                  .Returns((Func<IQueryable<T>, IQueryable<T>> predicate, CancellationToken _) => EnumerateAsync(predicate(data.AsQueryable())));
-        repository.Setup(r => r.AddAsync(It.IsAny<T>(), It.IsAny<CancellationToken>()))
-                  .Returns((T entity, CancellationToken _) => {
+        repository.Setup(r => r.ListAsync(It.IsAny<Func<IQueryable<T>, IQueryable<T>>>(), It.IsAny<CancellationToken>(), It.IsAny<QueryOptions>()))
+                  .Returns((Func<IQueryable<T>, IQueryable<T>> predicate, CancellationToken _, QueryOptions _) => EnumerateAsync(predicate(data.AsQueryable())));
+        repository.Setup(r => r.AddAsync(It.IsAny<T>(), It.IsAny<CancellationToken>(), It.IsAny<MutationOptions>()))
+                  .ReturnsAsync((T entity, CancellationToken _, MutationOptions _) => {
+                      FlowTestCreation.Assign(entity);
                       data.Add(entity);
-                      return Task.CompletedTask;
+                      return MutationResult.Applied;
                   });
-        repository.Setup(r => r.UpdateAsync(It.IsAny<T>(), It.IsAny<CancellationToken>())).Returns(Task.CompletedTask);
+        repository.Setup(r => r.UpdateAsync(It.IsAny<T>(), It.IsAny<CancellationToken>(), It.IsAny<MutationOptions>())).ReturnsAsync(MutationResult.Applied);
         return repository;
     }
 
@@ -265,13 +318,13 @@ public class FlowTransportSourceBindingShould
                    var token = new SchemataProcessToken {
                        Name          = "root",
                        CanonicalName = $"{process.CanonicalName}/tokens/root",
-                       Process       = process.Name!,
-                       ScopeName     = process.Name!,
+                       Process       = process.CanonicalName,
+                       ScopeName     = string.Empty,
                        StateName     = "review",
                        WaitingAtName = "review",
                        State         = "Waiting",
                    };
-                   return new ValueTask<ProcessSnapshot>(new ProcessSnapshot { Process = process, Tokens = [token], Transitions = [] });
+                   return new(new ProcessSnapshot { Process = process, Tokens = [token], Transitions = [] });
                });
         return runtime.Object;
     }
@@ -290,17 +343,17 @@ public class FlowTransportSourceBindingShould
                    var token = new SchemataProcessToken {
                        Name          = "root",
                        CanonicalName = $"{process.CanonicalName}/tokens/root",
-                       Process       = process.Name!,
-                       ScopeName     = process.Name!,
+                       Process       = process.CanonicalName,
+                       ScopeName     = string.Empty,
                        StateName     = "review",
                        State         = "Active",
                    };
-                   return new ValueTask<ProcessSnapshot>(new ProcessSnapshot {
+                   return new(new ProcessSnapshot {
                        Process = process,
                        Tokens = [token],
                        Transitions = [
-                           new() { Token = token.CanonicalName, Event = "Start" },
-                           new() { Token = token.CanonicalName, Event = "Start" },
+                           new() { Process = token.Process, Token = token.CanonicalName, Event = "Start" },
+                           new() { Process = token.Process, Token = token.CanonicalName, Event = "Start" },
                        ],
                    });
                });

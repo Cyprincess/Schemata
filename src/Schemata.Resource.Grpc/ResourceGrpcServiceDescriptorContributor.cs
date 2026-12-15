@@ -1,10 +1,6 @@
 using System;
 using System.Collections.Generic;
-using System.Linq;
 using Microsoft.Extensions.DependencyInjection;
-using Microsoft.Extensions.Options;
-using Schemata.Resource.Foundation;
-using Schemata.Resource.Grpc.Internal;
 using Schemata.Transport.Grpc;
 using ProtoServiceDescriptor = Google.Protobuf.Reflection.ServiceDescriptor;
 
@@ -22,18 +18,7 @@ internal sealed class ResourceGrpcServiceDescriptorContributor : IGrpcServiceDes
 
     public IReadOnlyList<ProtoServiceDescriptor> GetServiceDescriptors(IServiceProvider serviceProvider) {
         var config   = serviceProvider.GetRequiredService<ResourceBinderConfiguration>();
-        var registry = serviceProvider.GetRequiredService<IResourceRegistry>();
-
-        var types = registry.Resources
-                            .Where(GrpcResourceHelper.IsGrpcEnabled)
-                            .Select(r => typeof(IResourceService<,,,>).MakeGenericType(r.Entity, r.Request!, r.Detail!, r.Summary!))
-                            .ToArray();
-
-        if (types.Length == 0) {
-            return [];
-        }
-
-        return FileDescriptorBridge.BuildServiceDescriptors(config.Model, types, registry);
+        return FileDescriptorBridge.BuildServiceDescriptors(config);
     }
 
     #endregion

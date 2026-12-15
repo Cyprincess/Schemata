@@ -1,6 +1,9 @@
+using System;
+using System.Linq;
 using System.Security.Claims;
 using System.Threading;
 using System.Threading.Tasks;
+using Microsoft.Extensions.DependencyInjection;
 using Schemata.Abstractions;
 using Schemata.Abstractions.Advisors;
 using Schemata.Abstractions.Entities;
@@ -8,7 +11,11 @@ using Schemata.Abstractions.Exceptions;
 using Schemata.Abstractions.Resource;
 using Schemata.Advice;
 using Schemata.Common;
+using Schemata.Entity.Repository;
+using Schemata.Entity.Repository.Advisors;
 using Schemata.Resource.Foundation.Advisors;
+using Schemata.Resource.Skeleton.Advisors;
+using Schemata.Validation.Skeleton;
 
 namespace Schemata.Resource.Foundation;
 
@@ -25,16 +32,23 @@ public sealed partial class ResourceOperationHandler<TEntity, TRequest, TDetail,
     /// </summary>
     /// <param name="request">The creation request DTO.</param>
     /// <param name="principal">The optional <see cref="ClaimsPrincipal" />.</param>
+    /// <param name="ctx">The advisor context shared with the caller.</param>
     /// <param name="ct">A cancellation token.</param>
+    /// <param name="execution">
+    ///     The identified dispatch execution carried from the idempotency wrap, or
+    ///     <see langword="null" /> when the dispatch runs unidentified. Mutating dispatches commit through the
+    ///     handler-owned unit of work and record transaction-completion evidence on a non-null execution.
+    /// </param>
     /// <returns>A <see cref="CreateResultBase{TDetail}" /> containing the new resource's detail DTO.</returns>
     public Task<CreateResultBase<TDetail>> CreateAsync(
-        TRequest           request,
-        ClaimsPrincipal?   principal,
-        CancellationToken? ct
+        TRequest                     request,
+        ClaimsPrincipal?             principal,
+        AdviceContext                ctx,
+        CancellationToken?           ct,
+        ResourceDispatchExecution?   execution = null
     ) {
         ct ??= CancellationToken.None;
-        var ctx = CreateAdviceContext();
-        return CreateCoreAsync(ctx, request, principal, ct.Value, true);
+        return CreateCoreAsync(ctx, request, principal, ct.Value, execution);
     }
 
     /// <summary>
@@ -44,29 +58,24 @@ public sealed partial class ResourceOperationHandler<TEntity, TRequest, TDetail,
     /// <param name="request">The creation request DTO.</param>
     /// <param name="principal">The optional <see cref="ClaimsPrincipal" />.</param>
     /// <param name="ct">A cancellation token.</param>
-    /// <param name="finalize">Whether to commit the repository and run response advisors.</param>
+    /// <param name="execution">The identified dispatch execution, or <see langword="null" />.</param>
     /// <returns>A <see cref="CreateResultBase{TDetail}" /> containing the resource detail DTO.</returns>
     internal async Task<CreateResultBase<TDetail>> CreateCoreAsync(
-        AdviceContext     ctx,
-        TRequest          request,
-        ClaimsPrincipal?  principal,
-        CancellationToken ct,
-        bool              finalize
+        AdviceContext                 ctx,
+        TRequest                      request,
+        ClaimsPrincipal?              principal,
+        CancellationToken             ct,
+        ResourceDispatchExecution?    execution = null
     ) {
-        var gate = await RunPipelineAsync<CreateResultBase<TDetail>>(
-            ctx,
-            () => Advisor.For<IResourceRequestAdvisor<TEntity>>()
-                         .RunAsync(ctx, principal, nameof(Operations.Create), ct), CollectionNotFound);
-        if (gate is not null) {
-            return gate;
-        }
-
         var container = new ResourceRequestContainer<TEntity>();
 
-        var requestResult = await RunPipelineAsync<CreateResultBase<TDetail>>(
-            ctx,
-            () => Advisor.For<IResourceCreateRequestAdvisor<TEntity, TRequest>>()
-                         .RunAsync(ctx, request, container, principal, ct), CollectionNotFound);
+
+
+        var requestOutput = new HandledResponse<CreateResultBase<TDetail>>();
+        var requestResult = await HandledResponseRunner.RunAsync(
+            requestOutput,
+            () => Advisor.For<IResourceCreateRequestAdvisor<TEntity, TRequest, TDetail>>()
+                         .RunAsync(ctx, request, container, principal, requestOutput, ct), CollectionNotFound);
         if (requestResult is not null) {
             return requestResult;
         }
@@ -79,33 +88,69 @@ public sealed partial class ResourceOperationHandler<TEntity, TRequest, TDetail,
                 Reason      = SchemataResources.INVALID_PAYLOAD,
             }]);
         }
+        AdviceApplyChildParent<TEntity, TRequest, TDetail>.Apply(request, entity);
 
-        var entityResult = await RunPipelineAsync<CreateResultBase<TDetail>>(
-            ctx,
-            () => Advisor.For<IResourceCreateAdvisor<TEntity, TRequest>>()
-                         .RunAsync(ctx, request, entity, principal, ct), CollectionNotFound);
+        var entityOutput = new HandledResponse<CreateResultBase<TDetail>>();
+        var entityResult = await HandledResponseRunner.RunAsync(
+            entityOutput,
+            () => Advisor.For<IResourceCreateAdvisor<TEntity, TRequest, TDetail>>()
+                         .RunAsync(ctx, request, entity, principal, entityOutput, ct), CollectionNotFound);
         if (entityResult is not null) {
             return entityResult;
         }
 
-        await _repository.AddAsync(entity, ct);
-
-        if (!finalize) {
-            var staged = _mapper.Map<TEntity, TDetail>(entity);
-            return new() { Detail = staged };
+        if (request is IValidation { ValidateOnly: true }) {
+            await ValidateCreateDryRunAsync(ctx, entity, ct);
+            execution?.MarkNotWritten();
+            return new();
         }
 
-        await _repository.CommitAsync(ct);
+        var mutation = _sp.GetRequiredService<IResourceMutation<TEntity>>();
 
-        var detail = _mapper.Map<TEntity, TDetail>(entity);
-
-        var responseResult = await RunPipelineAsync<CreateResultBase<TDetail>>(
-            ctx,
-            () => Advisor.For<IResourceResponseAdvisor<TEntity, TDetail>>()
-                         .RunAsync(ctx, entity, detail, principal, ct), CollectionNotFound);
-        if (responseResult is not null) {
-            return responseResult;
+        var transaction = _repository.Begin(mutation.GetIsolationLevel(Operations.Create));
+        execution?.MarkReached();
+        if (execution is not null) {
+            transaction.AddCommitSink(CommitOrders.Repository - 1, _ => {
+                execution.MarkCommitted();
+                return Task.CompletedTask;
+            });
+            transaction.AddRollbackSink(execution.MarkRolledBack);
         }
+
+        Exception? failure = null;
+        try {
+            var response = await MutateCreateAsync(mutation, entity, transaction, execution, ct);
+            await transaction.CommitAsync(ct);
+            return response;
+        } catch (Exception error) {
+            failure = error;
+            throw;
+        } finally {
+            try { await transaction.DisposeAsync(); }
+            catch (Exception cleanup) when (failure is not null) { throw new AggregateException(failure, cleanup); }
+        }
+    }
+
+    private async Task<CreateResultBase<TDetail>> MutateCreateAsync(
+        IResourceMutation<TEntity>  mutation,
+        TEntity                     entity,
+        IUnitOfWork                 transaction,
+        ResourceDispatchExecution?  execution,
+        CancellationToken           ct
+    ) {
+        var outcome = await mutation.CreateAsync(entity, transaction, ct);
+        if (outcome == MutationResult.NoWrite) {
+            // Nothing staged: an identified reservation releases and a retry re-runs deterministically.
+            execution?.MarkNotWritten();
+            return new();
+        }
+
+        var detail = RequireDetail(_mapper.Map<TEntity, TDetail>(entity));
+        transaction.AddSavePreparation(() => {
+            if (entity is IConcurrency source && detail is IConcurrency stamped) {
+                stamped.Timestamp = source.Timestamp;
+            }
+        });
 
         return new() { Detail = detail };
     }

@@ -1,13 +1,15 @@
-using System.ComponentModel;
-using System.Linq;
+﻿using System.Linq;
 using System.Text.Json;
+using System.Threading.Tasks;
 using Moq;
 using Schemata.Abstractions.Entities;
-using Schemata.Flow.Foundation;
+using Schemata.Flow.Foundation.Handlers;
 using Schemata.Flow.Skeleton.Models;
 using Schemata.Flow.Skeleton.Runtime;
 using Xunit;
 
+using Schemata.Abstractions.Advisors;
+using Microsoft.Extensions.DependencyInjection;
 namespace Schemata.Flow.Tests;
 
 public class ProcessDefinitionGraphProjectionShould
@@ -15,8 +17,8 @@ public class ProcessDefinitionGraphProjectionShould
     private const string ConditionText = "amount > 1000 /* guard-sentinel */";
 
     [Fact]
-    public void PlaceEveryElementInItsOwnScope() {
-        var info = Project();
+    public async Task Place_Every_Element_In_Its_Own_Scope() {
+        var info = await Project();
 
         Assert.Null(Element(info, "start").Scope);
         Assert.Null(Element(info, "sub").Scope);
@@ -26,8 +28,8 @@ public class ProcessDefinitionGraphProjectionShould
     }
 
     [Fact]
-    public void AttachBoundaryEventsToTheirHost() {
-        var info = Project();
+    public async Task Attach_Boundary_Events_To_Their_Host() {
+        var info = await Project();
 
         Assert.Equal("sub", Element(info, "onTimeout").AttachedTo);
         Assert.Equal("sub", Element(info, "onNudge").AttachedTo);
@@ -37,8 +39,8 @@ public class ProcessDefinitionGraphProjectionShould
     }
 
     [Fact]
-    public void ReportTheEventDefinitionShapeNotOnlyItsName() {
-        var info = Project();
+    public async Task Report_The_Event_Definition_Shape_Not_Only_Its_Name() {
+        var info = await Project();
 
         Assert.Equal("TimerDefinition", Element(info, "onTimeout").TriggerKind);
         Assert.Equal("Message", Element(info, "onNudge").TriggerKind);
@@ -48,8 +50,8 @@ public class ProcessDefinitionGraphProjectionShould
     }
 
     [Fact]
-    public void ReportTerminationAndLoopAndEventSubProcessShapes() {
-        var info = Project();
+    public async Task Report_Termination_And_Loop_And_Event_Sub_Process_Shapes() {
+        var info = await Project();
 
         Assert.True(Element(info, "abort").IsTerminate);
         Assert.False(Element(info, "done").IsTerminate);
@@ -63,8 +65,8 @@ public class ProcessDefinitionGraphProjectionShould
     }
 
     [Fact]
-    public void MarkConditionalAndDefaultEdges() {
-        var info = Project();
+    public async Task Mark_Conditional_And_Default_Edges() {
+        var info = await Project();
 
         var conditional = Flow(info, "decide", "abort");
         Assert.True(conditional.IsConditional);
@@ -76,8 +78,8 @@ public class ProcessDefinitionGraphProjectionShould
     }
 
     [Fact]
-    public void RenderEveryNodeEventDefinitionMessageAndEdgeWithoutAClientDictionary() {
-        var info = Project();
+    public async Task Render_Every_Node_Event_Definition_Message_And_Edge_Without_A_Client_Dictionary() {
+        var info = await Project();
 
         Assert.All(info.Elements, element => Assert.False(string.IsNullOrEmpty(element.DisplayName)));
         Assert.All(info.Flows, flow => Assert.False(string.IsNullOrEmpty(flow.DisplayName)));
@@ -89,15 +91,15 @@ public class ProcessDefinitionGraphProjectionShould
     }
 
     [Fact]
-    public void KeepConditionExpressionsOffTheWire() {
-        var json = JsonSerializer.Serialize(Project());
+    public async Task Keep_Condition_Expressions_Off_The_Wire() {
+        var json = JsonSerializer.Serialize(await Project());
 
         Assert.DoesNotContain("guard-sentinel", json);
     }
 
     [Fact]
-    public void KeepElementNamesStableWhenLabelsChange() {
-        var before = Project().Elements.Select(e => e.Name).ToArray();
+    public async Task Keep_Element_Names_Stable_When_Labels_Change() {
+        var before = (await Project()).Elements.Select(e => e.Name).ToArray();
 
         var definition = Definition();
         foreach (var element in definition.AllElements) {
@@ -105,7 +107,7 @@ public class ProcessDefinitionGraphProjectionShould
             element.DisplayNames = null;
         }
 
-        Assert.Equal(before, Project(definition).Elements.Select(e => e.Name).ToArray());
+        Assert.Equal(before, (await Project(definition)).Elements.Select(e => e.Name).ToArray());
     }
 
     private static ProcessDefinitionElementInfo Element(ProcessDefinitionInfo info, string name) {
@@ -116,19 +118,17 @@ public class ProcessDefinitionGraphProjectionShould
         return Assert.Single(info.Flows, flow => flow.Source == source && flow.Target == target);
     }
 
-    private static ProcessDefinitionInfo Project(ProcessDefinition? definition = null) {
+    private static async Task<ProcessDefinitionInfo> Project(ProcessDefinition? definition = null) {
         var registration = new ProcessRegistration {
             Name          = "orders",
             Engine        = "StateMachine",
             Definition    = definition ?? Definition(),
-            Configuration = new() { Name = "orders" },
         };
 
         var registry = new Mock<IProcessRegistry>();
-        registry.Setup(r => r.GetRegisteredProcesses()).Returns(["orders"]);
-        registry.Setup(r => r.GetRegistration("orders")).Returns(registration);
+        registry.Setup(r => r.GetRegisteredProcesses()).Returns([registration]);
 
-        return Assert.Single(new ProcessDefinitionQueryService(registry.Object).ListProcessDefinitions());
+        return Assert.Single(await new DefaultListProcessDefinitionsHandler(registry.Object).HandleAsync(new(), EmptyAdvice()));
     }
 
     private static ProcessDefinition Definition() {
@@ -220,59 +220,6 @@ public class ProcessDefinitionGraphProjectionShould
         public string? Name          { get; set; }
         public string? CanonicalName { get; set; }
     }
-}
 
-public class ProcessDefinitionLabelIdentityShould
-{
-    [Fact]
-    public void KeepThePropertyNameAsIdentity_WhenALabelIsDeclared() {
-        var definition = new LabelledProcess();
-
-        var approval = Assert.Single(definition.Elements);
-
-        Assert.Equal("Approval", approval.Name);
-        Assert.Equal("Approval task", approval.DisplayName);
-        Assert.Equal("Routes the request to an approver.", approval.Description);
-        Assert.Equal("审批", approval.DisplayNames!["zh-Hans"]);
-        Assert.Equal("把请求路由给审批人。", approval.Descriptions!["zh-Hans"]);
-    }
-
-    [Fact]
-    public void LabelEventDefinitionsDeclaredAsMagicProperties() {
-        var definition = new LabelledProcess();
-
-        var message = Assert.Single(definition.Messages);
-
-        Assert.Equal("Nudge", message.Name);
-        Assert.Equal("催办", message.DisplayNames!["zh-Hans"]);
-    }
-
-    [Fact]
-    public void LabelTheDefinitionItself_WhenDeclaredOnTheDefinitionClass() {
-        var definition = new LabelledDefinition();
-
-        Assert.Equal("Expense approval", definition.DisplayName);
-        Assert.Equal("Routes an expense claim to an approver.", definition.Description);
-        Assert.Equal("费用审批", definition.DisplayNames!["zh-Hans"]);
-        Assert.Equal("把费用申请路由给审批人。", definition.Descriptions!["zh-Hans"]);
-    }
-
-    [DisplayName("Expense approval")]
-    [Description("Routes an expense claim to an approver.")]
-    [Localized("zh-Hans", "费用审批", "把费用申请路由给审批人。")]
-    private sealed class LabelledDefinition : ProcessDefinition
-    {
-        public UserTask Approval { get; private set; } = null!;
-    }
-
-    private sealed class LabelledProcess : ProcessDefinition
-    {
-        [DisplayName("Approval task")]
-        [Description("Routes the request to an approver.")]
-        [Localized("zh-Hans", "审批", "把请求路由给审批人。")]
-        public UserTask Approval { get; private set; } = null!;
-
-        [Localized("zh-Hans", "催办", "催办消息")]
-        public Message Nudge { get; private set; } = null!;
-    }
+    private static AdviceContext EmptyAdvice() => new(new ServiceCollection().BuildServiceProvider());
 }

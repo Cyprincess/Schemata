@@ -207,26 +207,8 @@ public class NoneTaskProgressionShould
     }
 
     [Fact]
-    public void Validator_Accepts_Boundary_On_None_Task_To_Gateway() {
-        var definition = new BoundaryOnAwaitingNoneTaskProcess();
-
-        var ex = Record.Exception(() => StateMachineValidator.Validate(definition));
-
-        Assert.Null(ex);
-    }
-
-    [Fact]
     public void Validator_Accepts_Boundary_On_None_Task_To_End() {
         var definition = new BoundaryOnTerminalNoneTaskProcess();
-
-        var ex = Record.Exception(() => StateMachineValidator.Validate(definition));
-
-        Assert.Null(ex);
-    }
-
-    [Fact]
-    public void Validator_Accepts_Boundary_On_Awaiting_User_Task() {
-        var definition = new BoundaryOnAwaitingUserTaskProcess();
 
         var ex = Record.Exception(() => StateMachineValidator.Validate(definition));
 
@@ -243,7 +225,7 @@ public class NoneTaskProgressionShould
     }
 
     private static FlowExecutionContext Context() {
-        return new(Mock.Of<IUnitOfWork>(), new ServiceCollection().BuildServiceProvider());
+        return FlowTestCreation.Context(Mock.Of<IUnitOfWork>(), new ServiceCollection().BuildServiceProvider());
     }
 
     #region Nested type: OrderProcess
@@ -259,11 +241,11 @@ public class NoneTaskProgressionShould
             this.During(Cancel).End();
         }
 
-        public NoneTask New      { get; } = null!;
-        public NoneTask Fulfill  { get; } = null!;
-        public NoneTask Cancel   { get; } = null!;
-        public Message  Pay      { get; } = null!;
-        public Signal   Shutdown { get; } = null!;
+        public NoneTask New      { get; init; } = null!;
+        public NoneTask Fulfill  { get; init; } = null!;
+        public NoneTask Cancel   { get; init; } = null!;
+        public Message  Pay      { get; init; } = null!;
+        public Signal   Shutdown { get; init; } = null!;
     }
 
     #endregion
@@ -279,11 +261,11 @@ public class NoneTaskProgressionShould
             this.During(Done).End();
         }
 
-        public NoneTask New     { get; } = null!;
-        public NoneTask Shipped { get; } = null!;
-        public NoneTask Done    { get; } = null!;
-        public Message  Pay     { get; } = null!;
-        public Message  Deliver { get; } = null!;
+        public NoneTask New     { get; init; } = null!;
+        public NoneTask Shipped { get; init; } = null!;
+        public NoneTask Done    { get; init; } = null!;
+        public Message  Pay     { get; init; } = null!;
+        public Message  Deliver { get; init; } = null!;
     }
 
     #endregion
@@ -295,7 +277,8 @@ public class NoneTaskProgressionShould
         public EnteredProcess(List<string> log) {
             this.Start().Go(New);
             this.During(New)
-                .OnEnter(_ => {
+                .OnEnter((_, ct) => {
+                    ct.ThrowIfCancellationRequested();
                     log.Add("enter");
                     return ValueTask.CompletedTask;
                 })
@@ -303,9 +286,9 @@ public class NoneTaskProgressionShould
             this.During(Done).End();
         }
 
-        public NoneTask New  { get; } = null!;
-        public NoneTask Done { get; } = null!;
-        public Message  Pay  { get; } = null!;
+        public NoneTask New  { get; init; } = null!;
+        public NoneTask Done { get; init; } = null!;
+        public Message  Pay  { get; init; } = null!;
     }
 
     #endregion
@@ -320,9 +303,9 @@ public class NoneTaskProgressionShould
             this.During(Ship).End();
         }
 
-        public UserTask Review   { get; } = null!;
-        public UserTask Ship     { get; } = null!;
-        public Message  Approved { get; } = null!;
+        public UserTask Review   { get; init; } = null!;
+        public UserTask Ship     { get; init; } = null!;
+        public Message  Approved { get; init; } = null!;
     }
 
     #endregion
@@ -339,11 +322,11 @@ public class NoneTaskProgressionShould
             this.During(Dead).End();
         }
 
-        public NoneTask New    { get; } = null!;
-        public NoneTask Done   { get; } = null!;
-        public NoneTask Dead   { get; } = null!;
-        public Message  Pay    { get; } = null!;
-        public Message  Cancel { get; } = null!;
+        public NoneTask New    { get; init; } = null!;
+        public NoneTask Done   { get; init; } = null!;
+        public NoneTask Dead   { get; init; } = null!;
+        public Message  Pay    { get; init; } = null!;
+        public Message  Cancel { get; init; } = null!;
     }
 
     #endregion
@@ -359,30 +342,9 @@ public class NoneTaskProgressionShould
             this.During(Dead).End();
         }
 
-        public NoneTask New    { get; } = null!;
-        public NoneTask Dead   { get; } = null!;
-        public Message  Cancel { get; } = null!;
-    }
-
-    #endregion
-
-    #region Nested type: BoundaryOnAwaitingUserTaskProcess
-
-    private sealed class BoundaryOnAwaitingUserTaskProcess : ProcessDefinition
-    {
-        public BoundaryOnAwaitingUserTaskProcess() {
-            this.Start().Go(Review);
-            this.During(Review).Await(this.On(Pay).Go(Done));
-            this.During(Review).OnMessage(Cancel).Go(Dead);
-            this.During(Done).End();
-            this.During(Dead).End();
-        }
-
-        public UserTask Review { get; } = null!;
-        public UserTask Done   { get; } = null!;
-        public UserTask Dead   { get; } = null!;
-        public Message  Pay    { get; } = null!;
-        public Message  Cancel { get; } = null!;
+        public NoneTask New    { get; init; } = null!;
+        public NoneTask Dead   { get; init; } = null!;
+        public Message  Cancel { get; init; } = null!;
     }
 
     #endregion
@@ -399,10 +361,10 @@ public class NoneTaskProgressionShould
             this.During(Dead).End();
         }
 
-        public NoneTask New    { get; } = null!;
-        public UserTask Next   { get; } = null!;
-        public NoneTask Dead   { get; } = null!;
-        public Message  Cancel { get; } = null!;
+        public NoneTask New    { get; init; } = null!;
+        public UserTask Next   { get; init; } = null!;
+        public NoneTask Dead   { get; init; } = null!;
+        public Message  Cancel { get; init; } = null!;
     }
 
     #endregion

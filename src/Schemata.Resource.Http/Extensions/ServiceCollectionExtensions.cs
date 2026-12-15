@@ -1,8 +1,13 @@
+using System.Linq;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.AspNetCore.Mvc.Infrastructure;
+using Microsoft.Extensions.DependencyInjection.Extensions;
 using Microsoft.Extensions.Options;
-using Schemata.Resource.Foundation;
+using Microsoft.Extensions.Primitives;
+using Schemata.Core.Building;
+using Schemata.Core.Linking;
 using Schemata.Resource.Http;
+using Schemata.Resource.Http.Linking;
 
 // ReSharper disable once CheckNamespace
 namespace Microsoft.Extensions.DependencyInjection;
@@ -22,22 +27,45 @@ public static class ServiceCollectionExtensions
     public static IServiceCollection AddSchemataHttpResources(this IServiceCollection services) {
         var provider = new ResourceControllerFeatureProvider();
         var method   = new ResourceMethodControllerFeatureProvider();
-        services.AddSingleton(provider);
-        services.AddSingleton(method);
-        services.AddSingleton<IActionDescriptorChangeProvider>(provider);
 
-        services.AddOptions<MvcOptions>()
-                .Configure<IResourceRegistry, IOptions<SchemataResourceOptions>>((mvc, registry, opts) => {
-                     mvc.Conventions.Add(new ResourceControllerConvention(registry, opts.Value.AuthenticationScheme));
-                     mvc.Conventions.Add(new ResourceMethodControllerConvention(registry, opts.Value.AuthenticationScheme));
-                 });
+        services.TryAddSingleton(provider);
+        services.TryAddSingleton(method);
+        services.TryAddEnumerable(ServiceDescriptor.Singleton<IActionDescriptorChangeProvider, ResourceActionDescriptorChangeProvider>());
+
+        services.TryAddEnumerable(ServiceDescriptor.Singleton<IConfigureOptions<MvcOptions>, ResourceMvcOptionsSetup>());
 
         services.AddMvcCore()
                 .ConfigureApplicationPartManager(manager => {
-                     manager.FeatureProviders.Add(provider);
-                     manager.FeatureProviders.Add(method);
+                     if (!manager.FeatureProviders.OfType<ResourceControllerFeatureProvider>().Any()) {
+                         manager.FeatureProviders.Add(provider);
+                     }
+
+                     if (!manager.FeatureProviders.OfType<ResourceMethodControllerFeatureProvider>().Any()) {
+                         manager.FeatureProviders.Add(method);
+                     }
                  });
 
+        services.TryAddEnumerable(ServiceDescriptor.KeyedScoped<ILinkContributor, ResourceLinkContributor>(LinkTransports.Http));
+
         return services;
+    }
+
+    private sealed class ResourceActionDescriptorChangeProvider(
+        ResourceControllerFeatureProvider provider
+    ) : IActionDescriptorChangeProvider
+    {
+        public IChangeToken GetChangeToken() => provider.GetChangeToken();
+    }
+
+    private sealed class ResourceMvcOptionsSetup(
+        ResourceRegistry                  registry,
+        IOptions<SchemataResourceOptions> options
+    ) : IConfigureOptions<MvcOptions>
+    {
+        public void Configure(MvcOptions mvc) {
+            mvc.Conventions.Add(new ResourceControllerConvention(registry, options.Value.AuthenticationScheme));
+            mvc.Conventions.Add(new ResourceMethodControllerConvention(registry, options.Value.AuthenticationScheme));
+            mvc.ModelMetadataDetailsProviders.Add(new ListRequestBindingMetadataProvider());
+        }
     }
 }

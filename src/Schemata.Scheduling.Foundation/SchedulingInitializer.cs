@@ -1,5 +1,6 @@
-using System;
+﻿using System;
 using System.Collections.Generic;
+using System.Data.Common;
 using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
@@ -8,6 +9,7 @@ using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
 using Schemata.Entity.Repository;
+using Schemata.Abstractions.Exceptions;
 using Schemata.Scheduling.Skeleton;
 using Schemata.Scheduling.Skeleton.Entities;
 
@@ -20,22 +22,26 @@ namespace Schemata.Scheduling.Foundation;
 ///     population runs in <see cref="StartAsync" /> so it completes before the dispatcher's first
 ///     pass, which resolves job keys for any persisted due rows.
 /// </summary>
-public sealed class SchedulingInitializer : BackgroundService
+/// <typeparam name="TJob">The persisted job entity type registered by the host.</typeparam>
+/// <typeparam name="TExecution">The persisted execution entity type registered by the host.</typeparam>
+public sealed class SchedulingInitializer<TJob, TExecution> : BackgroundService
+    where TJob : SchemataJob, new()
+    where TExecution : SchemataJobExecution, new()
 {
-    private readonly ILogger<SchedulingInitializer>?     _logger;
+    private readonly ILogger<SchedulingInitializer<TJob, TExecution>>? _logger;
     private readonly IOptions<SchemataSchedulingOptions> _options;
     private readonly IScheduledJobRegistry               _registry;
-    private readonly IScheduler                          _scheduler;
+    private readonly IScheduler<TJob, TExecution>        _scheduler;
     private readonly IServiceProvider                    _services;
     private readonly TimeProvider                        _time;
 
     public SchedulingInitializer(
-        IScheduler                          scheduler,
-        IOptions<SchemataSchedulingOptions> options,
-        IServiceProvider                    services,
-        IScheduledJobRegistry               registry,
-        ILogger<SchedulingInitializer>?     logger       = null,
-        TimeProvider?                       time = null
+        IScheduler<TJob, TExecution>                        scheduler,
+        IOptions<SchemataSchedulingOptions>                 options,
+        IServiceProvider                                    services,
+        IScheduledJobRegistry                               registry,
+        ILogger<SchedulingInitializer<TJob, TExecution>>?   logger       = null,
+        TimeProvider?                                       time = null
     ) {
         _scheduler = scheduler;
         _options   = options;
@@ -45,83 +51,102 @@ public sealed class SchedulingInitializer : BackgroundService
         _time      = time ?? TimeProvider.System;
     }
 
-    public override Task StartAsync(CancellationToken ct) {
+    public override async Task StartAsync(CancellationToken ct) {
+        // The dispatcher cannot claim a single row without an execution store, so a missing
+        // backend is a startup error, not a dispatch-time surprise.
+        await using (var scope = _services.CreateAsyncScope()) {
+            scope.ServiceProvider.GetRequiredService<IJobExecutionStore<TJob, TExecution>>();
+        }
+
         _registry.RegisterAll(_options.Value.Jobs.Select(j => j.JobType));
-        return base.StartAsync(ct);
+        await _scheduler.StartAsync(ct);
+        await base.StartAsync(ct);
     }
 
     protected override async Task ExecuteAsync(CancellationToken st) {
-        await _scheduler.StartAsync(st);
+        try {
+            // Only the read phase can retry across opaque store and scheduler implementations.
+            var active = await ListActiveJobsAsync(st);
+            await FailOrphanedRunningAsync(st);
+            foreach (var registration in _options.Value.Jobs) {
+                if (registration.Schedule is null) continue;
 
-        await FailOrphanedRunningAsync(st);
+                var jobKey = _registry.ResolveKey(registration.JobType);
+                if (string.IsNullOrWhiteSpace(jobKey)) {
+                    _logger?.LogWarning("Scheduled job '{JobType}' resolved no key and was not armed.", registration.JobType);
+                    continue;
+                }
 
-        foreach (var registration in _options.Value.Jobs) {
-            if (registration.Schedule is null) {
-                continue;
+                var job = new TJob { Key = $"registration:{jobKey}", JobKey = jobKey, State = JobState.Active };
+                ScheduleDefinitionMapper.ApplyToJob(registration.Schedule, job, _time);
+                await _scheduler.ScheduleAsync(job, st);
             }
 
-            var jobKey = _registry.ResolveKey(registration.JobType);
-            if (string.IsNullOrWhiteSpace(jobKey)) {
-                _logger?.LogWarning("Scheduled job '{JobType}' resolved no key and was not armed.", registration.JobType);
-                continue;
-            }
-
-            var job = new SchemataJob {
-                Name   = jobKey,
-                JobKey = jobKey,
-                State  = JobState.Active,
-            };
-            ScheduleDefinitionMapper.ApplyToJob(registration.Schedule, job);
-
-            await _scheduler.ScheduleAsync(job, st);
+            await RescheduleAsync(active, st);
+        } catch (OperationCanceledException) when (st.IsCancellationRequested) {
+            return;
         }
+    }
 
-        await ReloadPersistedJobsAsync(st);
+    private async Task RetryAsync(Func<Task> work, CancellationToken ct) {
+        var attempts = Math.Max(1, _options.Value.StartupRetryAttempts);
+        for (var attempt = 1; ; attempt++) {
+            ct.ThrowIfCancellationRequested();
+            try {
+                await work();
+                return;
+            } catch (Exception error) when (attempt < attempts && !ct.IsCancellationRequested && IsTransient(error)) {
+                _logger?.LogWarning(error, "Loading durable schedules failed on attempt {Attempt}; retrying.", attempt);
+                var delay = SchedulingRetry.Delay(TimeSpan.FromMilliseconds(100), 1 << Math.Min(attempt - 1, 6),
+                                                   _options.Value.RetryJitterFactor, TimeSpan.FromSeconds(5));
+                await Task.Delay(delay, _time, ct);
+            }
+        }
+    }
+
+    private static bool IsTransient(Exception exception) {
+        var transient = false;
+        for (var error = exception; error is not null; error = error.InnerException) {
+            if (error is OperationCanceledException) return false;
+            transient |= error is AbortedException or DbException { IsTransient: true };
+        }
+        return transient || DatabaseErrorClassifier.IsTransientConflict(exception);
     }
 
     /// <summary>
-    ///     Fails executions left <see cref="ExecutionState.Running" /> by a crash. The scheduler is
-    ///     single-node, so any Running row at startup is orphaned by an interrupted process. Each
-    ///     becomes <see cref="ExecutionState.Failed" /> so its operation reaches a terminal state and
-    ///     the caller can re-issue; the interrupted occurrence is not rerun automatically.
+    ///     Fails inline operations with expired ownership. Live leases remain owned, and rows
+    ///     without ownership evidence are left unchanged. Scheduled executions recover when
+    ///     dispatchers reclaim their expired leases.
     /// </summary>
     private async Task FailOrphanedRunningAsync(CancellationToken ct) {
-        using var scope      = _services.CreateScope();
-        var       executions = scope.ServiceProvider.GetRequiredService<IRepository<SchemataJobExecution>>();
-
-        var orphaned = new List<SchemataJobExecution>();
-        await foreach (var row in executions.ListAsync(q => q.Where(e => e.State == ExecutionState.Running), ct)) {
-            orphaned.Add(row);
-        }
-
-        var now = _time.GetUtcNow().UtcDateTime;
-        foreach (var row in orphaned) {
-            row.State       = ExecutionState.Failed;
-            row.EndTime     = now;
-            row.RecentError = "Execution was interrupted by a host restart.";
-            await executions.UpdateAsync(row, ct);
-        }
-
-        if (orphaned.Count > 0) {
-            await executions.CommitAsync(ct);
-        }
+        await using var scope = _services.CreateAsyncScope();
+        var       store = scope.ServiceProvider.GetRequiredService<IJobExecutionStore<TJob, TExecution>>();
+        await store.FailOrphanedRunningAsync(_time.GetUtcNow().UtcDateTime, ct);
     }
 
     public override async Task StopAsync(CancellationToken ct) {
-        await _scheduler.StopAsync(ct);
         await base.StopAsync(ct);
+        await _scheduler.StopAsync(ct);
     }
 
     internal async Task ReloadPersistedJobsAsync(CancellationToken ct) {
-        using var scope = _services.CreateScope();
+        await RescheduleAsync(await ListActiveJobsAsync(ct), ct);
+    }
 
-        var jobs = scope.ServiceProvider.GetRequiredService<IRepository<SchemataJob>>();
+    private async Task<List<TJob>> ListActiveJobsAsync(CancellationToken ct) {
+        var active = new List<TJob>();
+        await RetryAsync(async () => {
+            active.Clear();
+            await using var scope = _services.CreateAsyncScope();
+            var store = scope.ServiceProvider.GetRequiredService<IJobExecutionStore<TJob, TExecution>>();
+            await foreach (var job in store.ListActiveJobsAsync(ct)) {
+                active.Add(job);
+            }
+        }, ct);
+        return active;
+    }
 
-        var active = new List<SchemataJob>();
-        await foreach (var job in jobs.ListAsync(q => q.Where(j => j.State == JobState.Active), ct)) {
-            active.Add(job);
-        }
-
+    private async Task RescheduleAsync(List<TJob> active, CancellationToken ct) {
         foreach (var job in active) {
             if (string.IsNullOrWhiteSpace(job.Name)) {
                 continue;

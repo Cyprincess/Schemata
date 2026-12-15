@@ -16,7 +16,7 @@ public sealed class SchemataWellKnownFeature : FeatureBase
     /// <summary>
     ///     Default endpoint priority for well-known URI routes.
     /// </summary>
-    public const int DefaultPriority = SchemataRoutingFeature.DefaultPriority + 5_000_000;
+    public const int DefaultPriority = SchemataRoutingFeature.DefaultPriority + 100_000;
 
     public override int Priority => DefaultPriority;
 

@@ -1,225 +1,101 @@
-# Feature System
+# Feature system
 
-A **feature** is a unit of capability that hooks into three startup phases — service
-registration, middleware pipeline, endpoint mapping — and runs in a deterministic order set by
-two integer properties. The feature system orders the flat list of `Use*` calls into a
-deterministic ASP.NET Core pipeline regardless of call order.
+A feature contributes services, middleware or endpoint mappings to a Schemata host. Service
+hooks sort by `Order`; application and endpoint hooks sort independently by `Priority`.
+Registration also processes dependency metadata before it stores the feature.
 
 ## Where the code lives
 
-| Package                 | Key files                                                                                                 |
-| ----------------------- | --------------------------------------------------------------------------------------------------------- |
-| `Schemata.Core`         | `Features/ISimpleFeature.cs`, `Features/FeatureBase.cs`                                                   |
-| `Schemata.Core`         | `Features/DependsOnAttribute.cs`, `Features/DependsOnAttribute\`1.cs`, `Features/InformationAttribute.cs` |
-| `Schemata.Core`         | `SchemataBuilder.cs`, `Configurators.cs`, `Extensions/SchemataOptionsExtensions.cs`                       |
-| `Schemata.Abstractions` | `IFeature.cs`, `SchemataConstants.cs` (`Orders`)                                                          |
+| Concern | Source |
+| --- | --- |
+| Hooks and ordering | `src/Schemata.Abstractions/IFeature.cs`, `SchemataConstants.cs`; `src/Schemata.Core/Features/ISimpleFeature.cs`, `FeatureBase.cs`, `IFeatureFinalizer.cs` |
+| Service composition | `src/Schemata.Core/SchemataBuilder.cs`, `Configurators.cs`, `SchemataOptions.cs` |
+| Dependencies | `src/Schemata.Core/Extensions/SchemataOptionsExtensions.cs`, `Features/DependsOnAttribute.cs`, ``Features/DependsOnAttribute`1.cs``, `Features/InformationAttribute.cs`; `src/Schemata.Common/AppDomainTypeCache.cs` |
+| Runtime hooks | `src/Schemata.Core/SchemataStartup.cs`, `Extensions/ApplicationBuilderExtensions.cs`, `Extensions/EndpointBuilderExtensions.cs` |
 
-## ISimpleFeature and FeatureBase
+## Order vs priority
 
-`Schemata.Core.Features.ISimpleFeature` extends `Schemata.Abstractions.IFeature` and declares the
-three lifecycle hooks:
-
-```csharp
-public interface ISimpleFeature : IFeature
-{
-    void ConfigureServices(
-        IServiceCollection  services,
-        SchemataOptions     schemata,
-        Configurators       configurators,
-        IConfiguration      configuration,
-        IWebHostEnvironment environment
-    );
-
-    void ConfigureApplication(
-        IApplicationBuilder app,
-        IConfiguration      configuration,
-        IWebHostEnvironment environment
-    );
-
-    void ConfigureEndpoints(
-        IApplicationBuilder   app,
-        IEndpointRouteBuilder endpoints,
-        IConfiguration        configuration,
-        IWebHostEnvironment   environment
-    );
-}
-```
-
-`IFeature` declares the two ordering properties:
-
-```csharp
-public interface IFeature
-{
-    int Order    { get; }
-    int Priority { get; }
-}
-```
-
-`FeatureBase` provides no-op implementations of all three hooks and the default ordering:
-
-```csharp
-public abstract class FeatureBase : ISimpleFeature
-{
-    public virtual int Order    => Priority;
-    public virtual int Priority => int.MaxValue;
-    // virtual no-op ConfigureServices / ConfigureApplication / ConfigureEndpoints
-}
-```
-
-`Order` defaults to `Priority`. A feature whose service registration must sit at a different
-position than its middleware overrides `Order` separately.
-
-## Order vs Priority
-
-| Property   | Controls                                                 | Sorted in                   |
-| ---------- | -------------------------------------------------------- | --------------------------- |
-| `Order`    | `ConfigureServices` sequence                             | `SchemataBuilder.Invoke`    |
-| `Priority` | `ConfigureApplication` and `ConfigureEndpoints` sequence | `SchemataStartup.Configure` |
-
-Both sorts are ascending; lower runs first. Ties resolve in dictionary iteration order.
-
-`SchemataConstants.Orders` defines three anchors:
-
-| Constant    | Value       | Purpose                                             |
-| ----------- | ----------- | --------------------------------------------------- |
-| `Base`      | 100,000,000 | Anchor for built-in core features and advisors      |
-| `Extension` | 400,000,000 | Anchor for extension feature chains (`Base + 300M`) |
-| `Max`       | 900,000,000 | Terminal anchor for units that must run last        |
-
-The range `[100_000_000, 900_000_000]` is reserved for built-in and extension features. User
-features pick values outside it. The complete table is in [Built-in Features](built-in-features.md).
+`ISimpleFeature` extends `IFeature` and declares `ConfigureServices`, `ConfigureApplication` and
+`ConfigureEndpoints`. `FeatureBase` supplies empty virtual hooks, `Priority` of `int.MaxValue`,
+and `Order` equal to `Priority`. Override either value to place a feature in the applicable
+sequence. The three feature sorts are ascending and stable over the registry's iteration order;
+a tie keeps registration order. The [feature table](built-in-features.md) lists built-in values.
+Dependencies affect registry insertion; they do not override the numeric phase orders.
 
 ## Lifecycle
 
-### ConfigureServices
+1. **`ConfigureServices`.** `SchemataBuilder.Invoke` copies staged descriptors to the host
+   before taking a feature snapshot sorted by `Order`. Each feature's hook gets the real host
+   service collection, shared options, configurators, application configuration and environment.
+2. **`FinalizeServices`.** The builder takes a fresh snapshot and runs `IFeatureFinalizer`
+   implementations in `Order` sequence. This is the phase for materializing declarations that
+   features collected during service setup. Resource uses it to emit registrations from the
+   shared registry. The builder then applies remaining configurators.
+3. **`ConfigureApplication`.** `SchemataStartup` runs a fresh `Priority`-ordered snapshot and
+   passes the application builder, configuration and environment to each feature.
+4. **`ConfigureEndpoints`.** When an `EndpointDataSource` is registered, the startup filter calls
+   the endpoint hooks inside `UseEndpoints`, using a fresh `Priority`-ordered snapshot. The
+   filter then removes the feature map from the options store.
 
-Runs inside `SchemataBuilder.Invoke` at `UseSchemata` time, after staged services flush into the
-host container. Features are sorted by `Order`. Each receives the host `IServiceCollection`, the
-shared `SchemataOptions`, the `Configurators` registry, the `IConfiguration`, and the
-`IWebHostEnvironment`. A feature retrieves and consumes its user-supplied options delegate via
-`configurators.PopOrDefault<TOptions>()`.
-
-After all features run, `Configurators.Invoke(services)` wraps every remaining delegate as an
-`IConfigureOptions<T>` singleton.
-
-### ConfigureApplication
-
-Runs from `SchemataStartup` (an `IStartupFilter`) ahead of the rest of the middleware pipeline.
-Features are sorted by `Priority`. This is where a feature inserts middleware via `app.Use*(...)`.
-
-### ConfigureEndpoints
-
-Runs from `SchemataStartup` inside `app.UseEndpoints(...)`, and only when an `EndpointDataSource`
-is registered. Features are sorted by `Priority`. This is where a feature maps routes on the
-`IEndpointRouteBuilder`. Afterwards, `app.CleanSchemata()` drops the features dictionary.
-
-## Use\* extension methods
-
-A `Use*` method follows one pattern:
-
-1. Accept an optional `Action<TOptions>` for the feature's options.
-2. Stage that delegate with `builder.Configure<TOptions>(...)`.
-3. Register the feature type with `builder.AddFeature<TFeature>()`.
-4. Return the builder for chaining.
-
-`UseRouting()` registers `SchemataRoutingFeature` directly. `UseCors(...)` stages a `CorsOptions`
-delegate, then registers `SchemataCorsFeature`, which pops the delegate during `ConfigureServices`.
-
-For registrations that belong to no feature, `SchemataBuilder.ConfigureServices(Action<IServiceCollection>)`
-writes straight into the staging collection, flushed before any feature runs:
-
-```csharp
-builder.UseSchemata(schema => {
-    schema.UseRouting();
-    schema.ConfigureServices(services => {
-        services.AddSingleton<IMyService, MyService>();
-    });
-});
-```
+A feature added during a service hook misses the original service snapshot. It can still
+participate in the finalizer and later phases because those read the registry separately.
 
 ## Configurators
 
-`Configurators` is a `Type`-keyed registry of deferred `Action<T>` delegates. `Set<T>(action)`
-chains: an existing delegate runs first, the new one after. Features consume entries via `Pop<T>()`
-(throws `KeyNotFoundException` when absent) or `PopOrDefault<T>()` (returns a no-op when absent). A
-two-parameter variant keyed by the `(T1, T2)` value-tuple handles callbacks such as
-`AuthenticationBuilder` that take two arguments.
+`Configure<T>(action)` places a callback in `Configurators` under the options type. Repeated
+calls compose in registration order. `Pop<T>()` returns and removes the callback (and throws if
+absent); `PopOrDefault<T>()` supplies an empty callback when absent. Remaining single-parameter
+callbacks become `IConfigureOptions<T>` instances for the default options name.
 
-`Configurators.Invoke(services)` converts each surviving delegate into a `ConfigureNamedOptions<T>`
-under `Options.DefaultName`, registered as an `IConfigureOptions<T>` singleton.
+The two-parameter overload keys the callback by the `(T1, T2)` type pair. Its owning feature
+must consume it; the builder throws for a two-parameter entry left at the end of service
+composition.
 
 ## DependsOn and Information
 
-A feature declares prerequisites with two attribute forms, processed during
-`SchemataOptionsExtensions.AddFeature`:
+| Attribute | Effect at feature registration |
+| --- | --- |
+| `[DependsOn<TFeature>]` | Recursively registers a missing dependency before inserting the feature. `UseControllers()` brings in Routing through this form. |
+| `[DependsOn(typeof(SomeFeature))]` | Checks the current registry and logs if the dependency is missing; does not add it. This form accepts an open generic type definition. |
+| `[DependsOn("Fully.Qualified.Name")]` | Resolves the type through `AppDomainTypeCache` and checks the current registry; does not add a feature. |
+| `[Information("message", args...)]` | Logs a message at the specified level if the Logging feature is already registered. |
 
-- **`[DependsOn<T>]`** (`DependsOnAttribute<T>`) — typed dependency. When the dependency is not
-  already registered, `AddFeature` registers it first, recursively. `UseControllers()` pulls in
-  `SchemataRoutingFeature` this way.
-- **`[DependsOn(typeof(SomeFeature))]`** (`DependsOnAttribute(Type)`) — type-reference dependency
-  for cases where the generic form is awkward, including open generics such as
-  `[DependsOn(typeof(SchemataAuthorizationFeature<,,,>))]`. The attribute exposes the reference
-  through its `Type` property and falls back to the type's full name for `Name`. Like the string
-  form, `AddFeature` only checks `HasFeature(dependency)`; it does **not** auto-register.
-- **`[DependsOn("Fully.Qualified.Name")]`** (`DependsOnAttribute(string)`) — string dependency for
-  cross-assembly cases where the type cannot be referenced. The name resolves through
-  `AppDomainTypeCache.GetType`, and `AddFeature` only checks `HasFeature(dependency)`; it does
-  **not** auto-register. A missing required dependency logs at `LogLevel.Error`; setting
-  `Optional = true` drops that to `LogLevel.Information`.
-- **`[Information("message", args...)]`** — a registration-time log line, emitted only when
-  `SchemataLoggingFeature` is registered. `Level` defaults to `Information`.
-  `SchemataHttpLoggingFeature` carries two such warnings about performance and PII logging.
+For check-only dependencies, a missing required dependency logs an error; `Optional = true`
+logs at information level instead. The check runs at registration time, so staging a dependency
+later does not prevent the earlier diagnostic. The check itself does not stop registration.
 
-Dispatch is by type identity: generic attributes whose definition is `DependsOnAttribute<>` are
-handled as typed dependencies, and non-generic attributes matching `DependsOnAttribute` or
-`InformationAttribute` are handled by their own branches. Anything else is ignored.
-
-Key dependency chains across built-in and extension features:
-
-| Feature                        | Depends on                                                                                             |
-| ------------------------------ | ------------------------------------------------------------------------------------------------------ |
-| `SchemataControllersFeature`   | `SchemataRoutingFeature`                                                                               |
-| `SchemataWellKnownFeature`     | `SchemataRoutingFeature`                                                                               |
-| `SchemataSessionFeature<T>`    | `SchemataCookiePolicyFeature`                                                                          |
-| `SchemataTransportHttpFeature` | `SchemataControllersFeature`, `SchemataJsonSerializerFeature`, `SchemataDeveloperExceptionPageFeature` |
-| `SchemataTransportGrpcFeature` | `SchemataRoutingFeature`                                                                               |
-
-## SchemataOptions
-
-`SchemataOptions` is a `string`-keyed `object` bag plus an `ILoggerFactory`, registered as a
-singleton:
-
-```csharp
-schemata.Set<MyConfig>("MyFeature:Config", config); // null removes the key
-var keep = schemata.Get<MyConfig>("MyFeature:Config"); // read
-var once = schemata.Pop<MyConfig>("MyFeature:Config"); // read and remove
-```
-
-The registered features live under the `"Features"` key. The extension methods
-`AddFeature<T>()`, `HasFeature<T>()`, and `GetFeatures()` manage them. `AddFeature` deduplicates by
-`RuntimeTypeHandle`, so `UseControllers()` called twice registers the feature once.
-`HasFeature(typeof(SchemataSessionFeature<>))` is the open-generic check — it matches any closed
+`AddFeature` uses the feature type's `RuntimeTypeHandle` for registry identity. Repeated
+registration keeps one feature per closed type, while two different closed types register
+separately. `HasFeature(typeof(SchemataSessionFeature<>))` also matches a registered closed
 instantiation.
 
-## Design rationale
+### Metadata publication
 
-Sorting `Order` and `Priority` independently lets a feature register its services at one point in
-the DI graph and insert its middleware at another point in the pipeline. The tenancy feature uses
-this: `Order` is `Orders.Max` (900M, services register last, after every store is set up) while
-`Priority` is 160M (middleware runs early, before routing).
+`AppDomainTypeCache` publishes immutable snapshots of indexed assemblies, names and exported
+types. Initial discovery is serialized for independent readers. During a refresh, a concurrent
+or reentrant reader can use the last snapshot rather than block on discovery. The index retries
+assemblies whose exported types could not be loaded because a dependency was missing or type
+loading was incomplete, and refreshes after new non-dynamic assemblies load.
+
+## Extension points
+
+- Override `FeatureBase` service, application or endpoint hooks to place application work in
+  the appropriate phase, and implement `IFeatureFinalizer` when the work needs declarations
+  collected from other service hooks.
+- Keep related `Use*` extensions in `Microsoft.AspNetCore.Builder` so they are available
+  alongside the framework's host configuration methods.
+- Use `SchemataOptions.Set<T>`, `Get<T>` and `Pop<T>` to record, read or consume named setup data.
+  Setting a value to `null` removes its entry.
 
 ## Caveats
 
-- `AddFeature` deduplicates by `RuntimeTypeHandle`. `SchemataSessionFeature<MyStore>` and
-  `SchemataSessionFeature<OtherStore>` are distinct features; both register.
-- `SchemataControllersFeature` removes every `Schemata.*` `AssemblyPart` from MVC's
-  `ApplicationPartManager`. Expose a controller from a `Schemata.*` assembly by registering a
-  `SchemataExtensionPart<T>` for it.
-- A feature added during another feature's `ConfigureServices` misses `ConfigureServices` if it
-  was not in the sorted list when `Invoke` ran.
+- The feature map deduplicates feature instances, not application callbacks. A `Use*` call can
+  stage a callback on every invocation even when its feature is already registered.
+- MVC automatic discovery removes assembly parts marked with `SchemataExtensionAssemblyAttribute`.
+  Register `SchemataExtensionPart<T>` for a selected controller from one of those assemblies.
 
 ## See also
 
-- [Core Overview](overview.md) — startup sequence and the three-bucket model
-- [Built-in Features](built-in-features.md) — the authoritative priority table
-- [Advice Pipeline](advice-pipeline.md) — `IAdvisor`, `AdviceContext`, `AdviseResult`
+- [Core overview](overview.md) traces host startup and staging.
+- [Built-in features](built-in-features.md) lists activation and priority.
+- [Modules](../modules.md) describes independent ordering of module hooks within the module feature.

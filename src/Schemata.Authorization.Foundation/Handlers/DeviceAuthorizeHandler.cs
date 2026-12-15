@@ -9,17 +9,20 @@ using Microsoft.Extensions.Options;
 using Microsoft.IdentityModel.Tokens;
 using Schemata.Abstractions;
 using Schemata.Abstractions.Advisors;
-using Schemata.Abstractions.Exceptions;
+using Schemata.Authorization.Skeleton.Exceptions;
 using Schemata.Advice;
 using Schemata.Authorization.Foundation.Authentication;
+using Schemata.Authorization.Foundation.Commands;
+using Schemata.Authorization.Foundation.Services;
 using Schemata.Authorization.Skeleton;
 using Schemata.Authorization.Skeleton.Advisors;
+using Schemata.Authorization.Skeleton.Contexts;
 using Schemata.Authorization.Skeleton.Entities;
+using Schemata.Security.Skeleton.Entities;
 using Schemata.Authorization.Skeleton.Handlers;
-using Schemata.Authorization.Skeleton.Managers;
+using Schemata.Security.Skeleton.Services;
 using Schemata.Authorization.Skeleton.Models;
 using Schemata.Authorization.Skeleton.Services;
-using Schemata.Common;
 using static Schemata.Authorization.Skeleton.AuthorizationConstants;
 
 namespace Schemata.Authorization.Foundation.Handlers;
@@ -37,10 +40,10 @@ namespace Schemata.Authorization.Foundation.Handlers;
 ///     (formatted as XXXX-XXXX) excluding visually ambiguous characters.
 /// </summary>
 public sealed class DeviceAuthorizeHandler<TApp, TToken>(
+    Schemata.Authorization.Skeleton.Managers.IApplicationManager<TApp> applications,
     IClientAuthenticationService<TApp>     client,
-    ITokenManager<TToken>                  tokens,
+    ITokenStore<TToken>                    tokens,
     IOptions<SchemataAuthorizationOptions> options,
-    IServiceProvider                       sp,
     IOptions<JsonSerializerOptions>        json,
     TimeProvider?                          time = null
 ) : DeviceAuthorizeEndpoint
@@ -53,40 +56,38 @@ public sealed class DeviceAuthorizeHandler<TApp, TToken>(
     public override async Task<AuthorizationResult> DeviceAuthorizeAsync(
         DeviceAuthorizeRequest             request,
         Dictionary<string, List<string?>>? headers,
+        AdviceContext                      context,
         CancellationToken                  ct
     ) {
-        var application = await client.AuthenticateAsync(null, new(){
-            [Parameters.ClientId]     = [request.ClientId],
-            [Parameters.ClientSecret] = [request.ClientSecret],
-        }, headers, ct);
+
+        var application = (await client.AuthenticateAsync(null, ClientAuthenticationForm.Build(
+            request.ClientId, request.ClientSecret, request.ClientAssertion, request.ClientAssertionType),
+            headers, ct, CanonicalIssuer.Combine(options.Value.Issuer, Endpoints.Device)))?.Application;
+
         if (string.IsNullOrWhiteSpace(application?.ClientId)) {
-            throw new OAuthException(
-                OAuthErrors.InvalidClient,
-                SchemataResources.GetResourceString(SchemataResources.INVALID_CLIENT_CREDENTIALS)
-            );
+            throw new OAuthException(OAuthErrors.InvalidClient, AuthorizationResources.INVALID_CLIENT_CREDENTIALS);
         }
 
-        var ctx = new AdviceContext(sp);
+        var authorizeContext = new DeviceAuthorizeContext<TApp> {
+            Request     = request,
+            Application = application,
+        };
 
         switch (await Advisor.For<IDeviceAuthorizeAdvisor<TApp>>()
-                             .RunAsync(ctx, application, request, ct)) {
+                             .RunAsync(context, authorizeContext, ct)) {
             case AdviseResult.Continue:
                 break;
-            case AdviseResult.Handle when ctx.TryGet<AuthorizationResult>(out var result):
-                return result!;
+            case AdviseResult.Handle when authorizeContext.Result is { } result:
+                return result;
             case AdviseResult.Block:
             default:
-                throw new OAuthException(
-                    OAuthErrors.InvalidClient,
-                    SchemataResources.GetResourceString(SchemataResources.INVALID_CLIENT_CREDENTIALS)
-                );
+                throw new OAuthException(OAuthErrors.InvalidClient, AuthorizationResources.INVALID_CLIENT_CREDENTIALS);
         }
 
         var now    = _time.GetUtcNow().UtcDateTime;
         var expiry = now + options.Value.DeviceCodeLifetime;
 
         var dc = new TToken {
-            Name        = Identifiers.NewUid().ToString("n"),
             Application = application.CanonicalName,
             Type            = TokenTypes.DeviceCode,
             Status          = TokenStatuses.Valid,
@@ -98,32 +99,35 @@ public sealed class DeviceAuthorizeHandler<TApp, TToken>(
             ExpireTime = expiry,
         };
 
-        await tokens.CreateAsync(dc, ct);
+        TToken? uc = null;
+        await tokens.CreateAsync(dc, ct, async (transaction, cancellation) => {
+            uc = new TToken {
+                Application = application.CanonicalName,
+                Type        = TokenTypes.UserCode,
+                Status      = TokenStatuses.Valid,
+                ReferenceId = GenerateUserCode(),
+                Payload = JsonSerializer.Serialize(new UserCodePayload {
+                    DeviceCodeName = dc.Name,
+                    Scope          = request.Scope,
+                    ClientId       = application.ClientId,
+                }, json.Value),
+                ExpireTime = expiry,
+            };
+            await tokens.CreateAsync(uc, transaction, cancellation);
+            await applications.EnlistTokenPublicationAsync(transaction, [dc, uc], cancellation);
+        });
 
-        var uc = new TToken {
-            Name        = Identifiers.NewUid().ToString("n"),
-            Application = application.CanonicalName,
-            Type            = TokenTypes.UserCode,
-            Status          = TokenStatuses.Valid,
-            ReferenceId     = GenerateUserCode(),
-            Payload = JsonSerializer.Serialize(new UserCodePayload {
-                DeviceCodeName = dc.Name,
-                Scope = request.Scope,
-                ClientId = application.ClientId,
-            }, json.Value),
-            ExpireTime = expiry,
-        };
-
-        await tokens.CreateAsync(uc, ct);
+        var userCode = uc?.ReferenceId
+                    ?? throw new InvalidOperationException("The user code token was not staged.");
 
         var query = QueryString.Create(new Dictionary<string, string?> {
-            { Parameters.UserCode, uc.ReferenceId },
+            { Parameters.UserCode, userCode },
             { Parameters.CodeType, TokenTypeUris.UserCode },
         });
 
         return AuthorizationResult.Content(new DeviceAuthorizationResponse {
             DeviceCode      = dc.ReferenceId,
-            UserCode        = uc.ReferenceId,
+            UserCode        = userCode,
             VerificationUri = options.Value.DeviceVerificationUri,
             VerificationUriComplete = !string.IsNullOrWhiteSpace(options.Value.DeviceVerificationUri)
                 ? $"{options.Value.DeviceVerificationUri}{query.ToUriComponent()}"

@@ -6,12 +6,15 @@ using System.Threading.Tasks;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Options;
 using Schemata.Common;
-using Schemata.Core;
 using Schemata.Expressions.Skeleton;
-using Schemata.Insight.Skeleton;
 using Schemata.Report.Foundation;
 using Schemata.Report.Skeleton;
 using Xunit;
+using Schemata.Insight.Skeleton.Models;
+using Schemata.Insight.Skeleton.Queries;
+using Schemata.Report.Foundation.Definitions;
+using Schemata.Report.Skeleton.Entities;
+using Schemata.Report.Skeleton.Enums;
 
 namespace Schemata.Report.Tests;
 
@@ -133,7 +136,7 @@ public class ReportDefinitionDslShould
         IServiceCollection services
     ) {
         var builder = new SchemataReportBuilder<SchemataReport, SchemataReportSnapshot, SchemataReportSnapshotChunk>(
-            new SchemataOptions(),
+            new(),
             services
         );
         return builder;

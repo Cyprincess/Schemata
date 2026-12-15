@@ -4,6 +4,8 @@ using Schemata.Common;
 using Schemata.Report.Skeleton;
 using Xunit;
 
+using Schemata.Report.Skeleton.Models;
+
 namespace Schemata.Report.Tests;
 
 public class ReportResultsShould
@@ -42,14 +44,14 @@ public class ReportResultsShould
 
     [Fact]
     public void Pending_Operation_Throws() {
-        var exception = Assert.Throws<ReportException>(() => ReportResults.FromOperation(new Operation()));
+        var exception = Assert.Throws<ReportException>(() => ReportResults.FromOperation(new()));
 
         Assert.Equal(ReportReasons.OperationNotComplete, exception.Reason);
     }
 
     [Fact]
     public void Failed_Operation_Surfaces_Error() {
-        var exception = Assert.Throws<ReportException>(() => ReportResults.FromOperation(new Operation {
+        var exception = Assert.Throws<ReportException>(() => ReportResults.FromOperation(new() {
             Done  = true,
             Error = new() {
                 Code    = 13,
@@ -59,6 +61,7 @@ public class ReportResultsShould
 
         Assert.Equal(ReportReasons.OperationFailed, exception.Reason);
         Assert.Equal("Generation failed.", exception.Message);
+        Assert.NotNull(exception.Metadata);
         Assert.Equal("13", exception.Metadata!["code"]);
     }
 }

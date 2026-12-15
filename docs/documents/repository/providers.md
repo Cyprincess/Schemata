@@ -1,4 +1,4 @@
-# Repository Providers
+# Repository providers
 
 A provider is the concrete `RepositoryBase<TEntity>` implementation that translates the repository
 abstraction into database operations. Schemata ships two: one over Entity Framework Core and one over
@@ -14,31 +14,61 @@ stays provider-agnostic.
 | `LinqToDbRepository<TContext,TEntity>` | `src/Schemata.Entity.LinqToDB/LinqToDbRepository.cs`                       |
 | `LinqToDbUnitOfWork<TContext>`         | `src/Schemata.Entity.LinqToDB/LinqToDbUnitOfWork.cs`                       |
 | `AddRepository` extension              | `src/Schemata.Entity.Repository/Extensions/ServiceCollectionExtensions.cs` |
+| EF Core source registration | `src/Schemata.Entity.EntityFrameworkCore/SchemataRepositoryBuilderExtensions.cs` |
+| LinqToDB source registration | `src/Schemata.Entity.LinqToDB/SchemataRepositoryBuilderExtensions.cs` |
+| Binding identity | `src/Schemata.Entity.Repository/RepositoryBinding.cs` |
 
 ## Registration
 
 Registration is two steps: register the repository for one entity with the closed-generic
 `AddRepository`, then configure the underlying data library.
 
+For EF Core with SQLite:
+
 ```csharp
+using Microsoft.AspNetCore.Builder;
+using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.DependencyInjection;
+using Schemata.Entity.EntityFrameworkCore;
+
 services.AddRepository<Student, EfCoreRepository<AppDbContext, Student>>()
-        .UseEntityFrameworkCore<AppDbContext>((sp, opts) => opts.UseSqlServer(connectionString));
+        .UseEntityFrameworkCore<AppDbContext>((_, options) => options.UseSqlite(connectionString));
+```
+
+Or choose LinqToDB with an application-defined `AppDataConnection`:
+
+```csharp
+using LinqToDB;
+using Microsoft.AspNetCore.Builder;
+using Microsoft.Extensions.DependencyInjection;
+using Schemata.Entity.LinqToDB;
 
 services.AddRepository<Student, LinqToDbRepository<AppDataConnection, Student>>()
-        .UseLinqToDb<AppDataConnection>((sp, opts) => opts.UseSQLite(connectionString));
+        .UseLinqToDb<AppDataConnection>((_, options) => options.UseSQLite(connectionString));
 ```
 
 `AddRepository<TEntity, TImplementation>()` is the only registration overload: call it once per
 entity type. It registers the repository as a transient `IRepository<TEntity>` and all built-in
 advisors with `TryAddEnumerable`.
 
+### Source bindings
+
+`AddRepositorySource<TContext>(configure)` is available on `IServiceCollection` and
+`IRepositorySourceBuilder` for both providers. It registers the native factory and its typed unit
+of work in the target collection, using scoped factory/options by default. The builder overload
+also records that the context type's source is configured.
+
+A repository and its unit of work must agree on provider, context type, source identity and
+binding. Using the same physical database does not make different bindings compatible.
+`AttachContext` checks compatibility before replacing an existing owned context.
+Source identities also separate query cache invalidation across configured sources.
+
 ## Entity Framework Core provider
 
-`EfCoreRepository<TContext, TEntity>` extends `RepositoryBase<TEntity>` where `TContext : DbContext`. A
-repository creates its context from `IDbContextFactory<TContext>` and owns it until it enlists in a unit
-of work. `UseEntityFrameworkCore<TContext>(configure)` registers that factory via
-`AddDbContextFactory<TContext>`; a two-type overload registers a factory for an implementation context
-constrained to a shared abstraction.
+`EfCoreRepository<TContext, TEntity>` extends `RepositoryBase<TEntity>` where `TContext : DbContext`.
+A repository creates its context from `IDbContextFactory<TContext>` and owns it until it enlists.
+`UseEntityFrameworkCore<TContext>(configure)` registers the native context factory with a
+singleton lifetime by default.
 
 ### Query methods
 
@@ -48,21 +78,70 @@ build-query advisors, and applies the caller's predicate. When a build-query adv
 the query is replaced with `q.Where(_ => false)` so it returns no rows. Scalar methods then run the
 query advisor (cache-hit short-circuit), execute, and run the result advisor (cache store).
 
+### Count estimates
+
+`EstimateCountAsync` returns `null` until an `IEfCoreCountEstimator<TContext>` is registered. Opt in once
+per context using the repository builder; this applies to all repositories using that context type.
+
+The example assumes application-defined `Student` and `AppDbContext` types, an `IServiceCollection`
+named `services`, a SQL Server connection string, and the corresponding EF database-provider package.
+
+```csharp
+using Microsoft.AspNetCore.Builder;
+using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.DependencyInjection;
+using Schemata.Entity.EntityFrameworkCore;
+using Schemata.Entity.Repository;
+using Schemata.Entity.Repository.Estimation;
+
+services.AddRepository<Student, EfCoreRepository<AppDbContext, Student>>()
+        .UseEntityFrameworkCore<AppDbContext>((sp, options) => options.UseSqlServer(connectionString))
+        .WithCountEstimates<AppDbContext>(QueryEstimateProvider.SqlServer);
+```
+
+The other choices are `QueryEstimateProvider.PostgreSql` and `QueryEstimateProvider.MySql`. The selected
+dialect must match the EF provider; SQLite and unmatched providers return `null`. The built-in estimator
+accepts mapped entity-root queries with supported filters, ordering, and tracking options. Projections,
+paging, grouping, distinct/set operations, explicit includes, raw-SQL roots, `IgnoreQueryFilters`, and
+unknown query extensions return `null`. Auto-includes are excluded from the estimate's constant projection.
+Translation failures for otherwise supported queries propagate.
+
+The estimator runs after repository build-query advisors and retains EF query filters. It translates
+with `CreateDbCommand`, then executes the actual plan SQL through EF's relational command reader
+pipeline, preserving typed parameters, the current transaction and timeout. `DbCommandInterceptor`
+reader callbacks can inspect, rewrite or reject the command. SQL Server SHOWPLAN ON/OFF uses the
+nonquery pipeline; restoration runs independently of request cancellation, and restoration failure
+closes the connection and propagates. Interceptors must recognize the actual EXPLAIN/SHOWPLAN SQL,
+not assume it is the original SELECT. A connection opened by the estimator is closed on completion.
+Use each context serially. The executor is in `src/Schemata.Entity.EntityFrameworkCore/EfCoreEstimateCommand.cs`.
+
+For application-specific visibility or unsupported query shapes, register an implementation of
+`Schemata.Entity.EntityFrameworkCore.IEfCoreCountEstimator<TContext>` in DI instead. Its method is
+`ValueTask<long?> EstimateAsync<TResult>(TContext context, IQueryable<TResult> query, CancellationToken ct)`.
+The context remains repository-owned; custom estimators must preserve query visibility, return `null`
+when unsupported, and propagate cancellation and failures. The built-in registration uses `TryAddScoped`,
+so an existing custom registration is preserved.
+
 ### Mutation methods
 
-`AddAsync` runs the add advisors, then calls `Context.AddAsync(entity)`. `UpdateAsync` runs the update
-advisors, detaches any existing tracker entry for the entity, calls `Context.Update(entity)`, and — when
-the entity is concurrency-controlled — sets the current `Timestamp` to a fresh GUID. `RemoveAsync` runs
-the remove advisors, then calls `Context.Remove(entity)`. Each write first calls `EnsureWriteUnitOfWork`
-to open an implicit unit of work when the repository is not already enlisted; nothing reaches the
-database until commit flushes the change tracker.
+`AddAsync` runs the add advisors, then calls `Context.AddAsync(entity)`. `UpdateAsync` runs the
+update advisors and — when the entity is concurrency-controlled — records the caller-supplied
+`Timestamp` as the original value guarding the write, without minting a new stamp: an already
+tracked (non-`Added`) instance keeps its tracker entry with `OriginalValue` set to the incoming
+stamp, and a detached instance attaches through `Context.Update`, which captures the incoming
+values as the original-value baseline. `RemoveAsync` runs the remove advisors, then calls
+`Context.Remove(entity)`. Each write enlists before staging provider changes when the repository
+is not already enlisted. Advisors can run queries before that point. The staged changes reach
+the database when commit flushes the change tracker.
 
-### Detach before update
+### Staging and the concurrency baseline
 
-`UpdateAsync` sets the incoming entity's tracker state to `Detached` before `Context.Update`. EF Core
-allows one tracked instance per key in a `DbContext`; when other code in the same context has already
-materialized that row, `Context.Update(entity)` would otherwise throw "another instance with the same
-key value is already being tracked."
+Staging never rotates the stamp. The unit of work mints the next `Timestamp` on every `Modified`
+concurrency-controlled entry immediately before `SaveChangesAsync`, so a caller-supplied stale
+`Timestamp` aborts the commit with `AbortedException` and repeated updates of one tracked instance
+share one rotation at the commit boundary. When the save fails, the unit restores each rotated
+stamp to its pre-rotation current value before any eligible rollback sinks run. A successful repository-owned commit permits another
+write; that next write enlists a fresh unit-of-work context using the instance's committed token.
 
 ### Commit
 
@@ -72,19 +151,26 @@ update is normalized to `AbortedException`. A unique-constraint violation surfac
 (SQLite 1555/2067, SQL Server 2601/2627, PostgreSQL `23505`, MySQL 1062 — recognized through
 `DatabaseErrorClassifier.IsUniqueConstraintViolation`) is normalized to `AlreadyExistsException`
 carrying the entity type and, when the offending entry implements `ICanonicalName`, its canonical
-name. When enlisted, the repository commits through the unit of work, which buffers every enlisted
-repository's changes and persists them with one `SaveChangesAsync`.
+name when the provider supplies the offending entry. For repositories joined with `Begin()` or
+`Join()`, the caller commits through the shared unit, which flushes every enlisted repository's
+changes with one `SaveChangesAsync`.
 
 ## LinqToDB provider
 
 `LinqToDbRepository<TContext, TEntity>` extends `RepositoryBase<TEntity>` where
 `TContext : DataConnection`. A repository creates its connection from a registered `Func<TContext>` and
-owns it until enlistment. `UseLinqToDb` also registers a metadata reader
-(`SystemComponentModelDataAnnotationsSchemaAttributeReader`) on the process-wide `MappingSchema.Default`,
-translating `System.ComponentModel.DataAnnotations.Schema` attributes and Schemata's class-level
+owns it until enlistment. `UseLinqToDb` registers that factory per scope, so the connection
+implementation's constructor dependencies resolve from the calling scope; every invocation creates a
+fresh connection. `UseLinqToDb` composes a private metadata mapping schema per registered
+`DataOptions`, preserving application mappings at higher precedence and leaving `MappingSchema.Default` unchanged. The reader
+translates `System.ComponentModel.DataAnnotations.Schema` attributes and Schemata's class-level
 `[PrimaryKey]` (`Schemata.Abstractions.Entities`) into LinqToDB mapping attributes so a single set of
 annotations keys both providers. `[Index]` is parsed but not emitted — LinqToDB mapping has no index
-concept, so create indexes through the application's schema-management path.
+concept, so create indexes through the application's schema-management path. Property discovery
+mirrors EF Core model defaults: a property maps when it has a public instance getter, a setter
+(private is sufficient), and no index parameters. Explicit interface implementations, private getters,
+and read-only properties are excluded unless `[Column]`, class-level `[PrimaryKey]` membership, or
+`[DatabaseGenerated(Identity)]` marks the member as an intended column.
 
 ### Table name resolution
 
@@ -93,11 +179,15 @@ pluralized through Humanizer.
 
 ### Mutation methods
 
-LinqToDB executes mutations immediately inside the open transaction. `AddAsync` runs the add advisors,
-calls `EnsureWriteUnitOfWork`, then `InsertAsync`. `AddRangeAsync` runs the add advisors per entity and
+LinqToDB executes mutations immediately inside the open transaction. `AddAsync` runs the add
+advisors, enlists the repository if needed, then calls `InsertAsync`. `AddRangeAsync` runs the add advisors per entity and
 persists the survivors with one bulk-copy round trip. `UpdateAsync` runs the update advisors, then calls
-`UpdateOptimisticAsync` for concurrency-controlled entities (raising `AbortedException` on a
-zero-row result) or `UpdateAsync` otherwise. `RemoveAsync` runs the remove advisors, then `DeleteAsync`.
+`UpdateOptimisticWithRefreshAsync` for concurrency-controlled entities and `UpdateAsync` otherwise.
+The guarded update regenerates the token inside the UPDATE statement and writes the regenerated value
+back onto the entity, so the instance's token equals the value this update wrote; a zero-row result
+raises `AbortedException`. `RemoveAsync` runs the remove advisors, then `DeleteOptimisticAsync` for
+concurrency-controlled entities — the delete predicates on the primary key and the instance's token,
+and a zero-row result raises `AbortedException` — or `DeleteAsync` otherwise.
 
 Because writes execute immediately, a query later in the same transaction observes the repository's own
 uncommitted writes — read-your-own-writes. The transaction opens lazily on the first access of the unit
@@ -107,17 +197,51 @@ of work's `Context`.
 
 `CommitAsync` commits the transaction and dispatches committed advisors. A unique-constraint violation
 recognized by `DatabaseErrorClassifier.IsUniqueConstraintViolation` is normalized to a bare
-`AlreadyExistsException` (no canonical name is attached). On a commit failure it runs the
-rollback sinks and disposes the transaction. Rollback during commit-failure or disposal cleanup is
-swallowed so it does not mask the original error; when an `ILogger` is registered, the swallowed failure
-is logged at warning level.
+`AlreadyExistsException` without a canonical name. A commit exception leaves the outcome unknown:
+the unit attempts rollback and disposal but invokes neither committed nor rollback sinks. Cleanup
+exceptions follow the original commit exception in the aggregate. After a successful commit, sinks
+run before transaction disposal; failures at either step leave the commit durable.
 
 ### EstimateCountAsync
 
-`LinqToDbRepository` overrides `EstimateCountAsync` per backend: PostgreSQL and MySQL/MariaDB read the
-optimizer's `EXPLAIN` estimate, SQL Server sums `sys.partitions` rows, and SQLite reads `sqlite_stat1`.
-The two metadata paths apply only when the predicate has no `Where`. Unrecognized backends and
-estimation failures fall back to the exact `LongCountAsync` passthrough.
+`LinqToDbRepository` estimates the query after build-query advisors using native parameter binding.
+Supported plan backends are:
+
+| Backend | Plan and result cardinality |
+| --- | --- |
+| PostgreSQL | `EXPLAIN (FORMAT JSON)`, root `Plan Rows`. |
+| MySQL | `EXPLAIN FORMAT=JSON`, `rows_produced_per_join` for a table or final nested-loop table, including ordering wrappers. |
+| SQL Server | `SET SHOWPLAN_XML ON`, root result `RelOp.EstimateRows`, then `SET SHOWPLAN_XML OFF`. |
+
+These commands request optimizer estimates; they use neither `ANALYZE` nor an exact count. MySQL shapes
+with grouping, distinct, windowing, set operations, semi/anti joins, or LINQ pagination return `null`.
+SQL Server requires a connection that stays open across SHOWPLAN commands; `CloseAfterUse` contexts
+return `null`. Restoration runs even after cancellation or query failure. A restoration failure closes
+the connection and propagates the error. Concurrent use of that connection is unsupported.
+
+SQLite reads the first cardinality integer in `sqlite_stat1` only for a full-table identity query.
+Filters, ordering, paging, projections, query-filter mappings, inheritance mappings, calculated members,
+and non-default schema/database mappings are unsupported. Missing statistics return `null`.
+MariaDB and unrecognized providers also return `null`.
+
+Both repository providers share plan parsing in
+`src/Schemata.Entity.Repository/Estimation/QueryPlanEstimate.cs`. Well-formed unsupported plans return
+`null`; malformed plan data and invalid cardinalities fail explicitly. Database errors and cancellation
+propagate, and neither provider falls back to `CountAsync` or `LongCountAsync`.
+
+## Query cache keys
+
+Both providers implement `IQueryCacheKeyProvider`. `GetQueryCacheKey` derives the key from the command
+the provider would execute — `CreateDbCommand` for EF Core, `ToSqlQuery(InlineParameters: false)` for
+LinqToDB — together with the data source identity and the ordered typed parameters, composed through
+`QueryCacheKey.Create`, which hashes internally so connection identity, command text, and parameter
+values never survive into the key. EF Core hashes the full connection string next to the connection
+type, `DataSource`, and `Database`; LinqToDB hashes the full connection string. SQLite in-memory
+lifetimes (`Mode=Memory`, `Data Source=:memory:`, empty data source) and EF Core non-relational
+providers return `null`, which disables caching for the query. Translated query filters and
+parameters participate in the identity. `DbCommandInterceptor` callbacks do not run while an EF
+key is built: applications must pass `QueryOptions(IgnoreCache: true)` when session state or interceptors change query
+meaning outside that identity. The query cache adds projection structure and terminal operation.
 
 ## Provider comparison
 
@@ -126,32 +250,39 @@ estimation failures fall back to the exact `LongCountAsync` passthrough.
 | Context type                       | `DbContext`                                         | `DataConnection`                                      |
 | Change tracking                    | Full EF Core tracker                                | None                                                  |
 | Write execution                    | Buffered in the tracker, flushed at commit          | Immediate, inside the open transaction                |
-| Read-your-own-writes before commit | No                                                  | Yes                                                   |
-| `UpdateAsync`                      | Detach, `Context.Update`, bump token                | `UpdateOptimisticAsync` or `UpdateAsync`              |
-| Concurrency on update              | `DbUpdateConcurrencyException` → `AbortedException` | zero-row `UpdateOptimisticAsync` → `AbortedException` |
-| Unique-constraint violation        | `AlreadyExistsException` with type + canonical name | bare `AlreadyExistsException`                         |
-| `EstimateCountAsync`               | exact (`LongCountAsync` passthrough)                | per-backend estimate, exact fallback                  |
+| Scalar SQL reads before commit     | Read database values until save; tracking queries may return tracked instances | Read transaction-local writes |
+| `UpdateAsync`                      | Caller stamp becomes the original value; the unit of work rotates at commit | `UpdateOptimisticWithRefreshAsync` or `UpdateAsync` |
+| Concurrency on update              | `DbUpdateConcurrencyException` → `AbortedException` | zero-row guarded update → `AbortedException`          |
+| Concurrency on delete              | guarded delete at commit → `AbortedException`       | zero-row `DeleteOptimisticAsync` → `AbortedException` |
+| Unique-constraint violation        | `AlreadyExistsException` with type + canonical name | immediate writes: `AlreadyExistsException` with type + canonical name (bulk copy: type only); commit: bare |
+| `EstimateCountAsync`               | opt-in plan estimate or custom estimator; otherwise `null` | per-backend plan/statistics estimate or `null` |
 
 ## Extension points
 
 To add a provider, inherit from `RepositoryBase<TEntity>` and implement its abstract members
 (`AsQueryable`, `AddAsync`, `UpdateAsync`, `RemoveAsync`, `CreateUnitOfWork`, `AttachContext`,
-`DisposeContext`, `BuildQueryAsync`, and the query executors). Satisfying `IRepository<TEntity>` also
+`DisposeContext`, and the query executors). Satisfying `IRepository<TEntity>` also
 satisfies the non-generic `IRepository` surface that infrastructure code depends on.
 
 ## Caveats
 
-- **EF Core update detach** — required whenever the change tracker has already seen the same row in the
-  current context.
+- **EF Core stages with the caller's stamp.** Restaging the same tracked instance uses its current
+  caller-supplied stamp as the baseline. The unit rotates the token once at commit, not on each
+  staging call.
+- **Rollback does not restore instance state.** EF Core restores the pre-rotation concurrency
+  stamp on a failed save; it does not revert the entity's other properties. Reload after a failed
+  transaction. See [Reopening after commit](unit-of-work.md#reopening-after-commit) for repository
+  reuse rules.
 - **Uncommitted-read visibility differs** — EF Core buffers writes until commit; LinqToDB executes them
   immediately. Provider-agnostic code must not depend on reading its own uncommitted writes through the
   EF Core provider.
-- **LinqToDB metadata reader is process-wide** — `UseLinqToDb` mutates `MappingSchema.Default`, so the
-  attribute translation applies to every `DataConnection` in the process. Repeated calls append further
-  reader instances, which is harmless because LinqToDB resolves attributes through any registered reader.
+- **LinqToDB mapping is local to registered options.** Repeated registration retains the existing
+  options singleton; independent registrations compose their own Schemata metadata reader.
+- **Translated uniqueness errors retain their provider exception internally.** `InnerException`
+  is available for diagnostics; public error envelopes contain only the classified resource details.
 
 ## See also
 
-- [overview.md](overview.md) — `IRepository<TEntity>` API and suppression scopes
+- [overview.md](overview.md) — `IRepository<TEntity>` API and per-operation options
 - [unit-of-work.md](unit-of-work.md) — enlistment and committed advisors
 - [entity/traits.md](../entity/traits.md) — `IConcurrency` and provider-level enforcement

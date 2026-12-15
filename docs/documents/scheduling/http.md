@@ -1,15 +1,6 @@
-# Scheduling HTTP Transport
+# Scheduling HTTP transport
 
-The scheduling HTTP transport exposes the scheduler's two persistent entities — `SchemataJob`
-(scheduled entries) and `SchemataJobExecution` (each fire) — as Schemata resources. `:run` is an
-AIP-136 custom method on a job. `:cancel` and `:wait` are Schemata operation routes on an execution:
-they correspond to `CancelOperation` and `WaitOperation` on `google.longrunning.Operations`, while
-AIP-151 defines `Operation`'s `name`, `metadata`, `done`, and `error` / `response` result shape. `operations.proto` binds `CancelOperation` to HTTP and
-leaves `WaitOperation` without an HTTP binding; Schemata supplies both routes. The transport inherits
-its controller synthesis, routing, JSON wire format, and exception handler from the
-Resource HTTP transport; this feature only registers the resources and their custom-method
-handlers. `MapHttp()` on `SchedulingBuilder` activates `SchemataSchedulingHttpFeature` (priority
-`SchemataSchedulingFeature.DefaultPriority + 200_000` = `470_200_000`).
+The Scheduling HTTP transport exposes `SchemataJob` and `SchemataJobExecution` as resources. `MapHttp()` is the concrete Scheduling extension that activates `SchemataSchedulingHttpFeature`; its dependencies supply Resource HTTP behavior. Resource and method requests enter dispatcher wraps, including enabled authentication and coarse authorization, before Scheduling handler stages.
 
 ## Where the code lives
 
@@ -27,10 +18,7 @@ schema.UseScheduling()
       .WithJob<HelloJob>("*/5 * * * *");
 ```
 
-`MapHttp()` adds `SchemataSchedulingHttpFeature` and returns the same `SchedulingBuilder`, so job
-registrations and transports chain. The feature declares `[DependsOn<SchemataSchedulingFeature>]`
-and `[DependsOn<SchemataHttpResourceFeature>]`, pulling in the scheduler and the resource HTTP
-transport (canonical-name routing, JSON traits, exception handler) when missing.
+`MapHttp()` activates `SchemataSchedulingHttpFeature` and returns the same `SchedulingBuilder`. The feature depends on Scheduling and Resource HTTP features; those dependencies provide scheduling runtime and shared HTTP transport behavior.
 
 ## Feature registration
 
@@ -38,7 +26,7 @@ transport (canonical-name routing, JSON traits, exception handler) when missing.
 
 1. Registers the three custom-method handlers as scoped services — `RunJobHandler`,
    `CancelOperationHandler`, `WaitOperationHandler` — plus the mapper that projects
-   `SchemataJobExecution` to the AIP-151 `Operation` DTO (`OperationMapper.FromExecution`).
+   `SchemataJobExecution` to Scheduling's `Operation` DTO (`OperationMapper.FromExecution`).
 2. Registers two resources tagged with `HttpResourceAttribute.Name`:
    - `SchemataJob` (entity = request = detail = summary), with the `:run` custom method on
      `RunJobHandler`.
@@ -55,19 +43,19 @@ synthesis, and convention rewriting happen in the Resource transport pipeline.
 `/v1/jobs`. `SchemataJobExecution` is projected through `Operation`, and both carry
 `[CanonicalName("operations/{operation}")]`, mounting at `/v1/operations`.
 
-| Method   | Route                          | Action                                 | AIP     |
-| -------- | ------------------------------ | -------------------------------------- | ------- |
-| `GET`    | `/v1/jobs`                     | List jobs                              | AIP-132 |
-| `POST`   | `/v1/jobs`                     | Create job                             | AIP-133 |
-| `GET`    | `/v1/jobs/{name}`              | Get job                                | AIP-131 |
-| `PATCH`  | `/v1/jobs/{name}`              | Update job                             | AIP-134 |
-| `DELETE` | `/v1/jobs/{name}`              | Delete job                             | AIP-135 |
-| `POST`   | `/v1/jobs/{name}:run`          | Trigger one fire → returns `Operation` | AIP-136 |
-| `GET`    | `/v1/operations`               | List executions                        | AIP-132 |
-| `GET`    | `/v1/operations/{name}`        | Get execution                          | AIP-131 |
-| `DELETE` | `/v1/operations/{name}`        | Soft-delete the operation record        | AIP-135 |
-| `POST`   | `/v1/operations/{name}:cancel` | Cancel a running execution             | `Operations.CancelOperation` |
-| `POST`   | `/v1/operations/{name}:wait`   | Long-poll for terminal state           | Schemata route (`WaitOperation` has no upstream HTTP binding) |
+| Method | Route | Action |
+| --- | --- | --- |
+| `GET` | `/v1/jobs` | List jobs |
+| `POST` | `/v1/jobs` | Create a job |
+| `GET` | `/v1/jobs/{name}` | Get a job |
+| `PATCH` | `/v1/jobs/{name}` | Update a job |
+| `DELETE` | `/v1/jobs/{name}` | Delete a job |
+| `POST` | `/v1/jobs/{name}:run` | Queue a fire and return an operation |
+| `GET` | `/v1/operations` | List executions |
+| `GET` | `/v1/operations/{name}` | Get an execution |
+| `DELETE` | `/v1/operations/{name}` | Delete the operation record |
+| `POST` | `/v1/operations/{name}:cancel` | Request cancellation |
+| `POST` | `/v1/operations/{name}:wait` | Poll for terminal state |
 
 `Operations` on `SchemataJobExecution` is set to `[Get, List, Delete]`; `Create` and `Update` are
 not synthesized. The `:run` handler returns an `Operation` representing the queued execution; the
@@ -77,22 +65,33 @@ caller polls `/v1/operations/{name}` or calls `:wait` for terminal state.
 
 `SchemataTransportHttpFeature` (pulled in by the resource HTTP transport) configures
 `SchemataJsonTraits.Apply`, which projects `ICanonicalName.Name` away, renames
-`CanonicalName` to `name`, `IFreshness.EntityTag` to `etag`, and `IEntitiesResult<T>.Entities` to
+`CanonicalName` to `name`, `IFreshness.EntityTag` to `etag`, and `IEntitiesResult<TEntity, TItem>.Entities` to
 the resource's plural (`jobs`, `operations`). Property names then go through snake_case via the
 configured `PropertyNamingPolicy`.
 
-Custom-method request bodies live in `Schemata.Scheduling.Skeleton`:
+### Related resource links
+
+Scheduling.Foundation supplies domain relations to the shared HTTP link projector. A job response includes an `executions` link to `/v1/operations?filter=job%3D%22jobs%2Fexample%22` for `jobs/example`. The filter selects executions belonging to that canonical job. An operation includes a `job` link when its metadata has an originating job. Registered resource packages determine the actual target prefixes.
+
+An explicit canonical Subject appears on jobs and in `Operation.Metadata.Subject`. A `subject` link is projected only when the referenced resource and its Get operation are addressable through HTTP. An absent `Subject` emits no subject link. Report and Flow producers set their canonical resource names; Push callers supply `PushContext.Subject`. Core supplies standard relations independently. Sources: `src/Schemata.Scheduling.Foundation/Linking/SchedulingLinkContributor.cs`, `src/Schemata.Scheduling.Skeleton/OperationMapper.cs`, and `src/Schemata.Transport.Http/Linking/HttpLinkProjector.cs`.
+
+`RunJobRequest` and `WaitOperationRequest` live in `Schemata.Scheduling.Skeleton`;
+`CancelOperationRequest` lives in `Schemata.Scheduling.Foundation`:
 
 ```csharp
 public sealed class RunJobRequest        // POST /v1/jobs/{name}:run
-{ public string? Variables; }
+{ public Dictionary<string, string?>? Variables; }
+
+public sealed class CancelOperationRequest // POST /v1/operations/{name}:cancel
+{ }
 
 public sealed class WaitOperationRequest // POST /v1/operations/{name}:wait
 { public TimeSpan? Timeout; }
 ```
 
-`:cancel` takes an `EmptyResourceRequest`. `Variables` is a JSON string deserialized by
-`JobVariableSerializer` before the scheduler call.
+All three requests implement `IRequestPrincipal`; the resource method pipeline binds
+`HttpContext.User` before dispatch. `RunJobHandler` starts with the persisted job variables and overlays
+`RunJobRequest.Variables` for this fire. Omitting the overrides leaves the stored values in effect.
 
 ## Error mapping
 
@@ -100,9 +99,10 @@ The Resource HTTP transport's `UseExceptionHandler` covers every scheduling endp
 `SchemataException` writes `Response.StatusCode = ex.Code` with body
 `ex.CreateErrorResponse(context.TraceIdentifier)`; any other exception wraps as a 500
 `SchemataException(ErrorCodes.Internal)`. `WaitOperationHandler` responds 200 with the current
-`Operation` — immediately when the execution is already terminal (succeeded, failed, or cancelled),
-otherwise after polling up to its 30-second cap. A missing execution surfaces as 404
-`NotFoundException` from the method pipeline's entity load.
+`Operation` immediately when the execution is terminal, including `Blocked` and `Skipped`.
+Otherwise, it polls up to its 30-second cap and returns the current snapshot. A missing
+execution surfaces as 404 from the method pipeline's entity load. See [terminal outcomes](persistence.md#executionstate)
+and [transport requirements](grpc.md#transport-requirements).
 
 ## Reflection and metadata
 

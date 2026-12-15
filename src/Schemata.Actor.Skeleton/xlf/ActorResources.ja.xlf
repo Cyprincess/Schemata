@@ -1,0 +1,22 @@
+<?xml version="1.0" encoding="utf-8"?>
+<xliff xmlns="urn:oasis:names:tc:xliff:document:1.2" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" version="1.2" xsi:schemaLocation="urn:oasis:names:tc:xliff:document:1.2 xliff-core-1.2-transitional.xsd">
+  <file datatype="xml" source-language="en" target-language="ja" original="../ActorResources.resx">
+    <body>
+      <trans-unit id="ACTOR_REMINDER_PAYLOAD_TYPE_UNRESOLVED">
+        <source>Actor reminder payload type '{type}' could not be resolved.</source>
+        <target state="new">Actor reminder payload type '{type}' could not be resolved.</target>
+        <note />
+      </trans-unit>
+      <trans-unit id="ACTOR_REMINDER_PAYLOAD_DESERIALIZE_FAILED">
+        <source>Actor reminder payload of type '{type}' could not be deserialized.</source>
+        <target state="new">Actor reminder payload of type '{type}' could not be deserialized.</target>
+        <note />
+      </trans-unit>
+      <trans-unit id="ACTOR_REMINDER_VARIABLE_REQUIRED">
+        <source>Actor reminder job execution is missing required variable '{variable}'.</source>
+        <target state="new">Actor reminder job execution is missing required variable '{variable}'.</target>
+        <note />
+      </trans-unit>
+    </body>
+  </file>
+</xliff>

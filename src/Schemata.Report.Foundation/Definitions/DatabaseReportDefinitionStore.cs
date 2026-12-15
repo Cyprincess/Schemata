@@ -6,16 +6,19 @@ using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Options;
 using Schemata.Common;
 using Schemata.Entity.Repository;
-using Schemata.Insight.Skeleton;
+using Schemata.Insight.Skeleton.Queries;
 using Schemata.Report.Skeleton;
+using Schemata.Report.Skeleton.Entities;
+using Schemata.Report.Skeleton.Enums;
 
-namespace Schemata.Report.Foundation;
+namespace Schemata.Report.Foundation.Definitions;
 
 /// <summary>Resolves persisted report definitions through a fresh repository scope per call.</summary>
 /// <typeparam name="TReport">Persisted report-definition entity type.</typeparam>
-public sealed class DatabaseReportDefinitionStore<TReport> : Definitions.IReportDefinitionSource
+public sealed class DatabaseReportDefinitionStore<TReport> : IReportDefinitionSource
     where TReport : SchemataReport
 {
     private readonly IServiceScopeFactory _scopes;
@@ -24,7 +27,6 @@ public sealed class DatabaseReportDefinitionStore<TReport> : Definitions.IReport
     /// <param name="scopes">Scope factory used to resolve repositories and keyed providers per call.</param>
     public DatabaseReportDefinitionStore(IServiceScopeFactory scopes) { _scopes = scopes; }
 
-    /// <inheritdoc />
     public async ValueTask<(SchemataReport Report, QueryInsightRequest Query)?> ResolveAsync(
         string            name,
         CancellationToken ct
@@ -32,7 +34,7 @@ public sealed class DatabaseReportDefinitionStore<TReport> : Definitions.IReport
         await using var scope = _scopes.CreateAsyncScope();
         var repository = scope.ServiceProvider.GetRequiredService<IRepository<TReport>>();
         var report = await repository.FirstOrDefaultAsync(
-                         query => query.Where(candidate => candidate.Name == name), ct);
+                         query => query.Where(candidate => candidate.CanonicalName == name || candidate.Name == name), ct);
         if (report is null) {
             return null;
         }
@@ -40,7 +42,6 @@ public sealed class DatabaseReportDefinitionStore<TReport> : Definitions.IReport
         return (report, await ResolveQueryAsync(scope.ServiceProvider, report, ct));
     }
 
-    /// <inheritdoc />
     public async IAsyncEnumerable<SchemataReport> ListPeriodicAsync(
         [EnumeratorCancellation] CancellationToken ct
     ) {
@@ -66,7 +67,8 @@ public sealed class DatabaseReportDefinitionStore<TReport> : Definitions.IReport
             throw new InvalidOperationException($"Report '{report.Name}' has no expression definition.");
         }
 
-        return JsonSerializer.Deserialize<QueryInsightRequest>(report.Definition, SchemataJson.Default)
+        var serializerOptions = serviceProvider.GetRequiredService<IOptions<JsonSerializerOptions>>().Value;
+        return JsonSerializer.Deserialize<QueryInsightRequest>(report.Definition, serializerOptions)
                ?? throw new InvalidOperationException($"Report '{report.Name}' has an invalid expression definition.");
     }
 }

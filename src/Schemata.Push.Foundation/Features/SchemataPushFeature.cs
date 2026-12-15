@@ -1,20 +1,18 @@
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
-using Microsoft.Extensions.DependencyInjection.Extensions;
 using Schemata.Abstractions;
 using Schemata.Core;
 using Schemata.Core.Features;
-using Schemata.Push.Skeleton;
+using Schemata.Push.Foundation.Builders;
 using Schemata.Push.Skeleton.Entities;
 
 namespace Schemata.Push.Foundation.Features;
 
 /// <summary>
-///     Registers the push service, subscription manager, and the
-///     <see cref="SchemataPushSubscription" /> resource. Transports are contributed separately
-///     through <c>UsePush(p =&gt; p.AddTransport&lt;T&gt;())</c>. Subscription endpoints are exposed
-///     by whatever resource transport (HTTP/gRPC) the host activates.
+///     Marks the Push subsystem as installed. The persisted subscription type is chosen by
+///     <see cref="SchemataPushFeature{TPushSubscription}" />; this marker only carries the feature
+///     ordering contract the bridge features depend on.
 /// </summary>
 public sealed class SchemataPushFeature : FeatureBase
 {
@@ -22,6 +20,20 @@ public sealed class SchemataPushFeature : FeatureBase
     public const int DefaultPriority = SchemataConstants.Orders.Extension + 100_000_000;
 
     public override int Priority => DefaultPriority;
+}
+
+/// <summary>
+///     Registers the push service, subscription manager, and the request handlers closed on the
+///     selected subscription entity. Transports are contributed through
+///     <see cref="SchemataPushBuilder.AddTransport{TTransport}" />. Subscription endpoints are
+///     exposed by whatever resource transport (HTTP/gRPC) the host activates.
+/// </summary>
+/// <typeparam name="TPushSubscription">The persisted subscription entity type.</typeparam>
+[DependsOn<SchemataPushFeature>]
+public sealed class SchemataPushFeature<TPushSubscription> : FeatureBase
+    where TPushSubscription : SchemataPushSubscription, new()
+{
+    public override int Priority => SchemataPushFeature.DefaultPriority;
 
     public override void ConfigureServices(
         IServiceCollection  services,
@@ -30,7 +42,6 @@ public sealed class SchemataPushFeature : FeatureBase
         IConfiguration      configuration,
         IWebHostEnvironment environment
     ) {
-        services.TryAddScoped<IPushService, DefaultPushService>();
-        services.TryAddScoped<IPushSubscriptionManager, DefaultPushSubscriptionManager>();
+        services.AddSchemataPush<TPushSubscription>();
     }
 }

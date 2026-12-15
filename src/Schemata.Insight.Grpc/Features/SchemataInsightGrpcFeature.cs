@@ -1,4 +1,5 @@
 using Grpc.AspNetCore.Server.Model;
+using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Routing;
@@ -8,7 +9,10 @@ using Microsoft.Extensions.DependencyInjection.Extensions;
 using Schemata.Core;
 using Schemata.Core.Features;
 using Schemata.Insight.Foundation.Features;
+using Schemata.Insight.Foundation;
+using Schemata.Transport.Grpc;
 using Schemata.Transport.Grpc.Features;
+using Schemata.Transport.Grpc.Linking;
 
 namespace Schemata.Insight.Grpc.Features;
 
@@ -34,7 +38,9 @@ public sealed class SchemataInsightGrpcFeature : FeatureBase
         IWebHostEnvironment environment
     ) {
         services.TryAddScoped<InsightGrpcService>();
+        services.TryAddEnumerable(ServiceDescriptor.Singleton<IGrpcLinkTargetResolver, InsightLinkTargetResolver>());
         services.TryAddEnumerable(ServiceDescriptor.Singleton<IServiceMethodProvider<InsightGrpcService>, InsightServiceMethodProvider>());
+        services.TryAddEnumerable(ServiceDescriptor.Singleton<IGrpcServiceDescriptorContributor, InsightGrpcServiceDescriptorContributor>());
     }
 
     public override void ConfigureEndpoints(
@@ -43,6 +49,12 @@ public sealed class SchemataInsightGrpcFeature : FeatureBase
         IConfiguration        configuration,
         IWebHostEnvironment   environment
     ) {
-        endpoints.MapGrpcService<InsightGrpcService>();
+        var service = endpoints.MapGrpcService<InsightGrpcService>();
+        if (app.ApplicationServices.GetService<InsightAuthenticationPolicy>() is { } auth) {
+            var policy = string.IsNullOrWhiteSpace(auth.Scheme)
+                ? new AuthorizationPolicyBuilder().RequireAuthenticatedUser().Build()
+                : new AuthorizationPolicyBuilder(auth.Scheme).RequireAuthenticatedUser().Build();
+            service.RequireAuthorization(policy);
+        }
     }
 }

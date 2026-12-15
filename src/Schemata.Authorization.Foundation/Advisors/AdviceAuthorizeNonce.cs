@@ -1,9 +1,10 @@
+using System.Collections.Generic;
 using System.Threading;
 using System.Threading.Tasks;
 using Microsoft.Extensions.Options;
 using Schemata.Abstractions;
 using Schemata.Abstractions.Advisors;
-using Schemata.Abstractions.Exceptions;
+using Schemata.Authorization.Skeleton.Exceptions;
 using Schemata.Authorization.Foundation.Authentication;
 using Schemata.Authorization.Skeleton.Advisors;
 using Schemata.Authorization.Skeleton.Contexts;
@@ -34,8 +35,10 @@ public static class AdviceAuthorizeNonce
 ///     <see cref="CodeFlowOptions.RequireNonce" /> is set.
 /// </remarks>
 /// <seealso cref="CodeFlowOptions" />
-public sealed class AdviceAuthorizeNonce<TApp>(IOptions<CodeFlowOptions> options) : IAuthorizeAdvisor<TApp>
+public sealed class AdviceAuthorizeNonce<TApp>(IOptions<CodeFlowOptions> options)
+    : IAuthorizeAdvisor<TApp>, IPushedAuthorizeAdvisor<TApp>
     where TApp : SchemataApplication
+
 {
     #region IAuthorizeAdvisor<TApp> Members
 
@@ -50,10 +53,7 @@ public sealed class AdviceAuthorizeNonce<TApp>(IOptions<CodeFlowOptions> options
          && !string.IsNullOrWhiteSpace(authz.Request?.ResponseType)
          && authz.Request.ResponseType.Contains(ResponseTypes.IdToken)
          && string.IsNullOrWhiteSpace(authz.Request.Nonce)) {
-            throw new OAuthException(
-                OAuthErrors.InvalidRequest,
-                string.Format(SchemataResources.GetResourceString(SchemataResources.NOT_EMPTY), Parameters.Nonce)
-            );
+            throw new OAuthException(OAuthErrors.InvalidRequest, SchemataResources.NOT_EMPTY, new Dictionary<string, string?> { ["value"] = Parameters.Nonce });
         }
 
         return Task.FromResult(AdviseResult.Continue);

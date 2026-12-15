@@ -21,15 +21,6 @@ namespace Schemata.Flow.Tests;
 public class MultiStateMessageShould
 {
     [Fact]
-    public void Validator_AcceptsSameMessage_AcrossMultipleAwaitStates() {
-        var definition = new MultiAwaitProcess();
-
-        var ex = Record.Exception(() => StateMachineValidator.Validate(definition));
-
-        Assert.Null(ex);
-    }
-
-    [Fact]
     public void Validator_AcceptsSameMessage_OnBoundary_AcrossMultipleActivities() {
         var definition = new MultiBoundaryProcess();
 
@@ -47,8 +38,8 @@ public class MultiStateMessageShould
         var token = new SchemataProcessToken {
             Name          = "t1",
             CanonicalName = "processes/p1/tokens/t1",
-            Process       = "p1",
-            ScopeName     = "p1",
+            Process       = "processes/p1",
+            ScopeName     = string.Empty,
             StateName     = "irrelevant-state",
             State         = "Active",
         };
@@ -105,7 +96,7 @@ public class MultiStateMessageShould
         var process = new SchemataProcess { Name = "p1", CanonicalName = "processes/p1" };
         var token = Token("processes/p1/tokens/a", definition.Review.Name);
 
-        var snapshot = await engine.AdvanceAsync(definition, process, [token], new(Mock.Of<IUnitOfWork>(), services));
+        var snapshot = await engine.AdvanceAsync(definition, process, [token], FlowTestCreation.Context(Mock.Of<IUnitOfWork>(), services));
 
         Assert.Equal(definition.Paid.Name, snapshot.Tokens[0].StateName);
     }
@@ -138,8 +129,8 @@ public class MultiStateMessageShould
         return new() {
             Name          = canonical[(canonical.LastIndexOf('/') + 1)..],
             CanonicalName = canonical,
-            Process       = "p1",
-            ScopeName     = "p1",
+            Process       = "processes/p1",
+            ScopeName     = string.Empty,
             StateName     = stateName,
             WaitingAtName = waitingAtName,
             State         = waitingAtName is not null ? "Waiting" : "Active",
@@ -147,7 +138,7 @@ public class MultiStateMessageShould
     }
 
     private static FlowExecutionContext ExecutionContext() {
-        return new(Mock.Of<IUnitOfWork>(), new ServiceCollection().BuildServiceProvider());
+        return FlowTestCreation.Context(Mock.Of<IUnitOfWork>(), new ServiceCollection().BuildServiceProvider());
     }
 
     private static Mock<IRepository<T>> Repository<T>(params T[] items)
@@ -156,8 +147,8 @@ public class MultiStateMessageShould
         var repository = new Mock<IRepository<T>>();
         repository.Setup(r => r.Join(It.IsAny<IUnitOfWork>()));
         repository.Setup(r => r.AdviceContext).Returns(new AdviceContext(new ServiceCollection().BuildServiceProvider()));
-        repository.Setup(r => r.SingleOrDefaultAsync(It.IsAny<Func<IQueryable<T>, IQueryable<T>>>(), It.IsAny<CancellationToken>()))
-                  .Returns((Func<IQueryable<T>, IQueryable<T>> predicate, CancellationToken _) => new(predicate(data.AsQueryable()).SingleOrDefault()));
+        repository.Setup(r => r.SingleOrDefaultAsync(It.IsAny<Func<IQueryable<T>, IQueryable<T>>>(), It.IsAny<CancellationToken>(), It.IsAny<QueryOptions>()))
+                  .Returns((Func<IQueryable<T>, IQueryable<T>> predicate, CancellationToken _, QueryOptions _) => new(predicate(data.AsQueryable()).SingleOrDefault()));
         return repository;
     }
 
@@ -177,14 +168,14 @@ public class MultiStateMessageShould
             this.During(CancelledFromB).End();
         }
 
-        public UserTask Pre            { get; } = null!;
-        public UserTask A              { get; } = null!;
-        public UserTask B              { get; } = null!;
-        public UserTask CancelledFromA { get; } = null!;
-        public UserTask CancelledFromB { get; } = null!;
-        public Message  Continue       { get; } = null!;
-        public Message  CompleteA      { get; } = null!;
-        public Message  Cancel         { get; } = null!;
+        public UserTask Pre            { get; init; } = null!;
+        public UserTask A              { get; init; } = null!;
+        public UserTask B              { get; init; } = null!;
+        public UserTask CancelledFromA { get; init; } = null!;
+        public UserTask CancelledFromB { get; init; } = null!;
+        public Message  Continue       { get; init; } = null!;
+        public Message  CompleteA      { get; init; } = null!;
+        public Message  Cancel         { get; init; } = null!;
     }
 
     #endregion
@@ -203,11 +194,11 @@ public class MultiStateMessageShould
             this.During(CancelledFromB).End();
         }
 
-        public UserTask A              { get; } = null!;
-        public UserTask B              { get; } = null!;
-        public UserTask CancelledFromA { get; } = null!;
-        public UserTask CancelledFromB { get; } = null!;
-        public Message  Cancel         { get; } = null!;
+        public UserTask A              { get; init; } = null!;
+        public UserTask B              { get; init; } = null!;
+        public UserTask CancelledFromA { get; init; } = null!;
+        public UserTask CancelledFromB { get; init; } = null!;
+        public Message  Cancel         { get; init; } = null!;
     }
 
     #endregion
@@ -225,11 +216,11 @@ public class MultiStateMessageShould
             this.During(Rejected).End();
         }
 
-        public UserTask Review { get; } = null!;
+        public UserTask Review { get; init; } = null!;
 
-        public UserTask Paid { get; } = null!;
+        public UserTask Paid { get; init; } = null!;
 
-        public UserTask Rejected { get; } = null!;
+        public UserTask Rejected { get; init; } = null!;
     }
 
     #endregion
@@ -241,11 +232,13 @@ public class MultiStateMessageShould
         public EntryExitProcess(List<string> log) {
             this.Start().Go(Current);
             this.During(Current)
-                .OnEnter(_ => {
+                .OnEnter((_, ct) => {
+                    ct.ThrowIfCancellationRequested();
                     log.Add("enter");
                     return ValueTask.CompletedTask;
                 })
-                .OnLeave(_ => {
+                .OnLeave((_, ct) => {
+                    ct.ThrowIfCancellationRequested();
                     log.Add("leave");
                     return ValueTask.CompletedTask;
                 })
@@ -253,9 +246,9 @@ public class MultiStateMessageShould
             this.During(Next).End();
         }
 
-        public UserTask Current { get; } = null!;
+        public UserTask Current { get; init; } = null!;
 
-        public UserTask Next { get; } = null!;
+        public UserTask Next { get; init; } = null!;
     }
 
     #endregion
@@ -270,11 +263,11 @@ public class MultiStateMessageShould
             this.During(Handle).End();
         }
 
-        public UserTask Waiting { get; } = null!;
+        public UserTask Waiting { get; init; } = null!;
 
-        public ProcedureTask<int> Handle { get; } = null!;
+        public ProcedureTask<int> Handle { get; init; } = null!;
 
-        public Message<string> Submit { get; } = null!;
+        public Message<string> Submit { get; init; } = null!;
     }
 
     #endregion

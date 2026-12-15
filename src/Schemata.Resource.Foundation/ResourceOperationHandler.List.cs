@@ -8,16 +8,21 @@ using System.Threading.Tasks;
 using Humanizer;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Options;
+using Schemata.Core.Building;
 using Schemata.Abstractions;
+using Schemata.Abstractions.Advisors;
 using Schemata.Abstractions.Entities;
+using Schemata.Abstractions.Errors;
 using Schemata.Abstractions.Exceptions;
 using Schemata.Abstractions.Resource;
 using Schemata.Advice;
 using Schemata.Common;
 using Schemata.Expressions.Skeleton;
+using Schemata.Entity.Repository;
 using Schemata.Mapping.Skeleton;
-using Schemata.Resource.Foundation.Advisors;
+using Schemata.Resource.Skeleton.Advisors;
 using Schemata.Resource.Foundation.Models;
+using Schemata.Resource.Skeleton;
 
 namespace Schemata.Resource.Foundation;
 
@@ -34,46 +39,43 @@ public sealed partial class ResourceOperationHandler<TEntity, TRequest, TDetail,
     /// </summary>
     /// <param name="request">The list request with filter, order, paging, and parent parameters.</param>
     /// <param name="principal">The optional <see cref="ClaimsPrincipal" />.</param>
+    /// <param name="ctx">The advisor context shared with the caller.</param>
     /// <param name="ct">A cancellation token.</param>
-    /// <returns>A <see cref="ListResultBase{TSummary}" /> with summaries and an optional next page token.</returns>
-    public async Task<ListResultBase<TSummary>> ListAsync(
+    /// <returns>A <see cref="ListResultBase{TEntity,TSummary}" /> with summaries and an optional next page token.</returns>
+    public async Task<ListResultBase<TEntity, TSummary>> ListAsync(
         ListRequest        request,
         ClaimsPrincipal?   principal,
+        AdviceContext      ctx,
         CancellationToken? ct
     ) {
         ct ??= CancellationToken.None;
 
-        var ctx = CreateAdviceContext();
-
-        var gate = await RunPipelineAsync<ListResultBase<TSummary>>(
-            ctx,
-            () => Advisor.For<IResourceRequestAdvisor<TEntity>>()
-                         .RunAsync(ctx, principal, nameof(Operations.List), ct.Value), CollectionNotFound);
-        if (gate is not null) {
-            return gate;
-        }
-
         var container = new ResourceRequestContainer<TEntity>();
 
-        var requestResult = await RunPipelineAsync<ListResultBase<TSummary>>(
-            ctx,
-            () => Advisor.For<IResourceListRequestAdvisor<TEntity>>()
-                         .RunAsync(ctx, request, container, principal, ct.Value), CollectionNotFound);
+        var requestOutput = new HandledResponse<ListResultBase<TEntity, TSummary>>();
+        var requestResult = await HandledResponseRunner.RunAsync(
+            requestOutput,
+            () => Advisor.For<IResourceListRequestAdvisor<TEntity, TSummary>>()
+                         .RunAsync(ctx, request, container, principal, requestOutput, ct.Value), CollectionNotFound);
         if (requestResult is not null) {
             return requestResult;
         }
 
         ResourceIdentifiers.ApplyParent(container, request.Parent);
 
-        var token = await PageToken.FromStringAsync(request.PageToken, Protector)
+        var caller = ProtectedContinuationCaller.Bind(principal);
+
+        var token = PageToken.FromString(request.PageToken, Protector)
                  ?? new PageToken {
                         Parent      = request.Parent,
                         Filter      = request.Filter,
                         Language    = request.Language,
                         OrderBy     = request.OrderBy,
                         ShowDeleted = request.ShowDeleted,
+                        Caller      = caller,
                     };
-        if (token.Parent != request.Parent
+        if (token.Caller != caller
+         || token.Parent != request.Parent
          || token.Filter != request.Filter
          || token.Language != request.Language
          || token.OrderBy != request.OrderBy
@@ -85,11 +87,13 @@ public sealed partial class ResourceOperationHandler<TEntity, TRequest, TDetail,
             }]);
         }
 
+        var (defaultPageSize, maxPageSize) = ResolvePagingPolicy();
+
         if (request.PageSize is < 0) {
             throw new ValidationException([new() {
                 Field       = nameof(request.PageSize).Underscore(),
-                Description = SchemataResources.GetResourceString(SchemataResources.INVALID_PAGE_SIZE),
-                Reason      = SchemataResources.INVALID_PAGE_SIZE,
+                Description = ResourceResources.GetResourceString(ResourceResources.INVALID_PAGE_SIZE),
+                Reason      = ResourceResources.INVALID_PAGE_SIZE,
             }]);
         }
 
@@ -97,14 +101,26 @@ public sealed partial class ResourceOperationHandler<TEntity, TRequest, TDetail,
             token.PageSize = request.PageSize.Value;
         }
 
-        token.PageSize = token.PageSize switch {
-            <= 0  => 25,
-            > 100 => 100,
-            var _ => token.PageSize,
-        };
+        // A continuation that omits page_size keeps the token's effective size, still subject
+        // to the current maximum; an explicit zero adopts the effective default. The skip
+        // offset is unaffected, so a shrunk continuation page resumes exactly where the
+        // previous page ended.
+        if (token.PageSize <= 0) {
+            token.PageSize = defaultPageSize;
+        } else if (token.PageSize > maxPageSize) {
+            token.PageSize = maxPageSize;
+        }
 
         if (request.Skip.HasValue) {
-            token.Skip += request.Skip.Value;
+            try {
+                token.Skip = checked(token.Skip + request.Skip.Value);
+            } catch (OverflowException) {
+                throw new ValidationException([new() {
+                    Field       = nameof(request.PageToken).Underscore(),
+                    Description = SchemataResources.GetResourceString(SchemataResources.INVALID_PAGE_TOKEN),
+                    Reason      = SchemataResources.INVALID_PAGE_TOKEN,
+                }]);
+            }
         }
 
         if (token.Skip < 0) {
@@ -120,7 +136,7 @@ public sealed partial class ResourceOperationHandler<TEntity, TRequest, TDetail,
                 var tree = compiler.Parse(request.Filter);
                 if (resolved.Filtering is FilteringMode.Residual) {
                     var planner = _sp.GetRequiredKeyedService<IExpressionPushdownPlanner>(resolved.Language);
-                    var plan    = planner.Plan(tree, ExpressionCapabilities.Relational);
+                    var plan = planner.Plan(tree, ExpressionCapabilities.Relational, typeof(TEntity));
                     if (plan.Pushed is not null) {
                         container.ApplyWhere(compiler.Compile<TEntity, bool>(plan.Pushed));
                     }
@@ -135,28 +151,36 @@ public sealed partial class ResourceOperationHandler<TEntity, TRequest, TDetail,
                 throw new ValidationException([new() {
                     Field = nameof(request.Filter).Underscore(),
                     Description = string.Format(SchemataResources.GetResourceString(SchemataResources.INVALID_EXPRESSION), "filter"),
-                    Reason = SchemataResources.INVALID_FILTER,
+                    Reason = ResourceResources.INVALID_FILTER,
                 }]);
             }
         }
 
         Func<IQueryable<TEntity>, IOrderedQueryable<TEntity>>? order = null;
         if (!string.IsNullOrWhiteSpace(request.OrderBy)) {
+            ValidationException InvalidOrderBy() {
+                return new([new() {
+                    Field       = nameof(request.OrderBy).Underscore(),
+                    Description = string.Format(SchemataResources.GetResourceString(SchemataResources.INVALID_EXPRESSION), "order_by"),
+                    Reason      = SchemataResources.INVALID_ORDER_BY,
+                }]);
+            }
+
+            var compiler = _sp.GetService<IOrderCompiler>();
+            if (compiler is null) {
+                throw InvalidOrderBy();
+            }
+
             try {
-                var compiler = _sp.GetRequiredService<IOrderCompiler>();
                 order = compiler.CompileOrder<TEntity>(request.OrderBy);
             } catch (ArgumentException) {
-                throw new ValidationException([new() {
-                    Field = nameof(request.OrderBy).Underscore(),
-                    Description = string.Format(SchemataResources.GetResourceString(SchemataResources.INVALID_EXPRESSION), "order_by"),
-                    Reason = SchemataResources.INVALID_ORDER_BY,
-                }]);
+                throw InvalidOrderBy();
             }
         }
 
         container.ApplyOrdering(KeyOrdering<TEntity>.Compose(order));
 
-        using var suppression = request.ShowDeleted is true ? _repository.SuppressQuerySoftDelete() : null;
+        var options = new QueryOptions(IgnoreSoftDelete: request.ShowDeleted is true);
 
         List<TSummary> summaries;
         bool           hasMore;
@@ -165,9 +189,12 @@ public sealed partial class ResourceOperationHandler<TEntity, TRequest, TDetail,
         if (residual is null) {
             totalSize = ResolveTotalSizeMode() switch {
                 TotalSizeMode.None => null,
-                TotalSizeMode.Estimated => (int)Math.Min(
-                    await _repository.EstimateCountAsync(q => container.Query(q), ct.Value), int.MaxValue),
-                var _ => await _repository.CountAsync(q => container.Query(q), ct.Value),
+                TotalSizeMode.Estimated => await _repository.EstimateCountAsync(q => container.Query(q), ct.Value, options) switch {
+                    null => null,
+                    < 0 => throw new InvalidOperationException("A count estimate cannot be negative."),
+                    var estimate => (int)Math.Min(estimate.Value, int.MaxValue),
+                },
+                var _ => await _repository.CountAsync(q => container.Query(q), ct.Value, options),
             };
 
             // The extra look-ahead row detects a following page; AIP-158 forbids a
@@ -175,29 +202,44 @@ public sealed partial class ResourceOperationHandler<TEntity, TRequest, TDetail,
             // relied on once total_size becomes optional.
             container.ApplyPaginating(token, 1);
 
-            var entities = _repository.ListAsync(q => container.Query(q), ct.Value);
-            summaries = await _mapper.EachAsync<TEntity, TSummary>(entities, ct.Value).ToListAsync(ct.Value);
-
-            hasMore = summaries.Count > token.PageSize;
+            var source = await _repository.ListAsync(q => container.Query(q), ct.Value, options)
+                                          .ToListAsync(ct.Value);
+            hasMore = source.Count > token.PageSize;
             if (hasMore) {
-                summaries.RemoveAt(summaries.Count - 1);
+                source.RemoveAt(source.Count - 1);
+            }
+
+            summaries = new(source.Count);
+            foreach (var entity in source) {
+                if (_mapper.Map<TEntity, TSummary>(entity) is { } summary) {
+                    summaries.Add(summary);
+                }
             }
         } else {
             var mode = ResolveTotalSizeMode();
+            if (resolved is not { } language) {
+                throw new InvalidOperationException("A residual page requires a resolved expression language.");
+            }
 
             // The residual runs locally over the pushed superset, so paging and an exact total are
             // computed after the residual rather than in the backend query.
-            var superset = _repository.ListAsync(q => container.Query(q), ct.Value);
-            var scan = await ResidualPage.ScanAsync(
-                superset, residual, token.Skip, token.PageSize, resolved!.MaxResidualScanRows,
-                mode is TotalSizeMode.Exact, ct.Value);
+            var superset = _repository.ListAsync(q => container.Query(q), ct.Value, options);
+            (List<TEntity> Page, bool HasMore, int? Total) scan;
+            try {
+                scan = await ResidualPage.ScanAsync(
+                    superset, residual, token.Skip, token.PageSize, language.MaxResidualScanRows,
+                    mode is TotalSizeMode.Exact, ct.Value);
+            } catch (ResidualScanLimitExceededException ex) {
+                throw new FailedPreconditionException([
+                    new PreconditionViolation {
+                        Type        = ResourceNameDescriptor.ForType<TEntity>().Singular,
+                        Subject     = nameof(ExpressionLanguageOptions.MaxResidualScanRows),
+                        Description = ex.Message,
+                    },
+                ]);
+            }
 
-            totalSize = mode switch {
-                TotalSizeMode.None => null,
-                TotalSizeMode.Estimated => (int)Math.Min(
-                    await _repository.EstimateCountAsync(q => container.Query(q), ct.Value), int.MaxValue),
-                var _ => scan.Total,
-            };
+            totalSize = scan.Total;
 
             summaries = new(scan.Page.Count);
             foreach (var entity in scan.Page) {
@@ -210,22 +252,23 @@ public sealed partial class ResourceOperationHandler<TEntity, TRequest, TDetail,
             hasMore = scan.HasMore;
         }
 
-        token.Skip += token.PageSize;
+        string? nextPageToken = null;
+        if (hasMore) {
+            try {
+                token.Skip = checked(token.Skip + token.PageSize);
+            } catch (OverflowException) {
+                throw new ValidationException([new() {
+                    Field       = nameof(request.PageToken).Underscore(),
+                    Description = SchemataResources.GetResourceString(SchemataResources.INVALID_PAGE_TOKEN),
+                    Reason      = SchemataResources.INVALID_PAGE_TOKEN,
+                }]);
+            }
 
-        string? nextPageToken = hasMore ? await token.ToStringAsync(Protector) : null;
-
-        var immutable = summaries.ToImmutableArray();
-
-        var responseResult = await RunPipelineAsync<ListResultBase<TSummary>>(
-            ctx,
-            () => Advisor.For<IResourceListResponseAdvisor<TSummary>>().RunAsync(ctx, immutable, principal, ct.Value),
-            CollectionNotFound);
-        if (responseResult is not null) {
-            return responseResult;
+            nextPageToken = token.ToString(Protector);
         }
 
         return new() {
-            TotalSize = totalSize, Entities = immutable, NextPageToken = nextPageToken,
+            TotalSize = totalSize, Entities = summaries.ToImmutableArray(), NextPageToken = nextPageToken,
         };
     }
 
@@ -238,7 +281,7 @@ public sealed partial class ResourceOperationHandler<TEntity, TRequest, TDetail,
             throw new ValidationException([new() {
                 Field       = nameof(ListRequest.Language).Underscore(),
                 Description = string.Format(SchemataResources.GetResourceString(SchemataResources.INVALID_EXPRESSION), "language"),
-                Reason      = SchemataResources.INVALID_FILTER,
+                Reason      = ResourceResources.INVALID_FILTER,
             }]);
         }
     }

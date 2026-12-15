@@ -31,6 +31,7 @@ public static class SchemataRepositoryBuilderExtensions
             options.Configure(configure);
         }
 
+        builder.Services.TryAddScoped<QueryCacheContext>();
         builder.Services.TryAddEnumerable(ServiceDescriptor.Scoped(typeof(IRepositoryQueryAdvisor<,,>), typeof(AdviceQueryCache<,,>)));
         builder.Services.TryAddEnumerable(ServiceDescriptor.Scoped(typeof(IRepositoryResultAdvisor<,,>), typeof(AdviceResultCache<,,>)));
         builder.Services.TryAddEnumerable(ServiceDescriptor.Scoped(typeof(IRepositoryCommittedAdvisor<>), typeof(AdviceCommittedEvictCache<>)));

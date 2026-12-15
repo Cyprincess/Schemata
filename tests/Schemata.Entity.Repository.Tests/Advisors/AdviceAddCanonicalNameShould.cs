@@ -1,9 +1,9 @@
+using System;
 using System.Threading;
 using System.Threading.Tasks;
 using Microsoft.Extensions.DependencyInjection;
 using Moq;
 using Schemata.Abstractions.Advisors;
-using Schemata.Common;
 using Schemata.Entity.Repository.Advisors;
 using Schemata.Entity.Repository.Tests.Fixtures;
 using Xunit;
@@ -17,9 +17,9 @@ public class AdviceAddCanonicalNameShould
         var advisor    = new AdviceAddCanonicalName<Student>();
         var ctx        = new AdviceContext(new ServiceCollection().BuildServiceProvider());
         var repository = new Mock<IRepository<Student>>().Object;
-        var entity     = new Student { Uid = Identifiers.NewUid(), Name = "alice" };
+        var entity     = new Student { Uid = Guid.NewGuid(), Name = "alice" };
 
-        var result = await advisor.AdviseAsync(ctx, repository, entity, CancellationToken.None);
+        var result = await advisor.AdviseAsync(ctx, repository, entity, default, CancellationToken.None);
 
         Assert.Equal(AdviseResult.Continue, result);
         Assert.Equal("students/alice", entity.CanonicalName);
@@ -32,7 +32,7 @@ public class AdviceAddCanonicalNameShould
         var repository = new Mock<IRepository<PlainEntity>>().Object;
         var entity     = new PlainEntity();
 
-        var result = await advisor.AdviseAsync(ctx, repository, entity, CancellationToken.None);
+        var result = await advisor.AdviseAsync(ctx, repository, entity, default, CancellationToken.None);
 
         Assert.Equal(AdviseResult.Continue, result);
     }
@@ -44,7 +44,7 @@ public class AdviceAddCanonicalNameShould
         var repository = new Mock<IRepository<NoPatternEntity>>().Object;
         var entity     = new NoPatternEntity { Name = "test", CanonicalName = null };
 
-        var result = await advisor.AdviseAsync(ctx, repository, entity, CancellationToken.None);
+        var result = await advisor.AdviseAsync(ctx, repository, entity, default, CancellationToken.None);
 
         Assert.Equal(AdviseResult.Continue, result);
         Assert.Null(entity.CanonicalName);

@@ -1,9 +1,10 @@
-# State Machine Engine
+# State machine engine
 
-`Schemata.Flow.StateMachine` is the default execution engine for Flow. `UseStateMachine()` on the
+`Schemata.Flow.StateMachine` supplies the single-token runtime selected by default. `UseStateMachine()` on the
 flow builder activates `SchemataFlowStateMachineFeature`, which registers the engine and its
 validator under the `"statemachine"` key. Every process registered through
-`SchemataFlowBuilder.Use<TProcess>()` with no explicit engine runs on this key.
+`SchemataFlowBuilder.Use<TProcess>()` with no explicit engine selects this key. Install the runtime
+explicitly; opening a Flow builder only installs the foundation.
 
 ## Where the code lives
 
@@ -11,16 +12,10 @@ validator under the `"statemachine"` key. Every process registered through
 | ---------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `Schemata.Flow.StateMachine` | `StateMachineEngine.cs`, `StateMachineFlowEngineValidator.cs`, `StateMachineValidator.cs`, `Features/SchemataFlowStateMachineFeature.cs`, `Extensions/FlowStateMachineBuilderExtensions.cs` |
 
-## How it gets registered
+## Runtime registration
 
-`SchemataFlowStateMachineFeature` carries `[DependsOn<SchemataFlowFeature>]` and runs:
-
-```csharp
-services.TryAddKeyedSingleton<IFlowRuntime, StateMachineEngine>(FlowConstants.Engines.StateMachine);
-
-services.TryAddEnumerable(
-    ServiceDescriptor.Singleton<IFlowEngineValidator, StateMachineFlowEngineValidator>());
-```
+`SchemataFlowStateMachineFeature` registers the closed typed runtime as a keyed singleton,
+forwards the engine-neutral lookup to it, and adds an enumerable validator.
 
 The engine key is `FlowConstants.Engines.StateMachine`, the string `"statemachine"`.
 `SchemataFlowBuilder.Use<TProcess>()` defaults to this key when none is given.
@@ -39,7 +34,7 @@ flow.Use<ComplexProcess>(engine: "my-engine");     // custom keyed engine
 `FlowConstants.Engines` also defines `Bpmn` (`"bpmn"`), the key under which
 `Schemata.Flow.Bpmn.BpmnEngine` registers itself when `UseBpmn()` is on.
 
-## What the engine does
+## Runtime methods
 
 `StateMachineEngine` implements the four `IFlowRuntime` methods over a stateless traversal:
 
@@ -88,27 +83,21 @@ that uses these shapes fails fast at startup rather than at runtime on a specifi
 
 ## Plugging in a custom engine
 
-Register an alternative as a keyed singleton, then point processes at it:
-
-```csharp
-services.TryAddKeyedSingleton<IFlowRuntime, MyParallelEngine>("parallel");
-
-builder.UseFlow().Use<ComplexProcess>(engine: "parallel");
-```
-
-The state machine remains registered and keeps serving processes on the default key, because
-`TryAddKeyedSingleton` and `TryAddEnumerable` are non-replacing.
+Register a singleton implementing `IFlowRuntime<TProcess, TToken, TTransition>` for the host's
+persisted types and forward `IFlowRuntime` to it using the same key. Select that key with
+`Use<ComplexProcess>(engine: "parallel")`. Definitions that omit their engine still select
+`statemachine`, which also needs its own explicit registration.
 
 ## Extension points
 
-- Implement `IFlowRuntime` and register it under a new key to add an engine.
+- Register the [typed runtime and engine identity](engine.md#iflowruntime) under a new key.
 - Implement `IFlowEngineValidator` and register via `TryAddEnumerable` to validate a custom engine.
 
 ## Caveats
 
-- `TryAddKeyedSingleton` means a registration of `IFlowRuntime` under `"statemachine"` made before
-  `SchemataFlowStateMachineFeature` runs wins, which is how you replace the default engine
-  without removing the feature.
+- Override the closed typed runtime for `statemachine` before the feature's `TryAddKeyedSingleton`
+  if you need that key to execute a replacement engine. Replacing only the identity service does
+  not replace the runtime that handlers resolve.
 - `SchemataFlowStateMachineFeature` is gated on `SchemataFlowFeature`; chain `.UseFlow()` before
   `.UseStateMachine()` so the foundation services exist.
 - `ResolveSingleToken` throws before the engine inspects state; a persisted process whose token

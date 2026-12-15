@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Globalization;
 using System.Linq;
+using System.Resources;
 using System.Text.RegularExpressions;
 
 namespace Schemata.Abstractions.Errors;
@@ -26,6 +27,49 @@ namespace Schemata.Abstractions.Errors;
 /// </remarks>
 public static partial class LocalizedMessageFormatter
 {
+    private static readonly object            Lock      = new();
+    private static volatile ResourceManager[] _managers = [SchemataResources.ResourceManager];
+
+    /// <summary>
+    ///     Registers a domain <see cref="ResourceManager" /> for cross-assembly error localization.
+    /// </summary>
+    /// <param name="manager">The resource manager to register; duplicate base names are ignored.</param>
+    public static void Register(ResourceManager manager) {
+        ArgumentNullException.ThrowIfNull(manager);
+        lock (Lock) {
+            if (Array.Exists(_managers, existing => string.Equals(existing.BaseName, manager.BaseName, StringComparison.Ordinal))) {
+                return;
+            }
+
+            _managers = [.. _managers, manager];
+        }
+    }
+
+    /// <summary>
+    ///     Resolves a template string across the core and registered domain resource managers.
+    /// </summary>
+    /// <param name="resourceKey">The resx data name.</param>
+    /// <param name="culture">Target lookup culture.</param>
+    /// <returns>The matching template string, or <see langword="null" /> when no manager defines the key.</returns>
+    public static string? TryGetString(string? resourceKey, CultureInfo culture) {
+        if (resourceKey is not { Length: > 0 }) {
+            return null;
+        }
+
+        var managers = _managers;
+        foreach (var manager in managers) {
+            try {
+                if (manager.GetString(resourceKey, culture) is { } found) {
+                    return found;
+                }
+            } catch (Exception) {
+                // A missing or unreadable resource set must not block probing subsequent managers.
+            }
+        }
+
+        return null;
+    }
+
     /// <summary>
     ///     Renders <paramref name="template" /> with <paramref name="args" /> using the
     ///     <see cref="CultureInfo.InvariantCulture" /> formatter.
@@ -38,8 +82,7 @@ public static partial class LocalizedMessageFormatter
     }
 
     /// <summary>
-    ///     Resolves <paramref name="resourceKey" /> from
-    ///     <see cref="SchemataResources" /> in
+    ///     Resolves <paramref name="resourceKey" /> across registered resource managers in
     ///     <see cref="CultureInfo.InvariantCulture" /> and renders it with
     ///     <paramref name="args" />.
     /// </summary>
@@ -47,8 +90,28 @@ public static partial class LocalizedMessageFormatter
     /// <param name="args">Optional named substitution arguments.</param>
     /// <returns>The English-invariant rendered message.</returns>
     public static string? FormatInvariant(string resourceKey, IReadOnlyDictionary<string, string?>? args = null) {
-        var template = SchemataResources.ResourceManager.GetString(resourceKey, CultureInfo.InvariantCulture);
+        var template = TryGetString(resourceKey, CultureInfo.InvariantCulture);
         return Format(template, args is null ? null : NormalizeMetadata(args), CultureInfo.InvariantCulture);
+    }
+
+    /// <summary>
+    ///     Resolves <paramref name="resourceKey" /> across registered resource managers in
+    ///     the current UI culture and renders it with <paramref name="args" />, for messages
+    ///     delivered to the caller without a locale-aware response boundary.
+    /// </summary>
+    /// <param name="resourceKey">The resx data name.</param>
+    /// <param name="args">Optional named substitution arguments.</param>
+    public static string? FormatLocalized(string resourceKey, IReadOnlyDictionary<string, string?>? args = null) {
+        var template = TryGetString(resourceKey, CultureInfo.CurrentUICulture);
+        return Format(template, args is null ? null : NormalizeMetadata(args), CultureInfo.CurrentCulture);
+    }
+
+    /// <summary>
+    ///     Whether the template carries named or positional placeholders that require
+    ///     arguments to render.
+    /// </summary>
+    internal static bool HasPlaceholders(string? template) {
+        return template is not null && (NamedPlaceholderPattern().IsMatch(template) || PositionalPlaceholderPattern().IsMatch(template));
     }
 
     internal static Dictionary<string, string> NormalizeMetadata(IReadOnlyDictionary<string, string?> args) {
@@ -101,6 +164,9 @@ public static partial class LocalizedMessageFormatter
             return template;
         }
     }
+
+    [GeneratedRegex(@"\{\d+\}", RegexOptions.Compiled)]
+    private static partial Regex PositionalPlaceholderPattern();
 
     [GeneratedRegex(@"\{(?<name>[A-Za-z_][A-Za-z0-9_]*)\}", RegexOptions.Compiled)]
     private static partial Regex NamedPlaceholderPattern();

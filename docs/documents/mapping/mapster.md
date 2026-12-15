@@ -1,88 +1,37 @@
-# Mapster Adapter
+# Mapster adapter
 
-`Schemata.Mapping.Mapster` implements `Schemata.Mapping.Skeleton.ISimpleMapper` over Mapster. It
-translates `SchemataMappingOptions` into a `Mapster.TypeAdapterConfig` at startup and registers
-that configuration as a singleton.
+`Schemata.Mapping.Mapster` implements `ISimpleMapper` over Mapster. The adapter gives merge calls an existing destination reference even when the engine returns a replacement record.
+
+## Where the code lives
+
+| Item | Path |
+| --- | --- |
+| Engine setup | `src/Schemata.Mapping.Mapster/SchemataMappingBuilderExtensions.cs` |
+| Rule translation | `src/Schemata.Mapping.Mapster/MapsterConfigurator.cs` |
+| Mapping entry points | `src/Schemata.Mapping.Mapster/SimpleMapper.cs` |
+| Merge, mask and replacement copy | `src/Schemata.Mapping.Foundation/SimpleMapperHelper.cs` |
 
 ## Activation
 
-```csharp
-builder.UseSchemata(schema => {
-    schema.UseMapster();
-    // schema.UseMapping().UseMapster() is the same call chain
-});
-```
+Select `UseMapster()` on `SchemataBuilder` or `SchemataMappingBuilder`. When DI resolves the configuration singleton, the factory clones `TypeAdapterConfig.GlobalSettings`, enables null skipping and reference preservation on the clone, and translates the configured rules. The mapping feature registers the adapter as scoped `ISimpleMapper`, preserving an earlier service registration.
 
-`SchemataMappingBuilder.UseMapster()`:
+## Mapster configurator
 
-1. Registers `TypeAdapterConfig` as a singleton. The factory clones
-   `TypeAdapterConfig.GlobalSettings`, applies `Default.IgnoreNullValues(true).PreserveReference(true)`,
-   then runs `MapsterConfigurator.Configure`.
-2. Adds `SchemataMappingFeature<Schemata.Mapping.Mapster.SimpleMapper>`
-   (Priority `Orders.Extension + 60_000_000`).
-
-The configuration is a clone of the global settings, so the process-wide `TypeAdapterConfig` stays
-untouched.
-
-## MapsterConfigurator
-
-`Schemata.Mapping.Mapster.MapsterConfigurator.Configure` groups `SchemataMappingOptions.Mappings`
-by `(SourceType, DestinationType)` and applies each group through `NewConfig<TSource, TDestination>()`:
-
-```csharp
-public static TypeAdapterConfig Configure(
-    TypeAdapterConfig      config,
-    SchemataMappingOptions options)
-```
-
-Per-field rules from each `IMapping.Invoke(...)`:
-
-- `MapWith(converter)` for a whole-object converter (`With`).
-- `Ignore(member)` for `Ignore()`.
-- `IgnoreIf(predicate, member)` for `Ignore(predicate)`.
-- `Map(member, expression)` for `For(...).From(...)`.
+`MapsterConfigurator` groups the configured rules by source and destination type, then opens `NewConfig<TSource, TDestination>()` for each pair. It translates `With` to `MapWith`, `Ignore` to `Ignore` or `IgnoreIf`, and `For`/`From` to `Map`. An empty fluent declaration contributes no rules to group; convention-only mapping is Mapster's own behavior.
 
 ## Null handling
 
-`Default.IgnoreNullValues(true)` is the engine-level half of the merge contract: a null source
-member is skipped, so the destination keeps its value. `Default.PreserveReference(true)` handles
-circular graphs. The framework still wraps `Map(source, destination)` in
-`SimpleMapperHelper.MapMerging`, which additionally treats whitespace-only strings as unpopulated.
-The result matches the AutoMapper adapter:
-
-- `Map<TSource, TDestination>(source)` produces a fresh object and copies null members.
-- `Map(source, destination)` merges; null or blank source members keep the destination value.
-- `Map(source, destination, fields)` masks; a masked field is authoritative and can be cleared.
+Fresh-instance mapping returns the engine's result. Merge and mask calls use the common [mapping semantics](overview.md#merge-semantics). A merge restores matching destination fields when the source member is null or blank. A masked leaf copies the value from a fresh mapped projection, including null when that is the mapped value.
 
 ## SimpleMapper
 
-`Schemata.Mapping.Mapster.SimpleMapper` wraps a `MapsterMapper.Mapper` built from the singleton
-`TypeAdapterConfig`. When mapping into an existing target, Mapster can return a different
-instance for a record. `SimpleMapperHelper.ReconcileReplacement` copies writable properties
-back to the supplied target when the result is a different, non-null object. Both merge and
-field-mask mapping use this step.
+`ISimpleMapper.Map(source, destination)` returns `void`. When Mapster's map-to-target call yields a distinct non-null result, `ReconcileReplacement` copies its writable public properties onto the supplied destination. It leaves the destination reference intact. The merge helper then restores the saved null or blank matching fields. No copy runs when Mapster returns the supplied reference.
 
-## Declaring mappings
-
-```csharp
-schema.UseMapster()
-      .Map<StudentRequest, Student>()
-      .Map<Student, StudentDetail>(map => {
-          map.For(d => d.FullName).From(s => s.FirstName + " " + s.LastName);
-          map.For(d => d.Nickname).Ignore((s, _) => s.Name == "Hidden");
-      });
-```
-
-`Map<TSource, TDestination>()` without a configure action registers a type pair whose member-name
-matches map automatically, under the global `IgnoreNullValues(true)`.
+For a non-null source and destination, an explicit mask projects to a new instance and copies only selected properties, even when the mask selects every writable property. That path consumes the projected result directly. The reconciliation delegate is present on the mask overload's engine fallback for a null source or destination.
 
 ## Caveats
 
-- `TypeAdapterConfig` is built once as a singleton. The fluent surface still validates field
-  mappings at startup: `Map<,>.Compile()` throws when a non-ignored, non-converter field lacks a
-  source expression.
-- A field mapping that must copy null source values needs `config.NewConfig<TSource, TDestination>()
-.IgnoreNullValues(false)`, applied to the resolved `TypeAdapterConfig`.
+Reconciliation copies only writable properties; it cannot replace the caller's reference or change constructor-only state. Use `Map<TSource, TDestination>(source)` and retain the returned instance when the whole destination needs replacement.
 
 ## See also
 

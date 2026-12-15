@@ -1,13 +1,17 @@
+using System;
+using System.Collections.Generic;
+using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
 using Microsoft.Extensions.Options;
 using Schemata.Abstractions;
 using Schemata.Abstractions.Advisors;
-using Schemata.Abstractions.Exceptions;
+using Schemata.Authorization.Skeleton.Exceptions;
 using Schemata.Authorization.Foundation.Authentication;
 using Schemata.Authorization.Skeleton.Advisors;
 using Schemata.Authorization.Skeleton.Contexts;
 using Schemata.Authorization.Skeleton.Entities;
+using Schemata.Authorization.Skeleton;
 using static Schemata.Authorization.Skeleton.AuthorizationConstants;
 
 namespace Schemata.Authorization.Foundation.Advisors;
@@ -16,7 +20,7 @@ namespace Schemata.Authorization.Foundation.Advisors;
 public static class AdviceAuthorizePkce
 {
     /// <summary>The default advisor ordering value.</summary>
-    public const int DefaultOrder = AdviceAuthorizeScopeValidation.DefaultOrder + 10_000_000;
+    public const int DefaultOrder = AdviceAuthorizeResource.DefaultOrder + 10_000_000;
 }
 
 /// <summary>
@@ -35,16 +39,17 @@ public static class AdviceAuthorizePkce
 /// </summary>
 /// <typeparam name="TApp">The application entity type.</typeparam>
 /// <remarks>
-///     When PKCE is required (either at the server level via
-///     <see cref="CodeFlowOptions.RequirePkce" /> or the application level via
-///     <see cref="SchemataApplication.RequirePkce" />), the <c>code_challenge</c> must be present.
+///     When PKCE is required at the server level via
+///     <see cref="CodeFlowOptions.RequirePkce" /> and the response type contains <c>code</c>, the
+///     <c>code_challenge</c> must be present.
 ///     If <c>code_challenge_method</c> is omitted, <c>plain</c> is assumed per RFC 7636.
 ///     When <see cref="CodeFlowOptions.RequirePkceS256" /> is true, only <c>S256</c> is accepted.
 /// </remarks>
 /// <seealso cref="CodeFlowOptions" />
-/// <seealso cref="AdviceCodeExchangePkce{TApp, TToken}" />
-public sealed class AdviceAuthorizePkce<TApp>(IOptions<CodeFlowOptions> options) : IAuthorizeAdvisor<TApp>
+public sealed class AdviceAuthorizePkce<TApp>(IOptions<CodeFlowOptions> options)
+    : IAuthorizeAdvisor<TApp>, IPushedAuthorizeAdvisor<TApp>
     where TApp : SchemataApplication
+
 {
     #region IAuthorizeAdvisor<TApp> Members
 
@@ -56,25 +61,27 @@ public sealed class AdviceAuthorizePkce<TApp>(IOptions<CodeFlowOptions> options)
         CancellationToken      ct = default
     ) {
         var required = options.Value.RequirePkce;
-        if (authz.Application?.RequirePkce.HasValue == true) {
-            required = authz.Application.RequirePkce.Value;
-        }
 
-        if (required && string.IsNullOrWhiteSpace(authz.Request?.CodeChallenge)) {
+        var codeFlow = authz.Request?.ResponseTypes.Contains(ResponseTypes.Code) == true;
+
+        // PKCE applies to the authorization code flow. A challenge supplied for another
+        // response type is still checked for RFC 7636 grammar when present.
+        if (required && codeFlow && string.IsNullOrEmpty(authz.Request?.CodeChallenge)) {
             throw new OAuthException(
                 OAuthErrors.InvalidRequest,
-                string.Format(SchemataResources.GetResourceString(SchemataResources.NOT_EMPTY), Parameters.CodeChallenge)
+                SchemataResources.NOT_EMPTY,
+                new Dictionary<string, string?> { ["value"] = Parameters.CodeChallenge }
             );
         }
 
-        if (string.IsNullOrWhiteSpace(authz.Request?.CodeChallenge)) {
+        if (string.IsNullOrEmpty(authz.Request?.CodeChallenge)) {
             return Task.FromResult(AdviseResult.Continue);
         }
 
-        if (!PkceValidation.IsValid(authz.Request.CodeChallenge)) {
+        if (!Pkce.IsValid(authz.Request.CodeChallenge)) {
             throw new OAuthException(
                 OAuthErrors.InvalidRequest,
-                string.Format(SchemataResources.GetResourceString(SchemataResources.NOT_SUPPORTED), Parameters.CodeChallenge)
+                AuthorizationResources.CODE_CHALLENGE_INVALID
             );
         }
 
@@ -95,17 +102,17 @@ public sealed class AdviceAuthorizePkce<TApp>(IOptions<CodeFlowOptions> options)
             case PkceMethods.Plain:
                 throw new OAuthException(
                     OAuthErrors.InvalidRequest,
-                    string.Format(SchemataResources.GetResourceString(SchemataResources.NOT_SUPPORTED), PkceMethods.Plain)
+                    AuthorizationResources.CODE_CHALLENGE_METHOD_NOT_ALLOWED,
+                    new Dictionary<string, string?> { ["value"] = PkceMethods.Plain }
                 );
             default:
                 throw new OAuthException(
                     OAuthErrors.InvalidRequest,
-                    string.Format(
-                        SchemataResources.GetResourceString(SchemataResources.NOT_SUPPORTED),
-                        Parameters.CodeChallengeMethod
-                    )
+                    AuthorizationResources.NOT_SUPPORTED,
+                    new Dictionary<string, string?> { ["value"] = method }
                 );
         }
+
 
         return Task.FromResult(AdviseResult.Continue);
     }

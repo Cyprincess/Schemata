@@ -1,10 +1,12 @@
-# Adding a Resource
+# Add a resource
 
 ## What you'll build
 
 A `Course` resource exposed over both HTTP REST and gRPC with separate request, detail, and summary DTOs. You'll
 see how the four type parameters collapse rightward, how `[Resource]` lets registration name the entity alone,
 and how `[HttpResource]` and `[GrpcResource]` select transports.
+
+The snippets were traced against the prerequisite application. Keep its web host and existing Student wiring.
 
 ## Prerequisites
 
@@ -14,13 +16,16 @@ and how `[HttpResource]` and `[GrpcResource]` select transports.
 
 ## Step 1: Define the entity and DTOs
 
-All four types are `class` and implement `ICanonicalName`. Missing slots collapse rightward:
-`[Resource<TEntity>]` equals `[Resource<TEntity, TEntity, TEntity, TEntity>]`.
+All four classes implement `ICanonicalName`. `[Resource<TEntity>]` uses the entity for every role.
+Name all four types when the request, detail, and summary differ.
 
 ```csharp
+using System;
 using Schemata.Abstractions.Entities;
 using Schemata.Abstractions.Resource;
 
+[PrimaryKey(nameof(Uid))]
+[Resource<Course, CourseRequest, CourseDetail, CourseSummary>]
 [CanonicalName("courses/{course}")]
 public class Course : ICanonicalName, IIdentifier, ITimestamp, ISoftDelete
 {
@@ -61,35 +66,20 @@ public class CourseSummary : ICanonicalName         // list items
 }
 ```
 
-**Assertion:** all four compile. `ResourceAttribute<Course>` equals
-`ResourceAttribute<Course, Course, Course, Course>`; use the four-parameter form when the DTOs differ.
-
-## Step 2: Attach the resource attribute
-
-`[Resource<...>]` on the entity carries the four type roles, so registration can name the entity alone.
-
-```csharp
-[Resource<Course, CourseRequest, CourseDetail, CourseSummary>]
-[CanonicalName("courses/{course}")]
-public class Course : ICanonicalName, IIdentifier, ITimestamp, ISoftDelete { /* ... */ }
-```
-
-**Assertion:** `typeof(Course).GetCustomAttribute<ResourceAttribute>()` is non-null with `Entity == typeof(Course)`,
-`Request == typeof(CourseRequest)`, `Detail == typeof(CourseDetail)`, and `Summary == typeof(CourseSummary)`.
-
-## Step 3: Populate the name on create
+## Step 2: Supply the leaf name on create
 
 The create pipeline sanitizes server-managed fields, clearing `Name` and `CanonicalName` from the request so a
 client cannot inject them. Because `[CanonicalName]` needs a non-null `Name`, add a repository add advisor that
 assigns one (the same pattern Getting Started uses for `Student`):
 
 ```csharp
+using System;
+using System.Threading;
+using System.Threading.Tasks;
 using Schemata.Abstractions.Advisors;
 using Schemata.Common;
 using Schemata.Entity.Repository;
 using Schemata.Entity.Repository.Advisors;
-using Microsoft.Extensions.DependencyInjection;
-using Microsoft.Extensions.DependencyInjection.Extensions;
 
 public sealed class CourseNameAdvisor : IRepositoryAddAdvisor<Course>
 {
@@ -99,41 +89,35 @@ public sealed class CourseNameAdvisor : IRepositoryAddAdvisor<Course>
         AdviceContext       ctx,
         IRepository<Course> repository,
         Course              entity,
+        MutationOptions     options,
         CancellationToken   ct = default) {
-        if (entity.Uid == Guid.Empty)         entity.Uid  = Identifiers.NewUid();
-        if (string.IsNullOrWhiteSpace(entity.Name)) entity.Name = entity.Uid.ToString("N");
+        if (string.IsNullOrWhiteSpace(entity.Name))
+            entity.Name = $"course-{Guid.NewGuid():N}";
+
         return Task.FromResult(AdviseResult.Continue);
     }
 }
-
-schema.ConfigureServices(services => {
-    services.TryAddEnumerable(
-        ServiceDescriptor.Scoped<IRepositoryAddAdvisor<Course>, CourseNameAdvisor>());
-});
 ```
 
-**Assertion:** Creating a `Course` reaches `AdviceAddCanonicalName<Course>` with a generated `Name`.
+## Step 3: Expose Course over HTTP
 
-## Step 4: Expose over HTTP
-
-Add `[HttpResource]`, register the `Course` repository and mappings, then call `MapHttp()`:
-
-```csharp
-[Resource<Course, CourseRequest, CourseDetail, CourseSummary>]
-[HttpResource]
-[CanonicalName("courses/{course}")]
-public class Course : ICanonicalName, IIdentifier, ITimestamp, ISoftDelete { /* ... */ }
-```
+Add `[HttpResource]` from `Schemata.Abstractions.Resource` to `Course`, and add
+`public DbSet<Course> Courses => Set<Course>();` to the existing `AppDbContext` that imports
+`Microsoft.EntityFrameworkCore`. In `Program.cs`, keep the existing SQLite context factory and add
+the repository and name advisor:
 
 ```csharp
-using Microsoft.EntityFrameworkCore;
+using Microsoft.AspNetCore.Builder;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.DependencyInjection.Extensions;
 using Schemata.Entity.EntityFrameworkCore;
+using Schemata.Entity.Repository.Advisors;
 
-// Add this property to AppDbContext.
-public DbSet<Course> Courses => Set<Course>();
-
+// Inside UseSchemata:
 schema.ConfigureServices(services => {
     services.AddRepository<Course, EfCoreRepository<AppDbContext, Course>>();
+    services.TryAddEnumerable(
+        ServiceDescriptor.Scoped<IRepositoryAddAdvisor<Course>, CourseNameAdvisor>());
 });
 
 schema.UseMapping()
@@ -150,51 +134,39 @@ schema.UseResource()
 `SchemataHttpResourceFeature` synthesizes a `ResourceController<Course, CourseRequest, CourseDetail, CourseSummary>`.
 `ResourceControllerConvention` sets the route from `CollectionPath`, giving `/v1/courses` and `/v1/courses/{name}`.
 
-**Assertion:** `GET /v1/courses` returns `200` with a JSON list. `POST /v1/courses` with a valid body returns
-`201 Created` with a `name` field.
+## Step 4: Expose the same resource over gRPC
 
-## Step 5: Expose over gRPC
-
-Add `[GrpcResource]` and call `MapGrpc()`:
+Keep `[HttpResource]` and add `[GrpcResource]` to `Course`. Replace the existing `UseResource()` chain
+with the following. `AddResource<Course>()` reads the type roles from `[Resource<...>]`:
 
 ```csharp
-[Resource<Course, CourseRequest, CourseDetail, CourseSummary>]
-[HttpResource]
-[GrpcResource]
-[CanonicalName("courses/{course}")]
-public class Course : ICanonicalName, IIdentifier, ITimestamp, ISoftDelete { /* ... */ }
-```
-
-```csharp
+// Inside UseSchemata, with the Program.cs imports above:
 schema.UseResource()
       .MapHttp()
       .MapGrpc()
-      .Use<Course, CourseRequest, CourseDetail, CourseSummary>();
+      .AddResource<Course>();
 ```
 
-`SchemataGrpcResourceFeature` synthesizes a `CourseService` with RPCs `ListCourses`, `GetCourse`, `CreateCourse`,
-`UpdateCourse`, and `DeleteCourse`.
+The gRPC feature maps `CourseService` with `ListCourses`, `GetCourse`, `CreateCourse`,
+`UpdateCourse`, and `DeleteCourse`. Configure an HTTP/2 listener for the adapter using
+[the gRPC guide](../guides/grpc-transport.md).
 
-**Assertion:** a gRPC client calling `CourseService/GetCourse` with a valid name receives a `CourseDetail`.
+## Step 5: Verify the registered resource
 
-## Step 6: Register by entity alone
+Apply the schema for the new table, or recreate the SQLite database if it only holds disposable
+sample data. Run the sample HTTP host and create a Course:
 
-`Course` already carries `[Resource<Course, CourseRequest, CourseDetail, CourseSummary>]`, so registration does not
-need to repeat the four type parameters. `AddResource<TEntity>()` reads them off the attribute:
-
-```csharp
-schema.UseResource()
-      .MapHttp()
-      .MapGrpc()
-      .AddResource<Course>();   // type roles come from [Resource<...>]; transports from [HttpResource]/[GrpcResource]
+```shell
+curl -i http://localhost:5000/v1/courses \
+     -H 'Content-Type: application/json' \
+     -d '{"title":"Relational Design","credits":3}'
+curl -i http://localhost:5000/v1/courses
 ```
 
-This is the same registration as `.Use<Course, CourseRequest, CourseDetail, CourseSummary>()`, written once. Use
-`Use<...>()` when the entity carries no `[Resource]` attribute, or when you want to name different DTO types than
-the attribute declares.
-
-**Assertion:** `GET /v1/courses` still works after replacing the four-parameter `Use<>()` call with
-`AddResource<Course>()`.
+Expect `201 Created` and a detail with a `name` that starts with `courses/course-`. List should
+use `courses` as the repeated field and return the summary without `credits`. On gRPC, call
+`GetCourse` with that full `name` and expect the corresponding `CourseDetail`; inspect reflection
+for the package-qualified service name.
 
 ## Common pitfalls
 
@@ -202,11 +174,18 @@ the attribute declares.
   `CanonicalName` between them.
 - **`[Resource<TEntity>]` collapses all four slots to `TEntity`.** Convenient for prototyping, but the same type
   then serves persistence, requests, and responses. Add separate DTOs before exposing the API publicly.
-- **Call `MapHttp()`/`MapGrpc()` before `Use<>()`.** The `Use<>()` overloads tag the resource with the
-  transport's endpoint name; calling them on the base `SchemataResourceBuilder` skips that tag.
+- **Host adapters and resource selectors are separate.** `MapHttp()` and `MapGrpc()` on the host builder enable
+  the features. `[HttpResource]`, `[GrpcResource]`, or an explicit endpoint selection restrict an individual
+  resource. An unrestricted registration uses every enabled adapter.
 - **Decorating an entity does not register it.** `[Resource<...>]` supplies the type roles; the entity still has to
   reach `AddResource<T>()` or `Use<...>()`. An entity that never does has no endpoints, and `IResourceTypeResolver`
   cannot resolve it by name.
+- **Two resources cannot share a canonical pattern or leaf collection.** Registration rejects the second resource
+  because `IResourceTypeResolver` maps a name to one entity type. Pattern identity ignores literal case and
+  placeholder spelling, so `students/{student}` collides with `Students/{id}`; the leaf collection collides across
+  parents, so `students/{student}` collides with `schools/{school}/students/{student}`. To expose the second
+  resource under a different collection, declare that collection in a host-defined type's `[CanonicalName]` and
+  register the host type with `Use<TEntity, ...>()`.
 
 ## See also
 

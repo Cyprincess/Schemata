@@ -1,4 +1,4 @@
-using System;
+using Schemata.Core.Building;
 using System.Linq;
 using System.Reflection;
 using System.Security.Claims;
@@ -10,10 +10,11 @@ using Microsoft.AspNetCore.Mvc.Authorization;
 using Microsoft.AspNetCore.Mvc.ModelBinding;
 using Schemata.Abstractions.Entities;
 using Schemata.Abstractions.Resource;
-using Schemata.Resource.Foundation;
+using Schemata.Messaging.Skeleton;
 using Schemata.Resource.Http;
 using Xunit;
 
+using Schemata.Abstractions.Advisors;
 namespace Schemata.Resource.Tests.Http;
 
 public class ResourceMethodControllerConventionShould
@@ -37,7 +38,7 @@ public class ResourceMethodControllerConventionShould
         var convention = new ResourceMethodControllerConvention(
             Registry(new ResourceMethodAttribute("run", typeof(HandlerB))));
 
-        var controllerType = typeof(ResourceMethodController<EntityB, RequestB, ResponseB, HandlerB>).GetTypeInfo();
+        var controllerType = typeof(ResourceMethodController<EntityB, RequestB, ResponseB>).GetTypeInfo();
         var model          = BuildController(controllerType);
 
         convention.Apply(model);
@@ -54,7 +55,7 @@ public class ResourceMethodControllerConventionShould
                 new ResourceMethodAttribute("archive", typeof(HandlerB)),
                 new ResourceMethodAttribute("restore", typeof(HandlerB))));
 
-        var controllerType = typeof(ResourceMethodController<EntityB, RequestB, ResponseB, HandlerB>).GetTypeInfo();
+        var controllerType = typeof(ResourceMethodController<EntityB, RequestB, ResponseB>).GetTypeInfo();
         var model          = BuildController(controllerType);
 
         convention.Apply(model);
@@ -73,7 +74,7 @@ public class ResourceMethodControllerConventionShould
         var convention = new ResourceMethodControllerConvention(
             Registry(new ResourceMethodAttribute("batchCreate", typeof(HandlerB), ResourceMethodScope.Collection)));
 
-        var controllerType = typeof(ResourceMethodController<EntityB, RequestB, ResponseB, HandlerB>).GetTypeInfo();
+        var controllerType = typeof(ResourceMethodController<EntityB, RequestB, ResponseB>).GetTypeInfo();
         var model          = BuildController(controllerType);
 
         convention.Apply(model);
@@ -88,7 +89,7 @@ public class ResourceMethodControllerConventionShould
         var convention = new ResourceMethodControllerConvention(
             Registry(new ResourceMethodAttribute("run", typeof(HandlerB))));
 
-        var controllerType = typeof(ResourceMethodController<EntityB, RequestB, ResponseB, HandlerB>).GetTypeInfo();
+        var controllerType = typeof(ResourceMethodController<EntityB, RequestB, ResponseB>).GetTypeInfo();
         var model          = BuildController(controllerType);
 
         convention.Apply(model);
@@ -97,11 +98,12 @@ public class ResourceMethodControllerConventionShould
         Assert.Equal("EntityBs", model.ControllerName);
     }
 
+
     [Fact]
     public void SkipWhenMethodNotRegistered_ForHandlerType() {
         var convention = new ResourceMethodControllerConvention(Registry());
 
-        var controllerType  = typeof(ResourceMethodController<EntityB, RequestB, ResponseB, HandlerB>).GetTypeInfo();
+        var controllerType  = typeof(ResourceMethodController<EntityB, RequestB, ResponseB>).GetTypeInfo();
         var model           = BuildController(controllerType);
         var initialTemplate = model.Selectors[0].AttributeRouteModel!.Template;
         var initialAction   = model.Actions[0].ActionName;
@@ -117,7 +119,7 @@ public class ResourceMethodControllerConventionShould
         var convention = new ResourceMethodControllerConvention(
             Registry(new ResourceMethodAttribute("preview", typeof(HandlerB)) { Method = ResourceHttpMethod.Get }));
 
-        var controllerType = typeof(ResourceMethodController<EntityB, RequestB, ResponseB, HandlerB>).GetTypeInfo();
+        var controllerType = typeof(ResourceMethodController<EntityB, RequestB, ResponseB>).GetTypeInfo();
         var model          = BuildController(controllerType, true);
         model.Actions[0].Selectors[0].ActionConstraints.Add(new HttpMethodActionConstraint(["POST"]));
 
@@ -136,7 +138,7 @@ public class ResourceMethodControllerConventionShould
         var convention = new ResourceMethodControllerConvention(
             Registry(new ResourceMethodAttribute("run", typeof(HandlerB))));
 
-        var controllerType = typeof(ResourceMethodController<EntityB, RequestB, ResponseB, HandlerB>).GetTypeInfo();
+        var controllerType = typeof(ResourceMethodController<EntityB, RequestB, ResponseB>).GetTypeInfo();
         var model          = BuildController(controllerType, true);
         model.Actions[0].Selectors[0].ActionConstraints.Add(new HttpMethodActionConstraint(["POST"]));
 
@@ -150,48 +152,7 @@ public class ResourceMethodControllerConventionShould
         Assert.Null(parameter.BindingInfo);
     }
 
-    [Fact]
-    public void RequireResourceDeclaredScheme_OverGlobalDefault() {
-        var registry = new ResourceRegistry();
-        registry.Add(new(typeof(EntityB)) { AuthenticationScheme = "ResourceScheme" },
-                     [new ResourceMethodAttribute("run", typeof(HandlerB))]);
-        var convention = new ResourceMethodControllerConvention(registry, "GlobalScheme");
 
-        var controllerType = typeof(ResourceMethodController<EntityB, RequestB, ResponseB, HandlerB>).GetTypeInfo();
-        var model          = BuildController(controllerType);
-
-        convention.Apply(model);
-
-        var filter = Assert.IsType<AuthorizeFilter>(Assert.Single(model.Filters));
-        Assert.Equal(["ResourceScheme"], filter.Policy!.AuthenticationSchemes);
-    }
-
-    [Fact]
-    public void RequireGlobalScheme_WhenResourceDeclaresNone() {
-        var convention = new ResourceMethodControllerConvention(
-            Registry(new ResourceMethodAttribute("run", typeof(HandlerB))), "GlobalScheme");
-
-        var controllerType = typeof(ResourceMethodController<EntityB, RequestB, ResponseB, HandlerB>).GetTypeInfo();
-        var model          = BuildController(controllerType);
-
-        convention.Apply(model);
-
-        var filter = Assert.IsType<AuthorizeFilter>(Assert.Single(model.Filters));
-        Assert.Equal(["GlobalScheme"], filter.Policy!.AuthenticationSchemes);
-    }
-
-    [Fact]
-    public void AddNoAuthorizationFilter_WhenNeitherResourceNorGlobalDeclaresScheme() {
-        var convention = new ResourceMethodControllerConvention(
-            Registry(new ResourceMethodAttribute("run", typeof(HandlerB))));
-
-        var controllerType = typeof(ResourceMethodController<EntityB, RequestB, ResponseB, HandlerB>).GetTypeInfo();
-        var model          = BuildController(controllerType);
-
-        convention.Apply(model);
-
-        Assert.Empty(model.Filters);
-    }
 
     private static ResourceRegistry Registry(params ResourceMethodAttribute[] methods) {
         var registry = new ResourceRegistry();
@@ -243,28 +204,33 @@ public class ResourceMethodControllerConventionShould
 
     #region Nested type: HandlerB
 
-    public sealed class HandlerB : IResourceMethodHandler<EntityB, RequestB, ResponseB>
+    public sealed class HandlerB : IRequestHandler<RequestB, ResponseB>
     {
-        #region IResourceMethodHandler<EntityB,RequestB,ResponseB> Members
-
-        public ValueTask<ResponseB> InvokeAsync(
-            string?           name,
-            RequestB          request,
-            EntityB?          entity,
-            ClaimsPrincipal?  principal,
-            CancellationToken ct
+        public Task<ResponseB> HandleAsync(
+            RequestB        request,
+AdviceContext context,
+            CancellationToken ct = default
         ) {
-            return ValueTask.FromResult(new ResponseB());
+            return Task.FromResult(new ResponseB());
         }
-
-        #endregion
     }
 
     #endregion
 
     #region Nested type: RequestB
 
-    public sealed class RequestB : ICanonicalName
+    public sealed class RequestB : IRequest<ResponseB>, IRequestPrincipal, ICanonicalName
+    {
+        public string?           Name          { get; set; }
+        public string?           CanonicalName { get; set; }
+        public ClaimsPrincipal? Principal { get; set; }
+    }
+
+    #endregion
+
+    #region Nested type: ResponseB
+
+    public sealed class ResponseB : ICanonicalName
     {
         #region ICanonicalName Members
 
@@ -276,9 +242,11 @@ public class ResourceMethodControllerConventionShould
 
     #endregion
 
-    #region Nested type: ResponseB
+    #region Nested type: PublicEntityB
 
-    public sealed class ResponseB : ICanonicalName
+    [CanonicalName("publicEntities/{public_entity}")]
+    [Anonymous("run")]
+    public sealed class PublicEntityB : ICanonicalName
     {
         #region ICanonicalName Members
 

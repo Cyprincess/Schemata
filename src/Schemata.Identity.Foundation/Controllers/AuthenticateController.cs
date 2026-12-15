@@ -1,8 +1,9 @@
+using System.Collections.Generic;
 using Microsoft.AspNetCore.Authentication.BearerToken;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.Extensions.Options;
-using Schemata.Identity.Foundation.Handlers;
 using Schemata.Identity.Skeleton.Entities;
+using Schemata.Messaging.Skeleton;
 
 namespace Schemata.Identity.Foundation.Controllers;
 
@@ -11,7 +12,9 @@ namespace Schemata.Identity.Foundation.Controllers;
 [ApiController]
 [Route("~/Authenticate")]
 public sealed partial class AuthenticateController<TUser>(
-    IdentityHandler<TUser>              handler,
-    IOptionsMonitor<BearerTokenOptions> bearer
+    IRequestDispatcher                        dispatcher,
+    IOptionsMonitor<BearerTokenOptions>       bearer,
+    IOptions<SchemataIdentityOptions>         identity,
+    IEnumerable<Skeleton.IHostSignInObserver> observers
 ) : ControllerBase
     where TUser : SchemataUser, new();

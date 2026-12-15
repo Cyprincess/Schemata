@@ -39,13 +39,15 @@ public class TokenEndpointShould : IClassFixture<WebAppFactory>
         Assert.Equal("Bearer", root.GetProperty("token_type").GetString());
         Assert.True(root.TryGetProperty("expires_in", out var expiresIn));
         Assert.True(expiresIn.GetInt32() > 0);
+        Assert.False(root.TryGetProperty("id_token", out _));
 
         using var scope = _factory.Services.CreateScope();
         var factory = scope.ServiceProvider.GetRequiredService<IDbContextFactory<AuthorizationDbContext>>();
         await using var context = await factory.CreateDbContextAsync();
         var token = await context.Tokens.SingleAsync(t => t.ReferenceId == accessToken.GetString());
 
-        Assert.False(string.IsNullOrWhiteSpace(token.Name));
+        Assert.StartsWith("resource-", token.Name);
+        Assert.NotEqual(token.ReferenceId, token.Name);
         Assert.Equal($"tokens/{token.Name}", token.CanonicalName);
     }
 

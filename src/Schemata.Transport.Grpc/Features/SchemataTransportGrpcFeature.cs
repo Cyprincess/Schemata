@@ -4,10 +4,8 @@ using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Routing;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
-using Schemata.Abstractions;
 using Schemata.Core;
 using Schemata.Core.Features;
-using static Schemata.Abstractions.SchemataConstants;
 
 namespace Schemata.Transport.Grpc.Features;
 
@@ -22,7 +20,7 @@ public sealed class SchemataTransportGrpcFeature : FeatureBase
     /// <summary>
     ///     Default priority for the shared gRPC transport feature.
     /// </summary>
-    public const int DefaultPriority = Orders.Extension + 20_000_000;
+    public const int DefaultPriority = SchemataCorsFeature.DefaultPriority + 200_000;
 
     public override int Priority => DefaultPriority;
 

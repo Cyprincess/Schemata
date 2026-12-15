@@ -14,6 +14,8 @@
   href: flow-with-timers.md
 - name: Flow with Events
   href: flow-with-events.md
+- name: Actor Process Serialization
+  href: actor-process-serialization.md
 - name: OIDC Server
   href: oidc-server.md
 - name: Ownership and Row ACL
@@ -26,6 +28,8 @@
   href: canonical-name-routing.md
 - name: Adding a Resource
   href: adding-a-resource.md
+- name: Resource Business Action
+  href: resource-business-action.md
 - name: Distributed Cache
   href: distributed-cache.md
 - name: Custom Advisor

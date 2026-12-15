@@ -1,13 +1,15 @@
 using System;
+using System.Buffers;
 using System.Reflection;
 using Grpc.AspNetCore.Server.Model;
 using Grpc.Core;
-using Microsoft.Extensions.Options;
+using Microsoft.AspNetCore.Authorization;
 using Schemata.Abstractions.Entities;
 using Schemata.Abstractions.Resource;
 using Schemata.Common;
-using Schemata.Resource.Foundation;
-using Schemata.Resource.Grpc.Internal;
+using Schemata.Core.Building;
+using Schemata.Resource.Grpc.Runtime;
+using Schemata.Security.Skeleton;
 using Schemata.Transport.Grpc;
 using Empty = Google.Protobuf.WellKnownTypes.Empty;
 
@@ -20,24 +22,11 @@ namespace Schemata.Resource.Grpc;
 internal sealed class ResourceServiceMethodProvider<TService> : IServiceMethodProvider<TService>
     where TService : class
 {
-    private static readonly Action<ServiceMethodProviderContext<TService>, ResourceBinderConfiguration, IResourceRegistry>? Registrar;
-
-    private static readonly Marshaller<Empty> EmptyMarshaller = new((_, ctx) => ctx.Complete([]), _ => new());
+    private static readonly Action<ServiceMethodProviderContext<TService>, ResourceBinderConfiguration, ResourceRegistry>? Registrar =
+        ResourceServiceMethods.CreateRegistrar<TService>();
 
     private readonly ResourceBinderConfiguration _config;
-    private readonly IResourceRegistry           _registry;
-
-    static ResourceServiceMethodProvider() {
-        var t = typeof(TService);
-        if (!t.IsGenericType || t.GetGenericTypeDefinition() != typeof(ResourceService<,,,>)) {
-            return;
-        }
-
-        var args   = t.GetGenericArguments();
-        var method = typeof(ResourceServiceMethodProvider<TService>).GetMethod(nameof(RegisterAll), BindingFlags.Static | BindingFlags.NonPublic)!.MakeGenericMethod(args[0], args[1], args[2], args[3]);
-
-        Registrar = (Action<ServiceMethodProviderContext<TService>, ResourceBinderConfiguration, IResourceRegistry>)Delegate.CreateDelegate(typeof(Action<ServiceMethodProviderContext<TService>, ResourceBinderConfiguration, IResourceRegistry>), method);
-    }
+    private readonly ResourceRegistry           _registry;
 
     /// <summary>
     ///     Initializes a method provider for resource gRPC services.
@@ -46,7 +35,7 @@ internal sealed class ResourceServiceMethodProvider<TService> : IServiceMethodPr
     /// <param name="registry">The registered resources.</param>
     public ResourceServiceMethodProvider(
         ResourceBinderConfiguration config,
-        IResourceRegistry           registry
+        ResourceRegistry           registry
     ) {
         _config   = config;
         _registry = registry;
@@ -60,11 +49,31 @@ internal sealed class ResourceServiceMethodProvider<TService> : IServiceMethodPr
     }
 
     #endregion
+}
+
+internal static class ResourceServiceMethods
+{
+    private static readonly MethodInfo RegisterAllMethod =
+        typeof(ResourceServiceMethods).GetMethod(nameof(RegisterAll), BindingFlags.Static | BindingFlags.NonPublic)
+        ?? throw new InvalidOperationException("Missing standard resource RPC registration method.");
+
+    private static readonly Marshaller<Empty> EmptyMarshaller = new((_, ctx) => ctx.Complete([]), _ => new());
+
+    public static Action<ServiceMethodProviderContext<TService>, ResourceBinderConfiguration, ResourceRegistry>? CreateRegistrar<TService>()
+        where TService : class {
+        var type = typeof(TService);
+        if (!type.IsGenericType || type.GetGenericTypeDefinition() != typeof(ResourceService<,,,>)) {
+            return null;
+        }
+
+        return RegisterAllMethod.MakeGenericMethod(type.GetGenericArguments())
+            .CreateDelegate<Action<ServiceMethodProviderContext<TService>, ResourceBinderConfiguration, ResourceRegistry>>();
+    }
 
     private static void RegisterAll<TEntity, TRequest, TDetail, TSummary>(
-        ServiceMethodProviderContext<TService> context,
-        ResourceBinderConfiguration            config,
-        IResourceRegistry                      registry
+        ServiceMethodProviderContext<ResourceService<TEntity, TRequest, TDetail, TSummary>> context,
+        ResourceBinderConfiguration                                                         config,
+        ResourceRegistry                                                                    registry
     )
         where TEntity : class, ICanonicalName
         where TRequest : class, ICanonicalName
@@ -76,45 +85,41 @@ internal sealed class ResourceServiceMethodProvider<TService> : IServiceMethodPr
 
         var allowed = registry.GetResource(typeof(TEntity))?.Operations;
 
-        bool IsAllowed(Operations verb) {
-            return allowed is null || Array.IndexOf(allowed, verb) >= 0;
-        }
-
-        var metadata = Array.Empty<object>();
-
         if (IsAllowed(Operations.List)) {
             context.AddUnaryMethod(
-                new Method<ListRequest, ListResultBase<TSummary>>(MethodType.Unary, service, GrpcResourceNaming.MethodName(descriptor, Operations.List), GrpcMarshallers.Create<ListRequest>(model), GrpcMarshallers.Create<ListResultBase<TSummary>>(model)), metadata,
+                config.Record(new Method<ListRequest, ListResultBase<TEntity, TSummary>>(MethodType.Unary, service, GrpcResourceNaming.MethodName(descriptor, Operations.List), GrpcMarshallers.Create<ListRequest>(model), GrpcMarshallers.Create<ListResultBase<TEntity, TSummary>>(model))), Metadata(nameof(Operations.List)),
                 async (svc, req, ctx) => {
-                    var rs = (IResourceService<TEntity, TRequest, TDetail, TSummary>)svc;
-                    return await rs.ListAsync(req, new(svc, ctx));
+                    IResourceService<TEntity, TRequest, TDetail, TSummary> resource = svc;
+                    return await resource.ListAsync(req, new(svc, ctx));
                 });
         }
 
         if (IsAllowed(Operations.Get)) {
             context.AddUnaryMethod(
-                new Method<GetRequest, TDetail>(MethodType.Unary, service, GrpcResourceNaming.MethodName(descriptor, Operations.Get), GrpcMarshallers.Create<GetRequest>(model), GrpcMarshallers.Create<TDetail>(model)),
-                metadata, async (svc, req, ctx) => {
-                    var rs = (IResourceService<TEntity, TRequest, TDetail, TSummary>)svc;
-                    return await rs.GetAsync(req, new(svc, ctx));
+                config.Record(new Method<GetRequest, TDetail>(MethodType.Unary, service, GrpcResourceNaming.MethodName(descriptor, Operations.Get), GrpcMarshallers.Create<GetRequest>(model), GrpcMarshallers.Create<TDetail>(model))),
+                Metadata(nameof(Operations.Get)), async (svc, req, ctx) => {
+                    IResourceService<TEntity, TRequest, TDetail, TSummary> resource = svc;
+                    return await resource.GetAsync(req, new(svc, ctx));
                 });
         }
 
+        // ASP.NET Core gRPC rejects null unary responses before marshalling. Deserialize
+        // an empty payload through the configured model when the mutation has no detail.
         if (IsAllowed(Operations.Create)) {
             context.AddUnaryMethod(
-                new Method<TRequest, TDetail>(MethodType.Unary, service, GrpcResourceNaming.MethodName(descriptor, Operations.Create), GrpcMarshallers.Create<TRequest>(model), GrpcMarshallers.Create<TDetail>(model)),
-                metadata, async (svc, req, ctx) => {
-                    var rs = (IResourceService<TEntity, TRequest, TDetail, TSummary>)svc;
-                    return await rs.CreateAsync(req, new(svc, ctx));
+                config.Record(new Method<TRequest, TDetail>(MethodType.Unary, service, GrpcResourceNaming.MethodName(descriptor, Operations.Create), GrpcMarshallers.Create<TRequest>(model), GrpcMarshallers.Create<TDetail>(model))),
+                Metadata(nameof(Operations.Create)), async (svc, req, ctx) => {
+                    IResourceService<TEntity, TRequest, TDetail, TSummary> resource = svc;
+                    return await resource.CreateAsync(req, new(svc, ctx)) ?? model.Deserialize<TDetail>(ReadOnlySequence<byte>.Empty);
                 });
         }
 
         if (IsAllowed(Operations.Update)) {
             context.AddUnaryMethod(
-                new Method<TRequest, TDetail>(MethodType.Unary, service, GrpcResourceNaming.MethodName(descriptor, Operations.Update), GrpcMarshallers.Create<TRequest>(model), GrpcMarshallers.Create<TDetail>(model)),
-                metadata, async (svc, req, ctx) => {
-                    var rs = (IResourceService<TEntity, TRequest, TDetail, TSummary>)svc;
-                    return await rs.UpdateAsync(req, new(svc, ctx));
+                config.Record(new Method<TRequest, TDetail>(MethodType.Unary, service, GrpcResourceNaming.MethodName(descriptor, Operations.Update), GrpcMarshallers.Create<TRequest>(model), GrpcMarshallers.Create<TDetail>(model))),
+                Metadata(nameof(Operations.Update)), async (svc, req, ctx) => {
+                    IResourceService<TEntity, TRequest, TDetail, TSummary> resource = svc;
+                    return await resource.UpdateAsync(req, new(svc, ctx)) ?? model.Deserialize<TDetail>(ReadOnlySequence<byte>.Empty);
                 });
         }
 
@@ -123,20 +128,36 @@ internal sealed class ResourceServiceMethodProvider<TService> : IServiceMethodPr
             // hard-deletable resources respond with Empty per AIP-135.
             if (typeof(ISoftDelete).IsAssignableFrom(typeof(TEntity))) {
                 context.AddUnaryMethod(
-                    new Method<DeleteRequest, TDetail>(MethodType.Unary, service, GrpcResourceNaming.MethodName(descriptor, Operations.Delete), GrpcMarshallers.Create<DeleteRequest>(model), GrpcMarshallers.Create<TDetail>(model)), metadata,
+                    config.Record(new Method<DeleteRequest, TDetail>(MethodType.Unary, service, GrpcResourceNaming.MethodName(descriptor, Operations.Delete), GrpcMarshallers.Create<DeleteRequest>(model), GrpcMarshallers.Create<TDetail>(model))), Metadata(nameof(Operations.Delete)),
                     async (svc, req, ctx) => {
-                        var rs = (IResourceService<TEntity, TRequest, TDetail, TSummary>)svc;
-                        return (await rs.DeleteAsync(req, new(svc, ctx)))!;
+                        IResourceService<TEntity, TRequest, TDetail, TSummary> resource = svc;
+                        return await resource.DeleteAsync(req, new(svc, ctx)) ?? model.Deserialize<TDetail>(ReadOnlySequence<byte>.Empty);
                     });
             } else {
                 context.AddUnaryMethod(
-                    new Method<DeleteRequest, Empty>(MethodType.Unary, service, GrpcResourceNaming.MethodName(descriptor, Operations.Delete), GrpcMarshallers.Create<DeleteRequest>(model), EmptyMarshaller), metadata,
+                    config.Record(new Method<DeleteRequest, Empty>(MethodType.Unary, service, GrpcResourceNaming.MethodName(descriptor, Operations.Delete), GrpcMarshallers.Create<DeleteRequest>(model), EmptyMarshaller)), Metadata(nameof(Operations.Delete)),
                     async (svc, req, ctx) => {
-                        var rs = (IResourceService<TEntity, TRequest, TDetail, TSummary>)svc;
-                        await rs.DeleteAsync(req, new(svc, ctx));
+                        IResourceService<TEntity, TRequest, TDetail, TSummary> resource = svc;
+                        await resource.DeleteAsync(req, new(svc, ctx));
                         return new();
                     });
             }
+        }
+
+        return;
+
+        object[] Metadata(string operation) {
+            // [Anonymous] operations keep their exemption at the transport boundary; the
+            // service-level scheme policy short-circuits for endpoints carrying IAllowAnonymous.
+            return AnonymousAccess.IsAnonymous(typeof(TEntity), operation) ? [new AllowAnonymousAttribute()] : [];
+        }
+
+        bool IsAllowed(Operations verb) {
+            if (allowed is null) return true;
+            for (var i = 0; i < allowed.Count; i++) {
+                if (allowed[i] == verb) return true;
+            }
+            return false;
         }
     }
 }

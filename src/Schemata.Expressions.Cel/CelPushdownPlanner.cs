@@ -1,6 +1,10 @@
 using System;
+using System.Collections;
 using System.Collections.Generic;
 using System.Linq;
+using System.Reflection;
+using Humanizer;
+using Schemata.Common;
 using Schemata.Expressions.Cel.Expressions;
 using Schemata.Expressions.Skeleton;
 
@@ -20,13 +24,13 @@ public sealed class CelPushdownPlanner : IExpressionPushdownPlanner
 
     public string Language => CelLanguage.Name;
 
-    public ExpressionPushdownPlan Plan(IExpressionTree tree, ExpressionCapabilities capabilities) {
+    public ExpressionPushdownPlan Plan(IExpressionTree tree, ExpressionCapabilities capabilities, Type elementType) {
         if (tree is not CelNode node) {
             throw new ArgumentException("Tree must be a CEL node.", nameof(tree));
         }
 
         if (!capabilities.Logical) {
-            return IsPushable(node, capabilities)
+            return IsPushable(node, capabilities) && !RequiresLocal(node, elementType)
                 ? new(node, null)
                 : new ExpressionPushdownPlan(null, node);
         }
@@ -37,7 +41,7 @@ public sealed class CelPushdownPlanner : IExpressionPushdownPlanner
         var pushed   = new List<CelNode>();
         var residual = new List<CelNode>();
         foreach (var conjunct in conjuncts) {
-            (IsPushable(conjunct, capabilities) ? pushed : residual).Add(conjunct);
+            (IsPushable(conjunct, capabilities) && !RequiresLocal(conjunct, elementType) ? pushed : residual).Add(conjunct);
         }
 
         if (residual.Count == 0) {
@@ -53,6 +57,24 @@ public sealed class CelPushdownPlanner : IExpressionPushdownPlanner
 
     #endregion
 
+    private static bool RequiresLocal(CelNode node, Type elementType) {
+        return node switch {
+            CelBinary binary => binary.Operator is "==" or "!="
+                && (IsCollection(binary.Left, elementType) || IsCollection(binary.Right, elementType))
+                || RequiresLocal(binary.Left, elementType) || RequiresLocal(binary.Right, elementType),
+            CelUnary unary => RequiresLocal(unary.Operand, elementType),
+            _ => false,
+        };
+    }
+
+    private static bool IsCollection(CelNode node, Type elementType) {
+        if (node is CelList or CelMap) return true;
+        if (node is not CelIdentifier identifier) return false;
+        var member = AppDomainTypeCache.GetMember(elementType, identifier.Name.Pascalize());
+        var type = member switch { PropertyInfo property => property.PropertyType, FieldInfo field => field.FieldType, _ => null };
+        return type is not null && type != typeof(string) && typeof(IEnumerable).IsAssignableFrom(type);
+    }
+
     private static void Flatten(CelNode node, List<CelNode> conjuncts) {
         if (node is CelBinary { Operator: "&&" } binary) {
             Flatten(binary.Left, conjuncts);
@@ -63,9 +85,9 @@ public sealed class CelPushdownPlanner : IExpressionPushdownPlanner
     }
 
     // Rebuilds a sub-filter from a subset of the original conjuncts. The suffix keeps the pushed and
-    // residual parts on distinct compile-cache keys (the cache is keyed by CelNode.Source). A single
-    // conjunct is wrapped in `&& true` so the rebuilt root is a fresh node whose Source can be set
-    // without mutating the shared parsed tree.
+    // residual Source annotations distinct; compile-cache identity is the structural fingerprint. A
+    // single conjunct is wrapped in `&& true` so the rebuilt root is a fresh node whose Source can
+    // be set without mutating the shared parsed tree.
     private static CelNode Rebuild(CelNode original, List<CelNode> conjuncts, string suffix) {
         var node = conjuncts.Count == 1
             ? new CelBinary("&&", conjuncts[0], new CelConstant(true))
@@ -102,17 +124,23 @@ public sealed class CelPushdownPlanner : IExpressionPushdownPlanner
 
     private static bool IsPushable(CelBinary node, ExpressionCapabilities caps) {
         return node.Operator switch {
-            "==" or "!=" or "<" or "<=" or ">" or ">=" => caps.Comparison
-                                                                 && IsPushable(node.Left, caps)
-                                                                 && IsPushable(node.Right, caps)
-                                                                 && HasFlatField(node),
-            "&&" or "||"                                    => caps.Logical
-                                                                 && IsPushable(node.Left, caps)
-                                                                 && IsPushable(node.Right, caps),
-            "+" or "-" or "*" or "/" or "%"                => caps.Arithmetic
-                                                                 && IsPushable(node.Left, caps)
-                                                                 && IsPushable(node.Right, caps)
-                                                                 && HasFlatField(node),
+            "==" or "!=" => caps.Comparison
+                            && node.Left is not CelList and not CelMap
+                            && node.Right is not CelList and not CelMap
+                            && IsPushable(node.Left, caps)
+                            && IsPushable(node.Right, caps)
+                            && HasFlatField(node),
+            "<" or "<=" or ">" or ">=" => caps.Comparison
+                                           && IsPushable(node.Left, caps)
+                                           && IsPushable(node.Right, caps)
+                                           && HasFlatField(node),
+            "&&" or "||"                => caps.Logical
+                                           && IsPushable(node.Left, caps)
+                                           && IsPushable(node.Right, caps),
+            "/" or "%"                  => caps.Arithmetic
+                                           && IsPushable(node.Left, caps)
+                                           && IsPushable(node.Right, caps)
+                                           && HasFlatField(node),
             "in"                                             => caps.Membership
                                                                  && IsPushable(node.Left, caps)
                                                                  && IsPushable(node.Right, caps),

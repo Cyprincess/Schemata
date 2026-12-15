@@ -1,137 +1,103 @@
 # Custom Methods
 
-Custom methods add verbs to a resource that do not fit standard CRUD. They follow AIP-136 on both transports,
-ride the same advisor pipeline as the CRUD operations, and carry the verb through `AdviceContext` as a
-lowerCamelCase string.
+Custom methods give a resource or collection a named action. `ResourceMethodAttribute` associates a verb, handler, scope and optional HTTP method with the entity. Register the resource explicitly to publish the method.
 
 ## Where the code lives
 
-| Package                        | Key files                                                                                                                                                                 |
-| ------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `Schemata.Abstractions`        | `Resource/ResourceMethodAttribute.cs`, `Resource/ResourceMethodScope.cs`, `Resource/ResourceHttpMethod.cs`, `Resource/IResourceMethodHandler.cs`                          |
-| `Schemata.Resource.Foundation` | `ResourceMethodOperationHandler.cs`, `Advisors/IResourceMethodRequestAdvisor.cs`, `Advisors/IResourceMethodAdvisor.cs`, `Advisors/ResourceMethodVerb.cs`                  |
-| `Schemata.Resource.Foundation` | `Advisors/AdviceMethodRequestAnonymous.cs`, `Advisors/AdviceMethodRequestAuthorize.cs`, `Advisors/AdviceMethodRequestIdempotency.cs`, `Advisors/AdviceMethodEntityAuthorize.cs`, `Advisors/AdviceMethodFreshness.cs` |
-| `Schemata.Resource.Http`       | `ResourceMethodController.cs`, `ResourceMethodControllerConvention.cs`, `ResourceMethodControllerFeatureProvider.cs`                                                      |
-| `Schemata.Resource.Grpc`       | `ResourceCustomMethod.cs`, `ResourceMethodNaming.cs`                                                                                                                      |
+| Concern | Source |
+| --- | --- |
+| Method registration and dispatch | `src/Schemata.Resource.Foundation/Extensions/ServiceCollectionExtensions.cs`, `src/Schemata.Resource.Foundation/ResourceMethodOperationHandler.cs` |
+| Restore and permanent deletion | `src/Schemata.Resource.Foundation/UndeleteHandler.cs`, `src/Schemata.Resource.Foundation/Handlers/ExpungeHandler.cs` |
+| Criteria-based deletion | `src/Schemata.Resource.Foundation/PurgeHandler.cs`, `src/Schemata.Resource.Foundation/PurgeFilter.cs`, `src/Schemata.Resource.Foundation/PurgeJob.cs` |
+| Scheduling operation resources | `src/Schemata.Scheduling.Foundation/SchedulingResourceRegistration.cs`, `src/Schemata.Scheduling.Foundation/WaitOperationHandler.cs`, `src/Schemata.Scheduling.Skeleton/OperationMapper.cs`, `src/Schemata.Abstractions/Resource/RawJsonConverter.cs` |
 
-## Declaring a custom method
+## Declaring a method
+
+This example declares a read-only preview for a repository-backed `Book`. Add the types below and register `Use<Book>()` on the Resource builder with the chosen transports. Configure `Uid` as the repository key and seed a book with its canonical name before calling the instance method.
 
 ```csharp
-[Resource<Job, JobRequest, JobDetail, JobSummary>]
-[ResourceMethod("run", typeof(RunJobHandler), ResourceMethodScope.Instance)]
-[CanonicalName("jobs/{job}")]
-public sealed class Job : IIdentifier, ICanonicalName, ITimestamp
+using System;
+using System.Security.Claims;
+using System.Text.Json.Serialization;
+using System.Threading;
+using System.Threading.Tasks;
+using Schemata.Abstractions.Advisors;
+using Schemata.Abstractions.Entities;
+using Schemata.Abstractions.Resource;
+using Schemata.Messaging.Skeleton;
+
+[CanonicalName("books/{book}")]
+[ResourceMethod("previewLabel", typeof(PreviewBookLabelHandler), Method = ResourceHttpMethod.Get)]
+public sealed class Book : ICanonicalName, IIdentifier
 {
-    public string? Name          { get; set; }
+    public Guid Uid { get; set; }
+    public string? Name { get; set; }
     public string? CanonicalName { get; set; }
-    public Guid    Uid           { get; set; }
-    public string? Status        { get; set; }
 }
 
-public sealed class RunJobHandler : IResourceMethodHandler<Job, RunJobRequest, RunJobResponse>
+public sealed class PreviewBookLabelRequest : IQuery<PreviewBookLabelResponse>, IRequestPrincipal, ICanonicalName
 {
-    public ValueTask<RunJobResponse> InvokeAsync(
-        string?           name,
-        RunJobRequest     request,
-        Job?              entity,
-        ClaimsPrincipal?  principal,
-        CancellationToken ct) {
-        // ...
-    }
+    public string? Name { get; set; }
+    public string? CanonicalName { get; set; }
+
+    [JsonIgnore]
+    public ClaimsPrincipal? Principal { get; set; }
+}
+
+public sealed class PreviewBookLabelResponse : ICanonicalName
+{
+    public string? Name { get; set; }
+    public string? CanonicalName { get; set; }
+    public string? Label { get; set; }
+}
+
+public sealed class PreviewBookLabelHandler
+    : IRequestHandler<PreviewBookLabelRequest, PreviewBookLabelResponse>
+{
+    public Task<PreviewBookLabelResponse> HandleAsync(PreviewBookLabelRequest request, AdviceContext context,
+        CancellationToken ct = default)
+        => Task.FromResult(new PreviewBookLabelResponse {
+            CanonicalName = request.CanonicalName,
+            Label = $"Book: {request.CanonicalName}",
+        });
 }
 ```
 
-`ResourceMethodAttribute(verb, handler, scope = Instance)` stores the verb (lowerCamelCase), the handler type, and
-the scope, plus an optional `Method` (`ResourceHttpMethod`). The attribute is read when the entity is registered,
-which records it in `IResourceRegistry` against the entity type,
-registers the handler in DI, and reads the `TRequest`/`TResponse` types from the handler's
-`IResourceMethodHandler<TEntity, TRequest, TResponse>` interface.
+The registered handler implements `IRequestHandler<TRequest,TResponse>`. The request implements `IRequest<TResponse>` through `IQuery<TResponse>` or `ICommand<TResponse>`, and `IRequestPrincipal`. The response implements `ICanonicalName`. For an instance action, use `ICanonicalName` on the request to receive the route target over HTTP or carry it in gRPC `name`.
 
-### Scope
+| Scope | HTTP route | gRPC RPC |
+| --- | --- | --- |
+| Instance | `/v1/{collectionPath}/{name}:{verb}` | `{Verb}{Singular}` |
+| Collection | `/v1/{collectionPath}:{verb}` | `{Verb}{Singular}` |
 
-| Scope        | HTTP route                            | gRPC RPC           | Entity passed to handler |
-| ------------ | ------------------------------------- | ------------------ | ------------------------ |
-| `Instance`   | `POST /v1/{collection}/{name}:{verb}` | `{Verb}{Singular}` | The loaded resource      |
-| `Collection` | `POST /v1/{collection}:{verb}`        | `{Verb}{Singular}` | `null`                   |
+`POST` is the default and binds the DTO from the body; `ResourceHttpMethod.Get` instead binds the DTO from the query. Use `GET` only for read-only actions. A registered collection method on a nested resource still has the parent path in its route, but the adapter does not copy it to the DTO. Use application binding or validation when the route parent must be authoritative. Stateless actions without a resource or collection require a separate endpoint.
 
-The verb follows the colon in the HTTP path; the gRPC RPC is PascalCased and lives on the resource's existing
-service (e.g. `JobService.RunJob`, not a separate service). A `ResourceMethodAttribute.Method` of
-`ResourceHttpMethod.Get` routes a read-only method as `GET` with its request bound from the query string.
+## Dispatch path
 
-## Stages
+HTTP and gRPC dispatch `ResourceMethodRequest<TEntity,TRequest,TResponse>` with the selected verb, addressed target, payload and caller. Activated authentication and coarse authorization evaluate that envelope before handler stages. The registered method resolves its scope and runs request advisors. An instance method binds the canonical target, queries with entitlement predicates and includes tombstones in the load. For missing rows it applies the [missing-target policy](read-pipeline.md#access-and-missing-targets); for present rows it runs the entity stage, including access and freshness if installed. Collection methods skip instance query, entitlement and entity stages. The operation sets the inner request's principal before dispatching the application handler.
 
-`ResourceMethodOperationHandler<TEntity, TRequest, TResponse>.InvokeAsync` runs a verb-scoped pipeline that
-mirrors the CRUD stages. Before the gate, it stashes `ResourceMethodVerb(verb)` on `AdviceContext`.
+An eligible custom request needs both `ICanonicalName` and `IRequestIdentification` for [idempotency](create-pipeline.md#idempotency). An advisor that handles the request before the business handler is reached does not certify a write. Once the business handler is reached, an ordinary non-null response marks the invocation committed for replay purposes; a null response is treated as no write. This convention does not observe a custom handler's database transaction. Commit durable effects before returning a result and do not return null after writing. If the handler fails after it is reached, the wrap cannot infer rollback from the exception.
 
-```
-ResourceMethodController / ResourceCustomMethod
-  -> ResourceMethodOperationHandler.InvokeAsync(handler, verb, name, request, principal, ct)
-       1. IResourceRequestAdvisor<TEntity>            gate; operation token is the verb itself
-       2. IResourceMethodRequestAdvisor<TEntity, TRequest>   request stage
-       3. (instance scope) load entity, then IResourceMethodAdvisor<TEntity, TRequest, TResponse>
-       4. handler.InvokeAsync(name, request, entity, principal, ct)
-       5. IResourceResponseAdvisor<TEntity, TResponse>   response stage
-```
+## Built-in actions and operations
 
-A `Block` at any stage throws `NotFoundException` (`Blocked(name)`); a `Handle` returns a `TResponse` stashed in
-`AdviceContext`. For an instance-scoped method, the handler binds `request.CanonicalName = name` when the request
-implements `ICanonicalName`, so the AIP-155 idempotency key distinguishes the same verb against different
-resources. It then loads the entity inside
-`_repository.SuppressQuerySoftDelete()`; a missing entity throws `ResourceNotFound(name)`. A collection-scoped
-method (`name is null`) skips the load and the method-advisor stage, passing a `null` entity to
-the handler.
+An `ISoftDelete` resource can register these actions. A restricted operation list must allow the corresponding operation for the built-in handler to be added; an explicitly registered verb of the same name takes precedence.
 
-### Built-in method advisors
+| Action | HTTP | gRPC | Handler behavior |
+| --- | --- | --- | --- |
+| Undelete | `POST` instance `:undelete`; returns the updated detail, or `204` on no write. | `Undelete{Singular}` returns the registered detail, default-initialized if absent. | Restores an existing tombstone by clearing `DeleteTime` and `PurgeTime`. An active row returns `ALREADY_EXISTS`. |
+| Expunge | `POST` instance `:expunge`; returns an empty resource response object. | `Expunge{Singular}` returns `EmptyResourceResponse`, not `google.protobuf.Empty`. | Requires a tombstone; an active row returns `FAILED_PRECONDITION`. The default mutation physically removes the row. |
+| Purge | `POST` collection `:purge` with `filter`, optional `language`, `parent` and `force` in the body. | `Purge{Singular}` takes the equivalent protobuf request fields. | Requires a scheduler; returns a Schemata operation for a job. The job compiles the filter again, scopes it to the supplied parent, and selects only tombstones. |
 
-| Advisor                          | Stage   | What it does                                                                                                     |
-| -------------------------------- | ------- | ---------------------------------------------------------------------------------------------------------------- |
-| `AdviceMethodRequestAnonymous`   | request | Grants anonymous access when the verb is configured for it                                                       |
-| `AdviceMethodRequestAuthorize`   | request | Applies row-level entitlement filtering, then authorizes with the verb as the permission token                   |
-| `AdviceMethodRequestIdempotency` | request | Replays a cached response keyed by the verb and `RequestId`                                                      |
-| `AdviceMethodEntityAuthorize`    | method  | Post-load AIP-211 check against the loaded entity (primary check + parent-read probe); order 100M (`Orders.Base`) |
-| `AdviceMethodFreshness`          | method  | Validates the ETag against the target instance per AIP-154; runs after entity authorize at +10M                  |
+Purge requires a nonblank filter or the exact wildcard `*`. It uses the configured expression compiler directly, without List's residual planning. With `force` omitted or false, the job counts matches and takes up to 100 sample rows without deleting or specifying a sample order. A forced job reports the initial matching count, leaves the sample empty, and commits removals in batches of 100. The count is not a receipt of rows actually removed, and a later batch failure does not undo earlier commits.
 
-`AdviceMethodRequestAuthorize` takes both `IAccessProvider<TEntity, TRequest>` and
-`IEntitlementProvider<TEntity, TRequest>`: it first appends the entitlement expression to the
-container via `container.ApplyWhere(...)` (row-level filtering, applied even for anonymous callers),
-then runs the access check, skipping only that check when `AnonymousGranted` is present.
-`AdviceMethodEntityAuthorize` runs on instance-scoped methods after the entity loads and skips when
-`AnonymousGranted` is present.
-
-`AdviceMethodRequestIdempotency` and `AdviceMethodFreshness` are registered per verb by `RegisterResource`; the
-anonymous and authorize advisors are added by `WithAuthorization()`.
+When the matching Scheduling transport is installed, poll the operation resource by its returned canonical name (`operations/{operation}` for the default execution entity). Scheduling registers Get/List/Delete and the `cancel` and `wait` custom actions for execution resources. `wait` can return a still-pending operation when its wait expires; inspect `done` before reading the terminal `response` or `error`. The HTTP serializer writes `response.output` as parsed JSON when the stored text is valid JSON, otherwise as a string. gRPC keeps that field as a string. This is a Schemata resource contract, not [AIP-151](https://google.aip.dev/151) and not `google.longrunning.Operation`. See [Scheduling gRPC](../scheduling/grpc.md).
 
 ## Extension points
 
-- Add more `[ResourceMethod]` attributes, or supply `ResourceMethodAttribute` instances through
-  `ResourceAttribute.Methods` when registering with `Use<...>()`. Each verb gets its own synthesized controller
-  (HTTP) or RPC binding (gRPC).
-- `ISoftDelete` entities automatically gain `:undelete`, `:expunge`, and collection-scoped `:purge`; declaring the
-  same verb on the entity overrides the built-in, and the `Operations` whitelist can exclude them.
-- Implement `IResourceMethodAdvisor<TEntity, TRequest, TResponse>` for verb-specific entity-stage logic, or
-  `IResourceMethodRequestAdvisor<TEntity, TRequest>` for request-stage hooks. Register both as scoped via
-  `TryAddEnumerable`.
-
-## Design rationale
-
-Custom methods ride the same advisor pipeline as CRUD so authorization, idempotency, and freshness apply
-uniformly across both. The verb is carried on `AdviceContext` as `ResourceMethodVerb` so a single set of advisor
-interfaces dispatches by verb without per-verb advisor types. HTTP and gRPC reuse the same handlers because the
-verb-scoped stages depend only on `ClaimsPrincipal?` — never on `HttpContext` — keeping the handler unit-testable
-without a web host.
-
-## Caveats
-
-- HTTP custom methods are `POST` unless `Method` is `ResourceHttpMethod.Get`. Send `{}` when the verb has no
-  payload.
-- gRPC RPC names are `{PascalVerb}{Singular}` (`RunJob`); avoid verbs that collide with the standard CRUD RPC
-  names.
-- `TResponse` must implement `ICanonicalName`. An `ICanonicalName` `TRequest` receives the instance name for
-  AIP-155 request identification; other request types remain valid.
+Add `IResourceMethodRequestAdvisor<TEntity,TRequest,TResponse>` for pre-load policy or `IResourceMethodAdvisor<TEntity,TRequest,TResponse>` for policy requiring a loaded instance. They receive `ResourceMethodExecution<TEntity,TRequest,TResponse>`. To short-circuit, set `execution.Response` and return `AdviseResult.Handle`; register the advisor with enumerable DI registration.
 
 ## See also
 
-- [Resource Overview](overview.md)
-- [HTTP Transport](http-transport.md)
-- [gRPC Transport](grpc-transport.md)
-- [Delete Pipeline](delete-pipeline.md)
+- [HTTP transport](http-transport.md)
+- [gRPC transport](grpc-transport.md)
+- [Resource business action recipe](../../cookbook/resource-business-action.md)

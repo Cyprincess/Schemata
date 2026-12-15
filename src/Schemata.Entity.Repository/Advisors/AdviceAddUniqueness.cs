@@ -16,6 +16,22 @@ public static class AdviceAddUniqueness
     ///     Default execution order: 170,000,000.
     /// </summary>
     public const int DefaultOrder = AdviceAddValidation.DefaultOrder + 30_000_000;
+
+    /// <summary>
+    ///     Rejects an entity whose repository key already exists, including soft-deleted rows.
+    /// </summary>
+    public static async Task EnsureUniqueAsync<TEntity>(
+        IRepository<TEntity> repository,
+        TEntity              entity,
+        CancellationToken    ct = default
+    )
+        where TEntity : class {
+        var existing = await repository.GetAsync(entity, ct, new QueryOptions(IgnoreSoftDelete: true));
+        if (existing is not null) {
+            var name = (entity as ICanonicalName)?.CanonicalName;
+            throw SchemataResourceErrors.AlreadyExists<TEntity>(name);
+        }
+    }
 }
 
 /// <summary>
@@ -29,7 +45,7 @@ public static class AdviceAddUniqueness
 ///     <para>
 ///         The protection is optimistic: a concurrent insert between the lookup and the
 ///         commit still surfaces as the provider's own constraint error.
-///         Suppressed when <see cref="UniquenessSuppressed" /> is present.
+///         Skipped when the call passes <see cref="MutationOptions.IgnoreUniqueness" />.
 ///     </para>
 /// </remarks>
 /// <typeparam name="TEntity">The entity type being added.</typeparam>
@@ -44,21 +60,14 @@ public sealed class AdviceAddUniqueness<TEntity> : IRepositoryAddAdvisor<TEntity
         AdviceContext        ctx,
         IRepository<TEntity> repository,
         TEntity              entity,
+        MutationOptions      options,
         CancellationToken    ct = default
     ) {
-        if (ctx.Has<UniquenessSuppressed>()) {
+        if (options.IgnoreUniqueness) {
             return AdviseResult.Continue;
         }
 
-        TEntity? existing;
-        using (repository.SuppressQuerySoftDelete()) {
-            existing = await repository.GetAsync(entity, ct);
-        }
-
-        if (existing is not null) {
-            var name = (entity as ICanonicalName)?.CanonicalName;
-            throw SchemataResourceErrors.AlreadyExists<TEntity>(name);
-        }
+        await AdviceAddUniqueness.EnsureUniqueAsync(repository, entity, ct);
 
         return AdviseResult.Continue;
     }

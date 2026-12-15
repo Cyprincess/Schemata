@@ -31,6 +31,8 @@
       href: entity/overview.md
     - name: Traits
       href: entity/traits.md
+    - name: Pending Events
+      href: entity/pending-events.md
     - name: Query Cache
       href: entity/query-cache.md
 - name: Repository
@@ -62,6 +64,12 @@
   items:
     - name: Overview
       href: resource/overview.md
+    - name: AIP Modeling
+      href: resource/aip-modeling.md
+    - name: AIP Interactions
+      href: resource/aip-interactions.md
+    - name: AIP Business Logic
+      href: resource/aip-business-logic.md
     - name: Create Pipeline
       href: resource/create-pipeline.md
     - name: Read Pipeline
@@ -148,6 +156,18 @@
       href: flow/http.md
     - name: gRPC Transport
       href: flow/grpc.md
+- name: Actor
+  href: actor/overview.md
+  items:
+    - name: Overview
+      href: actor/overview.md
+- name: Messaging
+  href: messaging/overview.md
+  items:
+    - name: Overview
+      href: messaging/overview.md
+    - name: Streams
+      href: messaging/streams.md
 - name: Push
   href: push/overview.md
   items:
@@ -200,6 +220,8 @@
   href: identity.md
 - name: Authorization
   href: authorization.md
+- name: Authorization Token Lifecycle
+  href: authorization-token-lifecycle.md
 - name: Tenancy
   href: tenancy.md
 - name: Modules

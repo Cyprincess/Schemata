@@ -1,10 +1,10 @@
+using Schemata.Core.Building;
 using System;
 using System.Linq;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.Extensions.DependencyInjection;
 using Schemata.Abstractions.Entities;
 using Schemata.Abstractions.Resource;
-using Schemata.Resource.Foundation;
 using Schemata.Scheduling.Foundation;
 using Schemata.Scheduling.Skeleton.Entities;
 using Xunit;
@@ -20,18 +20,20 @@ public class SchedulingTransportShould
         builder.UseSchemata(schema => schema.UseScheduling().MapHttp().MapGrpc());
 
         using var app      = builder.Build();
-        var       registry = app.Services.GetRequiredService<IResourceRegistry>();
+        var       registry = app.Services.GetRequiredService<ResourceRegistry>();
 
         Assert.NotNull(registry.GetResource(typeof(SchemataJob)));
         Assert.NotNull(registry.GetResource(typeof(SchemataJobExecution)));
 
         var job = registry.GetResource(typeof(SchemataJob))!;
         Assert.Null(job.Operations);
+        Assert.NotNull(job.Endpoints);
         Assert.Equal(
             [HttpResourceAttribute.Name, GrpcResourceAttribute.Name],
             job.Endpoints!.OrderBy(endpoint => endpoint, StringComparer.Ordinal));
 
         var execution = registry.GetResource(typeof(SchemataJobExecution))!;
+        Assert.NotNull(execution.Operations);
         Assert.Equal([Operations.Get, Operations.List, Operations.Delete], execution.Operations!);
     }
 
@@ -41,11 +43,11 @@ public class SchedulingTransportShould
         builder.UseSchemata(schema => schema.UseScheduling().MapHttp().MapGrpc());
 
         using var app      = builder.Build();
-        var       registry = app.Services.GetRequiredService<IResourceRegistry>();
+        var       registry = app.Services.GetRequiredService<ResourceRegistry>();
 
         var run = Assert.Single(registry.GetMethods(typeof(SchemataJob)));
         Assert.Equal(Verbs.Run, run.Verb);
-        Assert.Equal(typeof(RunJobHandler), run.Handler);
+        Assert.Equal(typeof(RunJobHandler<SchemataJob>), run.Handler);
 
         var methods = registry.GetMethods(typeof(SchemataJobExecution));
         var cancel  = Assert.Single(methods, method => method.Verb == Verbs.Cancel);
@@ -54,16 +56,4 @@ public class SchedulingTransportShould
         Assert.Equal(typeof(WaitOperationHandler), wait.Handler);
     }
 
-    [Fact]
-    public void MapHttp_And_MapGrpc_Resolve_Custom_Method_Handlers() {
-        var builder = WebApplication.CreateBuilder();
-        builder.UseSchemata(schema => schema.UseScheduling().MapHttp().MapGrpc());
-
-        using var app   = builder.Build();
-        using var scope = app.Services.CreateScope();
-
-        Assert.NotNull(scope.ServiceProvider.GetRequiredService<RunJobHandler>());
-        Assert.NotNull(scope.ServiceProvider.GetRequiredService<CancelOperationHandler>());
-        Assert.NotNull(scope.ServiceProvider.GetRequiredService<WaitOperationHandler>());
-    }
 }

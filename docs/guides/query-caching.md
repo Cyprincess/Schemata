@@ -1,141 +1,62 @@
-# Query Caching
+# Query caching
 
-Add transparent query result caching to the `Student` repository with automatic eviction on update and delete. This
-guide follows [Filtering and Pagination](filtering-and-pagination.md), but caching only requires the repository from
-[Getting Started](getting-started.md), so you can skip the filter and mapping branches.
-
-## How it works
-
-Three advisors intercept the repository pipeline:
-
-| Advisor                     | When                    | Behavior                                                       |
-| --------------------------- | ----------------------- | -------------------------------------------------------------- |
-| `AdviceQueryCache`          | Before query execution  | Returns cached result on hit, skips the database               |
-| `AdviceResultCache`         | After successful query  | Stores result in cache and updates the reverse index           |
-| `AdviceCommittedEvictCache` | After successful commit | Evicts cached queries that contain updated or removed entities |
-
-Caching uses `ICacheProvider` - a pluggable abstraction with in-memory and Redis backends. The cache is opt-in: you must register a provider and call `UseQueryCache()`.
+Cache single-student reads and invalidate them after committed writes. Start with the file-backed SQLite repository in [Getting Started](getting-started.md). The guide also works after [Unit of work](unit-of-work.md) or [Object mapping](object-mapping.md).
 
 ## Add the packages
 
-Query caching ships outside the meta target packages, so add both packages explicitly:
-
 ```shell
 dotnet add package --prerelease Schemata.Entity.Cache
-dotnet add package --prerelease Schemata.Caching.Distributed
+dotnet add package --prerelease Schemata.Caching.Memory
 ```
 
 ## Register the cache
 
-In `Program.cs`, add the cache provider and append `UseQueryCache()` to the existing repository
-registration. The following is the complete repository registration after [Unit of Work](unit-of-work.md):
+In `Program.cs`, add `services.AddMemoryCacheProvider()` and append `.UseQueryCache()` to the existing repository registration. Retain all other registrations, including the Student name advisor. With the imports from Getting Started, the repository portion becomes:
 
 ```csharp
-var builder = WebApplication.CreateBuilder(args)
-    .UseSchemata(schema => {
-        // ...
-        schema.ConfigureServices(services => {
-            services.AddDistributedMemoryCache();
-            services.AddDistributedCache();
+services.AddMemoryCacheProvider();
 
-            services.AddRepository<Student, EfCoreRepository<AppDbContext, Student>>()
-                .UseEntityFrameworkCore<AppDbContext>(
-                    (_, opts) => opts.UseSqlite("Data Source=app.db"))
-                .WithUnitOfWork<AppDbContext>()
-                .UseQueryCache();
-
-            services.TryAddEnumerable(
-                ServiceDescriptor.Scoped<IRepositoryAddAdvisor<Student>, AdviceAddStudentName>());
-        });
-        // ...
-    });
+services.AddRepository<Student, EfCoreRepository<AppDbContext, Student>>()
+    .UseEntityFrameworkCore<AppDbContext>(
+        (_, options) => options.UseSqlite("Data Source=app.db"))
+    .UseQueryCache(options => options.Ttl = TimeSpan.FromMinutes(5));
 ```
 
-`AddDistributedMemoryCache()` registers ASP.NET's in-memory `IDistributedCache`. `UseQueryCache()` registers query, result, and committed eviction advisors together with `SchemataQueryCacheOptions`.
+If you already added `.WithUnitOfWork<AppDbContext>()`, keep it in the chain. `Ttl` is the absolute result lifetime; hits do not extend it. `ListAsync` streams rows directly, so a resource list request still queries for its page even if a separate exact count is cached.
 
-If you skipped Unit of Work, omit `.WithUnitOfWork<AppDbContext>()`; query caching remains active, while
-the open-transaction behavior below applies only when a repository joins a unit of work.
+## Bypass a read when needed
 
-## Configure TTL and eviction
-
-Pass an optional delegate to `UseQueryCache` to customize behavior:
+Pass `QueryOptions(IgnoreCache: true)` to skip the cache for one read, including its fill:
 
 ```csharp
-.UseQueryCache(options => {
-    options.Ttl             = TimeSpan.FromMinutes(10); // default: 5 minutes
-    options.EvictionEnabled = false;                    // rely on TTL only
-})
+using System.Linq;
+using Schemata.Entity.Repository;
+
+var student = await repository.FirstOrDefaultAsync<Student>(
+    query => query.Where(row => row.Uid == id), ct,
+    new QueryOptions(IgnoreCache: true));
 ```
 
-`EvictionEnabled = false` disables `AdviceCommittedEvictCache`. The query and result advisors remain active; entries live until TTL expires.
-
-## Suppress caching for a single query
-
-```csharp
-using (repository.SuppressQueryCache())
-{
-    var fresh = await repository.FirstOrDefaultAsync<Student>(q => q.Where(s => s.Uid == id), ct);
-}
-```
-
-`SuppressQueryCache()` sets `QueryCacheSuppressed` in the `AdviceContext` and returns an `IDisposable`. The `using` scope restores the prior state on exit, so later operations on the same repository cache normally.
-
-## Open write units of work
-
-Enlisting a repository with `Join(uow)` automatically activates transaction-aware caching behavior. While the unit of
-work has uncommitted writes, the query context carries `HasOpenWriteUnitOfWork`; `AdviceQueryCache` and
-`AdviceResultCache` return `AdviseResult.Continue`, so reads inside the transaction hit the database and see
-uncommitted changes instead of a stale cached copy. Caching resumes when the unit of work commits or rolls back.
-
-## Commit-time eviction
-
-Eviction runs after `CommitAsync` succeeds and covers the cached queries containing updated or removed entities. If a unit of work rolls back, no eviction runs and cached entries remain valid until TTL expires. The reverse index and eviction design are in [Query Cache](../documents/entity/query-cache.md).
-
-## Production: Redis
-
-For multi-process deployments, replace the in-memory provider with Redis:
-
-```shell
-dotnet add package --prerelease Schemata.Caching.Redis
-```
-
-```csharp
-services.AddSingleton<IConnectionMultiplexer>(
-    ConnectionMultiplexer.Connect("localhost:6379"));
-services.AddRedisCache();
-```
-
-`RedisCacheProvider` uses native Redis Set commands for the reverse index, making eviction cluster-safe. The in-memory `IDistributedCache` adapter is single-process safe only on collection operations.
+Active enlistments always bypass the shared cache, even before any write. This applies to `Begin()`, `Join()` and the implicit unit opened by a standalone write. It changes where queries run, not what staged changes the provider can see. For visibility and reuse rules, see [commit-time eviction](../documents/entity/query-cache.md#commit-time-eviction).
 
 ## Verify
 
-```shell
-dotnet run
-```
+Start the application and create a student using the [Getting Started](getting-started.md#verify) steps. Set `student_url` to its instance URL. With EF Core command logging enabled, check that the first GET issues SQL and the identical second GET within the TTL skips it. Then patch the age and repeat the read:
 
 ```shell
-# First query hits the database (cache miss)
-curl http://localhost:5000/v1/students
-
-# Second identical query returns from cache
-curl http://localhost:5000/v1/students
-
-# Update a student - evicts cached queries containing that student
-curl -X PATCH "http://localhost:5000/v1/students/<name>" \
-     -H "Content-Type: application/json" \
-     -d '{"age":22}'
-
-# Next list query hits the database again and re-caches
-curl http://localhost:5000/v1/students
+curl "$student_url"
+curl "$student_url"
+curl -X PATCH "$student_url" -H 'Content-Type: application/json' -d '{"age":22,"update_mask":"age"}'
+curl "$student_url"
 ```
+
+The last GET should issue SQL and report age `22`: the patch's commit publishes a new Student generation. A single process uses its own memory cache. Switch to a shared backend before relying on invalidation across processes.
 
 ## Next steps
 
-- [Validation](validation.md) — add input validation with FluentValidation
-- [Unit of Work](unit-of-work.md) — committed advisors batch their evictions per commit
-- [Concurrency and Freshness](concurrency-and-freshness.md) — ETags pair naturally with cached reads
+- [Distributed cache](../cookbook/distributed-cache.md): use Redis and verify invalidation across processes.
 
 ## See also
 
-- [Query Cache](../documents/entity/query-cache.md) — cache advisors, reverse index, eviction design
-- [Distributed Cache](../documents/caching/distributed.md) — `ICacheProvider`, `IndexLocks`
+- [Query cache reference](../documents/entity/query-cache.md)
+- [Repository cache options](../documents/repository/caching.md)

@@ -1,8 +1,8 @@
+using System;
 using System.Threading;
 using System.Threading.Tasks;
 using Schemata.Abstractions.Advisors;
 using Schemata.Abstractions.Entities;
-using Schemata.Common;
 
 namespace Schemata.Entity.Repository.Advisors;
 
@@ -36,13 +36,14 @@ public sealed class AdviceAddConcurrency<TEntity> : IRepositoryAddAdvisor<TEntit
         AdviceContext        ctx,
         IRepository<TEntity> repository,
         TEntity              entity,
+        MutationOptions      options,
         CancellationToken    ct
     ) {
         if (entity is not IConcurrency concurrency) {
             return Task.FromResult(AdviseResult.Continue);
         }
 
-        concurrency.Timestamp = Identifiers.NewUid();
+        concurrency.Timestamp = Guid.NewGuid();
 
         return Task.FromResult(AdviseResult.Continue);
     }

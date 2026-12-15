@@ -4,15 +4,15 @@ using System.Threading.Tasks;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Moq;
-using Schemata.Abstractions.Advisors;
-using Schemata.Core;
+using Schemata.Abstractions;
 using Schemata.Flow.Scheduling.Features;
-using Schemata.Flow.Scheduling.Internal;
-using Schemata.Flow.Skeleton.Entities;
+using Schemata.Flow.Scheduling.Runtime;
 using Schemata.Flow.Skeleton.Models;
 using Schemata.Flow.Skeleton.Observers;
 using Schemata.Flow.Skeleton.Runtime;
-using Schemata.Scheduling.Foundation.Internal;
+using Schemata.Messaging.Skeleton;
+using Schemata.Scheduling.Foundation.Commands;
+using Schemata.Scheduling.Foundation.Runtime;
 using Schemata.Scheduling.Skeleton;
 using Schemata.Scheduling.Skeleton.Entities;
 using Xunit;
@@ -23,7 +23,7 @@ public sealed class FlowSchedulingFeatureShould
 {
     [Fact]
     public async Task Create_Cycle_Timer_Preserves_Cron_And_Correlated_Payload() {
-        var scheduler = new Mock<IScheduler>(MockBehavior.Strict);
+        var scheduler = new Mock<IScheduler<SchemataJob, SchemataJobExecution>>(MockBehavior.Strict);
         SchemataJob?                            scheduled = null;
         IReadOnlyDictionary<string, string?>? variables = null;
         scheduler.Setup(current => current.ScheduleAsync(
@@ -42,8 +42,9 @@ public sealed class FlowSchedulingFeatureShould
         await handler.ArmAsync(Context(), CancellationToken.None);
 
         Assert.NotNull(scheduled);
-        Assert.Equal("flow-p1-timer-t1", scheduled!.Name);
-        Assert.Equal(FlowTimerJob.JobKey, scheduled.JobKey);
+        Assert.Equal("flow-p1-timer-t1", scheduled!.Key);
+        Assert.Null(scheduled.Name);
+        Assert.Equal(FlowTimerJob<SchemataJob>.JobKey, scheduled.JobKey);
         Assert.Equal(ScheduleType.Cron, scheduled.ScheduleType);
         Assert.Equal("*/5 * * * *", scheduled.CronExpression);
         Assert.NotNull(variables);
@@ -57,11 +58,19 @@ public sealed class FlowSchedulingFeatureShould
         scheduler.VerifyNoOtherCalls();
     }
 
-    private static ServiceProvider CreateServices(Mock<IScheduler> scheduler) {
+    private static ServiceProvider CreateServices(Mock<IScheduler<SchemataJob, SchemataJobExecution>> scheduler) {
         var services = new ServiceCollection();
         services.AddSingleton(scheduler.Object);
+        var dispatcher = new Mock<IRequestDispatcher>();
+        dispatcher.Setup(d => d.SendAsync<ScheduleJobRequest<SchemataJob>, Unit>(
+                       It.IsAny<ScheduleJobRequest<SchemataJob>>(), It.IsAny<CancellationToken>()))
+                  .Returns(async (ScheduleJobRequest<SchemataJob> request, CancellationToken ct) => {
+                       await scheduler.Object.ScheduleAsync(request.Job, request.Variables, ct);
+                       return Unit.Value;
+                   });
+        services.AddSingleton(dispatcher.Object);
         services.AddSingleton<IScheduledJobRegistry, DefaultScheduledJobRegistry>();
-        new SchemataFlowSchedulingFeature().ConfigureServices(
+        new SchemataFlowSchedulingFeature<SchemataJob, SchemataJobExecution>().ConfigureServices(
             services, new(), new(), new ConfigurationBuilder().Build(), null!);
         return services.BuildServiceProvider();
     }
@@ -83,7 +92,7 @@ public sealed class FlowSchedulingFeatureShould
             },
             Token = new() {
                 CanonicalName = "processes/p1/tokens/t1",
-                ScopeName     = "p1",
+                ScopeName     = string.Empty,
                 StateName     = "timer",
                 WaitingAtName = "timer",
                 Status        = "Waiting",

@@ -1,0 +1,187 @@
+<?xml version="1.0" encoding="utf-8"?>
+<xliff xmlns="urn:oasis:names:tc:xliff:document:1.2" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" version="1.2" xsi:schemaLocation="urn:oasis:names:tc:xliff:document:1.2 xliff-core-1.2-transitional.xsd">
+  <file datatype="xml" source-language="en" target-language="cs" original="../InsightResources.resx">
+    <body>
+      <trans-unit id="INSIGHT_ACCESS_DENIED">
+        <source>Access to source '{name}' is denied.</source>
+        <target state="translated">Přístup ke zdroji '{name}' byl odepřen.</target>
+        <note />
+      </trans-unit>
+      <trans-unit id="INSIGHT_SOURCE_REQUIRES_RESOURCE">
+        <source>A repository source requires a resource parameter.</source>
+        <target state="translated">Zdroj úložiště vyžaduje parametr prostředku.</target>
+        <note />
+      </trans-unit>
+      <trans-unit id="INSIGHT_UNKNOWN_SOURCE">
+        <source>Unknown resource '{name}'.</source>
+        <target state="translated">Neznámý prostředek '{name}'.</target>
+        <note />
+      </trans-unit>
+      <trans-unit id="INSIGHT_NODE_UNSUPPORTED">
+        <source>Plan node '{node}' is not supported by the repository driver.</source>
+        <target state="translated">Uzel plánu '{node}' není podporovaný ovladačem úložiště.</target>
+        <note />
+      </trans-unit>
+      <trans-unit id="INSIGHT_NESTED_STAGE_REQUIRED">
+        <source>Plan node '{node}' is not a nested stage.</source>
+        <target state="translated">Uzel plánu '{node}' není vnořenou fází.</target>
+        <note />
+      </trans-unit>
+      <trans-unit id="INSIGHT_NESTED_COLLECTION_MISSING">
+        <source>Driver '{driver}' returned no child collection for nested selection '{alias}' (path '{field}'); declare Nested or include the child collection in raw rows.</source>
+        <target state="translated">Ovladač '{driver}' nevrátil žádnou podřízenou kolekci pro vnořený výběr '{alias}' (cesta '{field}'); deklarujte Nested nebo zahrňte podřízenou kolekci do nezpracovaných řádků.</target>
+        <note />
+      </trans-unit>
+      <trans-unit id="INSIGHT_NESTED_ANCHOR_INVALID">
+        <source>Nested selection '{alias}' (path '{field}') cannot be anchored to a single source.</source>
+        <target state="translated">Vnořený výběr '{alias}' (cesta '{field}') nelze ukotvit na jeden zdroj.</target>
+        <note />
+      </trans-unit>
+      <trans-unit id="INSIGHT_NESTED_NOT_COLLECTION">
+        <source>Nested selection '{alias}' (path '{field}') targets a non-collection value.</source>
+        <target state="translated">Vnořený výběr '{alias}' (cesta '{field}') cílí na hodnotu, která není kolekcí.</target>
+        <note />
+      </trans-unit>
+      <trans-unit id="INSIGHT_LOCAL_STAGE_REQUIRED">
+        <source>Plan node '{stage}' is not a local stage.</source>
+        <target state="translated">Uzel plánu '{stage}' není místní fází.</target>
+        <note />
+      </trans-unit>
+      <trans-unit id="INSIGHT_AGGREGATION_UNSUPPORTED">
+        <source>Unsupported aggregation '{function}'.</source>
+        <target state="translated">Nepodporovaná agregace '{function}'.</target>
+        <note />
+      </trans-unit>
+      <trans-unit id="INSIGHT_SOURCE_REQUIRED">
+        <source>The plan has no source.</source>
+        <target state="translated">Plán nemá žádný zdroj.</target>
+        <note />
+      </trans-unit>
+      <trans-unit id="INSIGHT_JOIN_SOURCE_REQUIRED">
+        <source>A join input has no source.</source>
+        <target state="translated">Vstup spojení nemá žádný zdroj.</target>
+        <note />
+      </trans-unit>
+      <trans-unit id="INSIGHT_DRIVER_UNREGISTERED">
+        <source>No driver '{driver}' is registered.</source>
+        <target state="translated">Není zaregistrovaný žádný ovladač '{driver}'.</target>
+        <note />
+      </trans-unit>
+      <trans-unit id="INSIGHT_SINGLE_SOURCE_STAGE_REQUIRED">
+        <source>Plan node '{stage}' is not a single-source stage.</source>
+        <target state="translated">Uzel plánu '{stage}' není fází s jedním zdrojem.</target>
+        <note />
+      </trans-unit>
+      <trans-unit id="INSIGHT_AT_LEAST_ONE_SOURCE">
+        <source>At least one source is required.</source>
+        <target state="translated">Je vyžadován alespoň jeden zdroj.</target>
+        <note />
+      </trans-unit>
+      <trans-unit id="INSIGHT_ALIAS_DUPLICATE">
+        <source>Duplicate source alias '{alias}'.</source>
+        <target state="translated">Duplicitní alias zdroje '{alias}'.</target>
+        <note />
+      </trans-unit>
+      <trans-unit id="INSIGHT_JOIN_KIND_REQUIRED">
+        <source>A join must specify a kind.</source>
+        <target state="translated">Spojení musí určovat druh.</target>
+        <note />
+      </trans-unit>
+      <trans-unit id="INSIGHT_JOIN_ALREADY_JOINED">
+        <source>Join aliases '{left}' and '{right}' are already joined.</source>
+        <target state="translated">Aliasy spojení '{left}' a '{right}' už jsou spojené.</target>
+        <note />
+      </trans-unit>
+      <trans-unit id="INSIGHT_JOIN_ALL_CONNECTED">
+        <source>All sources must be connected by joins.</source>
+        <target state="translated">Všechny zdroje musí být propojené spojeními.</target>
+        <note />
+      </trans-unit>
+      <trans-unit id="INSIGHT_JOIN_ALIAS_UNKNOWN">
+        <source>Join references unknown alias '{alias}'.</source>
+        <target state="translated">Spojení odkazuje na neznámý alias '{alias}'.</target>
+        <note />
+      </trans-unit>
+      <trans-unit id="INSIGHT_TOP_SKIP_UNSUPPORTED">
+        <source>Mid-pipeline top/skip is not supported at the top level; use top-level page_size/skip.</source>
+        <target state="translated">Operátory top/skip uprostřed kanálu se nepodporují; použijte parametry nejvyšší úrovně page_size/skip.</target>
+        <note />
+      </trans-unit>
+      <trans-unit id="INSIGHT_TRANSFORM_ONE_OPERATION">
+        <source>A transformation must set exactly one operation.</source>
+        <target state="translated">Transformace musí nastavit přesně jednu operaci.</target>
+        <note />
+      </trans-unit>
+      <trans-unit id="INSIGHT_EXPRESSION_LANGUAGE_UNKNOWN">
+        <source>Unknown expression language '{language}'.</source>
+        <target state="translated">Neznámý jazyk výrazů '{language}'.</target>
+        <note />
+      </trans-unit>
+      <trans-unit id="INSIGHT_EXPRESSION_NOT_VALUE_CAPABLE">
+        <source>Language '{language}' cannot compile value expressions.</source>
+        <target state="translated">Jazyk '{language}' nemůže kompilovat výrazy hodnot.</target>
+        <note />
+      </trans-unit>
+      <trans-unit id="INSIGHT_EXPRESSION_INVALID">
+        <source>Invalid expression '{expression}'.</source>
+        <target state="translated">Neplatný výraz '{expression}'.</target>
+        <note />
+      </trans-unit>
+      <trans-unit id="INSIGHT_FLAT_SELECTION_TRANSFORMATIONS">
+        <source>A flat selection cannot carry transformations.</source>
+        <target state="translated">Plochý výběr nemůže obsahovat transformace.</target>
+        <note />
+      </trans-unit>
+      <trans-unit id="INSIGHT_SELECTION_ALIAS_REQUIRED">
+        <source>A computed selection requires an alias.</source>
+        <target state="translated">Počítaný výběr vyžaduje alias.</target>
+        <note />
+      </trans-unit>
+      <trans-unit id="INSIGHT_SELECTION_FIELD_REQUIRED">
+        <source>A selection must specify a field.</source>
+        <target state="translated">Výběr musí určovat pole.</target>
+        <note />
+      </trans-unit>
+      <trans-unit id="INSIGHT_NESTED_FIELD_REQUIRED">
+        <source>A nested selection must name its navigation field.</source>
+        <target state="translated">Vnořený výběr musí pojmenovat své navigační pole.</target>
+        <note />
+      </trans-unit>
+      <trans-unit id="INSIGHT_NESTED_ALIAS_UNKNOWN">
+        <source>A nested selection '{field}' must name an existing source alias.</source>
+        <target state="translated">Vnořený výběr '{field}' musí pojmenovat existující alias zdroje.</target>
+        <note />
+      </trans-unit>
+      <trans-unit id="INSIGHT_PUBLIC_FIELD_INVALID">
+        <source>Field '{field}' is not part of the public query model.</source>
+        <target state="new">Field '{field}' is not part of the public query model.</target>
+        <note />
+      </trans-unit>
+      <trans-unit id="INSIGHT_NESTED_PUBLIC_MODEL_REQUIRED">
+        <source>Nested query rows must use their declared public model.</source>
+        <target state="new">Nested query rows must use their declared public model.</target>
+        <note />
+      </trans-unit>
+      <trans-unit id="INSIGHT_REFERENCE_PROVIDER_REQUIRED">
+        <source>Language '{language}' does not provide query field references.</source>
+        <target state="new">Language '{language}' does not provide query field references.</target>
+        <note />
+      </trans-unit>
+      <trans-unit id="INSIGHT_VALUE_TYPE_UNSUPPORTED">
+        <source>Type '{type}' cannot be represented as a public Insight value.</source>
+        <target state="new">Type '{type}' cannot be represented as a public Insight value.</target>
+        <note />
+      </trans-unit>
+      <trans-unit id="INSIGHT_SCAN_LIMIT_EXCEEDED">
+        <source>Insight source scan exceeded the maximum of {cap} rows.</source>
+        <target state="new">Insight source scan exceeded the maximum of {cap} rows.</target>
+        <note />
+      </trans-unit>
+      <trans-unit id="INSIGHT_REFERENCE_ANALYSIS_FAILED">
+        <source>Query field reference analysis failed for language '{language}'.</source>
+        <target state="new">Query field reference analysis failed for language '{language}'.</target>
+        <note />
+      </trans-unit>
+    </body>
+  </file>
+</xliff>

@@ -2,7 +2,7 @@ using System;
 using System.Collections.Generic;
 using Schemata.Abstractions.Exceptions;
 using Schemata.Flow.Skeleton.Models;
-using static Schemata.Abstractions.SchemataResources;
+using static Schemata.Flow.Skeleton.FlowResources;
 
 namespace Schemata.Flow.Skeleton.Utilities;
 
@@ -14,11 +14,15 @@ namespace Schemata.Flow.Skeleton.Utilities;
 ///     a subset (for example the state-machine engine) reject unsupported nodes at validator and
 ///     runtime through <see cref="RequiresBpmnEngine" /> so the caller can branch on
 ///     <c>ErrorInfo.reason</c> and surface "use <c>UseBpmn()</c> instead" guidance. Rejection messages
-///     and reasons come from the single <c>SchemataResources</c> source so a client error response
+///     and reasons come from the single <c>FlowResources</c> source so a client error response
 ///     never depends on which engine raised the failure.
 /// </remarks>
 public static class FlowDiagnostics
 {
+    static FlowDiagnostics() {
+        FlowLocalization.EnsureRegistered();
+    }
+
     /// <summary>
     ///     Builds a <see cref="FailedPreconditionException" /> tagged with the
     ///     <c>STATE_MACHINE_REQUIRES_BPMN_ENGINE</c> reason so callers can branch on

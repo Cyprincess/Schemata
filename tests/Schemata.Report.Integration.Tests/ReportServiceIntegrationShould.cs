@@ -9,10 +9,12 @@ using System.Threading.Tasks;
 using Microsoft.Extensions.DependencyInjection;
 using Schemata.Abstractions.Exceptions;
 using Schemata.Entity.Repository;
-using Schemata.Insight.Skeleton;
-using Schemata.Report.Foundation;
+using Schemata.Insight.Skeleton.Queries;
+using Schemata.Report.Foundation.Jobs;
 using Schemata.Report.Integration.Tests.Fixtures;
 using Schemata.Report.Skeleton;
+using Schemata.Report.Skeleton.Entities;
+using Schemata.Report.Skeleton.Models;
 using Schemata.Scheduling.Skeleton;
 using Schemata.Scheduling.Skeleton.Entities;
 using Schemata.Security.Skeleton;
@@ -41,6 +43,7 @@ public class ReportServiceIntegrationShould : IClassFixture<WebAppFactory>
         var pending = await reports.GenerateAsync(new() { Name = "dsl-records", Persist = true });
         Assert.False(pending.Done);
 
+        Assert.NotNull(pending.CanonicalName);
         var completed = await WaitForDoneAsync(operations, pending.CanonicalName!);
         var result    = ReportResults.FromOperation(completed);
         Assert.NotNull(result.Snapshot);
@@ -50,22 +53,25 @@ public class ReportServiceIntegrationShould : IClassFixture<WebAppFactory>
     [Fact]
     public async Task Trigger_Periodic_Report_Twice_Creates_Fresh_Snapshots() {
         using var scope = _factory.Services.CreateScope();
-        var scheduler   = scope.ServiceProvider.GetRequiredService<IScheduler>();
+        var scheduler   = scope.ServiceProvider.GetRequiredService<IScheduler<SchemataJob, SchemataJobExecution>>();
         var operations  = scope.ServiceProvider.GetRequiredService<IOperationService>();
         var snapshots   = scope.ServiceProvider.GetRequiredService<IReportSnapshotStore>();
         var executions  = scope.ServiceProvider.GetRequiredService<IRepository<SchemataJobExecution>>();
+        var jobs = scope.ServiceProvider.GetRequiredService<IRepository<SchemataJob>>();
+        var job = await jobs.FirstOrDefaultAsync(query => query.Where(row => row.Key == "report:periodic-records"));
+        Assert.NotNull(job);
 
         var armed = await executions.FirstOrDefaultAsync(
-                        query => query.Where(execution => execution.Job == "jobs/report-periodic-records"
+                        query => query.Where(execution => execution.Job == job.CanonicalName
                                                        && execution.State == ExecutionState.Pending));
         Assert.NotNull(armed);
 
-        var before = await ListSnapshotsAsync(snapshots, "periodic-records");
+        var before = await ListSnapshotsAsync(snapshots, "reports/periodic-records");
         var first  = await TriggerAsync(scheduler, operations);
         var second = await TriggerAsync(scheduler, operations);
 
         Assert.NotEqual(first, second);
-        var after = await ListSnapshotsAsync(snapshots, "periodic-records");
+        var after = await ListSnapshotsAsync(snapshots, "reports/periodic-records");
         Assert.True(after.Count >= before.Count + 2,
                     $"Expected at least {before.Count + 2} snapshots after two triggers, found {after.Count}.");
         Assert.Contains(after, snapshot => snapshot.CanonicalName == first);
@@ -113,7 +119,9 @@ public class ReportServiceIntegrationShould : IClassFixture<WebAppFactory>
                                 },
                             },
                             CancellationToken.None);
+        Assert.NotNull(execution.CanonicalName);
         var result = ReportResults.FromOperation(await WaitForDoneAsync(operations, execution.CanonicalName!));
+        Assert.NotNull(result.Snapshot);
         return result.Snapshot!;
     }
 

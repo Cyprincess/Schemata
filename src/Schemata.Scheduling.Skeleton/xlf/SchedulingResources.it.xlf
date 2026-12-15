@@ -1,0 +1,27 @@
+<?xml version="1.0" encoding="utf-8"?>
+<xliff xmlns="urn:oasis:names:tc:xliff:document:1.2" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" version="1.2" xsi:schemaLocation="urn:oasis:names:tc:xliff:document:1.2 xliff-core-1.2-transitional.xsd">
+  <file datatype="xml" source-language="en" target-language="it" original="../SchedulingResources.resx">
+    <body>
+      <trans-unit id="OPERATION_ALREADY_FINISHED">
+        <source>Operation '{name}' has already finished.</source>
+        <target state="translated">L'operazione '{name}' è già stata completata.</target>
+        <note />
+      </trans-unit>
+      <trans-unit id="OPERATION_NOT_FOUND">
+        <source>Operation '{name}' was not found.</source>
+        <target state="new">Operation '{name}' was not found.</target>
+        <note />
+      </trans-unit>
+      <trans-unit id="JOB_NOT_FOUND">
+        <source>Job '{name}' was not found.</source>
+        <target state="new">Job '{name}' was not found.</target>
+        <note />
+      </trans-unit>
+      <trans-unit id="JOB_NOT_RUNNABLE">
+        <source>Job '{name}' cannot be run.</source>
+        <target state="new">Job '{name}' cannot be run.</target>
+        <note />
+      </trans-unit>
+    </body>
+  </file>
+</xliff>

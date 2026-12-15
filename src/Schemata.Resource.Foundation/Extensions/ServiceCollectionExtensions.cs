@@ -3,11 +3,21 @@ using System.Collections.Generic;
 using System.Linq;
 using System.Reflection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
+using Schemata.Core;
+using Schemata.Core.Building;
+using Schemata.Core.Linking;
+using Schemata.Resource.Foundation.Linking;
 using Schemata.Abstractions.Entities;
 using Schemata.Abstractions.Resource;
 using Schemata.Common;
+using Schemata.Messaging.Skeleton;
+using Schemata.Messaging.Skeleton.Advisors;
+using Schemata.Resource.Skeleton;
+using Schemata.Resource.Skeleton.Advisors;
+using Schemata.Resource.Skeleton.Commands;
 using Schemata.Resource.Foundation;
 using Schemata.Resource.Foundation.Advisors;
+using Schemata.Resource.Foundation.Handlers;
 using Schemata.Scheduling.Skeleton;
 using static Schemata.Abstractions.SchemataConstants;
 
@@ -26,96 +36,229 @@ public static class ServiceCollectionExtensions
     /// <param name="services">The service collection.</param>
     /// <returns>The service collection for chaining.</returns>
     public static IServiceCollection AddSchemataResources(this IServiceCollection services) {
+        return AddSchemataResources(services, includeFreshness: true);
+    }
+
+    private static IServiceCollection AddSchemataResources(this IServiceCollection services, bool includeFreshness) {
+        ResourceLocalization.EnsureRegistered();
+        services.AddInProcessRequestDispatcher();
+
         services.TryAddScoped(typeof(ResourceOperationHandler<,,,>));
         services.TryAddScoped(typeof(ResourceMethodOperationHandler<,,>));
+        services.TryAddScoped<ResourceDispatchExecutionAccessor>();
+        services.TryAddScoped<ResourceMethodDispatchAccessor>();
 
         services.AddHttpContextAccessor();
         services.AddDataProtection();
+        services.TryAddScoped<IResourceLinkPolicy, ResourceLinkPolicy>();
+        services.TryAddScoped<ResourceLinkSemantics>();
 
-        services.TryAddEnumerable(ServiceDescriptor.Scoped(typeof(IResourceCreateRequestAdvisor<,>), typeof(AdviceCreateRequestSanitize<,>)));
-        services.TryAddEnumerable(ServiceDescriptor.Scoped(typeof(IResourceCreateRequestAdvisor<,>), typeof(AdviceCreateRequestValidation<,>)));
-        services.TryAddEnumerable(ServiceDescriptor.Scoped(typeof(IResourceUpdateRequestAdvisor<,>), typeof(AdviceUpdateRequestSanitize<,>)));
-        services.TryAddEnumerable(ServiceDescriptor.Scoped(typeof(IResourceUpdateRequestAdvisor<,>), typeof(AdviceUpdateRequestValidation<,>)));
-        services.TryAddEnumerable(ServiceDescriptor.Scoped(typeof(IResourceCreateAdvisor<,>), typeof(AdviceApplyChildParent<,>)));
-        services.TryAddEnumerable(ServiceDescriptor.Scoped(typeof(IResourceUpdateAdvisor<,>), typeof(AdviceApplyChildParent<,>)));
-        services.TryAddEnumerable(ServiceDescriptor.Scoped(typeof(IResourceUpdateAdvisor<,>), typeof(AdviceUpdateSoftDeleted<,>)));
-        services.TryAddEnumerable(ServiceDescriptor.Scoped(typeof(IResourceUpdateAdvisor<,>), typeof(AdviceUpdateFreshness<,>)));
-        services.TryAddEnumerable(ServiceDescriptor.Scoped(typeof(IResourceDeleteAdvisor<>), typeof(AdviceDeleteFreshness<>)));
-        services.TryAddEnumerable(ServiceDescriptor.Scoped(typeof(IResourceResponseAdvisor<,>), typeof(AdviceResponseParent<,>)));
-        services.TryAddEnumerable(ServiceDescriptor.Scoped(typeof(IResourceResponseAdvisor<,>), typeof(AdviceResponseFreshness<,>)));
-        services.TryAddEnumerable(ServiceDescriptor.Scoped(typeof(IResourceListResponseAdvisor<>), typeof(AdviceListResponseParent<>)));
-        services.TryAddEnumerable(ServiceDescriptor.Scoped(typeof(IResourceResponseAdvisor<,>), typeof(AdviceResponseIdempotency<,>)));
+        services.TryAddEnumerable(ServiceDescriptor.Scoped(typeof(IResourceUpdateAdvisor<,,>), typeof(AdviceApplyChildParent<,,>)));
+        services.TryAddEnumerable(ServiceDescriptor.Scoped(typeof(IResourceUpdateAdvisor<,,>), typeof(AdviceUpdateSoftDeleted<,,>)));
 
-        // Reverse-resolves an entity type from a resource name / collection segment.
-        services.TryAddSingleton<IResourceTypeResolver, DefaultResourceTypeResolver>();
+        if (includeFreshness) {
+            services.TryAddEnumerable(ServiceDescriptor.Scoped(typeof(IResourceUpdateAdvisor<,,>), typeof(AdviceUpdateFreshness<,,>)));
+            services.TryAddEnumerable(ServiceDescriptor.Scoped(typeof(IResourceDeleteAdvisor<,>), typeof(AdviceDeleteFreshness<,>)));
+
+            // The response ETag source for detail responses; overriding it swaps the weak-timestamp tag
+            // for a domain-specific one.
+            services.TryAddSingleton<IEntityTagProvider, DefaultEntityTagProvider>();
+        }
 
         // The built-in AIP-165 purge runs as the restart-durable PurgeJob<TEntity>. One open-generic
         // registration resolves the job for any soft-deletable entity, and one resolver maps the
         // stable purge:{collection} key back to its closed-generic type so a reloaded purge operation
         // rebuilds after a restart.
         services.TryAddTransient(typeof(PurgeJob<>));
+        services.TryAddSingleton<IResourceTypeResolver, DefaultResourceTypeResolver>();
         services.TryAddEnumerable(ServiceDescriptor.Singleton<IScheduledJobKeyResolver, PurgeJobKeyResolver>());
 
         return services;
     }
 
     /// <summary>
-    ///     Registers a single resource: resolves endpoints, adds the idempotency advisor
-    ///     per <seealso href="https://google.aip.dev/155">AIP-155: Request identification</seealso>, scans
-    ///     AIP-136 custom methods declared via <see cref="ResourceMethodAttribute" />, and stores the
-    ///     <see cref="ResourceAttribute" /> in <paramref name="registry" />.
+    ///     Registers the shared resource pipeline over the registry carried by <paramref name="schemata" />
+    ///     and emits all declared resources, custom methods, stage advisors, and security wraps.
     /// </summary>
     /// <param name="services">The service collection.</param>
-    /// <param name="resource">The <see cref="ResourceAttribute" /> describing the resource.</param>
-    /// <param name="registry">The registry owned by the calling <see cref="SchemataResourceBuilder" />.</param>
+    /// <param name="schemata">The Schemata options carrying the shared resource registry.</param>
     /// <returns>The service collection for chaining.</returns>
-    internal static IServiceCollection AddResource(
-        this IServiceCollection services,
-        ResourceAttribute       resource,
-        ResourceRegistry        registry
-    ) {
-        EnsureAddressablePattern(resource.Entity);
+    public static IServiceCollection AddSchemataResources(this IServiceCollection services, SchemataOptions schemata) {
+        var registry = ResourceRegistry.GetOrAdd(schemata, services);
+        AddSchemataResources(services, registry.Stages.IsEnabled(ResourcePipelineStage.Freshness));
+        registry.Emit(services, CreateWiring());
+        return services;
+    }
 
-        resource.Endpoints ??= resource.Entity.GetCustomAttributes<ResourceEndpointAttributeBase>()
-                                       .Select(a => a.Endpoint)
-                                       .ToArray();
+    private static ResourcePipelineWiring CreateWiring() => new(
+        PrepareMethods,
+        InstallResource,
+        InstallMethod,
+        ResourceAuthorizationRegistration.RegisterAuthentication,
+        ResourceAuthorizationRegistration.RegisterAuthorization
+    );
+
+    internal static IServiceCollection AddResource(this IServiceCollection services, ResourceAttribute resource, ResourceRegistry registry) {
+        AddSchemataResources(services, registry.Stages.IsEnabled(ResourcePipelineStage.Freshness));
+        var methods = resource.Entity.GetCustomAttributes<ResourceMethodAttribute>().ToList();
+        if (resource.Methods is not null) methods.AddRange(resource.Methods);
+        registry.EmitResource(services, resource, methods, CreateWiring());
+        return services;
+    }
+
+    private static void InstallResource(IServiceCollection services, ResourceRegistration resource, ResourcePipelineStageOptions stages) {
+        AddResourceExecutionCore(services, resource);
 
         var entity  = resource.Entity;
-        var request = resource.Request!;
-        var detail  = resource.Detail!;
+        var request = resource.Request;
+        var detail  = resource.Detail;
+        var summary = resource.Summary;
 
-        services.TryAddEnumerable(ServiceDescriptor.Scoped(typeof(IResourceCreateRequestAdvisor<,>).MakeGenericType(entity, request), typeof(AdviceCreateRequestIdempotency<,,>).MakeGenericType(entity, request, detail)));
-        services.TryAddEnumerable(ServiceDescriptor.Scoped(typeof(IResourceUpdateRequestAdvisor<,>).MakeGenericType(entity, request), typeof(AdviceUpdateRequestIdempotency<,,>).MakeGenericType(entity, request, detail)));
+        var createRequest  = typeof(CreateResourceRequest<,,>).MakeGenericType(entity, request, detail);
+        var createResponse = typeof(CreateResultBase<>).MakeGenericType(detail);
+        var updateRequest  = typeof(UpdateResourceRequest<,,>).MakeGenericType(entity, request, detail);
+        var updateResponse = typeof(UpdateResultBase<>).MakeGenericType(detail);
 
-        var methods = entity.GetCustomAttributes<ResourceMethodAttribute>().ToList();
-        if (resource.Methods is not null) {
-            methods.AddRange(resource.Methods);
+        services.TryAddEnumerable(ServiceDescriptor.Scoped(typeof(IRequestPipelineAdvisor<,>).MakeGenericType(createRequest, createResponse), typeof(ResourceCreateSanitizePipelineAdvisor<,,>).MakeGenericType(entity, request, detail)));
+        if (stages.IsEnabled(ResourcePipelineStage.CreateValidation)) {
+            services.TryAddEnumerable(ServiceDescriptor.Scoped(typeof(IRequestPipelineAdvisor<,>).MakeGenericType(createRequest, createResponse), typeof(ResourceCreateValidationPipelineAdvisor<,,>).MakeGenericType(entity, request, detail)));
         }
-        AddBuiltInMethods(resource, methods, entity, detail);
+        services.TryAddEnumerable(ServiceDescriptor.Scoped(typeof(IRequestPipelineAdvisor<,>).MakeGenericType(updateRequest, updateResponse), typeof(ResourceUpdateSanitizePipelineAdvisor<,,>).MakeGenericType(entity, request, detail)));
+        if (stages.IsEnabled(ResourcePipelineStage.UpdateValidation)) {
+            services.TryAddEnumerable(ServiceDescriptor.Scoped(typeof(IRequestPipelineAdvisor<,>).MakeGenericType(updateRequest, updateResponse), typeof(ResourceUpdateValidationPipelineAdvisor<,,>).MakeGenericType(entity, request, detail)));
+        }
 
-        foreach (var method in methods) {
-            var handlerInterface = FindResourceMethodHandlerInterface(method.Handler);
-            if (handlerInterface is null) {
+        var listRequest  = typeof(ListResourceQueryRequest<,>).MakeGenericType(entity, summary);
+        var listResponse = typeof(ListResultBase<,>).MakeGenericType(entity, summary);
+        services.TryAddEnumerable(ServiceDescriptor.Scoped(typeof(IRequestPipelineAdvisor<,>).MakeGenericType(listRequest, listResponse), typeof(ResourceListResponsePipelineAdvisor<,>).MakeGenericType(entity, summary)));
+        var getRequest  = typeof(GetResourceQueryRequest<,>).MakeGenericType(entity, detail);
+        var getResponse = typeof(GetResultBase<>).MakeGenericType(detail);
+        services.TryAddEnumerable(ServiceDescriptor.Scoped(typeof(IRequestPipelineAdvisor<,>).MakeGenericType(getRequest, getResponse), typeof(ResourceGetResponsePipelineAdvisor<,>).MakeGenericType(entity, detail)));
+        services.TryAddEnumerable(ServiceDescriptor.Scoped(typeof(IRequestPipelineAdvisor<,>).MakeGenericType(createRequest, createResponse), typeof(ResourceCreateResponsePipelineAdvisor<,,>).MakeGenericType(entity, request, detail)));
+        services.TryAddEnumerable(ServiceDescriptor.Scoped(typeof(IRequestPipelineAdvisor<,>).MakeGenericType(updateRequest, updateResponse), typeof(ResourceUpdateResponsePipelineAdvisor<,,>).MakeGenericType(entity, request, detail)));
+
+        if (stages.IsEnabled(ResourcePipelineStage.CreateIdempotency)) {
+            services.TryAddEnumerable(ServiceDescriptor.Scoped(typeof(IRequestPipelineAdvisor<,>).MakeGenericType(createRequest, createResponse), typeof(ResourceCreateIdempotencyPipelineAdvisor<,,>).MakeGenericType(entity, request, detail)));
+        }
+        if (stages.IsEnabled(ResourcePipelineStage.UpdateIdempotency)) {
+            services.TryAddEnumerable(ServiceDescriptor.Scoped(typeof(IRequestPipelineAdvisor<,>).MakeGenericType(updateRequest, updateResponse), typeof(ResourceUpdateIdempotencyPipelineAdvisor<,,>).MakeGenericType(entity, request, detail)));
+        }
+        var deleteRequest  = typeof(DeleteResourceRequest<,>).MakeGenericType(entity, detail);
+        var deleteResponse = typeof(DeleteResultBase<>).MakeGenericType(detail);
+        services.TryAddEnumerable(ServiceDescriptor.Scoped(typeof(IRequestPipelineAdvisor<,>).MakeGenericType(deleteRequest, deleteResponse), typeof(ResourceDeleteResponsePipelineAdvisor<,>).MakeGenericType(entity, detail)));
+    }
+
+    /// <summary>
+    ///     Registers the closed execution graph of one resource — the standard operation handler
+    ///     slots, the closed <c>ResourceOperationHandler&lt;TEntity, TRequest, TDetail, TSummary&gt;</c>, the in-process dispatcher, and each custom method's
+    ///     closed handler, envelope dispatcher, and operation handler — into
+    ///     <paramref name="services" />. The global resource wiring calls this entry, and a tenant
+    ///     execution configure calls the same entry so tenant requests resolve these services from
+    ///     the tenant boundary; pipeline advisors are deliberately not part of the entry because
+    ///     enumerable advisor stages stay host-owned single executions.
+    /// </summary>
+    /// <param name="services">The service collection.</param>
+    /// <param name="resource">The prepared resource registration.</param>
+    /// <returns>The service collection for chaining.</returns>
+    public static IServiceCollection AddResourceExecution(this IServiceCollection services, ResourceRegistration resource) {
+        ArgumentNullException.ThrowIfNull(services);
+        ArgumentNullException.ThrowIfNull(resource);
+
+        AddResourceExecutionCore(services, resource);
+
+        foreach (var method in resource.Methods) {
+            if (ResourceMethodHandlerHelper.Describe(entity: resource.Entity, method.Handler) is not { } descriptor) {
                 throw new InvalidOperationException(
                     $"Handler '{method.Handler.FullName}' for verb '{method.Verb}' on resource "
-                    + $"'{entity.FullName}' must implement IResourceMethodHandler<TEntity, TRequest, TResponse>.");
+                    + $"'{resource.Entity.FullName}' must implement IRequestHandler<TRequest, TResponse>, "
+                    + "where TRequest implements IRequest<TResponse> and IRequestPrincipal.");
             }
 
-            services.TryAddScoped(method.Handler);
-
-            var arguments      = handlerInterface.GetGenericArguments();
-            var methodRequest  = arguments[1];
-            var methodResponse = arguments[2];
-
-            if (typeof(ICanonicalName).IsAssignableFrom(methodRequest)) {
-                services.TryAddEnumerable(ServiceDescriptor.Scoped(typeof(IResourceMethodRequestAdvisor<,>).MakeGenericType(entity, methodRequest), typeof(AdviceMethodRequestIdempotency<,,>).MakeGenericType(entity, methodRequest, methodResponse)));
-                services.TryAddEnumerable(ServiceDescriptor.Scoped(typeof(IResourceMethodAdvisor<,,>).MakeGenericType(entity, methodRequest, methodResponse), typeof(AdviceMethodFreshness<,,>).MakeGenericType(entity, methodRequest, methodResponse)));
-            }
+            AddMethodExecution(services, resource.Entity, descriptor);
         }
 
-        registry.Add(resource, methods);
-
         return services;
+    }
+
+    private static void AddResourceExecutionCore(IServiceCollection services, ResourceRegistration resource) {
+        var entity  = resource.Entity;
+        var request = resource.Request;
+        var detail  = resource.Detail;
+        var summary = resource.Summary;
+
+        services.AddInProcessRequestDispatcher();
+        services.TryAddScoped<ResourceDispatchExecutionAccessor>();
+        services.TryAddScoped<IResourceLinkPolicy, ResourceLinkPolicy>();
+        services.TryAddScoped<ResourceLinkSemantics>();
+
+        AddStandardHandlers(services, entity, request, detail, summary);
+        services.TryAddScoped(typeof(ResourceOperationHandler<,,,>).MakeGenericType(entity, request, detail, summary));
+    }
+
+    private static void AddMethodExecution(
+        IServiceCollection              services,
+        Type                            entity,
+        ResourceMethodHandlerDescriptor descriptor
+    ) {
+        var handlerInterface = ResourceMethodHandlerHelper.FindHandlerInterface(descriptor.Handler)!;
+        var envelope         = typeof(ResourceMethodRequest<,,>).MakeGenericType(entity, descriptor.Request, descriptor.Response);
+        services.TryAdd(ServiceDescriptor.Scoped(handlerInterface, descriptor.Handler));
+        services.TryAdd(ServiceDescriptor.Scoped(
+            typeof(IRequestHandler<,>).MakeGenericType(envelope, descriptor.Response),
+            typeof(ResourceMethodDispatchHandler<,,>).MakeGenericType(entity, descriptor.Request, descriptor.Response)));
+        var operationHandler = typeof(ResourceMethodOperationHandler<,,>).MakeGenericType(entity, descriptor.Request, descriptor.Response);
+        services.TryAdd(ServiceDescriptor.Scoped(operationHandler, operationHandler));
+    }
+
+    private static IReadOnlyList<ResourceMethodRegistration> PrepareMethods(ResourceRegistration resource) {
+        EnsureAddressablePattern(resource.Entity);
+        var methods = resource.Methods.ToList();
+        AddBuiltInMethods(resource, methods, resource.Entity, resource.Detail);
+        foreach (var method in methods) {
+            if (ResourceMethodHandlerHelper.Describe(resource.Entity, method.Handler) is null) {
+                throw new InvalidOperationException(
+                    $"Handler '{method.Handler.FullName}' for verb '{method.Verb}' on resource "
+                    + $"'{resource.Entity.FullName}' must implement IRequestHandler<TRequest, TResponse>, "
+                    + "where TRequest implements IRequest<TResponse> and IRequestPrincipal.");
+            }
+        }
+        return methods;
+    }
+
+    private static void InstallMethod(
+        IServiceCollection           services,
+        ResourceRegistration         resource,
+        ResourceMethodRegistration   method,
+        ResourcePipelineStageOptions stages
+    ) {
+        var entity     = resource.Entity;
+        var descriptor = ResourceMethodHandlerHelper.Describe(entity, method.Handler)!;
+        AddMethodExecution(services, entity, descriptor);
+
+        var methodRequest  = descriptor.Request;
+        var methodResponse = descriptor.Response;
+        var envelope       = typeof(ResourceMethodRequest<,,>).MakeGenericType(entity, methodRequest, methodResponse);
+
+        services.TryAddEnumerable(ServiceDescriptor.Scoped(
+            typeof(IRequestPipelineAdvisor<,>).MakeGenericType(methodRequest, methodResponse),
+            typeof(ResourceMethodReachedPipelineAdvisor<,>).MakeGenericType(methodRequest, methodResponse)));
+
+        services.TryAddEnumerable(ServiceDescriptor.Scoped(
+            typeof(IRequestPipelineAdvisor<,>).MakeGenericType(envelope, methodResponse),
+            typeof(ResourceMethodResponsePipelineAdvisor<,,>).MakeGenericType(entity, methodRequest, methodResponse)));
+
+        if (typeof(ICanonicalName).IsAssignableFrom(methodRequest)) {
+            if (stages.IsEnabled(ResourcePipelineStage.MethodIdempotency)) {
+                services.TryAddEnumerable(ServiceDescriptor.Scoped(
+                    typeof(IRequestPipelineAdvisor<,>).MakeGenericType(envelope, methodResponse),
+                    typeof(ResourceMethodIdempotencyPipelineAdvisor<,,>).MakeGenericType(entity, methodRequest, methodResponse)));
+            }
+            if (stages.IsEnabled(ResourcePipelineStage.Freshness)) {
+                services.TryAddEnumerable(ServiceDescriptor.Scoped(
+                    typeof(IResourceMethodAdvisor<,,>).MakeGenericType(entity, methodRequest, methodResponse),
+                    typeof(AdviceMethodFreshness<,,>).MakeGenericType(entity, methodRequest, methodResponse)));
+            }
+        }
     }
 
     /// <summary>
@@ -138,21 +281,56 @@ public static class ServiceCollectionExtensions
             + $"preceded by a collection literal, such as \"books/{{book}}\". Found {found}.");
     }
 
-    private static Type? FindResourceMethodHandlerInterface(Type handler) {
-        foreach (var iface in handler.GetInterfaces()) {
-            if (iface.IsGenericType && iface.GetGenericTypeDefinition() == typeof(IResourceMethodHandler<,,>)) {
-                return iface;
-            }
-        }
+    private static void AddStandardHandlers(
+        IServiceCollection services,
+        Type               entity,
+        Type               request,
+        Type               detail,
+        Type               summary
+    ) {
+        AddHandler(
+            services,
+            typeof(IRequestHandler<,>).MakeGenericType(
+                typeof(CreateResourceRequest<,,>).MakeGenericType(entity, request, detail),
+                typeof(CreateResultBase<>).MakeGenericType(detail)),
+            typeof(DefaultCreateResourceHandler<,,,>).MakeGenericType(entity, request, detail, summary));
+        AddHandler(
+            services,
+            typeof(IRequestHandler<,>).MakeGenericType(
+                typeof(GetResourceQueryRequest<,>).MakeGenericType(entity, detail),
+                typeof(GetResultBase<>).MakeGenericType(detail)),
+            typeof(DefaultGetResourceHandler<,,,>).MakeGenericType(entity, request, detail, summary));
+        AddHandler(
+            services,
+            typeof(IRequestHandler<,>).MakeGenericType(
+                typeof(ListResourceQueryRequest<,>).MakeGenericType(entity, summary),
+                typeof(ListResultBase<,>).MakeGenericType(entity, summary)),
+            typeof(DefaultListResourceHandler<,,,>).MakeGenericType(entity, request, detail, summary));
+        AddHandler(
+            services,
+            typeof(IRequestHandler<,>).MakeGenericType(
+                typeof(UpdateResourceRequest<,,>).MakeGenericType(entity, request, detail),
+                typeof(UpdateResultBase<>).MakeGenericType(detail)),
+            typeof(DefaultUpdateResourceHandler<,,,>).MakeGenericType(entity, request, detail, summary));
+        AddHandler(
+            services,
+            typeof(IRequestHandler<,>).MakeGenericType(
+                typeof(DeleteResourceRequest<,>).MakeGenericType(entity, detail),
+                typeof(DeleteResultBase<>).MakeGenericType(detail)),
+            typeof(DefaultDeleteResourceHandler<,,,>).MakeGenericType(entity, request, detail, summary));
+    }
 
-        return null;
+    private static void AddHandler(IServiceCollection services, Type service, Type implementation) {
+        services.TryAdd(ServiceDescriptor.KeyedScoped(service, ResourceConstants.Handlers.Default, implementation));
+        services.TryAdd(ServiceDescriptor.Scoped(service, sp =>
+            sp.GetRequiredKeyedService(service, ResourceConstants.Handlers.Default)));
     }
 
     private static void AddBuiltInMethods(
-        ResourceAttribute             resource,
-        List<ResourceMethodAttribute> methods,
-        Type                          entity,
-        Type                          detail
+        ResourceRegistration             resource,
+        List<ResourceMethodRegistration> methods,
+        Type                             entity,
+        Type                             detail
     ) {
         if (!typeof(ISoftDelete).IsAssignableFrom(entity)) {
             return;
@@ -180,12 +358,12 @@ public static class ServiceCollectionExtensions
     }
 
     private static void AddSoftDeleteMethod(
-        List<ResourceMethodAttribute> methods,
-        string                        verb,
-        Operations                    operation,
-        Type                          handler,
-        Operations[]?                 allowed,
-        ResourceMethodScope           scope = ResourceMethodScope.Instance
+        List<ResourceMethodRegistration> methods,
+        string                           verb,
+        Operations                       operation,
+        Type                             handler,
+        IReadOnlyList<Operations>?        allowed,
+        ResourceMethodScope              scope = ResourceMethodScope.Instance
     ) {
         if (allowed is not null && !allowed.Contains(operation)) {
             return;

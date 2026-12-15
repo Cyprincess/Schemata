@@ -1,5 +1,8 @@
 using System;
 using System.Collections.Generic;
+using System.Collections.Immutable;
+using System.Linq;
+using System.Runtime.ExceptionServices;
 using System.Threading;
 using System.Threading.Tasks;
 using Microsoft.Extensions.Options;
@@ -8,23 +11,24 @@ using Schemata.Tenancy.Skeleton;
 namespace Schemata.Tenancy.Foundation.Services;
 
 /// <summary>
-///     LRU <see cref="ITenantProviderCache" /> with capacity-bound synchronous eviction
-///     and sliding expiration. Disposal of retired providers is deferred until every
-///     outstanding lease has been released so active tenant scopes keep their provider.
+///     LRU <see cref="ITenantProviderCache" /> with capacity-bound eviction and sliding expiration.
+///     Disposal of retired providers is deferred until every outstanding lease has been released so
+///     active tenant scopes keep their provider.
 /// </summary>
 public sealed class MemoryCacheTenantProviderCache : ITenantProviderCache, IDisposable, IAsyncDisposable
 {
     private readonly int                                       _capacity;
+    private readonly AsyncLocal<ImmutableStack<Pending>?>      _constructing = new();
     private readonly object                                    _gate = new();
     private readonly Dictionary<string, LinkedListNode<Entry>> _index;
     private readonly LinkedList<Entry>                         _order = [];
     private readonly Dictionary<string, Pending>               _pending = [];
+    private readonly HashSet<Entry>                            _cleanup = [];
     private readonly TimeProvider                              _time;
     private readonly TimeSpan                                  _ttl;
+    private readonly TimeSpan                                  _sweepInterval;
+    private          DateTime                                  _lastSweep;
     private          bool                                      _disposed;
-
-    [ThreadStatic]
-    private static HashSet<Pending>? _constructing;
 
     /// <summary>
     ///     Initializes a new instance with capacity and sliding expiration sourced from <see cref="SchemataTenancyOptions" />.
@@ -32,10 +36,12 @@ public sealed class MemoryCacheTenantProviderCache : ITenantProviderCache, IDisp
     /// <param name="options">Tenancy options supplying capacity and sliding expiration.</param>
     /// <param name="time">Clock used for sliding-expiration eviction; defaults to the system clock.</param>
     public MemoryCacheTenantProviderCache(IOptions<SchemataTenancyOptions> options, TimeProvider? time = null) {
-        _ttl      = options.Value.ProviderSlidingExpiration;
-        _capacity = options.Value.ProviderMaxCapacity;
-        _index    = new(_capacity);
-        _time     = time ?? TimeProvider.System;
+        _ttl           = options.Value.ProviderSlidingExpiration;
+        _capacity      = options.Value.ProviderMaxCapacity;
+        _index         = new(_capacity);
+        _time          = time ?? TimeProvider.System;
+        _sweepInterval = ComputeSweepInterval(_ttl);
+        _lastSweep     = _time.GetUtcNow().UtcDateTime;
     }
 
     #region IDisposable Members
@@ -47,99 +53,158 @@ public sealed class MemoryCacheTenantProviderCache : ITenantProviderCache, IDisp
 
     public async ValueTask DisposeAsync() {
         var orphaned = RetireAll();
+        List<Exception>? failures = null;
         foreach (var entry in orphaned) {
-            await DisposeProviderAsync(entry.Provider);
+            try { await DisposeEntryAsync(entry); }
+            catch (Exception error) { (failures ??= []).Add(error); }
         }
+        ThrowFailures(failures);
     }
 
     #endregion
 
     #region ITenantProviderCache Members
 
-    public ITenantProviderLease Lease(string id, Func<IServiceProvider> factory) {
-        while (true) {
-            Entry?       entry   = null;
-            Pending?     pending = null;
-            List<Entry>? retired = null;
-            var          build   = false;
-
-            try {
-                lock (_gate) {
-                    ThrowIfDisposed();
-                    retired = EvictExpiredLocked();
-
-                    if (_index.TryGetValue(id, out var hit)) {
-                        _order.Remove(hit);
-                        hit.Value.LastAccess = _time.GetUtcNow().UtcDateTime;
-                        _order.AddFirst(hit);
-                        hit.Value.ActiveLeases++;
-                        entry = hit.Value;
-                    } else if (_pending.TryGetValue(id, out pending)) {
-                        if (IsConstructing(pending)) {
-                            throw new InvalidOperationException($"Tenant provider construction for '{id}' cannot reenter the same key.");
-                        }
-                    } else {
-                        pending = new();
-                        _pending.Add(id, pending);
-                        build = true;
-                    }
-                }
-
-                if (entry is not null) {
-                    return new LeaseHandle(this, entry);
-                }
-
-                if (pending is null) {
-                    continue;
-                }
-
-                if (build) {
-                    return BuildLease(id, factory, pending);
-                }
-            } finally {
-                DisposeRetired(retired);
-            }
-
-            pending.Wait();
-        }
+    public ValueTask<ITenantProviderLease> LeaseVersionAsync(
+        string                 id,
+        Guid                   version,
+        Func<IServiceProvider> create,
+        CancellationToken      ct = default
+    ) {
+        return LeaseKeyAsync($"{id.Length}:{id}:{version:N}", create, ct);
     }
 
-    public void Remove(string id) {
-        Entry? entry = null;
+    public async ValueTask RemoveAsync(string id) {
+        var          prefix  = $"{id.Length}:{id}:";
+        List<Entry>? retired = null;
         lock (_gate) {
-            if (_disposed) {
-                return;
+            if (_disposed) return;
+            foreach (var pair in _pending) {
+                if (pair.Key.StartsWith(prefix, StringComparison.Ordinal)) pair.Value.Cancelled = true;
             }
-
-            if (_pending.TryGetValue(id, out var pending)) {
-                pending.Cancelled = true;
-            }
-
-            if (_index.TryGetValue(id, out var node)) {
-                _index.Remove(id);
-                _order.Remove(node);
-                node.Value.Retired = true;
-                entry              = node.Value;
+            var node = _order.First;
+            while (node is not null) {
+                var next = node.Next;
+                if (node.Value.Id.StartsWith(prefix, StringComparison.Ordinal)) {
+                    _index.Remove(node.Value.Id);
+                    _order.Remove(node);
+                    node.Value.Retired = true;
+                    (retired ??= []).Add(node.Value);
+                }
+                node = next;
             }
         }
 
-        if (entry is not null) {
-            DisposeIfZero(entry);
-        }
+        await DisposeRetiredAsync(retired);
     }
 
     #endregion
 
-    private ITenantProviderLease BuildLease(string id, Func<IServiceProvider> factory, Pending pending) {
+    private async ValueTask<ITenantProviderLease> LeaseKeyAsync(
+        string                 id,
+        Func<IServiceProvider> create,
+        CancellationToken      ct
+    ) {
+        while (true) {
+            ct.ThrowIfCancellationRequested();
+
+            Entry?                entry   = null;
+            Pending?              pending = null;
+            List<Entry>?          retired = null;
+            var                   build   = false;
+            ITenantProviderLease? lease   = null;
+            Exception?            failure = null;
+
+            try {
+                lock (_gate) {
+                    ThrowIfDisposed();
+                    var now = _time.GetUtcNow().UtcDateTime;
+                    if (now - _lastSweep >= _sweepInterval) {
+                        _lastSweep = now;
+                        retired    = EvictExpiredLocked(now);
+                    }
+
+                    if (_index.TryGetValue(id, out var hit)) {
+                        if (now - hit.Value.LastAccess >= _ttl) {
+                            _order.Remove(hit);
+                            _index.Remove(hit.Value.Id);
+                            hit.Value.Retired = true;
+                            (retired ??= []).Add(hit.Value);
+                        } else {
+                            _order.Remove(hit);
+                            hit.Value.LastAccess = now;
+                            _order.AddFirst(hit);
+                            hit.Value.ActiveLeases++;
+                            entry = hit.Value;
+                        }
+                    }
+
+                    if (entry is null) {
+                        if (_pending.TryGetValue(id, out pending)) {
+                            // Construction ownership lives on the per-key Pending. The flow-local
+                            // chain holds every build this call stack started, so re-entering any
+                            // ancestor key is rejected instead of waiting on itself.
+                            if (_constructing.Value?.Contains(pending) == true) {
+                                throw new InvalidOperationException(
+                                    $"Tenant provider construction for '{id}' cannot reenter the same key.");
+                            }
+                        } else {
+                            pending = new();
+                            _pending.Add(id, pending);
+                            build = true;
+                        }
+                    }
+                }
+
+                if (entry is not null) {
+                    lease = new LeaseHandle(this, entry);
+                } else if (build) {
+                    lease = await BuildLeaseAsync(id, create, pending!);
+                }
+            } catch (Exception error) { failure = error; }
+
+            try { await DisposeRetiredAsync(retired); }
+            catch (Exception error) {
+                failure = failure is null ? error : new AggregateException(failure, error);
+            }
+
+            if (failure is not null) {
+                if (lease is not null) {
+                    try { await lease.DisposeAsync(); }
+                    catch (Exception error) { throw new AggregateException(failure, error); }
+                }
+
+                ExceptionDispatchInfo.Capture(failure).Throw();
+            }
+
+            if (lease is not null) {
+                if (!ct.IsCancellationRequested) return lease;
+                await lease.DisposeAsync();
+                throw new OperationCanceledException(ct);
+            }
+
+            if (pending is null || pending.Completion.Task.IsCompleted) continue;
+
+            await pending.Completion.Task.WaitAsync(ct);
+        }
+    }
+
+    private async ValueTask<ITenantProviderLease?> BuildLeaseAsync(
+        string                 id,
+        Func<IServiceProvider> create,
+        Pending                pending
+    ) {
         IServiceProvider provider;
-        EnterConstruction(pending);
+        var              chain    = _constructing.Value ?? ImmutableStack<Pending>.Empty;
+        var              previous = _constructing.Value;
+        _constructing.Value = chain.Push(pending);
         try {
-            provider = factory();
+            provider = create();
         } catch {
             CompletePending(id, pending);
             throw;
         } finally {
-            ExitConstruction(pending);
+            _constructing.Value = previous;
         }
 
         Entry?       entry   = null;
@@ -163,6 +228,26 @@ public sealed class MemoryCacheTenantProviderCache : ITenantProviderCache, IDisp
                 _order.AddFirst(node);
                 _index.Add(id, node);
                 _pending.Remove(id);
+
+                // A new committed version retires the superseded providers of the same tenant;
+                // outstanding leases on them keep their captured provider until release.
+                var tenantPrefix = id[..(id.LastIndexOf(':') + 1)];
+                var cursor       = _order.First;
+                while (cursor is not null) {
+                    var next = cursor.Next;
+                    if (cursor.Value.Id != id && cursor.Value.Id.StartsWith(tenantPrefix, StringComparison.Ordinal)) {
+                        _index.Remove(cursor.Value.Id);
+                        _order.Remove(cursor);
+                        cursor.Value.Retired = true;
+                        (evicted ??= []).Add(cursor.Value);
+                    }
+
+                    cursor = next;
+                }
+
+                if (provider is ILeaseAwareServiceProvider composite) {
+                    composite.LeaseSource = () => LeaseEntry(entry);
+                }
             } else {
                 retry = !_disposed;
                 if (_pending.TryGetValue(id, out var remaining) && ReferenceEquals(remaining, pending)) {
@@ -173,18 +258,26 @@ public sealed class MemoryCacheTenantProviderCache : ITenantProviderCache, IDisp
             pending.Complete();
         }
 
-        DisposeRetired(evicted);
+        try { await DisposeRetiredAsync(evicted); }
+        catch (Exception error) {
+            if (entry is not null) {
+                try { await ReleaseAsync(entry); }
+                catch (Exception cleanup) { throw new AggregateException(error, cleanup); }
+            }
+
+            throw;
+        }
 
         if (entry is not null) {
             return new LeaseHandle(this, entry);
         }
 
-        DisposeProvider(provider);
+        await DisposeProviderAsync(provider);
         if (!retry) {
             throw new ObjectDisposedException(nameof(MemoryCacheTenantProviderCache));
         }
 
-        return Lease(id, factory);
+        return null;
     }
 
     private void CompletePending(string id, Pending pending) {
@@ -200,11 +293,18 @@ public sealed class MemoryCacheTenantProviderCache : ITenantProviderCache, IDisp
     private List<Entry> RetireAll() {
         lock (_gate) {
             if (_disposed) {
-                return [];
+                var retry = new List<Entry>();
+                foreach (var entry in _cleanup.ToArray()) {
+                    if (TryBeginDisposalLocked(entry)) retry.Add(entry);
+                }
+                return retry;
             }
 
             _disposed = true;
             var orphaned = new List<Entry>(_order.Count);
+            foreach (var entry in _cleanup.ToArray()) {
+                if (TryBeginDisposalLocked(entry)) orphaned.Add(entry);
+            }
             foreach (var entry in _order) {
                 entry.Retired = true;
                 if (TryBeginDisposalLocked(entry)) {
@@ -223,11 +323,24 @@ public sealed class MemoryCacheTenantProviderCache : ITenantProviderCache, IDisp
         }
     }
 
-    private List<Entry>? EvictExpiredLocked() {
-        var          threshold = _time.GetUtcNow().UtcDateTime - _ttl;
-        List<Entry>? expired   = null;
-        var          node      = _order.Last;
-        while (node is not null && node.Value.LastAccess < threshold) {
+    private static TimeSpan ComputeSweepInterval(TimeSpan ttl) {
+        if (ttl <= TimeSpan.Zero) {
+            return TimeSpan.Zero;
+        }
+
+        var floor = TimeSpan.FromSeconds(1);
+        if (ttl <= floor) {
+            return ttl;
+        }
+
+        var quarter = TimeSpan.FromTicks(ttl.Ticks / 4);
+        return quarter > floor ? quarter : floor;
+    }
+
+    private List<Entry>? EvictExpiredLocked(DateTime now) {
+        List<Entry>? expired = null;
+        var          node    = _order.Last;
+        while (node is not null && now - node.Value.LastAccess >= _ttl) {
             var prev = node.Previous;
             _order.Remove(node);
             _index.Remove(node.Value.Id);
@@ -261,7 +374,22 @@ public sealed class MemoryCacheTenantProviderCache : ITenantProviderCache, IDisp
         }
 
         if (dispose) {
-            DisposeProvider(entry.Provider);
+            DisposeEntry(entry);
+        }
+    }
+
+    /// <summary>
+    ///     Leases an already-committed entry for a nested scope. The lease is bound to the exact
+    ///     entry that owns the caller's provider — it is never rebuilt under the same key — so a
+    ///     retired entry cannot be rebound as a new version. Returns null once the entry is
+    ///     disposing, or retired with no active lease: nothing pins the provider anymore and the
+    ///     caller fails naturally against the disposed provider.
+    /// </summary>
+    private ITenantProviderLease? LeaseEntry(Entry entry) {
+        lock (_gate) {
+            if (entry.Disposing || (entry.Retired && entry.ActiveLeases == 0)) return null;
+            entry.ActiveLeases++;
+            return new LeaseHandle(this, entry);
         }
     }
 
@@ -273,46 +401,79 @@ public sealed class MemoryCacheTenantProviderCache : ITenantProviderCache, IDisp
         }
 
         if (dispose) {
-            await DisposeProviderAsync(entry.Provider);
+            await DisposeEntryAsync(entry);
         }
     }
 
-    private void DisposeIfZero(Entry entry) {
+    private async ValueTask DisposeIfZeroAsync(Entry entry) {
         bool dispose;
         lock (_gate) {
             dispose = TryBeginDisposalLocked(entry);
         }
 
         if (dispose) {
-            DisposeProvider(entry.Provider);
+            await DisposeEntryAsync(entry);
         }
     }
 
-    private void DisposeRetired(List<Entry>? entries) {
+    private async ValueTask DisposeRetiredAsync(List<Entry>? entries) {
         if (entries is null) {
             return;
         }
 
+        List<Exception>? failures = null;
         foreach (var entry in entries) {
-            DisposeIfZero(entry);
+            try { await DisposeIfZeroAsync(entry); }
+            catch (Exception error) { (failures ??= []).Add(error); }
         }
+
+        ThrowFailures(failures);
     }
 
-    private static void DisposeProviders(List<Entry>? entries) {
+    private void DisposeProviders(List<Entry>? entries) {
         if (entries is null) {
             return;
         }
 
+        List<Exception>? failures = null;
         foreach (var entry in entries) {
-            DisposeProvider(entry.Provider);
+            try { DisposeEntry(entry); }
+            catch (Exception error) { (failures ??= []).Add(error); }
         }
+
+        ThrowFailures(failures);
     }
 
-    private static void DisposeProvider(IServiceProvider provider) {
-        if (provider is IAsyncDisposable asynchronous) {
-            asynchronous.DisposeAsync().AsTask().GetAwaiter().GetResult();
-        } else if (provider is IDisposable disposable) {
+    private void DisposeEntry(Entry entry) {
+        lock (_gate) {
+            if (entry.Provider is IAsyncDisposable and not IDisposable) {
+                entry.Disposing = false;
+                _cleanup.Add(entry);
+            } else {
+                _cleanup.Remove(entry);
+            }
+        }
+        DisposeProviderSynchronously(entry.Provider);
+    }
+
+    private async ValueTask DisposeEntryAsync(Entry entry) {
+        lock (_gate) _cleanup.Remove(entry);
+        await DisposeProviderAsync(entry.Provider);
+    }
+
+    /// <summary>
+    ///     Synchronous disposal preserves provider exceptions. Providers that expose only
+    ///     asynchronous disposal require the caller to use <see cref="DisposeAsync" />.
+    /// </summary>
+    private static void DisposeProviderSynchronously(IServiceProvider provider) {
+        if (provider is IDisposable disposable) {
             disposable.Dispose();
+            return;
+        }
+
+        if (provider is IAsyncDisposable) {
+            throw new InvalidOperationException(
+                $"Tenant provider '{provider.GetType()}' supports only asynchronous disposal; call DisposeAsync instead.");
         }
     }
 
@@ -324,13 +485,10 @@ public sealed class MemoryCacheTenantProviderCache : ITenantProviderCache, IDisp
         }
     }
 
-    private static void EnterConstruction(Pending pending) {
-        (_constructing ??= []).Add(pending);
+    private static void ThrowFailures(List<Exception>? failures) {
+        if (failures is { Count: 1 }) ExceptionDispatchInfo.Capture(failures[0]).Throw();
+        if (failures is { Count: > 1 }) throw new AggregateException(failures);
     }
-
-    private static void ExitConstruction(Pending pending) { _constructing?.Remove(pending); }
-
-    private static bool IsConstructing(Pending pending) { return _constructing?.Contains(pending) == true; }
 
     private void ThrowIfDisposed() {
         if (_disposed) {
@@ -371,20 +529,18 @@ public sealed class MemoryCacheTenantProviderCache : ITenantProviderCache, IDisp
 
     private sealed class Pending
     {
-        private readonly TaskCompletionSource _completion = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public TaskCompletionSource Completion { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
 
         public bool Cancelled { get; set; }
 
-        public void Complete() { _completion.TrySetResult(); }
-
-        public void Wait() { _completion.Task.GetAwaiter().GetResult(); }
+        public void Complete() { Completion.TrySetResult(); }
     }
 
     #endregion
 
     #region Nested type: LeaseHandle
 
-    private sealed class LeaseHandle : ITenantProviderLease, IAsyncDisposable
+    private sealed class LeaseHandle : ITenantProviderLease
     {
         private readonly MemoryCacheTenantProviderCache _cache;
         private readonly Entry                          _entry;
@@ -400,19 +556,24 @@ public sealed class MemoryCacheTenantProviderCache : ITenantProviderCache, IDisp
         public IServiceProvider Provider => _entry.Provider;
 
         public void Dispose() {
-            if (Interlocked.Exchange(ref _released, 1) != 0) {
-                return;
-            }
+            var previous = Interlocked.CompareExchange(ref _released, 1, 0);
+            if (previous == 2) throw new InvalidOperationException("Tenant provider cleanup requires DisposeAsync.");
+            if (previous != 0) return;
 
-            _cache.Release(_entry);
+            try { _cache.Release(_entry); }
+            catch {
+                if (_entry.Provider is IAsyncDisposable and not IDisposable) Interlocked.Exchange(ref _released, 2);
+                throw;
+            }
         }
 
         public ValueTask DisposeAsync() {
-            if (Interlocked.Exchange(ref _released, 1) != 0) {
-                return ValueTask.CompletedTask;
-            }
-
-            return _cache.ReleaseAsync(_entry);
+            var previous = Interlocked.Exchange(ref _released, 1);
+            return previous switch {
+                0 => _cache.ReleaseAsync(_entry),
+                2 => _cache.DisposeIfZeroAsync(_entry),
+                _ => ValueTask.CompletedTask,
+            };
         }
 
         #endregion

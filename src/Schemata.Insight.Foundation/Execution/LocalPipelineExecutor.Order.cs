@@ -5,9 +5,9 @@ using System.Threading;
 using System.Threading.Tasks;
 using Microsoft.Extensions.DependencyInjection;
 using Schemata.Expressions.Skeleton;
-using Schemata.Insight.Skeleton;
+using Schemata.Insight.Skeleton.Plan;
 
-namespace Schemata.Insight.Foundation;
+namespace Schemata.Insight.Foundation.Execution;
 
 public sealed partial class LocalPipelineExecutor
 {
@@ -18,10 +18,7 @@ public sealed partial class LocalPipelineExecutor
     ) {
         var keys = _services.GetRequiredService<IOrderCompiler>().Parse(order.OrderBy);
 
-        var buffer = new List<IReadOnlyDictionary<string, object?>>();
-        await foreach (var row in rows.WithCancellation(ct)) {
-            buffer.Add(row);
-        }
+        var buffer = await Buffer(rows, MaxScan(), ct);
 
         IOrderedEnumerable<IReadOnlyDictionary<string, object?>>? sorted = null;
         foreach (var key in keys) {

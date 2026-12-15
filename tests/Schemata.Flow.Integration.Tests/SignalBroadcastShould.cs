@@ -10,15 +10,20 @@ using Schemata.Flow.Foundation;
 using Schemata.Flow.Integration.Tests.Fixtures;
 using Schemata.Flow.Skeleton;
 using Schemata.Flow.Skeleton.Entities;
-using Schemata.Flow.Skeleton.Models;
 using Schemata.Flow.Skeleton.Runtime;
 using Xunit;
 
 namespace Schemata.Flow.Integration.Tests;
 
 [Trait("Category", "Integration")]
-public class SignalBroadcastShould(EfCoreFlowFixture fixture) : IClassFixture<EfCoreFlowFixture>
+public class SignalBroadcastShould : IAsyncLifetime
 {
+    private readonly EfCoreFlowFixture fixture = new();
+
+    public Task InitializeAsync() => fixture.InitializeAsync();
+
+    public Task DisposeAsync() => fixture.DisposeAsync();
+
     private const string SignalName = "broadcast-signal";
 
     private static readonly TimeSpan Delay = TimeSpan.FromMilliseconds(50);
@@ -48,12 +53,112 @@ public class SignalBroadcastShould(EfCoreFlowFixture fixture) : IClassFixture<Ef
             Assert.NotNull(results[1].Error);
 
             // The siblings' transitions are committed, and the failed one rolled back to its catch.
-            Assert.Null(await ReadWaitingAtAsync(ordered[0].Name!));
-            Assert.Equal("signal-catch", await ReadWaitingAtAsync(ordered[1].Name!));
-            Assert.Null(await ReadWaitingAtAsync(ordered[2].Name!));
+            Assert.Null(await ReadWaitingAtAsync(ordered[0].CanonicalName!));
+            Assert.Equal("signal-catch", await ReadWaitingAtAsync(ordered[1].CanonicalName!));
+            Assert.Null(await ReadWaitingAtAsync(ordered[2].CanonicalName!));
         } finally {
             fixture.FailingProcesses.Remove(failing);
             fixture.FlowOptions.SignalBroadcastConcurrency = concurrency;
+        }
+    }
+    [Fact]
+    public async Task DeliverToActiveBoundaryHost_WhenNoTokenWaits() {
+        fixture.CatchKinds.Add(FlowCatchKind.Signal);
+
+        var definition = $"{nameof(BoundarySignalProcess)}-{Guid.NewGuid():n}";
+        using (var scope = fixture.CreateScope()) {
+            var registry = scope.ServiceProvider.GetRequiredService<IProcessRegistry>();
+            await registry.RegisterAsync(new() {
+                Name           = definition,
+                Engine         = FlowConstants.Engines.StateMachine,
+                DefinitionType = typeof(BoundarySignalProcess),
+            });
+        }
+
+        SchemataProcess process;
+        using (var scope = fixture.CreateScope()) {
+            var runner = scope.ServiceProvider.GetRequiredService<FlowRunner>();
+            process = await runner.StartAsync(definition, null, CancellationToken.None);
+        }
+
+        Assert.Null(await ReadWaitingAtAsync(process.CanonicalName!));
+
+        IReadOnlyList<SignalDeliveryResult> results;
+        using (var scope = fixture.CreateScope()) {
+            var runner = scope.ServiceProvider.GetRequiredService<FlowRunner>();
+            results = await runner.ThrowSignalAsync(
+                BoundarySignalProcess.SignalName, (string?)null, null, null, CancellationToken.None);
+        }
+
+        var result = Assert.Single(results);
+        Assert.Equal(process.CanonicalName, result.ProcessCanonicalName);
+        Assert.Equal(SignalDeliveryStatus.Delivered, result.Status);
+
+        using (var scope = fixture.CreateScope()) {
+            var processes = scope.ServiceProvider.GetRequiredService<IRepository<SchemataProcess>>();
+            var persisted = await processes.FirstOrDefaultAsync(
+                q => q.Where(p => p.CanonicalName == process.CanonicalName));
+            Assert.Equal("Completed", persisted?.State);
+        }
+    }
+
+    [Fact]
+    public async Task ReportNoDeliveries_WhenNoLiveCatchMatches() {
+        fixture.CatchKinds.Add(FlowCatchKind.Signal);
+
+        using var scope  = fixture.CreateScope();
+        var       runner = scope.ServiceProvider.GetRequiredService<FlowRunner>();
+        var results = await runner.ThrowSignalAsync("nobody-listens", (string?)null, null, null, CancellationToken.None);
+
+        Assert.Empty(results);
+    }
+
+
+    [Fact]
+    public async Task DeliverToEachBoundaryHost_SeesChildrenRoutedByPriorDelivery() {
+        fixture.CatchKinds.Add(FlowCatchKind.Signal);
+
+        var definition = $"{nameof(DualBoundarySignalProcess)}-{Guid.NewGuid():n}";
+        using (var scope = fixture.CreateScope()) {
+            var registry = scope.ServiceProvider.GetRequiredService<IProcessRegistry>();
+            await registry.RegisterAsync(new() {
+                Name           = definition,
+                Engine         = FlowConstants.Engines.Bpmn,
+                DefinitionType = typeof(DualBoundarySignalProcess),
+            });
+        }
+
+        SchemataProcess process;
+        using (var scope = fixture.CreateScope()) {
+            var runner = scope.ServiceProvider.GetRequiredService<FlowRunner>();
+            process = await runner.StartAsync(definition, null, CancellationToken.None);
+        }
+
+        IReadOnlyList<SignalDeliveryResult> results;
+        using (var scope = fixture.CreateScope()) {
+            var runner = scope.ServiceProvider.GetRequiredService<FlowRunner>();
+            results = await runner.ThrowSignalAsync(
+                DualBoundarySignalProcess.SignalName, (string?)null, null, null, CancellationToken.None);
+        }
+
+        var result = Assert.Single(results);
+        Assert.Equal(SignalDeliveryStatus.Delivered, result.Status);
+
+        using (var scope = fixture.CreateScope()) {
+            var tokens = scope.ServiceProvider.GetRequiredService<IRepository<SchemataProcessToken>>();
+            var routed = new List<SchemataProcessToken>();
+            await foreach (var token in tokens.ListAsync<SchemataProcessToken>(
+                               q => q.Where(t => t.Process == process.CanonicalName && t.StateName == "after-a"))) {
+                routed.Add(token);
+            }
+
+            var child = Assert.Single(routed);
+            Assert.Equal("Active", child.State);
+
+            var processes = scope.ServiceProvider.GetRequiredService<IRepository<SchemataProcess>>();
+            var persisted = await processes.FirstOrDefaultAsync(
+                q => q.Where(p => p.CanonicalName == process.CanonicalName));
+            Assert.NotEqual("Completed", persisted?.State);
         }
     }
 
@@ -91,7 +196,7 @@ public class SignalBroadcastShould(EfCoreFlowFixture fixture) : IClassFixture<Ef
 
         using (var scope = fixture.CreateScope()) {
             var registry = scope.ServiceProvider.GetRequiredService<IProcessRegistry>();
-            await registry.RegisterAsync(new ProcessConfiguration {
+            await registry.RegisterAsync(new() {
                 Name           = definition,
                 Engine         = FlowConstants.Engines.Bpmn,
                 DefinitionType = typeof(SignalBroadcastProcess),
@@ -108,6 +213,30 @@ public class SignalBroadcastShould(EfCoreFlowFixture fixture) : IClassFixture<Ef
         return started;
     }
 
+    [Fact]
+    public async Task Broadcast_Finds_Canonical_References_After_A_Full_Batch_Of_Missing_Processes() {
+        fixture.CatchKinds.Add(FlowCatchKind.Signal);
+        using (var scope = fixture.CreateScope()) {
+            var tokens = scope.ServiceProvider.GetRequiredService<IRepository<SchemataProcessToken>>();
+            await tokens.AddRangeAsync(Enumerable.Range(0, 257).Select(index => new SchemataProcessToken {
+                Name = $"missing-{index}",
+                Process = $"processes/missing-{index}",
+                ScopeName = "",
+                StateName = "signal-catch",
+                WaitingAtName = "signal-catch",
+                State = "Waiting",
+            }));
+            await tokens.CommitAsync();
+        }
+
+        var processes = await StartWaitingProcessesAsync(2);
+        var results = await BroadcastAsync();
+
+        Assert.Equal(processes.Select(process => process.CanonicalName).Order(StringComparer.Ordinal),
+                     results.Select(result => result.ProcessCanonicalName));
+        Assert.All(results, result => Assert.Equal(SignalDeliveryStatus.Delivered, result.Status));
+    }
+
     private async Task<IReadOnlyList<SignalDeliveryResult>> BroadcastAsync() {
         using var scope  = fixture.CreateScope();
         var       runner = scope.ServiceProvider.GetRequiredService<FlowRunner>();
@@ -119,25 +248,6 @@ public class SignalBroadcastShould(EfCoreFlowFixture fixture) : IClassFixture<Ef
         var       repository = scope.ServiceProvider.GetRequiredService<IRepository<SchemataProcessToken>>();
         var token = await repository.FirstOrDefaultAsync(q => q.Where(t => t.Process == processName));
         Assert.NotNull(token);
-        return token!.WaitingAtName;
-    }
-}
-
-public sealed class SignalBroadcastProcess : ProcessDefinition
-{
-    public SignalBroadcastProcess() {
-        var start  = new FlowEvent { Name = "start", Position = EventPosition.Start };
-        var signal = new Signal { Name = "broadcast-signal" };
-        var catchEvent = new FlowEvent {
-            Name       = "signal-catch",
-            Position   = EventPosition.IntermediateCatch,
-            Definition = signal,
-        };
-        var end = new FlowEvent { Name = "end", Position = EventPosition.End };
-
-        Elements.AddRange([start, catchEvent, end]);
-        Signals.Add(signal);
-        Flows.Add(new() { Source = start, Target = catchEvent });
-        Flows.Add(new() { Source = catchEvent, Target = end });
+        return token.WaitingAtName;
     }
 }

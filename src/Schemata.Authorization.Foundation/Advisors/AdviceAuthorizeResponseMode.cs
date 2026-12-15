@@ -1,14 +1,16 @@
+using System.Collections.Generic;
 using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
 using Microsoft.Extensions.Options;
 using Schemata.Abstractions;
 using Schemata.Abstractions.Advisors;
-using Schemata.Abstractions.Exceptions;
+using Schemata.Authorization.Skeleton.Exceptions;
 using Schemata.Authorization.Foundation.Authentication;
 using Schemata.Authorization.Skeleton.Advisors;
 using Schemata.Authorization.Skeleton.Contexts;
 using Schemata.Authorization.Skeleton.Entities;
+using Schemata.Authorization.Skeleton;
 using static Schemata.Authorization.Skeleton.AuthorizationConstants;
 
 namespace Schemata.Authorization.Foundation.Advisors;
@@ -29,8 +31,10 @@ public static class AdviceAuthorizeResponseMode
 ///     <see cref="CodeFlowOptions.RequireResponseModeSafety" /> is true.
 /// </remarks>
 /// <seealso cref="CodeFlowOptions" />
-public sealed class AdviceAuthorizeResponseMode<TApp>(IOptions<CodeFlowOptions> options) : IAuthorizeAdvisor<TApp>
+public sealed class AdviceAuthorizeResponseMode<TApp>(IOptions<CodeFlowOptions> options)
+    : IAuthorizeAdvisor<TApp>, IPushedAuthorizeAdvisor<TApp>
     where TApp : SchemataApplication
+
 {
     #region IAuthorizeAdvisor<TApp> Members
 
@@ -49,18 +53,20 @@ public sealed class AdviceAuthorizeResponseMode<TApp>(IOptions<CodeFlowOptions> 
             return Task.FromResult(AdviseResult.Continue);
         }
 
-        if (string.IsNullOrWhiteSpace(authz.Request?.ResponseType)) {
+        var request = authz.Request;
+        if (request is null) {
             return Task.FromResult(AdviseResult.Continue);
         }
 
-        var responseTypes = authz.Request.ResponseType.Split(' ');
+        if (string.IsNullOrWhiteSpace(request.ResponseType)) {
+            return Task.FromResult(AdviseResult.Continue);
+        }
+
+        var responseTypes = request.ResponseTypes;
 
         if ((responseTypes.Contains(ResponseTypes.Token) || responseTypes.Contains(ResponseTypes.IdToken))
          && authz.ResponseMode == ResponseModes.Query) {
-            throw new OAuthException(
-                OAuthErrors.InvalidRequest,
-                string.Format(SchemataResources.GetResourceString(SchemataResources.NOT_SUPPORTED), Parameters.ResponseMode)
-            ) {
+            throw new OAuthException(OAuthErrors.InvalidRequest, AuthorizationResources.NOT_SUPPORTED, new Dictionary<string, string?> { ["value"] = Parameters.ResponseMode }) {
                 RedirectUri  = authz.Request?.RedirectUri,
                 State        = authz.Request?.State,
                 ResponseMode = ResponseModes.Fragment,

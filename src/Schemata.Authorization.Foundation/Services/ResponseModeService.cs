@@ -59,6 +59,27 @@ public static class ResponseModeService
     }
 
     /// <summary>
+    ///     Resolves the effective response mode for a request that already passed redirect validation.
+    ///     An explicit mode must be allowed. An omitted mode uses the response-type default only when allowed.
+    /// </summary>
+    /// <param name="responseMode">Explicit response_mode value, or null to infer.</param>
+    /// <param name="responseType">The response_type value used for inference.</param>
+    /// <param name="allowedModes">The server's allowed response modes.</param>
+    /// <returns>The explicit allowed mode or allowed response-type default; otherwise null.</returns>
+    public static string? ResolveAllowedMode(
+        string?                   responseMode,
+        string?                   responseType,
+        IReadOnlySet<string>      allowedModes
+    ) {
+        if (!string.IsNullOrWhiteSpace(responseMode)) {
+            return allowedModes.Contains(responseMode) ? responseMode : null;
+        }
+
+        var inferred = ResolveMode(null, responseType);
+        return allowedModes.Count == 0 || allowedModes.Contains(inferred) ? inferred : null;
+    }
+
+    /// <summary>
     ///     Creates an <see cref="IActionResult" /> that delivers the authorization
     ///     response to the redirect URI using the specified mode.
     /// </summary>
@@ -74,7 +95,10 @@ public static class ResponseModeService
             ResponseModes.Query    => CreateQueryRedirect(redirectUri, parameters),
             ResponseModes.Fragment => CreateFragmentRedirect(redirectUri, parameters),
             ResponseModes.FormPost => CreateFormPost(redirectUri, parameters),
-            var _                  => CreateQueryRedirect(redirectUri, parameters),
+            // The renderer handles resolved, supported modes only: an unknown mode reaching this
+            // point is an unvalidated pipeline path, never a silent query-encoding guess.
+            var unsupported => throw new InvalidOperationException(
+                $"The response mode '{unsupported}' is not a supported authorization response encoding."),
         };
     }
 

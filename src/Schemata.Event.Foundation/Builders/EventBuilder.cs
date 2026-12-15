@@ -2,7 +2,7 @@ using System;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
 using Microsoft.Extensions.Options;
-using Schemata.Event.Foundation.Internal;
+using Schemata.Event.Foundation.Runtime;
 using Schemata.Event.Skeleton;
 
 namespace Schemata.Event.Foundation.Builders;
@@ -46,14 +46,6 @@ public sealed class EventBuilder
         where TEvent : IEvent
         where THandler : class, IEventHandler<TEvent> {
         Services.TryAddEnumerable(ServiceDescriptor.Scoped(typeof(IEventHandler<>).MakeGenericType(typeof(TEvent)), typeof(THandler)));
-        return this;
-    }
-
-    /// <summary>Registers <typeparamref name="THandler"/> as a scoped <see cref="IRequestHandler{TRequest, TResponse}"/>.</summary>
-    public EventBuilder UseHandler<TRequest, TResponse, THandler>()
-        where TRequest : IRequest<TResponse>
-        where THandler : class, IRequestHandler<TRequest, TResponse> {
-        Services.TryAddEnumerable(ServiceDescriptor.Scoped(typeof(IRequestHandler<,>).MakeGenericType(typeof(TRequest), typeof(TResponse)), typeof(THandler)));
         return this;
     }
 

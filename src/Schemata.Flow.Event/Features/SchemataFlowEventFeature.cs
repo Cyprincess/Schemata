@@ -2,16 +2,17 @@ using Microsoft.AspNetCore.Hosting;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
+using Schemata.Abstractions.Errors;
+using Schemata.Flow.Skeleton;
 using Schemata.Core;
 using Schemata.Core.Features;
 using Schemata.Event.Foundation.Features;
-using Schemata.Event.Foundation.Internal;
+using Schemata.Event.Foundation.Runtime;
 using Schemata.Event.Skeleton;
 using Schemata.Flow.Event.Events;
-using Schemata.Flow.Event.Internal;
+using Schemata.Flow.Event.Handlers;
+using Schemata.Flow.Event.Runtime;
 using Schemata.Flow.Foundation.Features;
-using Schemata.Flow.Skeleton;
-using Schemata.Flow.Skeleton.Observers;
 using Schemata.Flow.Skeleton.Runtime;
 
 namespace Schemata.Flow.Event.Features;
@@ -22,7 +23,7 @@ namespace Schemata.Flow.Event.Features;
 public sealed class SchemataFlowEventFeature : FeatureBase
 {
     /// <summary>Default <see cref="FeatureBase.Priority"/> for the Flow.Event feature.</summary>
-    public const int DefaultPriority = SchemataFlowFeature.DefaultPriority + 300_000;
+    public const int DefaultPriority = SchemataFlowFeature.DefaultPriority + 500_000;
 
     public override int Priority => DefaultPriority;
 
@@ -33,9 +34,10 @@ public sealed class SchemataFlowEventFeature : FeatureBase
         IConfiguration      configuration,
         IWebHostEnvironment environment
     ) {
+        LocalizedMessageFormatter.Register(FlowResources.ResourceManager);
         services.TryAddEnumerable(ServiceDescriptor.Scoped<IFlowCatchHandler, FlowEventCatchHandler>());
         services.TryAddEnumerable(ServiceDescriptor.Scoped<IProcessLifecycleObserver, ProcessEventLifecycleObserver>());
-        services.TryAddScoped<IEventHandler<IEvent>, FlowEventHandler>();
+        services.TryAddEnumerable(ServiceDescriptor.Scoped<IEventHandler<IEvent>, FlowEventHandler>());
 
         services.Configure<EventTypeRegistryConfiguration>(options => {
             options.Registrations.Add((typeof(ProcessStartedEvent), "schemata/flow/process.started"));

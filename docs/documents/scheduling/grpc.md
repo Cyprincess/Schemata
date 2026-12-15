@@ -1,14 +1,6 @@
 # Scheduling gRPC Transport
 
-The scheduling gRPC transport exposes the scheduler's two persistent entities — `SchemataJob`
-(scheduled entries) and `SchemataJobExecution` (each fire) — as Schemata resources. `Run` is an
-AIP-136 custom method on a job. `Cancel` and `Wait` are Schemata operation methods corresponding to
-`CancelOperation` and `WaitOperation` on `google.longrunning.Operations`; AIP-151 defines the
-`Operation` `name`, `metadata`, `done`, and `error` / `response` result shape. `WaitOperation` has no
-upstream HTTP binding. The transport inherits its service synthesis, routing, protobuf-net wire format, exception interceptor, and
-reflection from the Resource gRPC transport; this feature only registers the resources and their
-custom-method handlers. `MapGrpc()` on `SchedulingBuilder` activates `SchemataSchedulingGrpcFeature`
-(priority `SchemataSchedulingFeature.DefaultPriority + 300_000` = `470_300_000`).
+The Scheduling gRPC transport exposes `SchemataJob` and `SchemataJobExecution` as resources. `MapGrpc()` is the concrete Scheduling extension that activates `SchemataSchedulingGrpcFeature`; its dependencies supply Resource gRPC behavior. Resource and method requests enter dispatcher wraps, including enabled authentication and coarse authorization, before Scheduling handler stages.
 
 ## Where the code lives
 
@@ -26,11 +18,7 @@ schema.UseScheduling()
       .WithJob<HelloJob>("*/5 * * * *");
 ```
 
-`MapGrpc()` adds `SchemataSchedulingGrpcFeature` and returns the same `SchedulingBuilder`, so job
-registrations and transports chain. The feature declares `[DependsOn<SchemataSchedulingFeature>]`
-and `[DependsOn<SchemataGrpcResourceFeature>]`, pulling in the scheduler and the resource gRPC
-transport (code-first gRPC stack, exception interceptor, reflection, `RuntimeTypeModel`) when
-missing.
+`MapGrpc()` activates `SchemataSchedulingGrpcFeature` and returns the same `SchedulingBuilder`. The feature depends on Scheduling and Resource gRPC features; those dependencies provide scheduling runtime and shared gRPC transport behavior.
 
 ## Feature registration
 
@@ -83,15 +71,23 @@ not exposed. `RunJob` returns an `Operation` representing the queued execution; 
 ## Request and response wire format
 
 `SchemataProtoModelConfigurator` (in the resource gRPC transport) adds each request, detail,
-summary, and `ListResultBase<TSummary>` to the shared `RuntimeTypeModel`. Wire names follow the
+summary, and `ListResultBase<TEntity, TSummary>` to the shared `RuntimeTypeModel`. Wire names follow the
 same `ResourceWireNameRules` aliases as HTTP (`Name` dropped, `CanonicalName` → `name`,
 `EntityTag` → `etag`, `Entities` → plural), then go through snake_case via Humanizer
 `Underscore()`. Payloads serialize with the same field names as the HTTP JSON. Scalar-keyed
 `Dictionary<string, string?>` values are registered as proto3 maps. A null value is written as a
 key-only entry and a proto3 reader materializes that entry as an empty string.
 
-Custom-method request bodies are the same Skeleton types as the HTTP transport:
-`RunJobRequest`, `EmptyResourceRequest` (for `CancelOperation`), and `WaitOperationRequest`.
+Custom-method request bodies are the same types as the HTTP transport:
+`RunJobRequest`, `CancelOperationRequest`, and `WaitOperationRequest`. Each implements
+`IRequestPrincipal`; the resource method pipeline binds the gRPC call's `HttpContext.User` before
+dispatch.
+
+### Related resource metadata
+
+Scheduling.Foundation supplies the same domain relations to the gRPC link projector. Each projected target contains the full RPC path. For the default execution resource, a job's `executions` relation targets `/Schemata.Scheduling.Skeleton.Entities.OperationService/ListOperations` with a `filter` attribute equal to `job="jobs/example"`. An execution's `job` relation targets `/Schemata.Scheduling.Skeleton.Entities.JobService/GetJob` with `name="jobs/example"`. The resource package, or its CLR namespace when no package is declared, qualifies the service name; host-selected job and execution entity types determine the registered RPCs.
+
+The `subject` relation carries the referenced resource's full Get RPC and its canonical `name` input. It is emitted only for an explicitly supplied Subject resolving to a registered addressable resource with an enabled gRPC Get operation. Null Subject emits no subject relation. Report jobs use the report canonical name, Flow timer jobs use the process canonical name, and scheduled Push sends use `PushContext.Subject`. Arguments, output, variables, message context, targets, and tenant strings never infer Subject. Core supplies standard relations; unregistered or unavailable RPCs produce no projected link. Sources: `src/Schemata.Scheduling.Foundation/Linking/SchedulingLinkContributor.cs`, `src/Schemata.Resource.Grpc/Runtime/ResourceGrpcLinkTargetResolver.cs`, and `src/Schemata.Transport.Grpc/Linking/GrpcLinkProjector.cs`.
 
 ## Error mapping
 

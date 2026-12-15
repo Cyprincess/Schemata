@@ -1,4 +1,4 @@
-# Scheduling Triggers
+# Scheduling triggers
 
 A trigger defines when a job fires. Three schedule kinds ship: cron (recurring, calendar-based),
 periodic (recurring, fixed interval), and one-time. All three implement
@@ -10,7 +10,7 @@ scheduler can reconstruct them after a restart.
 | Package                          | Key files                                                                                                                                                                                                  |
 | -------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `Schemata.Scheduling.Skeleton`   | `IScheduleDefinition.cs`, `CronSchedule.cs`, `PeriodicSchedule.cs`, `OneTimeSchedule.cs`, `ScheduleDefinitionMapper.cs`, `MissedFirePolicy.cs`, `SchemataSchedulingOptions.cs`, `Entities/ScheduleType.cs` |
-| `Schemata.Scheduling.Foundation` | `Internal/DefaultScheduler.Schedule.cs`, `Internal/DefaultScheduler.Execute.cs`                                                                                                                            |
+| `Schemata.Scheduling.Foundation` | `Handlers/DefaultScheduleJobHandler.cs`, `Settlement/MissedFireWindow.cs`, `Settlement/JobSettlement.cs` |
 
 ## IScheduleDefinition
 
@@ -41,10 +41,11 @@ public sealed class CronSchedule : IScheduleDefinition
 }
 ```
 
-`CronExpression.Parse` uses the Cronos library with the 5-field default format
-(`minute hour day-of-month month day-of-week`). Cronos does not accept a seconds field (6-field
-Quartz-style cron) or the Quartz `?` wildcard. Occurrences are computed in UTC. For sub-minute
-cadence use `PeriodicSchedule`.
+`GetNextRunTime` parses with [Cronos](https://github.com/HangfireIO/Cronos/tree/v0.13.0)'s default
+five-field format (`minute hour day-of-month month day-of-week`) and computes occurrences in UTC.
+The wrapper does not request six-field parsing. Cronos accepts `?` as a synonym of `*`; a
+six-field expression remains invalid regardless of its wildcard spelling. Use `PeriodicSchedule`
+for fixed sub-minute intervals.
 
 ```csharp
 schema.UseScheduling()
@@ -116,33 +117,33 @@ reconstructs the matching `IScheduleDefinition`. `DefaultScheduler` uses this ro
 
 ## Missed-fire policy
 
-When the scheduler arms a timer and `NextRunTime` is already in the past, the policy on
-`SchemataSchedulingOptions.MissedFirePolicy` decides the response. The policy applies only to
-replayable jobs (`SchemataJob.Replay == true`); single-fire audit jobs from `TriggerAsync` ignore it
-and fire immediately.
+The schedule handler and settlement owner share `MissedFireWindow`. Policy normalization applies
+to overdue or due-now cron and periodic rows with `Replay` enabled. Direct one-shot triggers
+use the requested due time (or the current time) instead of that normalization.
 
-| Policy               | Behavior                                                               |
-| -------------------- | ---------------------------------------------------------------------- |
-| `Skip`               | Advance `NextRunTime` without firing; log at `Information`.            |
-| `FireOnce` (default) | Fire once immediately, then advance to the next occurrence.            |
-| `FireAll`            | Replay every missed occurrence in sequence, capped by `MaxMissedWalk` (100,000 by default). |
+| Policy | Occurrence selected |
+| --- | --- |
+| `Skip` | Walk from the requested occurrence toward the first future one. |
+| `FireOnce` (default) | Walk toward the latest occurrence at or before the current time. |
+| `FireAll` | Keep the oldest requested occurrence; settlement moves to the next one. When the replay counter reaches its cap, walk past the missed window. |
 
-`FireOnce` is the default. Use `Skip` for snapshots where a missed window is acceptable, and `FireAll`
-only when every missed occurrence has independent business value — a 1-minute job paused for a day
-queues a thousand-plus sequential replays on startup.
+The walks are bounded by `MaxMissedWalk` (100,000 by default); a walk that exhausts its limit
+can still leave an overdue occurrence. `FireAll` is intended for schedules where each occurrence
+has independent value. Startup arms occurrences; job bodies run in the dispatcher.
 
 ## Extension points
 
-- Implement `IScheduleDefinition` for a custom schedule kind (business-hours-only, holiday-aware).
-- Extend `ScheduleDefinitionMapper` to persist and reconstruct that custom kind.
+- The builder accepts an `IScheduleDefinition`, but the built-in mapper persists only the three
+  supported kinds. A different scheduler implementation must own any additional durable format.
 
 ## Caveats
 
-- `CronSchedule` is Cronos 5-field. A 6-field or `?`-wildcard expression throws `CronFormatException`
-  at parse time.
+- Invalid cron syntax is rejected when the next occurrence is computed, not when
+  `new CronSchedule(...)` stores the expression.
 - Cron occurrences are computed against `TimeZoneInfo.Utc`. A cron string meant for a local time zone
   stores the wrong `NextRunTime`.
-- `OneTimeSchedule` jobs transition to `JobState.Completed` after firing; the row is not auto-removed.
+- A one-time job becomes `Completed` after a succeeded, blocked or skipped execution, or `Failed`
+  after a terminal execution failure. Settlement retains its schedule row.
 
 ## See also
 

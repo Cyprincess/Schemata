@@ -10,6 +10,19 @@ public static class SchemataConstants
     /// </summary>
     public const string Schemata = "9049a32e-c96b-4e0e-ae34-c370c574f00d";
 
+    public static class LinkRelations
+    {
+        public const string Self = "self";
+        public const string Canonical = "canonical";
+        public const string Related = "related";
+        public const string Up = "up";
+        public const string Next = "next";
+        public const string Prev = "prev";
+        public const string First = "first";
+        public const string Last = "last";
+        public const string Alternate = "alternate";
+    }
+
     #region Nested type: ErrorCodes
 
     /// <summary>
@@ -20,8 +33,17 @@ public static class SchemataConstants
         /// <summary>No error.</summary>
         public const string Ok = "OK";
 
+        /// <summary>The operation was cancelled, typically by the caller.</summary>
+        public const string Cancelled = "CANCELLED";
+
+        /// <summary>Unknown error.</summary>
+        public const string Unknown = "UNKNOWN";
+
         /// <summary>The request contained invalid arguments.</summary>
         public const string InvalidArgument = "INVALID_ARGUMENT";
+
+        /// <summary>The deadline expired before the operation could complete.</summary>
+        public const string DeadlineExceeded = "DEADLINE_EXCEEDED";
 
         /// <summary>The requested resource is missing.</summary>
         public const string NotFound = "NOT_FOUND";
@@ -38,6 +60,9 @@ public static class SchemataConstants
         /// <summary>A precondition for the operation failed.</summary>
         public const string FailedPrecondition = "FAILED_PRECONDITION";
 
+        /// <summary>The operation was attempted past the valid range.</summary>
+        public const string OutOfRange = "OUT_OF_RANGE";
+
         /// <summary>The caller lacks authentication.</summary>
         public const string Unauthenticated = "UNAUTHENTICATED";
 
@@ -46,6 +71,14 @@ public static class SchemataConstants
 
         /// <summary>An internal server error occurred.</summary>
         public const string Internal = "INTERNAL";
+
+        /// <summary>The service is currently unavailable.</summary>
+        public const string Unavailable = "UNAVAILABLE";
+
+        /// <summary>Unrecoverable data loss or corruption.</summary>
+        public const string DataLoss = "DATA_LOSS";
+
+        public const string Unimplemented = "UNIMPLEMENTED";
     }
 
     #endregion
@@ -97,20 +130,37 @@ public static class SchemataConstants
         /// <summary>Optimistic-concurrency conflict (Status ABORTED).</summary>
         public const string ConcurrencyMismatch = "CONCURRENCY_MISMATCH";
 
-        /// <summary>The named token does not exist on the addressed process (Status NOT_FOUND).</summary>
-        public const string ProcessTokenNotFound = "PROCESS_TOKEN_NOT_FOUND";
-
-        /// <summary>The addressed token is suspended, terminal, or otherwise not ready to receive the operation (Status FAILED_PRECONDITION).</summary>
-        public const string ProcessTokenNotReady = "PROCESS_TOKEN_NOT_READY";
-
-        /// <summary>The process has more than one ready token and the caller did not disambiguate (Status FAILED_PRECONDITION).</summary>
-        public const string ProcessTokenAmbiguous = "PROCESS_TOKEN_AMBIGUOUS";
-
-        /// <summary>A registered process references a BPMN-only AST node that the state-machine engine cannot run (Status FAILED_PRECONDITION).</summary>
-        public const string StateMachineRequiresBpmnEngine = "STATE_MACHINE_REQUIRES_BPMN_ENGINE";
+        /// <summary>A replayed request_id carries a payload different from the original request (Status INVALID_ARGUMENT).</summary>
+        public const string RequestIdPayloadMismatch = "REQUEST_ID_PAYLOAD_MISMATCH";
     }
 
     #endregion
+
+    #region Nested type: ErrorDomains
+
+    /// <summary>
+    ///     Logical service domains that namespace <see cref="Errors.ErrorInfoDetail.Reason" />
+    /// codes, per <seealso href="https://google.aip.dev/193">AIP-193: Errors</seealso>. Exception
+    /// families own their domain through <see cref="Exceptions.SchemataException.Domain" />; the
+    /// response conversion assigns it to every <c>ErrorInfo</c> detail that lacks one.
+    /// </summary>
+    public static class ErrorDomains
+    {
+        /// <summary>Framework-wide default namespace for reasons without a finer owner.</summary>
+        public const string Schemata = "schemata";
+
+        /// <summary>Resource pipeline (CRUD handlers, advisors, and resource-themed factories).</summary>
+        public const string Resource = "schemata.resource";
+
+        /// <summary>Tenant resolution failures.</summary>
+        public const string Tenancy = "schemata.tenancy";
+
+        /// <summary>Request validation failures reported as field violations.</summary>
+        public const string Validation = "schemata.validation";
+    }
+
+    #endregion
+
 
     #region Nested type: IdentityClaims
 
@@ -136,6 +186,22 @@ public static class SchemataConstants
 
         /// <summary>Subject claim.</summary>
         public const string Subject           = "sub";
+    }
+
+    #endregion
+
+    #region Nested type: Pagination
+
+    /// <summary>
+    ///     Wire fields carrying AIP-158 pagination state.
+    /// </summary>
+    public static class Pagination
+    {
+        /// <summary>The opaque continuation token request field and link target attribute.</summary>
+        public const string PageToken = "page_token";
+
+        /// <summary>The offset request field of the offset-based pagination form.</summary>
+        public const string Skip = "skip";
     }
 
     #endregion

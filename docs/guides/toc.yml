@@ -2,6 +2,8 @@
   href: overview.md
 - name: Getting Started
   href: getting-started.md
+- name: AIP Resource Design
+  href: aip-resource-design.md
 - name: Unit of Work
   href: unit-of-work.md
 - name: Object Mapping
@@ -24,12 +26,16 @@
   href: grpc-transport.md
 - name: Multi-Tenancy
   href: multi-tenancy.md
+- name: Messaging
+  href: messaging.md
 - name: Flow
   href: flow.md
 - name: Event Bus
   href: event-bus.md
 - name: Scheduling
   href: scheduling.md
+- name: Actor
+  href: actor.md
 - name: Push
   href: push.md
 - name: Insight

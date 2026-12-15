@@ -28,9 +28,11 @@ public sealed class SchemataControllersFeature : FeatureBase
         Configurators       configurators,
         IConfiguration      configuration,
         IWebHostEnvironment environment
-    ) => services.AddSchemataControllers(
-        configurators.PopOrDefault<MvcOptions>(),
-        configurators.PopOrDefault<IMvcBuilder>());
+    ) {
+        services.AddSchemataControllers(
+            configurators.PopOrDefault<MvcOptions>(),
+            configurators.PopOrDefault<IMvcBuilder>());
+    }
 
     public override void ConfigureEndpoints(
         IApplicationBuilder   app,

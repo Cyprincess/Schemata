@@ -1,0 +1,117 @@
+<?xml version="1.0" encoding="utf-8"?>
+<xliff xmlns="urn:oasis:names:tc:xliff:document:1.2" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" version="1.2" xsi:schemaLocation="urn:oasis:names:tc:xliff:document:1.2 xliff-core-1.2-transitional.xsd">
+  <file datatype="xml" source-language="en" target-language="de" original="../IdentityResources.resx">
+    <body>
+      <trans-unit id="NAMED_NOT_FOUND">
+        <source>{0} '{1}' not found.</source>
+        <target state="translated">{0} '{1}' wurde nicht gefunden.</target>
+        <note />
+      </trans-unit>
+      <trans-unit id="AUTHENTICATOR_KEY_REQUIRED">
+        <source>The user manager must produce an authenticator key after reset.</source>
+        <target state="translated">Der Benutzer-Manager muss nach dem Zurücksetzen einen Authentifikatorschlüssel bereitstellen.</target>
+        <note />
+      </trans-unit>
+      <trans-unit id="DEFAULT_ERROR">
+        <source>An unknown failure has occurred.</source>
+        <target state="translated">Es ist ein unbekannter Fehler aufgetreten.</target>
+        <note />
+      </trans-unit>
+      <trans-unit id="CONCURRENCY_FAILURE">
+        <source>Optimistic concurrency failure, object has been modified.</source>
+        <target state="translated">Fehler bei optimistischer Parallelität, das Objekt wurde geändert.</target>
+        <note />
+      </trans-unit>
+      <trans-unit id="INVALID_USER_NAME">
+        <source>User name '{userName}' is invalid, can only contain letters or digits.</source>
+        <target state="translated">Der Benutzername '{userName}' ist ungültig und darf nur Buchstaben oder Ziffern enthalten.</target>
+        <note />
+      </trans-unit>
+      <trans-unit id="INVALID_EMAIL">
+        <source>Email '{email}' is invalid.</source>
+        <target state="translated">Die E-Mail-Adresse '{email}' ist ungültig.</target>
+        <note />
+      </trans-unit>
+      <trans-unit id="DUPLICATE_USER_NAME">
+        <source>User name '{userName}' is already taken.</source>
+        <target state="translated">Der Benutzername '{userName}' ist bereits vergeben.</target>
+        <note />
+      </trans-unit>
+      <trans-unit id="DUPLICATE_EMAIL">
+        <source>Email '{email}' is already taken.</source>
+        <target state="translated">Die E-Mail-Adresse '{email}' ist bereits vergeben.</target>
+        <note />
+      </trans-unit>
+      <trans-unit id="INVALID_ROLE_NAME">
+        <source>Role name '{role}' is invalid.</source>
+        <target state="translated">Der Rollenname '{role}' ist ungültig.</target>
+        <note />
+      </trans-unit>
+      <trans-unit id="DUPLICATE_ROLE_NAME">
+        <source>Role name '{role}' is already taken.</source>
+        <target state="translated">Der Rollenname '{role}' ist bereits vergeben.</target>
+        <note />
+      </trans-unit>
+      <trans-unit id="USER_ALREADY_IN_ROLE">
+        <source>User already in role '{role}'.</source>
+        <target state="translated">Der Benutzer ist bereits in der Rolle '{role}'.</target>
+        <note />
+      </trans-unit>
+      <trans-unit id="USER_NOT_IN_ROLE">
+        <source>User is not in role '{role}'.</source>
+        <target state="translated">Der Benutzer ist nicht in der Rolle '{role}'.</target>
+        <note />
+      </trans-unit>
+      <trans-unit id="PASSWORD_TOO_SHORT">
+        <source>Passwords must be at least {length} characters.</source>
+        <target state="translated">Kennwörter müssen mindestens {length} Zeichen lang sein.</target>
+        <note />
+      </trans-unit>
+      <trans-unit id="PASSWORD_REQUIRES_UNIQUE_CHARS">
+        <source>Passwords must use at least {uniqueChars} different characters.</source>
+        <target state="translated">Kennwörter müssen mindestens {uniqueChars} unterschiedliche Zeichen verwenden.</target>
+        <note />
+      </trans-unit>
+      <trans-unit id="PASSWORD_REQUIRES_NON_ALPHANUMERIC">
+        <source>Passwords must have at least one non-alphanumeric character.</source>
+        <target state="translated">Kennwörter müssen mindestens ein nicht alphanumerisches Zeichen enthalten.</target>
+        <note />
+      </trans-unit>
+      <trans-unit id="PASSWORD_REQUIRES_DIGIT">
+        <source>Passwords must have at least one digit ('0'-'9').</source>
+        <target state="translated">Kennwörter müssen mindestens eine Ziffer ('0'-'9') enthalten.</target>
+        <note />
+      </trans-unit>
+      <trans-unit id="PASSWORD_REQUIRES_LOWER">
+        <source>Passwords must have at least one lowercase ('a'-'z').</source>
+        <target state="translated">Kennwörter müssen mindestens einen Kleinbuchstaben ('a'-'z') enthalten.</target>
+        <note />
+      </trans-unit>
+      <trans-unit id="PASSWORD_REQUIRES_UPPER">
+        <source>Passwords must have at least one uppercase ('A'-'Z').</source>
+        <target state="translated">Kennwörter müssen mindestens einen Großbuchstaben ('A'-'Z') enthalten.</target>
+        <note />
+      </trans-unit>
+      <trans-unit id="PASSWORD_MISMATCH">
+        <source>Incorrect password.</source>
+        <target state="translated">Falsches Kennwort.</target>
+        <note />
+      </trans-unit>
+      <trans-unit id="RECOVERY_CODE_REDEMPTION_FAILED">
+        <source>Recovery code redemption failed.</source>
+        <target state="translated">Die Einlösung des Wiederherstellungscodes ist fehlgeschlagen.</target>
+        <note />
+      </trans-unit>
+      <trans-unit id="LOGIN_ALREADY_ASSOCIATED">
+        <source>A user with this login already exists.</source>
+        <target state="translated">Ein Benutzer mit dieser Anmeldung ist bereits vorhanden.</target>
+        <note />
+      </trans-unit>
+      <trans-unit id="USER_ALREADY_HAS_PASSWORD">
+        <source>User already has a password set.</source>
+        <target state="translated">Für den Benutzer ist bereits ein Kennwort festgelegt.</target>
+        <note />
+      </trans-unit>
+    </body>
+  </file>
+</xliff>

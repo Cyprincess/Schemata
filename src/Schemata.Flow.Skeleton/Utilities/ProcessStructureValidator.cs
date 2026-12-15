@@ -3,7 +3,7 @@ using System.Collections.Generic;
 using System.Linq;
 using Schemata.Abstractions.Exceptions;
 using Schemata.Flow.Skeleton.Models;
-using static Schemata.Abstractions.SchemataResources;
+using static Schemata.Flow.Skeleton.FlowResources;
 
 namespace Schemata.Flow.Skeleton.Utilities;
 
@@ -12,6 +12,10 @@ namespace Schemata.Flow.Skeleton.Utilities;
 /// </summary>
 public static class ProcessStructureValidator
 {
+    static ProcessStructureValidator() {
+        FlowLocalization.EnsureRegistered();
+    }
+
     /// <summary>
     ///     Requires every element (including sub-process children) to carry a non-empty,
     ///     definition-unique <see cref="FlowElement.Name" />. Names are the canonical element

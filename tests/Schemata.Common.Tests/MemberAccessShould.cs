@@ -22,6 +22,18 @@ public class MemberAccessShould
         Assert.Null(MemberAccess.Resolve(parameter, "missing"));
     }
 
+    [Fact]
+    public void Skips_An_Indexer_When_Resolving_A_Path_Segment() {
+        var parameter = Expression.Parameter(typeof(Indexed));
+
+        Assert.Null(MemberAccess.Resolve(parameter, "item"));
+    }
+
+    private sealed class Indexed
+    {
+        public int this[int index] => index;
+    }
+
     #region Nested type: Student
 
     private sealed class Student

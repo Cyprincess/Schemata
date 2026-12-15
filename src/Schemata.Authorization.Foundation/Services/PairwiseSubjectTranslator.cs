@@ -1,11 +1,17 @@
 using System;
+using System.Data;
 using System.Linq;
 using System.Security.Claims;
 using System.Threading;
 using System.Threading.Tasks;
+using Microsoft.Extensions.DependencyInjection;
+using Schemata.Abstractions;
+using Schemata.Abstractions.Exceptions;
+using Schemata.Abstractions.Entities;
 using Schemata.Authorization.Skeleton;
 using Schemata.Authorization.Skeleton.Entities;
 using Schemata.Authorization.Skeleton.Managers;
+using Schemata.Common.Errors;
 using Schemata.Entity.Repository;
 using static Schemata.Authorization.Skeleton.AuthorizationConstants;
 
@@ -22,14 +28,13 @@ namespace Schemata.Authorization.Foundation.Services;
 ///         <c>AdviceClaimsPairwise</c>) both write a row in
 ///         <c>SchemataSubjectMappings</c> the first time an
 ///         <c>(application, canonical_subject)</c> pair is seen, then return the stored
-///         pairwise hash on every subsequent call. The unique indexes on
-///         <c>(application, canonical_subject)</c> and
-///         <c>(application, pairwise_subject)</c> enforce per-app per-subject stability
-///         even under concurrent token issuance.
+///     pairwise hash on every subsequent call. Serializable application transactions guard both
+///     <c>(application, canonical_subject)</c> and <c>(application, pairwise_subject)</c>
+///     during concurrent token issuance.
 ///     </para>
 ///     <para>
-///         Reverse (<see cref="ToCanonicalAsync" />) is a single index-shaped query on
-///         the <c>(application, pairwise_subject)</c> unique index, so user-facing
+///     Reverse (<see cref="ToCanonicalAsync" />) is a single index-shaped query on
+///     the <c>(application, pairwise_subject)</c> ordinary index, so user-facing
 ///         resource handlers reverse a pairwise <c>sub</c> in O(1) database lookups
 ///         regardless of process lifetime or node identity. A row is missing only when
 ///         the value never went through OIDC issuance on any node sharing this database,
@@ -37,21 +42,29 @@ namespace Schemata.Authorization.Foundation.Services;
 ///     </para>
 /// </remarks>
 /// <typeparam name="TApp">The configured application entity type.</typeparam>
-public sealed class PairwiseSubjectTranslator<TApp> : IPairwiseSubjectTranslator
-    where TApp : SchemataApplication
+/// <typeparam name="TSubjectMapping">The configured pairwise subject-mapping entity type.</typeparam>
+public sealed class PairwiseSubjectTranslator<TApp, TSubjectMapping> : IPairwiseSubjectTranslator
+    where TApp : SchemataApplication, new()
+    where TSubjectMapping : SchemataSubjectMapping, new()
 {
-    private readonly IApplicationManager<TApp>           _apps;
-    private readonly IRepository<SchemataSubjectMapping> _mappings;
-    private readonly ISubjectIdentifierService           _subjects;
+    private readonly IApplicationManager<TApp>               _apps;
+    private readonly IRepository<TSubjectMapping>            _mappings;
+    private readonly IResourceMutation<TSubjectMapping>      _mutation;
+    private readonly IServiceProvider                        _services;
+    private readonly ISubjectIdentifierService               _subjects;
 
     public PairwiseSubjectTranslator(
-        IApplicationManager<TApp>           apps,
-        ISubjectIdentifierService           subjects,
-        IRepository<SchemataSubjectMapping> mappings
+        IApplicationManager<TApp>            apps,
+        ISubjectIdentifierService            subjects,
+        IRepository<TSubjectMapping>         mappings,
+        IResourceMutation<TSubjectMapping>   mutation,
+        IServiceProvider                     services
     ) {
         _apps     = apps;
         _subjects = subjects;
         _mappings = mappings;
+        _mutation = mutation;
+        _services = services;
     }
 
     #region IPairwiseSubjectTranslator Members
@@ -64,97 +77,139 @@ public sealed class PairwiseSubjectTranslator<TApp> : IPairwiseSubjectTranslator
             return subject;
         }
 
-        // Canonical names always contain a '/'; pairwise hashes are Base64Url and never do.
-        if (subject!.Contains('/')) {
-            return subject;
-        }
-
         var application = await ResolveCallerApplicationAsync(caller, ct);
         if (application is null) {
             return subject;
         }
 
-        var subjectType = application.SubjectType ?? SubjectTypes.Public;
-        if (subjectType != SubjectTypes.Pairwise) {
-            return subject;
-        }
-
-        var key = application.CanonicalName ?? application.Name;
+        // A stored mapping resolves from the row alone: the projection was issued while the
+        // application still carried its sector metadata, which a later replace may have
+        // cleared. Only an unissued value needs the owner's classification.
+        var key     = application.CanonicalName;
         var mapping = await _mappings.FirstOrDefaultAsync(
                           q => q.Where(m => m.Application == key && m.PairwiseSubject == subject),
                           ct);
-        return mapping?.CanonicalSubject;
+        if (mapping is not null) {
+            return mapping.Subject;
+        }
+
+        // The service owns the effective subject type (application override or host
+        // default); a passthrough resolve means this value never entered pairwise
+        // projection, so the value passes through as a public subject.
+        if (string.Equals(_subjects.Resolve(subject, application), subject, StringComparison.Ordinal)) {
+            return subject;
+        }
+
+        return null;
     }
 
     public async Task<string?> ToPairwiseAsync(
-        string?           canonicalSubject,
+        string?           subject,
         ClaimsPrincipal?  caller,
         CancellationToken ct = default) {
-        if (string.IsNullOrWhiteSpace(canonicalSubject)) {
-            return canonicalSubject;
+        if (string.IsNullOrWhiteSpace(subject)) {
+            return subject;
         }
 
         var application = await ResolveCallerApplicationAsync(caller, ct);
         if (application is null) {
-            return canonicalSubject;
+            return subject;
         }
 
-        var subjectType = application.SubjectType ?? SubjectTypes.Public;
-        if (subjectType != SubjectTypes.Pairwise) {
-            return canonicalSubject;
-        }
-
-        return await EnsureMappingAsync(application, canonicalSubject!, ct);
+        return await EnsureMappingAsync(application, subject, ct);
     }
 
     #endregion
 
     /// <summary>
-    ///     Returns the stored pairwise subject for <paramref name="canonicalSubject" /> under
+    ///     Returns the stored pairwise subject for <paramref name="subject" /> under
     ///     <paramref name="application" />, inserting a new row when one does not yet exist.
     ///     Called from <c>AdviceClaimsPairwise</c> during claim assembly so OAuth wire
     ///     endpoints (id_token, access_token, userinfo, introspection, back-channel logout)
     ///     implicitly seed the reverse-lookup table without extra plumbing.
     /// </summary>
     /// <param name="application">The OAuth application the pairwise hash is bound to.</param>
-    /// <param name="canonicalSubject">The canonical subject the hash projects from.</param>
+    /// <param name="subject">The canonical subject the hash projects from.</param>
     /// <param name="ct">Cancellation token.</param>
     public async Task<string> EnsureMappingAsync(
         SchemataApplication application,
-        string              canonicalSubject,
+        string              subject,
         CancellationToken   ct = default) {
-        var subjectType = application.SubjectType ?? SubjectTypes.Public;
-        if (subjectType != SubjectTypes.Pairwise) {
-            return canonicalSubject;
-        }
-
-        if (string.IsNullOrWhiteSpace(application.CanonicalName)) {
-            throw new InvalidOperationException(
-                $"SchemataApplication '{application.Name ?? application.ClientId}' has no canonical name; "
-              + "pairwise subject mapping requires a fully resolved AIP-122 name.");
-        }
-
         var key = application.CanonicalName;
+        string pairwise;
+        try {
+            pairwise = _subjects.Resolve(subject, application);
+        } catch (SubjectSectorUnavailableException) {
+            if (!string.IsNullOrWhiteSpace(key)
+             && await FindMappingAsync(_mappings, key, subject, ct) is { PairwiseSubject: { Length: > 0 } stored }) {
+                return stored;
+            }
+            throw;
+        }
+        if (string.Equals(pairwise, subject, StringComparison.Ordinal)) return subject;
 
-        var existing = await _mappings.FirstOrDefaultAsync(
-                           q => q.Where(m => m.Application == key && m.CanonicalSubject == canonicalSubject),
-                           ct);
-        if (existing is { PairwiseSubject: { Length: > 0 } stored }) {
-            return stored;
+        if (string.IsNullOrWhiteSpace(key)) {
+            throw new InvalidOperationException(
+                $"Application '{application.Name ?? application.ClientId}' has no canonical name; "
+              + "pairwise subject mapping requires a fully resolved resource name.");
+        }
+        if (await FindMappingAsync(_mappings, key, subject, ct) is { PairwiseSubject: { Length: > 0 } projected }) {
+            return projected;
         }
 
-        var pairwise = _subjects.Resolve(canonicalSubject, application);
-        if (existing is null) {
-            await _mappings.AddAsync(new() {
-                Application      = key,
-                CanonicalSubject = canonicalSubject,
-                PairwiseSubject  = pairwise,
-                SectorHost       = TryGetSector(application),
-            }, ct);
-            await _mappings.CommitAsync(ct);
-        }
+        try {
+            await using var mappings = _services.GetRequiredService<IRepository<TSubjectMapping>>();
+            await using var transaction = mappings.Begin(IsolationLevel.Serializable);
+            var existing = await FindMappingAsync(mappings, key, subject, ct);
+            if (existing is { PairwiseSubject: { Length: > 0 } stored }) return stored;
 
-        return pairwise;
+            if (existing is not null) {
+                var reverse = await mappings.FirstOrDefaultAsync(
+                    q => q.Where(m => m.Application == key && m.PairwiseSubject == pairwise && m.Uid != existing.Uid), ct);
+                if (reverse is not null) {
+                    throw SchemataResourceErrors.AlreadyExists<TSubjectMapping>(reverse.CanonicalName);
+                }
+
+                // An incomplete stored mapping is repaired through the mapping owner, so reverse
+                // lookups resolve the same value forward issuance returns.
+                existing.PairwiseSubject = pairwise;
+                existing.SectorHost      = TryGetSector(application);
+                await _mutation.UpdateAsync(existing, transaction, Operations.Update, ct);
+                await _apps.EnlistPublicationAsync(transaction, key, ct);
+                await transaction.CommitAsync(ct);
+                return pairwise;
+            }
+
+            var collision = await mappings.FirstOrDefaultAsync(
+                q => q.Where(m => m.Application == key && m.PairwiseSubject == pairwise), ct);
+            if (collision is not null) {
+                throw SchemataResourceErrors.AlreadyExists<TSubjectMapping>(collision.CanonicalName);
+            }
+
+            await _mutation.CreateAsync(new TSubjectMapping {
+                Application     = key,
+                Subject         = subject,
+                PairwiseSubject = pairwise,
+                SectorHost      = TryGetSector(application),
+            }, transaction, ct);
+            await _apps.EnlistPublicationAsync(transaction, key, ct);
+            await transaction.CommitAsync(ct);
+
+            return pairwise;
+        } catch (AlreadyExistsException) {
+            var winner = await FindMappingAsync(_mappings, key, subject, ct);
+            if (winner is { PairwiseSubject: { Length: > 0 } persisted }) {
+                return persisted;
+            }
+
+            throw;
+        }
+    }
+
+    private static ValueTask<TSubjectMapping?> FindMappingAsync(
+        IRepository<TSubjectMapping> repository, string application, string subject, CancellationToken ct
+    ) {
+        return repository.FirstOrDefaultAsync(q => q.Where(m => m.Application == application && m.Subject == subject), ct);
     }
 
     private async Task<SchemataApplication?> ResolveCallerApplicationAsync(ClaimsPrincipal? caller, CancellationToken ct) {

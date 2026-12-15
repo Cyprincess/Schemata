@@ -1,131 +1,33 @@
 # Read Pipeline
 
-The resource system has two read operations, List and Get, both on `ResourceOperationHandler`. Neither writes to
-the repository. The stage order is fixed; advisor `Order` only sequences advisors within a stage.
+List and Get dispatch `ListResourceQueryRequest<TEntity,TSummary>` and `GetResourceQueryRequest<TEntity,TDetail>`. Authentication and coarse authorization wrap the handler when the resource builder enables them. Entitlement and access checks that need a query container or entity run inside the handler.
 
 ## Where the code lives
 
-| Package                        | Key files                                                                                                                                                  |
-| ------------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `Schemata.Resource.Foundation` | `ResourceOperationHandler.List.cs`, `ResourceOperationHandler.Get.cs`                                                                                      |
-| `Schemata.Resource.Foundation` | `Models/PageToken.cs`, `KeyOrdering.cs`                                                                                                                    |
-| `Schemata.Common`              | `ResourceRequestContainer.cs`, `ResourceIdentifiers.cs`                                                                                                    |
-| `Schemata.Resource.Foundation` | `Advisors/IResourceListRequestAdvisor.cs`, `Advisors/IResourceGetRequestAdvisor.cs`                                                                        |
-| `Schemata.Resource.Foundation` | `Advisors/AdviceResponseParent.cs`, `Advisors/AdviceListResponseParent.cs`                                                                                 |
-| `Schemata.Abstractions`        | `Resource/ListRequest.cs`, `Resource/GetRequest.cs`, `Resource/ListResultBase.cs`                                                                          |
+- Standard read handlers: `src/Schemata.Resource.Foundation/ResourceOperationHandler.List.cs`, `src/Schemata.Resource.Foundation/ResourceOperationHandler.Get.cs`.
+- Coarse authorization and missing-target policy: `src/Schemata.Security.Skeleton/Advisors/AuthorizationPipelineAdvisor.cs`, `src/Schemata.Resource.Foundation/Advisors/ResourceAccessStage.cs`, `src/Schemata.Resource.Foundation/Advisors/AuthorizeHelper.cs`.
 
 ## List
 
-`ListAsync` takes a `ListRequest` and returns a `ListResultBase<TSummary>`.
+Request advisors receive the container before parent, filter, order and page inputs are applied. List access receives the request with a null entity. The handler queries the scoped collection, maps eligible rows to summaries, and returns `ListResultBase<TEntity,TSummary>`. The response wrap derives the output parent on each summary implementing `IChild`. Use [Filtering](filtering.md#pagination) for token scope, continuation rules, ordering and count modes.
 
-### 1. Gate — `IResourceRequestAdvisor<TEntity>`
-
-Receives the principal and the token `nameof(Operations.List)`. `Block` throws `CollectionNotFound()`.
-
-### 2. List request — `IResourceListRequestAdvisor<TEntity>`
-
-Receives the `ListRequest`, a `ResourceRequestContainer<TEntity>`, and the principal. Authorization advisors run
-here when `WithAuthorization()` is configured; an entitlement advisor adds predicates via
-`container.ApplyWhere`.
-
-### 3. Parent scoping
-
-When `request.Parent` is set, `ResourceNameDescriptor.ParseParent` matches it against the entity's pattern. A
-parent that fails to match throws `ValidationException` (`INVALID_PARENT`). A `-` wildcard segment on an entity
-without `[ReadAcross]` throws `ValidationException` (`CROSS_PARENT_UNSUPPORTED`). Otherwise
-`BuildParentPredicate` produces a `Where` predicate applied via `container.ApplyWhere`.
-
-### 4. Page token and paging parameters
-
-`PageToken.FromStringAsync` decodes `request.PageToken`; a token that fails to decode throws `ValidationException`
-(`INVALID_PAGE_TOKEN`). A decoded token whose `Parent`, `Filter`, `OrderBy`, or `ShowDeleted` differ from the
-current request throws `ValidationException` (`INVALID_PAGE_TOKEN`). A negative `page_size` throws
-`ValidationException` (`INVALID_PAGE_SIZE`); `<= 0` defaults to 25 and `> 100` is capped at 100. `Skip` accumulates
-onto the token and is floored at 0.
-
-### 5. Filter compilation
-
-When `request.Filter` is set, the handler resolves the requested language from the resource expression profile,
-then resolves `IExpressionCompiler` keyed by `resolved.Language`. It parses and compiles the filter to
-`Expression<Func<TEntity, bool>>` and applies the pushed or complete predicate through `container.ApplyWhere`.
-Residual mode also resolves `IExpressionPushdownPlanner` with the same language key. An `ExpressionException` or
-`ArgumentException` becomes `ValidationException` (`INVALID_FILTER`). See [Filtering](filtering.md).
-
-### 6. Order compilation
-
-When `request.OrderBy` is set, the handler resolves the non-keyed `IOrderCompiler` and compiles to
-`Func<IQueryable<TEntity>, IOrderedQueryable<TEntity>>`. A parse failure becomes `ValidationException`
-(`INVALID_ORDER_BY`). `KeyOrdering<TEntity>.Compose` appends a deterministic key ordering after any `order_by`,
-keeping page boundaries stable.
-
-### 7. Count and fetch
-
-`ResolveTotalSizeMode()` selects the count strategy: `None` skips counting (`TotalSize` is null), `Estimated`
-calls `_repository.EstimateCountAsync`, otherwise `_repository.CountAsync`. The query fetches one look-ahead row
-beyond `page_size`; `_mapper.EachAsync<TEntity, TSummary>` maps the stream to summaries. The extra row sets
-`hasMore` and is then
-removed; `next_page_token` is sealed only when `hasMore`, so an exactly-full last page omits it per AIP-158.
-When `request.ShowDeleted` is true, the count and row fetch run inside `_repository.SuppressQuerySoftDelete()`
-so tombstoned rows are included.
-
-### 8. List response — `IResourceListResponseAdvisor<TSummary>`
-
-Receives the immutable summary array and the principal. `AdviceListResponseParent` derives
-`IChild.Parent` on each summary. Schemata returns full summaries and provides no AIP-157 partial-response
-selection stage or response trimming in this chain.
+Null summary mappings are skipped; look-ahead and advancement count source rows before summary mapping, or residual-matching rows when a residual predicate is active. Clients must follow `next_page_token` rather than infer completion from the number of mapped summaries. The static summary DTO is the List result schema; there is no per-request response trimming stage.
 
 ## Get
 
-`GetAsync` accepts a name string or a `GetRequest` and returns a `GetResultBase<TDetail>`.
+The handler uses `GetRequest.CanonicalName ?? GetRequest.Name` to build name predicates, applies request-container advisors, and loads with `QueryOptions(IgnoreSoftDelete: true)`. It can return a soft-deleted resource if the configured access policy allows it. Entity advisors inspect the loaded row before the mapper produces the detail. After mapping, `IEntityTagProvider` can shape `IFreshness.EntityTag`. The default provider needs a detail that also implements `IConcurrency` and carries a nonempty stamp. `WithoutFreshness()` omits the default provider and freshness advisors.
 
-### 1. Gate — `IResourceRequestAdvisor<TEntity>`
+## Access and missing targets
 
-Receives the principal and the token `nameof(Operations.Get)`. `Block` throws `ResourceNotFound(name)`.
-
-### 2. Name predicates
-
-`ResourceIdentifiers.Apply` resolves the name (`request.CanonicalName ?? request.Name`) into leaf and parent
-`Where` predicates on the container.
-
-### 3. Get request — `IResourceGetRequestAdvisor<TEntity>`
-
-Receives the `GetRequest`, the container, and the principal. Authorization advisors run here when configured.
-
-### 4. Entity load
-
-Get loads the entity inside `_repository.SuppressQuerySoftDelete()`, so Get returns
-tombstoned rows and the caller can inspect `DeleteTime`. A null result throws `ResourceNotFound(name)` carrying a
-`ResourceInfoDetail`.
-
-### 5. Response — `IResourceResponseAdvisor<TEntity, TDetail>`
-
-The entity is mapped to `TDetail`, then the response chain runs: `AdviceResponseParent` derives
-`IChild.Parent`, `AdviceResponseFreshness` sets the ETag, `AdviceResponseIdempotency` is a no-op for
-reads. The response chain maps the full detail and has no partial-response selection or trimming stage.
+Coarse denial returns `PERMISSION_DENIED` for Get and List as well as Update and Delete. A query returning no row can mean absence or entitlement filtering. With the access stage installed and the operation not marked anonymous, the handler asks the access provider for a `Target` decision without an entity. `Allowed` permits the operation's missing outcome. `Indeterminate` triggers a `Missing` decision with the canonical target and derived parent, when available. Anything other than an allowed final decision returns `PERMISSION_DENIED`. The provider can implement parent-read fallback there; the generic stage does not substitute Get permission for the active operation. The same policy guards `allow_missing` and instance custom methods. Anonymous exemptions skip access checks but do not themselves remove query entitlement policy.
 
 ## Extension points
 
-- Implement `IResourceListRequestAdvisor<TEntity>` to add predicates via `container.ApplyWhere`
-  (entitlement, tenant scoping).
-- Implement `IResourceGetRequestAdvisor<TEntity>` for per-get logic, such as additional
-  `container.ApplyWhere` predicates evaluated during the entity load.
-- Implement `IResourceListResponseAdvisor<TSummary>` or `IResourceResponseAdvisor<TEntity, TDetail>` to
-  post-process responses.
-
-## Design rationale
-
-Get always suppresses soft-delete filtering so a caller can read and inspect a tombstoned resource; List
-suppresses it only when `ShowDeleted` is true. The look-ahead row makes `next_page_token` exact without relying
-on `total_size`, which is optional under `TotalSizeMode.None`.
-
-## Caveats
-
-- List resolves the filter language from the resource expression profile; enable languages on
-  `SchemataResourceBuilder` before exposing filterable endpoints.
-- `CountAsync` runs a separate query before paging. On large tables, use `TotalSizeMode.Estimated` or `None`.
+- Add `IResourceListRequestAdvisor<TEntity,TSummary>` or `IResourceGetRequestAdvisor<TEntity,TDetail>` to shape the container.
+- Add `IResourceGetAdvisor<TEntity,TDetail>` for post-load policy.
+- Add a closed `IRequestPipelineAdvisor<...>` for the complete List or Get envelope.
 
 ## See also
 
-- [Resource Overview](overview.md)
-- [Filtering](filtering.md)
-- [Resource Naming](resource-naming.md)
+- [Resource overview](overview.md)
+- [Security](../security.md)

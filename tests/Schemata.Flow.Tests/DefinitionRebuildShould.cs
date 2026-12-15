@@ -68,7 +68,7 @@ public class DefinitionRebuildShould
     }
 
     private static FlowExecutionContext Context() {
-        return new(Mock.Of<IUnitOfWork>(), new ServiceCollection().BuildServiceProvider());
+        return FlowTestCreation.Context(Mock.Of<IUnitOfWork>(), new ServiceCollection().BuildServiceProvider());
     }
 
     private sealed class ApprovalProcess : ProcessDefinition
@@ -82,14 +82,14 @@ public class DefinitionRebuildShould
             this.During(Refund).End();
         }
 
-        public UserTask Review { get; } = null!;
+        public UserTask Review { get; init; } = null!;
 
-        public UserTask Ship { get; } = null!;
+        public UserTask Ship { get; init; } = null!;
 
-        public UserTask Refund { get; } = null!;
+        public UserTask Refund { get; init; } = null!;
 
-        public Message Approved { get; } = null!;
+        public Message Approved { get; init; } = null!;
 
-        public Message Rejected { get; } = null!;
+        public Message Rejected { get; init; } = null!;
     }
 }

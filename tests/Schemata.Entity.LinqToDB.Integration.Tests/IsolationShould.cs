@@ -1,7 +1,8 @@
+using System;
+using System.Data;
 using System.Linq;
 using System.Threading.Tasks;
 using Microsoft.Extensions.DependencyInjection;
-using Schemata.Common;
 using Schemata.Entity.LinqToDB.Integration.Tests.Fixtures;
 using Schemata.Entity.Repository;
 using Xunit;
@@ -28,7 +29,7 @@ public class IsolationShould : IAsyncLifetime
         var       b     = scope.ServiceProvider.GetRequiredService<IRepository<Student>>();
 
         await a.AddAsync(new() {
-                             Uid      = Identifiers.NewUid(),
+                             Uid      = Guid.NewGuid(),
                              FullName = "Iso-Alice",
                              Age      = 18,
                              Grade    = 1,
@@ -52,7 +53,7 @@ public class IsolationShould : IAsyncLifetime
             var       seedRepo  = seedScope.ServiceProvider.GetRequiredService<IRepository<Student>>();
             for (var i = 0; i < 5; i++) {
                 await seedRepo.AddAsync(new() {
-                                            Uid      = Identifiers.NewUid(),
+                                            Uid      = Guid.NewGuid(),
                                             FullName = $"Seed-{i}",
                                             Age      = 18 + i,
                                             Grade    = 1,
@@ -69,7 +70,7 @@ public class IsolationShould : IAsyncLifetime
 
         await foreach (var student in reader.ListAsync<Student>(q => q.OrderBy(s => s.Name))) {
             await writer.AddAsync(new() {
-                                      Uid      = Identifiers.NewUid(),
+                                      Uid      = Guid.NewGuid(),
                                       FullName = $"Side-{student.Name}",
                                       Age      = 30,
                                       Grade    = 9,
@@ -83,5 +84,30 @@ public class IsolationShould : IAsyncLifetime
         var       verify      = verifyScope.ServiceProvider.GetRequiredService<IRepository<Student>>();
         var       count       = await verify.CountAsync(q => q.Where(s => s.Name!.StartsWith("side-")));
         Assert.Equal(5, count);
+    }
+
+    [Fact]
+    public async Task SerializableTransaction_Isolates_Uncommitted_Writes() {
+        using var scope = _fixture.ServiceProvider.CreateScope();
+        var       writer = scope.ServiceProvider.GetRequiredService<IRepository<Student>>();
+        await using var transaction = writer.Begin(IsolationLevel.Serializable);
+        await writer.AddAsync(new() {
+            Uid      = Guid.NewGuid(),
+            FullName = "Serializable",
+            Age      = 20,
+            Grade    = 2,
+            Name     = "serializable",
+        });
+
+        using (var readerScope = _fixture.ServiceProvider.CreateScope()) {
+            var reader = readerScope.ServiceProvider.GetRequiredService<IRepository<Student>>();
+            Assert.Equal(0, await reader.CountAsync(query => query.Where(row => row.Name == "serializable")));
+        }
+
+        await transaction.CommitAsync();
+
+        using var verifyScope = _fixture.ServiceProvider.CreateScope();
+        var       verify      = verifyScope.ServiceProvider.GetRequiredService<IRepository<Student>>();
+        Assert.Equal(1, await verify.CountAsync(query => query.Where(row => row.Name == "serializable")));
     }
 }

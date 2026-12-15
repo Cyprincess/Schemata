@@ -1,29 +1,44 @@
 using System;
-using System.Security.Claims;
+using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
-using Schemata.Abstractions.Resource;
+using Schemata.Common.Errors;
+using Schemata.Entity.Repository;
 using Schemata.Flow.Skeleton.Entities;
 using Schemata.Flow.Skeleton.Models;
+using Schemata.Messaging.Skeleton;
+using CancelProcessTokenRequest = Schemata.Flow.Foundation.Commands.CancelTokenRequest;
+using Schemata.Flow.Foundation.Commands;
+using Schemata.Abstractions.Advisors;
 
 namespace Schemata.Flow.Foundation;
 
-/// <summary>Resource method handler that cancels a single execution token.</summary>
-public sealed class CancelTokenHandler(FlowRunner runner)
-    : IResourceMethodHandler<SchemataProcessToken, EmptyResourceRequest, ProcessSnapshot>
+/// <summary>
+///     Handles token-cancellation requests dispatched through the resource-method pipeline.
+/// </summary>
+/// <typeparam name="TToken">The persisted token entity type registered by the host.</typeparam>
+public sealed class CancelTokenHandler<TToken>(
+    IRequestDispatcher dispatcher,
+    IRepository<TToken> tokens)
+    : IRequestHandler<CancelTokenResourceRequest, ProcessSnapshot>
+    where TToken : SchemataProcessToken
 {
-    #region IResourceMethodHandler<SchemataProcessToken,EmptyResourceRequest,ProcessSnapshot> Members
+    public async Task<ProcessSnapshot> HandleAsync(
+        CancelTokenResourceRequest request,
+        AdviceContext context,
+        CancellationToken ct = default)
+    {
+        var name = request.CanonicalName
+            ?? throw new InvalidOperationException("Instance method requires a target canonical name.");
 
-    public ValueTask<ProcessSnapshot> InvokeAsync(
-        string?               name,
-        EmptyResourceRequest  request,
-        SchemataProcessToken? entity,
-        ClaimsPrincipal?      principal,
-        CancellationToken     ct
-    ) {
-        ArgumentNullException.ThrowIfNull(entity);
-        return runner.CancelTokenAsync(entity, principal, ct);
+        var token = await tokens.SingleOrDefaultAsync(
+            q => q.Where(t => t.CanonicalName == name), ct, new QueryOptions(IgnoreSoftDelete: true));
+
+        if (token is null) {
+            throw SchemataResourceErrors.NotFound<TToken>(name);
+        }
+
+        return await dispatcher.SendAsync<CancelProcessTokenRequest, ProcessSnapshot>(
+            new(token.Process ?? throw new InvalidOperationException("Token process reference is required."), name, request.Principal), ct);
     }
-
-    #endregion
 }

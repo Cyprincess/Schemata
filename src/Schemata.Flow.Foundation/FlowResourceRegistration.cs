@@ -1,11 +1,18 @@
-using Microsoft.Extensions.DependencyInjection;
-using Microsoft.Extensions.DependencyInjection.Extensions;
 using Schemata.Abstractions.Entities;
 using Schemata.Abstractions.Resource;
+using Schemata.Flow.Skeleton.Entities;
 
 namespace Schemata.Flow.Foundation;
 
-internal static class FlowResourceRegistration
+/// <summary>
+///     Resource method and operation declarations for the host-selected process and token entity
+///     types.
+/// </summary>
+/// <typeparam name="TProcess">The persisted process entity type registered by the host.</typeparam>
+/// <typeparam name="TToken">The persisted token entity type registered by the host.</typeparam>
+internal static class FlowResourceRegistration<TProcess, TToken>
+    where TProcess : SchemataProcess
+    where TToken : SchemataProcessToken
 {
     /// <summary>
     ///     Options-bag key carrying the authentication scheme set through
@@ -21,22 +28,12 @@ internal static class FlowResourceRegistration
     internal static readonly Operations[] TransitionOperations = [Operations.Get, Operations.List];
 
     internal static readonly ResourceMethodAttribute[] ProcessMethods = [
-        new("start", typeof(FlowStartProcessHandler), ResourceMethodScope.Collection),
-        new("complete", typeof(CompleteActivityHandler)),
-        new("correlate", typeof(CorrelateMessageHandler)),
-        new("signal", typeof(ThrowSignalHandler), ResourceMethodScope.Collection),
-        new("terminate", typeof(TerminateProcessHandler)),
+        new(FlowOperations.Start,     typeof(FlowStartProcessHandler), ResourceMethodScope.Collection),
+        new(FlowOperations.Complete,  typeof(CompleteActivityHandler)),
+        new(FlowOperations.Correlate, typeof(CorrelateMessageHandler)),
+        new(FlowOperations.Signal,    typeof(ThrowSignalHandler),              ResourceMethodScope.Collection),
+        new(FlowOperations.Terminate, typeof(TerminateProcessHandler)),
     ];
 
-    internal static readonly ResourceMethodAttribute[] TokenMethods = [new("cancel", typeof(CancelTokenHandler))];
-
-    internal static void RegisterHandlers(IServiceCollection services) {
-        services.TryAddScoped<FlowSourceLoader>();
-        services.TryAddScoped<FlowStartProcessHandler>();
-        services.TryAddScoped<CompleteActivityHandler>();
-        services.TryAddScoped<CorrelateMessageHandler>();
-        services.TryAddScoped<ThrowSignalHandler>();
-        services.TryAddScoped<TerminateProcessHandler>();
-        services.TryAddScoped<CancelTokenHandler>();
-    }
+    internal static readonly ResourceMethodAttribute[] TokenMethods = [new(FlowOperations.Cancel, typeof(CancelTokenHandler<TToken>))];
 }

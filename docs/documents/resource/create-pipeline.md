@@ -1,104 +1,38 @@
-# Create Pipeline
+﻿# Create Pipeline
 
-`ResourceOperationHandler.CreateAsync` takes a `TRequest` and a `ClaimsPrincipal?`, runs the create stages,
-persists the new entity, and returns a `CreateResultBase<TDetail>`. The stage order is fixed; advisor `Order`
-only sequences advisors within a stage.
+Create dispatches `CreateResourceRequest<TEntity,TRequest,TDetail>` and returns `CreateResultBase<TDetail>` internally. The [HTTP](http-transport.md) and [gRPC](grpc-transport.md) adapters unwrap the detail.
 
 ## Where the code lives
 
-| Package                        | Key files                                                                                                          |
-| ------------------------------ | ------------------------------------------------------------------------------------------------------------------ |
-| `Schemata.Resource.Foundation` | `ResourceOperationHandler.Create.cs`                                                                               |
-| `Schemata.Resource.Foundation` | `Advisors/AdviceCreateRequestSanitize.cs`, `Advisors/AdviceCreateRequestValidation.cs`                             |
-| `Schemata.Resource.Foundation` | `Advisors/AdviceCreateRequestIdempotency.cs`, `Advisors/AdviceApplyChildParent.cs`                                 |
-| `Schemata.Resource.Foundation` | `Advisors/AdviceResponseFreshness.cs`, `Advisors/AdviceResponseIdempotency.cs`, `Advisors/AdviceResponseParent.cs` |
-| `Schemata.Abstractions`        | `Resource/CreateResultBase.cs`                                                                                     |
+- Create and validate-only: `src/Schemata.Resource.Foundation/ResourceOperationHandler.Create.cs`, `src/Schemata.Resource.Foundation/ResourceOperationHandler.cs`.
+- Request shaping and replay: `src/Schemata.Resource.Foundation/Advisors/ResourceCreateSanitizePipelineAdvisor.cs`, `src/Schemata.Resource.Foundation/Advisors/ResourceIdempotencyPipelineAdvisor.cs`.
+- Repository mutation owner: `src/Schemata.Entity.Repository/ResourceMutation.cs`.
 
-## Stages
+## Request and handler stages
 
-### 1. Gate — `IResourceRequestAdvisor<TEntity>`
+1. Authentication and coarse authorization run first when activated. The sanitize wrap clears server-managed names, timestamps, `etag`, `uid`, owner and state fields from the request. A child Create over HTTP receives its structural parent from route values before dispatch.
+2. The Create validation wrap calls `ValidationHelper` for request validation. `WithoutCreateValidation()` excludes this wrap, not the handler's validate-only branch. The idempotency wrap runs after validation when installed.
+3. The request-container stage runs before mapping. The handler maps `TRequest` into `TEntity`, applies the requested parent to structural fields, then runs entity advisors. Instance access sees the mapped entity. Create has no target-row query for entitlements to filter.
+4. For a live request, the handler opens a unit of work and calls `IResourceMutation<TEntity>.CreateAsync` with it. The default owner joins a repository to the transaction and stages an add; an application add advisor supplies the resource's leaf `Name`, and repository advisors derive `CanonicalName` and check repository-key uniqueness. The handler maps the detail before commit. Save preparation copies any updated concurrency stamp to a detail implementing `IConcurrency`.
+5. `MutationResult.NoWrite` returns an empty result. An advisor returning `Handle` can also supply its own result through `HandledResponse`; this is distinct from a repository staging outcome. The response wrap derives the output parent and applies the configured detail tag before the idempotency wrap settles.
 
-Runs first, receiving the `ClaimsPrincipal?` and the operation token `nameof(Operations.Create)`. `Block`
-throws `CollectionNotFound()` (a `NotFoundException` naming the collection). `Handle` returns a stashed
-`CreateResultBase<TDetail>`. The authorization advisors (`AdviceCreateRequestAnonymous`,
-`AdviceCreateRequestAuthorize`) sit in the request stage below and run only when `WithAuthorization()` is set.
+`IValidation.ValidateOnly` takes the configured repository add advisors in order, supplying the canonical-name, validation and uniqueness advisors if absent. The checks use the candidate entity and current repository state. This branch returns an empty result before calling the mutation owner or starting its transaction. It does not exercise database constraints at commit or checks registered only in an alternate mutation owner. Keep dry-run advisors free of external effects.
 
-### 2. Create request — `IResourceCreateRequestAdvisor<TEntity, TRequest>`
+## Idempotency
 
-Receives the `TRequest`, a `ResourceRequestContainer<TEntity>`, and the principal. Built-in advisors run in
-`Order` sequence:
+With the wrap enabled and an `ICacheProvider` available, Create, Update and eligible custom methods accept a nonempty `IRequestIdentification.RequestId`. Within the selected cache namespace, the reservation key partitions by entity type, operation, caller, target and ID. Create reads the request name after sanitization, so its target is normally empty; parent and other inputs still participate in the payload hash. Update uses the addressed name. Custom methods use their envelope name or request name.
 
-| Advisor                          | What it does                                                                        |
-| -------------------------------- | ----------------------------------------------------------------------------------- |
-| `AdviceCreateRequestAnonymous`   | Grants anonymous access when the resource is configured for it                      |
-| `AdviceCreateRequestAuthorize`   | Authorizes the request through the access provider                                  |
-| `AdviceCreateRequestSanitize`    | Clears server-managed fields on the request                                         |
-| `AdviceCreateRequestValidation`  | Runs validation; skipped when `CreateRequestValidationSuppressed` is present        |
-| `AdviceCreateRequestIdempotency` | On an AIP-155 `RequestId` hit returns the cached result; on a miss reserves the key |
+The wrap hashes the serialized request DTO after outer sanitization and validation, not the raw HTTP or protobuf payload. A matching finalized entry replays the shaped result, bypassing handler stages; authentication, coarse authorization and other outer wraps still run. A changed hash for a live pending or finalized entry returns a `request_id` violation with `REQUEST_ID_PAYLOAD_MISMATCH`. An identical pending request waits up to `IdempotencyPendingWait` (5 seconds by default), then fails with `ABORTED` if it cannot reserve or replay.
 
-`AdviceCreateRequestSanitize.SystemFields` is the property-name list cleared from the request:
-`Name`, `CanonicalName`, `Timestamp` (`IConcurrency`), `EntityTag` (`IFreshness`), `Uid`, `Owner`, `State`,
-`CreateTime`, `UpdateTime`, `DeleteTime`, `PurgeTime`. Names absent from `TRequest` are skipped.
-
-### 3. Mapping
-
-`_mapper.Map<TRequest, TEntity>(request)` converts the sanitized request to an entity. A `null` result throws
-`ValidationException` with `Reason = INVALID_PAYLOAD`.
-
-### 4. Create entity — `IResourceCreateAdvisor<TEntity, TRequest>`
-
-Receives the original request and the freshly mapped entity. This is the socket for entity-level logic that must
-run before persistence. `AdviceApplyChildParent` reverse-parses `request.Parent` into the entity's mode-A parent
-field for `IChild` DTOs. The transport has already overwritten `Parent` from the route when the URI carries every
-parent segment, so the body's parent applies only where the route supplies none. Other trait behavior such as
-timestamp, canonical name, and uniqueness is applied by repository add advisors during `AddAsync`.
-
-### 5. Persistence
-
-`_repository.AddAsync(entity, ct)` then `_repository.CommitAsync(ct)`. When the handler runs non-finalizing
-(inside a batched operation), it maps the staged entity to `TDetail` and returns without committing or running
-response advisors.
-
-### 6. Response mapping and advisors
-
-`_mapper.Map<TEntity, TDetail>(entity)` maps the persisted entity (with server-assigned fields populated), then
-`IResourceResponseAdvisor<TEntity, TDetail>` runs:
-
-| Advisor                     | What it does                                                                                              |
-| --------------------------- | --------------------------------------------------------------------------------------------------------- |
-| `AdviceResponseParent`      | Derives `IChild.Parent` from the entity's canonical name; runs before freshness                           |
-| `AdviceResponseFreshness`   | Sets the ETag on `TDetail` when it implements `IFreshness`; skipped when `FreshnessSuppressed` is present |
-| `AdviceResponseIdempotency` | Caches the result under the reserved `RequestId` key                                                      |
-
-Schemata returns the full detail and provides no AIP-157 partial-response selection stage or response-stage trimming.
+Create and Update record completion through the unit of work. Requests that never reach mutation, report no write, or roll back with confirmation release their reservation. A committed response with an extractable detail replaces the reservation. Unknown outcomes, failure after commit, and commits without a replayable detail can leave a pending entry until expiration. The retention window is `IdempotencyRetention` (24 hours by default); this is cache-based deduplication, not permanent or transactional exactly-once delivery. IDs are compared as strings. See [custom method settlement](custom-methods.md#dispatch-path) for handlers that own their own commits.
 
 ## Extension points
 
-- Implement `IResourceCreateRequestAdvisor<TEntity, TRequest>` for pre-persistence logic (quota checks,
-  enrichment).
-- Implement `IResourceCreateAdvisor<TEntity, TRequest>` for entity-level logic after mapping (computed fields).
-- Implement `IResourceResponseAdvisor<TEntity, TDetail>` to post-process the detail.
-- Register advisors as scoped via `services.TryAddEnumerable(ServiceDescriptor.Scoped(...))`.
-
-## Design rationale
-
-Sanitization runs before validation so validators never see server-managed fields a client should not supply.
-Idempotency runs last in the request chain so authorization, sanitization, and validation are evaluated on a
-request's first arrival; a cached result is returned only after that request would itself have been valid.
-
-## Caveats
-
-- `AdviceCreateRequestIdempotency` keys the cache on `IRequestIdentification.RequestId` under
-  `nameof(Operations.Create)`. Update and each custom-method verb write under their own operation token, so one
-  `RequestId` can legitimately appear in several cache entries.
-- `CreateRequestValidationSuppressed` is placed on `AdviceContext` by `ResourceAdviceContext.Create` when
-  `SchemataResourceOptions.SuppressCreateValidation` is set; it affects only the current request scope.
-- Create request advisors receive a `ResourceRequestContainer<TEntity>`, but Create performs no
-  container-scoped entity load — the path maps and persists a new entity — so container predicates
-  have no effect on this path.
+- Add a closed `IRequestPipelineAdvisor<CreateResourceRequest<TEntity,TRequest,TDetail>,CreateResultBase<TDetail>>` for request-wide policy.
+- Add `IResourceCreateRequestAdvisor<TEntity,TRequest,TDetail>` for pre-mapping policy or `IResourceCreateAdvisor<TEntity,TRequest,TDetail>` for policy that needs the mapped entity. Set the supplied handled result before returning `AdviseResult.Handle`.
+- Register application validation and repository advisors through the enumerable registrations. See [Update Pipeline](update-pipeline.md) for the update-side checks.
 
 ## See also
 
-- [Resource Overview](overview.md)
-- [Update Pipeline](update-pipeline.md)
-- [Delete Pipeline](delete-pipeline.md)
+- [Mutation pipeline](../repository/mutation-pipeline.md)
+- [Create and update wire requirements](aip-interactions.md#create-update-and-delete)

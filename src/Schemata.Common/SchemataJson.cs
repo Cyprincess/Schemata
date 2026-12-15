@@ -1,23 +1,47 @@
 using System.Text.Json;
 using System.Text.Json.Serialization;
+using Schemata.Common.Json;
 
 namespace Schemata.Common;
 
 /// <summary>
-///     Shared JSON options for the framework's internal value serialization — flow and job variables
-///     and scheduled-operation arguments and results.
+///     Shared JSON defaults for internal value serialization and the base profile applied by
+///     <c>SchemataJsonSerializerFeature</c>.
 /// </summary>
 /// <remarks>
-///     Uses the default property naming (no camelCase or snake_case policy) so every internal
-///     serializer round-trips identically, with case-insensitive matching so payloads written with a
-///     different casing still bind. These options serve internal persistence and are deliberately
-///     independent of the HTTP/gRPC transport naming policies.
+///     <see cref="ConfigureDefaults" /> establishes the framework's shared baseline: max depth 32,
+///     <see cref="PolymorphicTypeResolver.Instance" />, <c>snake_case</c> property names, string
+///     number reading, null omission, and <c>kebab-case</c> enums. <see cref="Default" /> keeps
+///     <see cref="JsonSerializerOptions.DictionaryKeyPolicy" /> unset and enables case-insensitive
+///     property matching so persisted dictionaries and internal blobs preserve exact keys across
+///     round trips without depending on DI or HTTP naming overrides.
 /// </remarks>
 public static class SchemataJson
 {
+    /// <summary>Shared kebab-case enum converter used by both internal defaults and the Core serializer feature.</summary>
+    public static readonly JsonStringEnumConverter EnumConverter = new(JsonNamingPolicy.KebabCaseLower);
+
     /// <summary>The shared default options for internal value serialization.</summary>
-    public static readonly JsonSerializerOptions Default = new() {
-        PropertyNameCaseInsensitive = true,
-        Converters                  = { new JsonStringEnumConverter() },
-    };
+    public static readonly JsonSerializerOptions Default = CreateDefault();
+
+    /// <summary>Applies Schemata's shared JSON serializer baseline to <paramref name="options" />.</summary>
+    public static void ConfigureDefaults(JsonSerializerOptions options) {
+        options.MaxDepth = 32;
+
+        options.TypeInfoResolver = PolymorphicTypeResolver.Instance;
+
+        options.PropertyNamingPolicy   = JsonNamingPolicy.SnakeCaseLower;
+        options.NumberHandling         = JsonNumberHandling.AllowReadingFromString;
+        options.DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull;
+
+        options.Converters.Add(EnumConverter);
+    }
+
+    private static JsonSerializerOptions CreateDefault() {
+        var options = new JsonSerializerOptions {
+            PropertyNameCaseInsensitive = true,
+        };
+        ConfigureDefaults(options);
+        return options;
+    }
 }

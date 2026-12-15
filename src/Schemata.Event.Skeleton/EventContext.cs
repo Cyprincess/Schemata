@@ -1,18 +1,19 @@
 using System;
+using System.Collections.Generic;
 using Schemata.Event.Skeleton.Entities;
 
 namespace Schemata.Event.Skeleton;
 
 /// <summary>
-///     Per-dispatch context carrying the <see cref="IEvent" /> payload alongside
-///     the wire-format type, serialized body, correlation key, audit record,
-///     and the handler outcome (result or exception).
+///     Per-dispatch context carrying the event alongside the wire-format type, serialized body,
+///     correlation identifier, business correlation metadata, audit record, and the handler outcome
+///     (result or exception).
 /// </summary>
 public class EventContext
 {
     /// <summary>
-    ///     Creates a new <see cref="EventContext" /> for an <see cref="IEvent" /> being
-    ///     published or consumed.
+    ///     Creates a new <see cref="EventContext" /> for an <see cref="IEvent" /> being published or
+    ///     consumed.
     /// </summary>
     /// <param name="event">The event instance.</param>
     /// <param name="eventType">
@@ -41,15 +42,15 @@ public class EventContext
     /// <summary>Correlation identifier for tracking the dispatch end-to-end.</summary>
     public string? CorrelationId { get; set; }
 
+    /// <summary>
+    ///     Optional business correlation metadata supplied by the publisher (order id, case id).
+    ///     Subscriptions carrying a <see cref="SchemataEventSubscription.CorrelationFilter" /> match
+    ///     only when every filtered pair is present here; unfiltered subscriptions match regardless.
+    /// </summary>
+    public IReadOnlyDictionary<string, string>? Correlation { get; set; }
+
     /// <summary>Audit record attached by an <see cref="IEventLifecycleObserver" /> during publish.</summary>
     public SchemataEvent? Record { get; set; }
-
-    /// <summary>
-    ///     Whether delivery goes through a durable broker that can fail after the audit row is
-    ///     written. The bus sets this so the audit observer records the row as
-    ///     <see cref="EventState.Pending" /> for outbox delivery.
-    /// </summary>
-    public bool RequiresOutboxDelivery { get; set; }
 
     /// <summary>
     ///     Optional originating business entity attached by

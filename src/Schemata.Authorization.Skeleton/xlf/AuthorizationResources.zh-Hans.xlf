@@ -1,0 +1,632 @@
+<?xml version="1.0" encoding="utf-8"?>
+<xliff xmlns="urn:oasis:names:tc:xliff:document:1.2" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" version="1.2" xsi:schemaLocation="urn:oasis:names:tc:xliff:document:1.2 xliff-core-1.2-transitional.xsd">
+  <file datatype="xml" source-language="en" target-language="zh-Hans" original="../AuthorizationResources.resx">
+    <body>
+      <trans-unit id="UNSUPPORTED_ALGORITHM">
+        <source>Unsupported algorithm: {0}.</source>
+        <target state="translated">不支持的算法:{0}。</target>
+        <note />
+      </trans-unit>
+      <trans-unit id="NOT_SUPPORTED">
+        <source>'{0}' is not supported.</source>
+        <target state="translated">不支持 '{0}'。</target>
+        <note />
+      </trans-unit>
+      <trans-unit id="NOT_SINGLE">
+        <source>The parameter '{0}' MUST NOT be included more than once.</source>
+        <target state="translated">参数 '{0}' 不得包含多次。</target>
+        <note />
+      </trans-unit>
+      <trans-unit id="NOT_CONFIGURED">
+        <source>'{0}' is not configured.</source>
+        <target state="translated">未配置 '{0}'。</target>
+        <note />
+      </trans-unit>
+      <trans-unit id="SECTOR_IDENTIFIER_URI_REQUIRED">
+        <source>Application has no sector identifier URI and no redirect URIs.</source>
+        <target state="translated">应用程序没有 sector identifier URI,也没有重定向 URI。</target>
+        <note />
+      </trans-unit>
+      <trans-unit id="INVALID_CLIENT_CREDENTIALS">
+        <source>The client credentials are missing or invalid.</source>
+        <target state="translated">客户端凭据缺失或无效。</target>
+        <note />
+      </trans-unit>
+      <trans-unit id="CLIENT_SECRET_REQUIRED">
+        <source>Client secret is required for confidential clients.</source>
+        <target state="translated">机密客户端需要提供客户端机密。</target>
+        <note />
+      </trans-unit>
+      <trans-unit id="MULTIPLE_CLIENT_AUTH_METHODS">
+        <source>The request uses more than one client authentication method.</source>
+        <target state="translated">请求使用了不止一种客户端身份验证方法。</target>
+        <note />
+      </trans-unit>
+      <trans-unit id="UNAUTHORIZED_CLIENT_AUTH_METHOD">
+        <source>The client is registered for a different client authentication method.</source>
+        <target state="translated">客户端注册使用的是另一种客户端身份验证方法。</target>
+        <note />
+      </trans-unit>
+      <trans-unit id="INVALID_CLIENT_ASSERTION">
+        <source>The client assertion is not a well-formed JWT.</source>
+        <target state="translated">客户端断言不是格式正确的 JWT。</target>
+        <note />
+      </trans-unit>
+      <trans-unit id="ASSERTION_ISSUER_MISMATCH">
+        <source>The client assertion issuer does not match the expected issuer.</source>
+        <target state="translated">客户端断言的颁发者与预期的颁发者不匹配。</target>
+        <note />
+      </trans-unit>
+      <trans-unit id="ASSERTION_SUBJECT_MISMATCH">
+        <source>The client assertion subject must be the client identifier.</source>
+        <target state="translated">客户端断言的主题必须是客户端标识符。</target>
+        <note />
+      </trans-unit>
+      <trans-unit id="ASSERTION_AUDIENCE_MISMATCH">
+        <source>The client assertion audience does not identify the authorization server.</source>
+        <target state="translated">客户端断言的受众未标识授权服务器。</target>
+        <note />
+      </trans-unit>
+      <trans-unit id="ASSERTION_EXPIRED">
+        <source>The client assertion is expired or has no expiration time.</source>
+        <target state="translated">客户端断言已过期或没有过期时间。</target>
+        <note />
+      </trans-unit>
+      <trans-unit id="ASSERTION_NOT_YET_VALID">
+        <source>The client assertion is not yet valid.</source>
+        <target state="translated">客户端断言尚未生效。</target>
+        <note />
+      </trans-unit>
+      <trans-unit id="ASSERTION_JTI_REQUIRED">
+        <source>The client assertion must contain a non-empty jti claim.</source>
+        <target state="translated">客户端断言必须包含非空的 jti 声明。</target>
+        <note />
+      </trans-unit>
+      <trans-unit id="ASSERTION_REPLAYED">
+        <source>The client assertion has already been used.</source>
+        <target state="translated">客户端断言已被使用。</target>
+        <note />
+      </trans-unit>
+      <trans-unit id="ASSERTION_ALGORITHM_REJECTED">
+        <source>The client assertion algorithm is missing, unsecured, or not allowed.</source>
+        <target state="translated">客户端断言的算法缺失、未受保护或不受允许。</target>
+        <note />
+      </trans-unit>
+      <trans-unit id="ASSERTION_CLIENT_ID_REQUIRED">
+        <source>The client identity must be provided by the client_id parameter or the client assertion subject.</source>
+        <target state="translated">客户端标识必须由 client_id 参数或客户端断言的主题提供。</target>
+        <note />
+      </trans-unit>
+      <trans-unit id="ASSERTION_KEY_NOT_FOUND">
+        <source>No signing key registered for the client can verify the client assertion.</source>
+        <target state="translated">为客户端注册的签名密钥均无法验证客户端断言。</target>
+        <note />
+      </trans-unit>
+      <trans-unit id="ASSERTION_ISSUER_UNTRUSTED">
+        <source>The assertion issuer is not a trusted jwt-bearer issuer.</source>
+        <target state="translated">断言的颁发者不是受信任的 jwt-bearer 颁发者。</target>
+        <note />
+      </trans-unit>
+      <trans-unit id="ASSERTION_SIGNATURE_INVALID">
+        <source>The assertion signature could not be verified.</source>
+        <target state="translated">无法验证断言的签名。</target>
+        <note />
+      </trans-unit>
+      <trans-unit id="DPOP_PROOF_MALFORMED">
+        <source>The DPoP proof is not a single well-formed JWT.</source>
+        <target state="translated">DPoP 证明不是单个格式正确的 JWT。</target>
+        <note />
+      </trans-unit>
+      <trans-unit id="DPOP_PROOF_CLAIMS_REQUIRED">
+        <source>The DPoP proof must contain the jti, htm, htu, and iat claims.</source>
+        <target state="translated">DPoP 证明必须包含 jti、htm、htu 和 iat 声明。</target>
+        <note />
+      </trans-unit>
+      <trans-unit id="DPOP_PROOF_TYPE_MISMATCH">
+        <source>The DPoP proof typ header must be dpop+jwt.</source>
+        <target state="translated">DPoP 证明的 typ 标头必须为 dpop+jwt。</target>
+        <note />
+      </trans-unit>
+      <trans-unit id="DPOP_PROOF_ALGORITHM_REJECTED">
+        <source>The DPoP proof algorithm is missing, unsecured, or not allowed.</source>
+        <target state="translated">DPoP 证明的算法缺失、未受保护或不受允许。</target>
+        <note />
+      </trans-unit>
+      <trans-unit id="DPOP_PROOF_JWK_REQUIRED">
+        <source>The DPoP proof must contain a jwk header parameter with the signing public key.</source>
+        <target state="translated">DPoP 证明必须包含带有签名公钥的 jwk 标头参数。</target>
+        <note />
+      </trans-unit>
+      <trans-unit id="DPOP_PROOF_PRIVATE_KEY">
+        <source>The DPoP proof jwk header parameter must not contain private key material.</source>
+        <target state="translated">DPoP 证明的 jwk 标头参数不得包含私钥材料。</target>
+        <note />
+      </trans-unit>
+      <trans-unit id="DPOP_PROOF_SIGNATURE_INVALID">
+        <source>The DPoP proof signature does not verify with the public key in the jwk header parameter.</source>
+        <target state="translated">DPoP 证明的签名无法使用 jwk 标头参数中的公钥进行验证。</target>
+        <note />
+      </trans-unit>
+      <trans-unit id="DPOP_PROOF_HTM_MISMATCH">
+        <source>The DPoP proof htm claim does not match the HTTP request method.</source>
+        <target state="translated">DPoP 证明的 htm 声明与 HTTP 请求方法不匹配。</target>
+        <note />
+      </trans-unit>
+      <trans-unit id="DPOP_PROOF_HTU_MISMATCH">
+        <source>The DPoP proof htu claim does not match the HTTP request URI.</source>
+        <target state="translated">DPoP 证明的 htu 声明与 HTTP 请求 URI 不匹配。</target>
+        <note />
+      </trans-unit>
+      <trans-unit id="DPOP_PROOF_NONCE_MISMATCH">
+        <source>The DPoP proof must carry the current server-provided nonce.</source>
+        <target state="translated">DPoP 证明必须携带服务器当前提供的 nonce。</target>
+        <note />
+      </trans-unit>
+      <trans-unit id="DPOP_PROOF_TIME_WINDOW">
+        <source>The DPoP proof creation time is outside the acceptable window.</source>
+        <target state="translated">DPoP 证明的创建时间超出了可接受的时间范围。</target>
+        <note />
+      </trans-unit>
+      <trans-unit id="DPOP_PROOF_REQUIRED">
+        <source>The client is registered to always use DPoP and must send a DPoP proof header.</source>
+        <target state="translated">客户端已注册为始终使用 DPoP,必须发送 DPoP 证明标头。</target>
+        <note />
+      </trans-unit>
+      <trans-unit id="DPOP_PROOF_REPLAYED">
+        <source>The DPoP proof has already been used.</source>
+        <target state="translated">DPoP 证明已被使用。</target>
+        <note />
+      </trans-unit>
+      <trans-unit id="DPOP_PROOF_ATH_MISMATCH">
+        <source>The DPoP proof ath claim does not match the presented access token.</source>
+        <target state="translated">DPoP 证明的 ath 声明与所出示的访问令牌不匹配。</target>
+        <note />
+      </trans-unit>
+      <trans-unit id="DPOP_JKT_MALFORMED">
+        <source>The dpop_jkt parameter is not a base64url-encoded SHA-256 JWK thumbprint.</source>
+        <target state="translated">dpop_jkt 参数不是 base64url 编码的 SHA-256 JWK 指纹。</target>
+        <note />
+      </trans-unit>
+      <trans-unit id="DPOP_JKT_MISMATCH">
+        <source>The DPoP proof key does not match the key bound to the authorization code.</source>
+        <target state="translated">DPoP 证明的密钥与绑定到授权码的密钥不匹配。</target>
+        <note />
+      </trans-unit>
+      <trans-unit id="DPOP_REFRESH_PROOF_REQUIRED">
+        <source>The refresh token is bound to a DPoP key and must be presented with a matching DPoP proof.</source>
+        <target state="translated">刷新令牌已绑定到 DPoP 密钥,必须随匹配的 DPoP 证明一起出示。</target>
+        <note />
+      </trans-unit>
+      <trans-unit id="INVALID_GRANT">
+        <source>The provided grant is invalid, expired, or revoked.</source>
+        <target state="translated">提供的授权许可无效、已过期或已被吊销。</target>
+        <note />
+      </trans-unit>
+      <trans-unit id="PKCE_VERIFIER_MISMATCH">
+        <source>The code_verifier does not match the code_challenge.</source>
+        <target state="translated">code_verifier 与 code_challenge 不匹配。</target>
+        <note />
+      </trans-unit>
+      <trans-unit id="PKCE_VERIFIER_REQUIRED">
+        <source>A code_verifier is required for this authorization code.</source>
+        <target state="translated">此授权码要求提供 code_verifier。</target>
+        <note />
+      </trans-unit>
+      <trans-unit id="PKCE_VERIFIER_INVALID">
+        <source>The code_verifier must be 43 to 128 unreserved ASCII characters (ALPHA / DIGIT / '-' / '.' / '_' / '~').</source>
+        <target state="translated">code_verifier 必须为 43 到 128 个非保留 ASCII 字符（字母 / 数字 / '-' / '.' / '_' / '~'）。</target>
+        <note />
+      </trans-unit>
+      <trans-unit id="PKCE_VERIFIER_UNEXPECTED">
+        <source>A code_verifier was sent but the authorization request carried no code_challenge.</source>
+        <target state="translated">请求携带了 code_verifier，但授权请求未提供 code_challenge。</target>
+        <note />
+      </trans-unit>
+      <trans-unit id="CODE_CHALLENGE_INVALID">
+        <source>The code_challenge must be 43 to 128 unreserved ASCII characters (ALPHA / DIGIT / '-' / '.' / '_' / '~').</source>
+        <target state="translated">code_challenge 必须为 43 到 128 个非保留 ASCII 字符（字母 / 数字 / '-' / '.' / '_' / '~'）。</target>
+        <note />
+      </trans-unit>
+      <trans-unit id="CODE_CHALLENGE_METHOD_NOT_ALLOWED">
+        <source>The code_challenge_method '{value}' is not allowed; use 'S256'.</source>
+        <target state="translated">不允许使用 code_challenge_method '{value}'；请使用 'S256'。</target>
+        <note />
+      </trans-unit>
+      <trans-unit id="INVALID_SCOPE">
+        <source>The requested scope is not allowed for this client.</source>
+        <target state="translated">此客户端不允许使用所请求的作用域。</target>
+        <note />
+      </trans-unit>
+      <trans-unit id="INVALID_TARGET">
+        <source>The requested resource is invalid, missing, unknown, or malformed.</source>
+        <target state="translated">所请求的资源无效、缺失、未知或格式不正确。</target>
+        <note />
+      </trans-unit>
+      <trans-unit id="UNAUTHORIZED_GRANT_TYPE">
+        <source>The client is not authorized to use this grant type.</source>
+        <target state="translated">客户端无权使用此授权许可类型。</target>
+        <note />
+      </trans-unit>
+      <trans-unit id="ACCESS_DENIED">
+        <source>The resource owner or authorization server denied the request.</source>
+        <target state="translated">资源所有者或授权服务器拒绝了该请求。</target>
+        <note />
+      </trans-unit>
+      <trans-unit id="INVALID_REDIRECT_URI">
+        <source>The redirect_uri does not match any registered URI.</source>
+        <target state="translated">redirect_uri 与任何已注册的 URI 都不匹配。</target>
+        <note />
+      </trans-unit>
+      <trans-unit id="USER_CONSENT_REQUIRED">
+        <source>User consent is required.</source>
+        <target state="translated">需要用户同意。</target>
+        <note />
+      </trans-unit>
+      <trans-unit id="USER_AUTHENTICATION_REQUIRED">
+        <source>User authentication is required.</source>
+        <target state="translated">需要进行用户身份验证。</target>
+        <note />
+      </trans-unit>
+      <trans-unit id="AUTHORIZATION_PENDING">
+        <source>The authorization request is still pending.</source>
+        <target state="translated">授权请求仍在等待中。</target>
+        <note />
+      </trans-unit>
+      <trans-unit id="SLOW_DOWN">
+        <source>The polling interval is too short. Increase the interval and retry.</source>
+        <target state="translated">轮询间隔太短。请增大间隔后重试。</target>
+        <note />
+      </trans-unit>
+      <trans-unit id="INVALID_PROMPT_COMBINATION">
+        <source>The '{0}' prompt value cannot be combined with other values.</source>
+        <target state="translated">'{0}' 提示值不能与其他值组合使用。</target>
+        <note />
+      </trans-unit>
+      <trans-unit id="UNSUPPORTED_PROMPT">
+        <source>The '{0}' prompt value is not supported for this client.</source>
+        <target state="translated">此客户端不支持 '{0}' 提示值。</target>
+        <note />
+      </trans-unit>
+      <trans-unit id="USER_IDENTITY_REQUIRED">
+        <source>A valid user identity is required for this request.</source>
+        <target state="translated">此请求需要有效的用户标识。</target>
+        <note />
+      </trans-unit>
+      <trans-unit id="INVALID_AUTHORIZATION_DETAILS_JSON">
+        <source>The authorization_details parameter is not a valid JSON document.</source>
+        <target state="translated">authorization_details 参数不是有效的 JSON 文档。</target>
+        <note />
+      </trans-unit>
+      <trans-unit id="INVALID_AUTHORIZATION_DETAILS_ARRAY">
+        <source>The authorization_details parameter must be a JSON array.</source>
+        <target state="translated">authorization_details 参数必须是 JSON 数组。</target>
+        <note />
+      </trans-unit>
+      <trans-unit id="INVALID_AUTHORIZATION_DETAILS_OBJECT">
+        <source>Every authorization_details element must be a JSON object.</source>
+        <target state="translated">每个 authorization_details 元素都必须是 JSON 对象。</target>
+        <note />
+      </trans-unit>
+      <trans-unit id="INVALID_AUTHORIZATION_DETAILS_TYPE_MEMBER">
+        <source>Every authorization_details object must carry a string type member.</source>
+        <target state="translated">每个 authorization_details 对象都必须带有字符串类型的 type 成员。</target>
+        <note />
+      </trans-unit>
+      <trans-unit id="INVALID_AUTHORIZATION_DETAILS_TYPE_UNSUPPORTED">
+        <source>The authorization details type '{0}' is not supported.</source>
+        <target state="translated">不支持的授权详情类型 '{0}'。</target>
+        <note />
+      </trans-unit>
+      <trans-unit id="INVALID_AUTHORIZATION_DETAILS_NARROWING">
+        <source>The requested authorization details exceed the granted authorization details.</source>
+        <target state="new">The requested authorization details exceed the granted authorization details.</target>
+        <note />
+      </trans-unit>
+      <trans-unit id="REQUIRED_SETTING_MISSING">
+        <source>{0} is enabled but {1} is not set.</source>
+        <target state="translated">{0} 已启用,但 {1} 未设置。</target>
+        <note />
+      </trans-unit>
+      <trans-unit id="ABSOLUTE_URI_REQUIRED">
+        <source>{0} must be an absolute URI.</source>
+        <target state="translated">{0} 必须是绝对 URI。</target>
+        <note />
+      </trans-unit>
+      <trans-unit id="MISSING_DEPENDENT_SETTING">
+        <source>{0} is set but {1} is not set.</source>
+        <target state="translated">已设置 {0},但 {1} 未设置。</target>
+        <note />
+      </trans-unit>
+      <trans-unit id="BACK_CHANNEL_LOGOUT_REQUIRES_SCHEDULING">
+        <source>Back-channel logout requires Scheduling.</source>
+        <target state="translated">后端通道注销需要 Scheduling。</target>
+        <note />
+      </trans-unit>
+      <trans-unit id="INVALID_REQUEST">
+        <source>The request is malformed or missing a required parameter.</source>
+        <target state="translated">请求格式不正确或缺少必需的参数。</target>
+        <note />
+      </trans-unit>
+      <trans-unit id="INVALID_CLIENT">
+        <source>Client authentication failed.</source>
+        <target state="translated">客户端身份验证失败。</target>
+        <note />
+      </trans-unit>
+      <trans-unit id="CONSENT_REQUIRED">
+        <source>The authorization server requires end-user consent.</source>
+        <target state="translated">授权服务器需要最终用户同意。</target>
+        <note />
+      </trans-unit>
+      <trans-unit id="LOGIN_REQUIRED">
+        <source>The authorization server requires end-user authentication.</source>
+        <target state="translated">授权服务器需要对最终用户进行身份验证。</target>
+        <note />
+      </trans-unit>
+      <trans-unit id="EXPIRED_TOKEN">
+        <source>The provided token has expired.</source>
+        <target state="translated">提供的令牌已过期。</target>
+        <note />
+      </trans-unit>
+      <trans-unit id="INTERACTION_REQUIRED">
+        <source>The end-user must interact with the authorization server to continue.</source>
+        <target state="translated">最终用户必须与授权服务器交互才能继续。</target>
+        <note />
+      </trans-unit>
+      <trans-unit id="ACCOUNT_SELECTION_REQUIRED">
+        <source>The end-user must select an account to continue.</source>
+        <target state="translated">最终用户必须选择一个账户才能继续。</target>
+        <note />
+      </trans-unit>
+      <trans-unit id="INVALID_AUTHORIZATION_DETAILS">
+        <source>The authorization_details parameter is invalid.</source>
+        <target state="translated">authorization_details 参数无效。</target>
+        <note />
+      </trans-unit>
+      <trans-unit id="INVALID_CLIENT_METADATA">
+        <source>The client registration metadata is invalid.</source>
+        <target state="translated">客户端注册元数据无效。</target>
+        <note />
+      </trans-unit>
+      <trans-unit id="INVALID_DPOP_PROOF">
+        <source>The DPoP proof JWT is invalid.</source>
+        <target state="translated">DPoP 证明 JWT 无效。</target>
+        <note />
+      </trans-unit>
+      <trans-unit id="INVALID_REQUEST_OBJECT">
+        <source>The request object is invalid.</source>
+        <target state="translated">请求对象无效。</target>
+        <note />
+      </trans-unit>
+      <trans-unit id="INVALID_REQUEST_URI">
+        <source>The request_uri does not resolve to a valid request object.</source>
+        <target state="translated">request_uri 未解析到有效的请求对象。</target>
+        <note />
+      </trans-unit>
+      <trans-unit id="INVALID_SOFTWARE_STATEMENT">
+        <source>The software statement is invalid.</source>
+        <target state="translated">软件声明无效。</target>
+        <note />
+      </trans-unit>
+      <trans-unit id="UNAPPROVED_SOFTWARE_STATEMENT">
+        <source>The software statement is not approved for use.</source>
+        <target state="translated">软件声明未获批准使用。</target>
+        <note />
+      </trans-unit>
+      <trans-unit id="REGISTRATION_NOT_SUPPORTED">
+        <source>The authorization server does not support dynamic client registration.</source>
+        <target state="translated">授权服务器不支持动态客户端注册。</target>
+        <note />
+      </trans-unit>
+      <trans-unit id="REQUEST_NOT_SUPPORTED">
+        <source>The authorization server does not support the request parameter.</source>
+        <target state="translated">授权服务器不支持 request 参数。</target>
+        <note />
+      </trans-unit>
+      <trans-unit id="REQUEST_URI_NOT_SUPPORTED">
+        <source>The authorization server does not support the request_uri parameter.</source>
+        <target state="translated">授权服务器不支持 request_uri 参数。</target>
+        <note />
+      </trans-unit>
+      <trans-unit id="REGISTRATION_REDIRECT_URIS_REQUIRED">
+        <source>redirect_uris is required.</source>
+        <target state="translated">redirect_uris 为必填项。</target>
+        <note />
+      </trans-unit>
+      <trans-unit id="REGISTRATION_APPLICATION_TYPE_INVALID">
+        <source>application_type must be web or native, not '{value}'.</source>
+        <target state="translated">application_type 必须为 web 或 native，不能是'{value}'。</target>
+        <note />
+      </trans-unit>
+      <trans-unit id="REGISTRATION_REDIRECT_URI_NOT_ABSOLUTE">
+        <source>redirect_uris entry is not an absolute URI: '{value}'.</source>
+        <target state="translated">redirect_uris 条目不是绝对 URI：'{value}'。</target>
+        <note />
+      </trans-unit>
+      <trans-unit id="REGISTRATION_REDIRECT_URI_FRAGMENT">
+        <source>redirect_uris entry must not contain a fragment: '{value}'.</source>
+        <target state="translated">redirect_uris 条目不得包含 fragment：'{value}'。</target>
+        <note />
+      </trans-unit>
+      <trans-unit id="REGISTRATION_REDIRECT_URI_USERINFO">
+        <source>redirect_uris entry must not contain userinfo: '{value}'.</source>
+        <target state="new">redirect_uris entry must not contain userinfo: '{value}'.</target>
+        <note />
+      </trans-unit>
+      <trans-unit id="REGISTRATION_REDIRECT_URI_HTTPS_REQUIRED">
+        <source>web clients must register https redirect URIs: '{value}'.</source>
+        <target state="translated">web 客户端必须注册 https 重定向 URI：'{value}'。</target>
+        <note />
+      </trans-unit>
+      <trans-unit id="REGISTRATION_REDIRECT_URI_LOOPBACK_FORBIDDEN">
+        <source>web clients must not register loopback redirect URIs.</source>
+        <target state="translated">web 客户端不得注册回环重定向 URI。</target>
+        <note />
+      </trans-unit>
+      <trans-unit id="REGISTRATION_REDIRECT_URI_LOOPBACK_REQUIRED">
+        <source>native http redirect URIs must use loopback IP literals: '{value}'.</source>
+        <target state="translated">native http 重定向 URI 必须使用回环 IP 字面量：'{value}'。</target>
+        <note />
+      </trans-unit>
+      <trans-unit id="REGISTRATION_REDIRECT_URI_LOCALHOST_FORBIDDEN">
+        <source>native private scheme redirect URIs must not use the localhost host: '{value}'.</source>
+        <target state="translated">native 专用 scheme 重定向 URI 不得使用 localhost 主机：'{value}'。</target>
+        <note />
+      </trans-unit>
+      <trans-unit id="REGISTRATION_POST_LOGOUT_URI_INVALID">
+        <source>post_logout_redirect_uris entry is not an absolute fragment-free URI: '{value}'.</source>
+        <target state="translated">post_logout_redirect_uris 条目不是无 fragment 的绝对 URI：'{value}'。</target>
+        <note />
+      </trans-unit>
+      <trans-unit id="REGISTRATION_METADATA_URI_INVALID">
+        <source>'{name}' must be an absolute https URI without a fragment: '{value}'.</source>
+        <target state="translated">'{name}' 必须是不含 fragment 的绝对 https URI：'{value}'。</target>
+        <note />
+      </trans-unit>
+      <trans-unit id="REGISTRATION_RESPONSE_TYPE_UNSUPPORTED">
+        <source>unsupported response_type: '{value}'.</source>
+        <target state="translated">不支持的 response_type：'{value}'。</target>
+        <note />
+      </trans-unit>
+      <trans-unit id="REGISTRATION_RESPONSE_TYPE_GRANT_REQUIRED">
+        <source>response_type '{value}' requires grant_types '{required}'.</source>
+        <target state="translated">response_type '{value}' 需要 grant_types '{required}'。</target>
+        <note />
+      </trans-unit>
+      <trans-unit id="REGISTRATION_TOKEN_AUTH_METHOD_NOT_ALLOWED">
+        <source>token_endpoint_auth_method '{value}' is not among the server's allowed methods.</source>
+        <target state="translated">token_endpoint_auth_method '{value}' 不在服务器允许的方法之列。</target>
+        <note />
+      </trans-unit>
+      <trans-unit id="REGISTRATION_DEFAULT_MAX_AGE_INVALID">
+        <source>default_max_age must be an integer between 0 and 2147483647: '{value}'.</source>
+        <target state="new">default_max_age must be an integer between 0 and 2147483647: '{value}'.</target>
+        <note />
+      </trans-unit>
+      <trans-unit id="REGISTRATION_JWKS_EXCLUSIVE">
+        <source>jwks and jwks_uri are mutually exclusive.</source>
+        <target state="translated">jwks 与 jwks_uri 互斥。</target>
+        <note />
+      </trans-unit>
+      <trans-unit id="REGISTRATION_JWKS_NOT_OBJECT">
+        <source>jwks must be a JSON Web Key Set document (a JSON object).</source>
+        <target state="new">jwks must be a JSON Web Key Set document (a JSON object).</target>
+        <note />
+      </trans-unit>
+      <trans-unit id="REGISTRATION_SECTOR_URI_INVALID">
+        <source>sector_identifier_uri must be an absolute https URI.</source>
+        <target state="translated">sector_identifier_uri 必须是绝对 https URI。</target>
+        <note />
+      </trans-unit>
+      <trans-unit id="REGISTRATION_SECTOR_URI_FETCH_FAILED">
+        <source>sector_identifier_uri could not be fetched.</source>
+        <target state="translated">无法获取 sector_identifier_uri。</target>
+        <note />
+      </trans-unit>
+      <trans-unit id="REGISTRATION_SECTOR_URI_NOT_ARRAY">
+        <source>sector_identifier_uri returned a non-array document.</source>
+        <target state="translated">sector_identifier_uri 返回的不是数组文档。</target>
+        <note />
+      </trans-unit>
+      <trans-unit id="REGISTRATION_SECTOR_URI_EMPTY">
+        <source>sector_identifier_uri returned an empty redirect_uris array.</source>
+        <target state="translated">sector_identifier_uri 返回了空的 redirect_uris 数组。</target>
+        <note />
+      </trans-unit>
+      <trans-unit id="REGISTRATION_SECTOR_URI_MEMBER_REQUIRED">
+        <source>redirect URI is not a member of the sector_identifier_uri document: '{value}'.</source>
+        <target state="translated">重定向 URI 不在 sector_identifier_uri 文档中：'{value}'。</target>
+        <note />
+      </trans-unit>
+      <trans-unit id="REGISTRATION_URI_HOST_MISMATCH">
+        <source>'{name}' host does not match any redirect_uris host.</source>
+        <target state="translated">'{name}' 主机与任何 redirect_uris 主机都不匹配。</target>
+        <note />
+      </trans-unit>
+      <trans-unit id="CLAIMS_PARAMETER_NOT_VALID">
+        <source>The claims parameter is not a valid JSON object.</source>
+        <target state="translated">claims 参数不是有效的 JSON 对象。</target>
+        <note />
+      </trans-unit>
+      <trans-unit id="REGISTRATION_INITIAL_ACCESS_TOKEN_INVALID">
+        <source>The initial access token is invalid or absent.</source>
+        <target state="translated">初始访问令牌无效或缺失。</target>
+        <note />
+      </trans-unit>
+      <trans-unit id="REGISTRATION_FIELDS_SERVER_MANAGED">
+        <source>registration_access_token, registration_client_uri, client_id_issued_at, and client_secret_expires_at are server-managed and must not be submitted.</source>
+        <target state="translated">registration_access_token、registration_client_uri、client_id_issued_at 和 client_secret_expires_at 由服务器管理，不得提交。</target>
+        <note />
+      </trans-unit>
+      <trans-unit id="REGISTRATION_CLIENT_ID_MISMATCH">
+        <source>client_id is required and must match the registered client.</source>
+        <target state="translated">client_id 为必填项，且必须与已注册的客户端一致。</target>
+        <note />
+      </trans-unit>
+      <trans-unit id="REGISTRATION_CLIENT_SECRET_MISMATCH">
+        <source>client_secret does not match the registered credential.</source>
+        <target state="translated">client_secret 与已注册的凭据不匹配。</target>
+        <note />
+      </trans-unit>
+      <trans-unit id="SOFTWARE_STATEMENT_NOT_WELL_FORMED">
+        <source>software_statement is not a well-formed JWS.</source>
+        <target state="translated">software_statement 不是格式正确的 JWS。</target>
+        <note />
+      </trans-unit>
+      <trans-unit id="SOFTWARE_STATEMENT_ISSUER_NOT_APPROVED">
+        <source>software_statement issuer is not approved.</source>
+        <target state="translated">software_statement 的签发者未获批准。</target>
+        <note />
+      </trans-unit>
+      <trans-unit id="REQUEST_OBJECT_SIGNING_ALG_NOT_SUPPORTED">
+        <source>The request_object_signing_alg '{value}' is not supported by the authorization server.</source>
+        <target state="translated">授权服务器不支持 request_object_signing_alg '{value}'。</target>
+        <note />
+      </trans-unit>
+      <trans-unit id="SERVER_ERROR">
+        <source>The authorization server encountered an unexpected condition.</source>
+        <target state="translated">授权服务器遇到了意外情况。</target>
+        <note />
+      </trans-unit>
+      <trans-unit id="UNAUTHORIZED_CLIENT">
+        <source>The client is not authorized to use this method.</source>
+        <target state="translated">客户端无权使用此方法。</target>
+        <note />
+      </trans-unit>
+      <trans-unit id="UNSUPPORTED_GRANT_TYPE">
+        <source>The authorization grant type is not supported by the authorization server.</source>
+        <target state="translated">授权服务器不支持此授权许可类型。</target>
+        <note />
+      </trans-unit>
+      <trans-unit id="UNSUPPORTED_RESPONSE_TYPE">
+        <source>The authorization server does not support obtaining an authorization code using this method.</source>
+        <target state="translated">授权服务器不支持使用此方法获取授权码。</target>
+        <note />
+      </trans-unit>
+      <trans-unit id="UNSUPPORTED_TOKEN_TYPE">
+        <source>The requested token type is not supported.</source>
+        <target state="translated">不支持所请求的令牌类型。</target>
+        <note />
+      </trans-unit>
+      <trans-unit id="USE_DPOP_NONCE">
+        <source>The DPoP proof must carry the server-issued nonce.</source>
+        <target state="translated">DPoP 证明必须携带服务器颁发的 nonce。</target>
+        <note />
+      </trans-unit>
+      <trans-unit id="LOGOUT_PAGE_TITLE">
+        <source>Logging out</source>
+        <target state="translated">正在注销</target>
+        <note />
+      </trans-unit>
+      <trans-unit id="LOGOUT_PAGE_TEXT">
+        <source>Logging out…</source>
+        <target state="translated">正在注销…</target>
+        <note />
+      </trans-unit>
+      <trans-unit id="LOGOUT_PAGE_CONTINUE">
+        <source>Continue</source>
+        <target state="translated">继续</target>
+        <note />
+      </trans-unit>
+    </body>
+  </file>
+</xliff>

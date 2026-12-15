@@ -3,10 +3,12 @@ using System.Linq.Expressions;
 using Humanizer;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Options;
+using Schemata.Core.Building;
 using Schemata.Abstractions;
 using Schemata.Abstractions.Exceptions;
-using Schemata.Abstractions.Resource;
 using Schemata.Expressions.Skeleton;
+using Schemata.Resource.Skeleton.Commands;
+using Schemata.Resource.Skeleton;
 using static Schemata.Abstractions.SchemataConstants;
 
 namespace Schemata.Resource.Foundation;
@@ -18,6 +20,10 @@ namespace Schemata.Resource.Foundation;
 /// </summary>
 internal static class PurgeFilter
 {
+    static PurgeFilter() {
+        ResourceLocalization.EnsureRegistered();
+    }
+
     /// <summary>
     ///     Compiles a purge filter into a predicate over the target resource type.
     /// </summary>
@@ -64,17 +70,17 @@ internal static class PurgeFilter
 
     private static ValidationException InvalidFilter() {
         return new([new() {
-            Field       = nameof(PurgeRequest.Filter).Underscore(),
+            Field       = nameof(PurgeResourceRequest<object>.Filter).Underscore(),
             Description = string.Format(SchemataResources.GetResourceString(SchemataResources.INVALID_EXPRESSION), "filter"),
-            Reason      = SchemataResources.INVALID_FILTER,
+            Reason      = ResourceResources.INVALID_FILTER,
         }]);
     }
 
     private static ValidationException InvalidLanguage() {
         return new([new() {
-            Field       = nameof(PurgeRequest.Language).Underscore(),
+            Field       = nameof(PurgeResourceRequest<object>.Language).Underscore(),
             Description = string.Format(SchemataResources.GetResourceString(SchemataResources.INVALID_EXPRESSION), "language"),
-            Reason      = SchemataResources.INVALID_FILTER,
+            Reason      = ResourceResources.INVALID_FILTER,
         }]);
     }
 }

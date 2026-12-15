@@ -1,30 +1,29 @@
 using System;
+using System.Threading;
 using System.Threading.Tasks;
 using Schemata.Flow.Skeleton.Runtime;
 
 namespace Schemata.Flow.Skeleton.Models;
 
 /// <summary>
-///     Base type for executable BPMN task nodes whose body runs inside the current flow transaction.
-/// </summary>
-public abstract class ProcedureTaskBase : Activity
-{
-    /// <summary>Invokes the procedure body for the current token.</summary>
-    /// <param name="context">The flow task context supplied by the runtime.</param>
-    protected internal abstract ValueTask InvokeAsync(FlowTaskContext context);
-}
-
-/// <summary>
 ///     BPMN task node backed by a delegate that receives the current flow task context.
 /// </summary>
 public sealed class ProcedureTask : ProcedureTaskBase
 {
-    /// <summary>The delegate executed when the token enters this task.</summary>
-    public Func<FlowTaskContext, ValueTask>? Body { get; set; }
+    private Func<FlowTaskContext, CancellationToken, ValueTask>? _body;
 
-    /// <inheritdoc />
-    protected internal override ValueTask InvokeAsync(FlowTaskContext context) {
-        return Body is null ? ValueTask.CompletedTask : Body(context);
+    /// <summary>The delegate executed when the token enters this task.</summary>
+    public Func<FlowTaskContext, CancellationToken, ValueTask>? Body {
+        get => _body;
+        set {
+            EnsureMutable();
+            _body = value;
+        }
+    }
+
+    protected internal override ValueTask InvokeAsync(FlowTaskContext context, CancellationToken ct) {
+        ct.ThrowIfCancellationRequested();
+        return Body?.Invoke(context, ct) ?? ValueTask.CompletedTask;
     }
 }
 
@@ -34,17 +33,25 @@ public sealed class ProcedureTask : ProcedureTaskBase
 /// <typeparam name="TPayload">The payload type accepted by this task.</typeparam>
 public sealed class ProcedureTask<TPayload> : ProcedureTaskBase
 {
-    /// <summary>The delegate executed when the token enters this task.</summary>
-    public Func<FlowTaskContext, TPayload, ValueTask>? Body { get; set; }
+    private Func<FlowTaskContext, TPayload, CancellationToken, ValueTask>? _body;
 
-    /// <inheritdoc />
-    protected internal override ValueTask InvokeAsync(FlowTaskContext context) {
+    /// <summary>The delegate executed when the token enters this task.</summary>
+    public Func<FlowTaskContext, TPayload, CancellationToken, ValueTask>? Body {
+        get => _body;
+        set {
+            EnsureMutable();
+            _body = value;
+        }
+    }
+
+    protected internal override ValueTask InvokeAsync(FlowTaskContext context, CancellationToken ct) {
+        ct.ThrowIfCancellationRequested();
         if (Body is null) {
             return ValueTask.CompletedTask;
         }
 
         if (context.Payload is TPayload payload) {
-            return Body(context, payload);
+            return Body(context, payload, ct);
         }
 
         throw new InvalidOperationException($"Procedure task '{Name}' requires payload type '{typeof(TPayload).FullName}'.");

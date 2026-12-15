@@ -1,13 +1,17 @@
 using System;
 using System.Collections.Generic;
-using System.Linq;
 using System.Runtime.CompilerServices;
 using System.Threading;
 using System.Threading.Tasks;
+using Schemata.Abstractions;
+using Schemata.Abstractions.Errors;
 using Schemata.Expressions.Skeleton;
+using Schemata.Insight.Foundation.Materialization;
+using Schemata.Insight.Foundation.Planning;
+using Schemata.Insight.Skeleton.Plan;
 using Schemata.Insight.Skeleton;
 
-namespace Schemata.Insight.Foundation;
+namespace Schemata.Insight.Foundation.Execution;
 
 public sealed partial class LocalPipelineExecutor
 {
@@ -16,14 +20,16 @@ public sealed partial class LocalPipelineExecutor
         SelectionNode                                         selection,
         [EnumeratorCancellation] CancellationToken             ct
     ) {
-        var computed = selection.Items
-                                .Where(item => item.Kind is SelectionKind.Expression && item.Expression is not null)
-                                .Select(item => (item.Alias,
-                                                 Value: ExpressionCache.GetOrAddDelegate(
-                                                     Compiler(item.Expression!.Language)
-                                                        .Compile<IReadOnlyDictionary<string, object?>, object>(
-                                                             item.Expression!.Tree))))
-                                .ToArray();
+        var computed = new List<(string Alias, Func<IReadOnlyDictionary<string, object?>, object> Value)>();
+        foreach (var item in selection.Items) {
+            if (item.Kind is not SelectionKind.Expression || item.Expression is not { } expression) {
+                continue;
+            }
+
+            computed.Add((item.Alias, ExpressionCache.GetOrAddDelegate(
+                Compiler(expression.Language)
+                   .Compile<IReadOnlyDictionary<string, object?>, object>(expression.Tree))));
+        }
 
         await foreach (var row in rows.WithCancellation(ct)) {
             if (selection.Items.IsDefaultOrEmpty) {
@@ -60,7 +66,7 @@ public sealed partial class LocalPipelineExecutor
         var rawChildren = FindChildren(parent, item, driverName);
 
         var projected = new List<IReadOnlyDictionary<string, object?>>(rawChildren.Count);
-        await foreach (var child in RunAsync(ToAsync(rawChildren, ct), childAlias, childStages, ct)) {
+        await foreach (var child in RunLocalAsync(ToAsync(rawChildren, ct), childAlias, childStages, ct, childAlias)) {
             projected.Add(child);
         }
 
@@ -80,7 +86,7 @@ public sealed partial class LocalPipelineExecutor
                 GroupNode group         => group.Input,
                 SelectionNode selection => selection.Input,
                 var _ => throw new InsightValidationException(InsightReasons.Unimplemented,
-                                                             $"Plan node '{node.GetType().Name}' is not a nested stage."),
+                                                             InsightResources.INSIGHT_NESTED_STAGE_REQUIRED, new Dictionary<string, string?> { ["node"] = node.GetType().Name }),
             };
         }
 
@@ -97,15 +103,20 @@ public sealed partial class LocalPipelineExecutor
         var (source, path) = AnchorSource(parent, item);
 
         if (source.TryGetValue(item.Alias, out var pushed)) {
-            return ToChildRows(pushed, item);
+            return ToChildRows(pushed, item, driverName);
         }
 
         if (path is not null && TryResolve(source, path, out var resolved)) {
-            return ToChildRows(resolved, item);
+            return ToChildRows(resolved, item, driverName);
         }
 
         throw new InsightValidationException(InsightReasons.Unimplemented,
-                                             $"Driver '{driverName}' returned no child collection for nested selection '{item.Alias}' (path '{item.FieldPath}'); declare Nested or include the child collection in raw rows.");
+                                             InsightResources.INSIGHT_NESTED_COLLECTION_MISSING,
+                                             new Dictionary<string, string?> {
+                                                 ["driver"] = driverName,
+                                                 ["alias"]  = item.Alias,
+                                                 ["field"]  = item.FieldPath,
+                                             });
     }
 
     private static (IReadOnlyDictionary<string, object?> Source, string? Path) AnchorSource(
@@ -136,10 +147,14 @@ public sealed partial class LocalPipelineExecutor
         }
 
         throw new InsightValidationException(InsightReasons.InvalidArgument,
-                                             $"Nested selection '{item.Alias}' (path '{item.FieldPath}') cannot be anchored to a single source.");
+                                             InsightResources.INSIGHT_NESTED_ANCHOR_INVALID,
+                                             new Dictionary<string, string?> {
+                                                 ["alias"]  = item.Alias,
+                                                 ["field"]  = item.FieldPath,
+                                             });
     }
 
-    private static IReadOnlyList<IReadOnlyDictionary<string, object?>> ToChildRows(object? value, SelectionItem item) {
+    private static IReadOnlyList<IReadOnlyDictionary<string, object?>> ToChildRows(object? value, SelectionItem item, string driverName) {
         return value switch {
             null => [],
             IReadOnlyList<IReadOnlyDictionary<string, object?>> rows => rows,
@@ -152,7 +167,11 @@ public sealed partial class LocalPipelineExecutor
 
     private static InsightValidationException NonCollection(SelectionItem item) {
         return new(InsightReasons.InvalidArgument,
-                   $"Nested selection '{item.Alias}' (path '{item.FieldPath}') targets a non-collection value.");
+                   InsightResources.INSIGHT_NESTED_NOT_COLLECTION,
+                   new Dictionary<string, string?> {
+                       ["alias"]  = item.Alias,
+                       ["field"]  = item.FieldPath,
+                   });
     }
 
     private static async IAsyncEnumerable<IReadOnlyDictionary<string, object?>> ToAsync(

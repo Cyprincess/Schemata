@@ -1,138 +1,74 @@
 # Scheduling
 
-Add background job scheduling to the Student CRUD app: register a recurring job on a 5-field Cronos
-cron expression. This is a background-work branch after [Event Bus](event-bus.md) and only requires
-the persistence setup from [Getting Started](getting-started.md).
+Run a recurring background job in the Student app. Start with the persistence setup in [Getting Started](getting-started.md); follow [Event Bus](event-bus.md) first if you want to publish job lifecycle events.
 
 ## Add the package
-
-Scheduling ships outside the meta target packages, so add it explicitly:
 
 ```shell
 dotnet add package --prerelease Schemata.Scheduling.Foundation
 ```
 
-## Enable scheduling
-
-`UseScheduling()` takes no delegate and returns a `SchedulingBuilder`:
-
-```csharp
-schema.UseScheduling()
-      .WithJob<StudentReportJob>("*/5 * * * *");
-```
-
-`WithJob<T>(string cronExpression)` parses the expression with the Cronos library, which uses
-5-field cron (`minute hour day-of-month month day-of-week`); a 6-field Quartz expression such as
-`"0/30 * * * * ?"` throws at parse time.
-
-For a one-time job, use the `DateTime` or `TimeSpan` overload — both schedule a single fire:
-
-```csharp
-schema.UseScheduling()
-      .WithJob<StudentReportJob>(DateTime.UtcNow.AddMinutes(5));  // absolute UTC time
-schema.UseScheduling()
-      .WithJob<StudentReportJob>(TimeSpan.FromMinutes(5));        // UtcNow + 5 minutes
-```
-
-For a recurring sub-minute cadence, pass a `PeriodicSchedule` through the `IScheduleDefinition`
-overload:
-
-```csharp
-schema.UseScheduling()
-      .WithJob<StudentReportJob>(new PeriodicSchedule(TimeSpan.FromSeconds(30)));
-```
+Configure your persistence provider and resource naming advisor for `SchemataJob` and `SchemataJobExecution`. These are the persisted schedule and occurrence, respectively.
 
 ## Create the job
 
-Create `StudentReportJob.cs`. Implement `IScheduledJob`:
+Create `StudentReportJob.cs`:
 
 ```csharp
+using System;
+using System.Threading;
+using System.Threading.Tasks;
 using Schemata.Scheduling.Skeleton;
 
 public sealed class StudentReportJob : IScheduledJob
 {
-    public async Task ExecuteAsync(JobContext context, CancellationToken ct)
+    public Task ExecuteAsync(JobContext context, CancellationToken ct)
     {
         Console.WriteLine($"[{DateTime.UtcNow:u}] Running student report...");
-        await Task.CompletedTask;
+        return Task.CompletedTask;
     }
 }
 ```
 
-`IScheduledJob` has one method. `JobContext.Job` is the `SchemataJob.Name`; `JobContext.Variables` is
-an `IReadOnlyDictionary<string, string?>` deserialized from `SchemataJob.Variables`. The scheduler
-resolves the job from DI as a transient on each fire.
+The dispatcher resolves the job from DI for each fire. `JobContext.Job` contains the originating job's canonical name. Use `JobContext.Variables` to read the execution's configured values.
 
-The scheduler persists each definition and run, so configure a persistence provider (the EF Core
-setup from Getting Started) for the `SchemataJob` and `SchemataJobExecution` rows.
+## Enable scheduling
 
-## Cron expression syntax
-
-`CronSchedule` uses Cronos 5-field format:
-
-```cron
-*    *    *    *    *
-|    |    |    |    |
-|    |    |    |    +-- day of week (0-7, Sunday = 0 or 7)
-|    |    |    +------- month (1-12)
-|    |    +------------ day of month (1-31)
-|    +----------------- hour (0-23)
-+---------------------- minute (0-59)
-```
-
-| Expression    | Meaning                             |
-| ------------- | ----------------------------------- |
-| `*/5 * * * *` | Every 5 minutes                     |
-| `0 * * * *`   | Every hour                          |
-| `0 9 * * 1-5` | 09:00 on weekdays                   |
-| `0 0 1 * *`   | Midnight on the first of each month |
-
-Occurrences are computed in UTC.
-
-## Job lifecycle
-
-Before a job body runs, the scheduler invokes the `IJobExecutionAdvisor` pipeline
-(`Schemata.Scheduling.Skeleton.Advisors`). An advisor returning `Continue` lets the fire proceed;
-`Handle` marks the execution `Skipped`; `Block` marks it `Blocked`. `IJobLifecycleObserver`
-implementations are then notified around the fire — `OnTriggeredAsync` before `ExecuteAsync`,
-`OnSucceededAsync` after it returns, `OnFailedAsync` when it throws, plus `OnBlockedAsync` and
-`OnSkippedAsync` for the two gated outcomes. Observers are notification-only: they return `Task`
-and cannot change the outcome. The gating semantics and execution-row states are in the
-[Cron Jobs](../cookbook/cron-jobs.md) recipe.
-
-To publish those transitions to the event bus, add the `Schemata.Scheduling.Event` bridge package
-and chain `UseEvent()`:
+Install the repository-backed execution store before building the host. Register the job in your Schemata configuration:
 
 ```csharp
-schema.UseScheduling()
-      .WithJob<StudentReportJob>("*/5 * * * *")
-      .UseEvent();
+using Microsoft.AspNetCore.Builder;
+using Microsoft.Extensions.DependencyInjection;
+
+builder.Services.AddSchemataSchedulingRepositoryStore();
+builder.UseSchemata(schema => {
+    schema.UseScheduling().WithJob<StudentReportJob>("*/5 * * * *");
+});
 ```
 
-This registers `EventPublishingJobLifecycleObserver`, which publishes `JobScheduled`,
-`JobUnscheduled`, `JobTriggered`, `JobCompleted`, `JobFailed`, `JobBlocked`, and `JobSkipped`
-events through `IEventBus`.
+This fires every five minutes in UTC. `WithJob<T>(string)` supplies a `CronSchedule`, which computes occurrences with Cronos's standard format (`minute hour day-of-month month day-of-week`). The wrapper does not select the six-field format. Use a [periodic or one-time schedule](../documents/scheduling/triggers.md) when your job needs a different cadence.
+
+The scheduler writes a pending execution for the next fire. Configured jobs use `registration:{jobKey}` as their schedule slot; `JobKey` resolves the executable type and the resource name is independent. See [stable job keys](../documents/scheduling/jobs.md#stable-job-keys) for the resolution rules.
 
 ## Verify
+
+Start the host:
 
 ```shell
 dotnet run
 ```
 
-Every 5 minutes the console prints:
+After the next five-minute boundary, look for `Running student report...` in the console. In the repository, the fired execution settles as `Succeeded` and the recurring job advances to another due occurrence. An observer receives the terminal notification after settlement.
 
-```text
-[2026-06-04 12:00:00Z] Running student report...
-```
+For a shorter local check, replace the cron registration with `.WithJob<StudentReportJob>(new PeriodicSchedule(TimeSpan.FromSeconds(30)))`. Import `System` and `Schemata.Scheduling.Skeleton` in the host file for this variant.
 
 ## Next steps
 
-- [Push](push.md) — fan out notifications from a scheduled job
-- [Event Bus](event-bus.md) — subscribe to `JobTriggered` / `JobCompleted` / `JobFailed`
-- [Flow](flow.md) — BPMN timer catches fire through this scheduler
-- [Modular](modular.md) — package jobs in a self-contained module
+- [Cron jobs](../cookbook/cron-jobs.md): choose a missed-fire policy and observe execution outcomes.
+- [Flow with timers](../cookbook/flow-with-timers.md): resume a process using a scheduled fire.
 
 ## See also
 
-- [Scheduling Overview](../documents/scheduling/overview.md) — `IScheduler`, `IScheduledJob`, schedule kinds
-- [Cron Jobs](../cookbook/cron-jobs.md) — missed-fire policy and lifecycle gating in depth
+- [Scheduling overview](../documents/scheduling/overview.md)
+- [Scheduling jobs](../documents/scheduling/jobs.md)
+- [Scheduling event integration](../documents/scheduling/event-integration.md)

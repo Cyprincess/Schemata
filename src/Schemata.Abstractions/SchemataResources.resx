@@ -23,7 +23,7 @@
       PublicKeyToken=b77a5c561934e089
     </value>
   </resheader>
-  <data name="DEPENDENCY_AUTO_REGISTERED" xml:space="preserve">
+    <data name="DEPENDENCY_AUTO_REGISTERED" xml:space="preserve">
         <value>{0} depends on {1}, it will be added automatically.</value>
     </data>
   <data name="DEPENDENCY_REQUIRED" xml:space="preserve">
@@ -62,26 +62,11 @@
   <data name="RESOURCE_EXHAUSTED" xml:space="preserve">
         <value>Rate limit exceeded.</value>
     </data>
-  <data name="NAMED_NOT_FOUND" xml:space="preserve">
-        <value>{0} '{1}' not found.</value>
-    </data>
   <data name="GENERIC_ERROR" xml:space="preserve">
         <value>An error occurred.</value>
     </data>
   <data name="NOT_EMPTY" xml:space="preserve">
         <value>'{0}' must not be empty.</value>
-    </data>
-  <data name="UNSUPPORTED_ALGORITHM" xml:space="preserve">
-        <value>Unsupported algorithm: {0}.</value>
-    </data>
-  <data name="NOT_SUPPORTED" xml:space="preserve">
-        <value>'{0}' is not supported.</value>
-    </data>
-  <data name="NOT_CONFIGURED" xml:space="preserve">
-        <value>'{0}' is not configured.</value>
-    </data>
-  <data name="SECTOR_IDENTIFIER_URI_REQUIRED" xml:space="preserve">
-        <value>Application has no sector identifier URI and no redirect URIs.</value>
     </data>
   <data name="PATTERN_REQUIRED" xml:space="preserve">
         <value>Cannot resolve a resource name without a pattern.</value>
@@ -107,14 +92,8 @@
   <data name="SOURCE_FIELD_REQUIRED" xml:space="preserve">
         <value>Mapping for field {0} is missing a source field.</value>
     </data>
-  <data name="TENANT_NOT_INITIALIZED" xml:space="preserve">
-        <value>Tenant is not initialized successfully.</value>
-    </data>
   <data name="ENTRY_ASSEMBLY_REQUIRED" xml:space="preserve">
         <value>Entry assembly is null.</value>
-    </data>
-  <data name="IMPLEMENTATION_REQUIRED" xml:space="preserve">
-        <value>The type {0} does not implement {1}.</value>
     </data>
   <data name="INVALID_PAYLOAD" xml:space="preserve">
         <value>Invalid request payload.</value>
@@ -128,313 +107,19 @@
   <data name="INVALID_EXPRESSION" xml:space="preserve">
         <value>The {0} expression is malformed.</value>
     </data>
-  <data name="INVALID_FIELD" xml:space="preserve">
-        <value>Invalid field.</value>
-    </data>
-  <data name="INVALID_FIELD_NAME" xml:space="preserve">
-        <value>Invalid field name '{0}'.</value>
-    </data>
-  <data name="FUNCTION_NOT_REGISTERED" xml:space="preserve">
-        <value>Function '{0}' not registered.</value>
-    </data>
-  <data name="INVALID_PAGE_SIZE" xml:space="preserve">
-        <value>The page_size must not be negative.</value>
-    </data>
   <data name="INVALID_PARENT" xml:space="preserve">
         <value>The parent '{parent}' is invalid.</value>
     </data>
-  <data name="AUTHENTICATOR_KEY_REQUIRED" xml:space="preserve">
-        <value>The user manager must produce an authenticator key after reset.</value>
-    </data>
-  <data name="INVALID_CLIENT_CREDENTIALS" xml:space="preserve">
-        <value>The client credentials are missing or invalid.</value>
-    </data>
-  <data name="CLIENT_SECRET_REQUIRED" xml:space="preserve">
-        <value>Client secret is required for confidential clients.</value>
-    </data>
-  <data name="MULTIPLE_CLIENT_AUTH_METHODS" xml:space="preserve">
-        <value>The request uses more than one client authentication method.</value>
-    </data>
-  <data name="INVALID_GRANT" xml:space="preserve">
-        <value>The provided grant is invalid, expired, or revoked.</value>
-    </data>
-  <data name="PKCE_VERIFIER_MISMATCH" xml:space="preserve">
-        <value>The code_verifier does not match the code_challenge.</value>
-    </data>
-  <data name="INVALID_SCOPE" xml:space="preserve">
-        <value>The requested scope is not allowed for this client.</value>
-    </data>
-  <data name="UNAUTHORIZED_GRANT_TYPE" xml:space="preserve">
-        <value>The client is not authorized to use this grant type.</value>
-    </data>
-  <data name="ACCESS_DENIED" xml:space="preserve">
-        <value>The resource owner or authorization server denied the request.</value>
-    </data>
-  <data name="INVALID_REDIRECT_URI" xml:space="preserve">
-        <value>The redirect_uri does not match any registered URI.</value>
-    </data>
-  <data name="USER_CONSENT_REQUIRED" xml:space="preserve">
-        <value>User consent is required.</value>
-    </data>
-  <data name="USER_AUTHENTICATION_REQUIRED" xml:space="preserve">
-        <value>User authentication is required.</value>
-    </data>
-  <data name="AUTHORIZATION_PENDING" xml:space="preserve">
-        <value>The authorization request is still pending.</value>
-    </data>
-  <data name="SLOW_DOWN" xml:space="preserve">
-        <value>The polling interval is too short. Increase the interval and retry.</value>
+  <data name="INVALID_TOKEN" xml:space="preserve">
+        <value>Invalid token</value>
     </data>
   <data name="INTERNAL" xml:space="preserve">
         <value>An internal server error occurred.</value>
-    </data>
-  <data name="INVALID_PROMPT_COMBINATION" xml:space="preserve">
-        <value>The '{0}' prompt value cannot be combined with other values.</value>
-    </data>
-  <data name="UNSUPPORTED_PROMPT" xml:space="preserve">
-        <value>The '{0}' prompt value is not supported for this client.</value>
-    </data>
-  <data name="USER_IDENTITY_REQUIRED" xml:space="preserve">
-        <value>A valid user identity is required for this request.</value>
-    </data>
-  <data name="REQUIRED_SETTING_MISSING" xml:space="preserve">
-        <value>{0} is enabled but {1} is not set.</value>
-    </data>
-  <data name="ABSOLUTE_URI_REQUIRED" xml:space="preserve">
-        <value>{0} must be an absolute URI.</value>
-    </data>
-  <data name="MISSING_DEPENDENT_SETTING" xml:space="preserve">
-        <value>{0} is set but {1} is not set.</value>
-    </data>
-  <data name="UNABLE_TO_RESOLVE" xml:space="preserve">
-        <value>Unable to resolve {0}.</value>
-    </data>
-  <data name="INVALID_FILTER" xml:space="preserve">
-        <value>The filter expression is invalid.</value>
-    </data>
-  <data name="INVALID_UPDATE_MASK" xml:space="preserve">
-        <value>The update_mask path '{path}' is invalid: {reason}.</value>
-    </data>
-  <data name="INVALID_READ_MASK" xml:space="preserve">
-        <value>The read_mask path '{path}' is invalid: {reason}.</value>
     </data>
   <data name="INVALID_NAME" xml:space="preserve">
         <value>The requested resource name '{name}' is invalid.</value>
     </data>
   <data name="INVALID_ORDER_BY" xml:space="preserve">
         <value>The order_by expression is invalid.</value>
-    </data>
-  <data name="INVALID_REFERENCE" xml:space="preserve">
-        <value>'{value}' does not resolve to any registered resource type.</value>
-    </data>
-  <data name="BACK_CHANNEL_LOGOUT_REQUIRES_SCHEDULING" xml:space="preserve">
-        <value>Back-channel logout requires Scheduling.</value>
-    </data>
-  <data name="PROCESS_NAME_REQUIRED" xml:space="preserve">
-        <value>Process name is required.</value>
-    </data>
-  <data name="PROCESS_ALREADY_REGISTERED" xml:space="preserve">
-        <value>Process definition '{name}' is already registered.</value>
-    </data>
-  <data name="PROCESS_NOT_REGISTERED" xml:space="preserve">
-        <value>Process definition '{name}' is not registered.</value>
-    </data>
-  <data name="FLOW_EXPRESSION_INVALID" xml:space="preserve">
-        <value>Condition expression '{expression}' is invalid.</value>
-    </data>
-  <data name="FLOW_EXPRESSION_LANGUAGE_NOT_REGISTERED" xml:space="preserve">
-        <value>Expression language '{language}' has no registered compiler.</value>
-    </data>
-  <data name="FLOW_EXPRESSION_LANGUAGE_REQUIRED" xml:space="preserve">
-        <value>Process '{name}' declares string condition expressions; set Language on its process configuration.</value>
-    </data>
-  <data name="FLOW_RUNTIME_NOT_REGISTERED" xml:space="preserve">
-        <value>Flow runtime '{engine}' is not registered with the host.</value>
-    </data>
-  <data name="PROCESS_MESSAGE_NOT_DEFINED" xml:space="preserve">
-        <value>Message '{name}' is not defined on the process.</value>
-    </data>
-  <data name="PROCESS_TOKEN_NOT_FOUND" xml:space="preserve">
-        <value>Token '{token}' is not found on process '{process}'.</value>
-    </data>
-  <data name="PROCESS_TOKEN_NOT_READY" xml:space="preserve">
-        <value>Token '{token}' is not in a ready state.</value>
-    </data>
-  <data name="PROCESS_TOKEN_AMBIGUOUS" xml:space="preserve">
-        <value>Multiple ready tokens are available; specify one of: {tokens}.</value>
-    </data>
-  <data name="PROCESS_SOURCE_BINDING_AMBIGUOUS" xml:space="preserve">
-        <value>Multiple source bindings match the supplied source type.</value>
-    </data>
-  <data name="PROCESS_SOURCE_BINDING_DUPLICATE" xml:space="preserve">
-        <value>A process source binding is declared more than once.</value>
-    </data>
-  <data name="PROCESS_SOURCE_MEMBER_CONFLICT" xml:space="preserve">
-        <value>Process source bindings target the same member.</value>
-    </data>
-  <data name="PROCESS_SOURCE_MEMBER_INVALID" xml:space="preserve">
-        <value>A process source binding member must be a writable instance property.</value>
-    </data>
-  <data name="STATE_MACHINE_REQUIRES_BPMN_ENGINE" xml:space="preserve">
-        <value>Element '{element}' (type '{type}') requires the BPMN engine; use UseBpmn() instead of UseStateMachine().</value>
-    </data>
-  <data name="FLOW_SOURCE_MODIFIED_CONCURRENTLY" xml:space="preserve">
-        <value>Source '{name}' was modified concurrently; the flow transition was aborted.</value>
-    </data>
-  <data name="FLOW_TIMER_MISSING_VARIABLE" xml:space="preserve">
-        <value>Flow timer job is missing the '{variable}' variable.</value>
-    </data>
-  <data name="FLOW_TIMER_REQUIRES_SCHEDULING" xml:space="preserve">
-        <value>Process '{name}' reached a timer catch, which requires Scheduling.</value>
-    </data>
-  <data name="INSIGHT_ACCESS_DENIED" xml:space="preserve">
-        <value>Access to source '{name}' is denied.</value>
-    </data>
-  <data name="OPERATION_ALREADY_FINISHED" xml:space="preserve">
-        <value>Operation '{name}' has already finished.</value>
-    </data>
-  <data name="STATE_MACHINE_NO_START_EVENT" xml:space="preserve">
-        <value>Process definition has no start event.</value>
-    </data>
-  <data name="STATE_MACHINE_START_EVENT_OUTGOING" xml:space="preserve">
-        <value>Start event must have exactly one outgoing sequence flow.</value>
-    </data>
-  <data name="STATE_MACHINE_REQUIRES_ONE_START_EVENT" xml:space="preserve">
-        <value>State machine requires exactly one start event.</value>
-    </data>
-  <data name="STATE_MACHINE_REQUIRES_END_EVENT" xml:space="preserve">
-        <value>State machine requires at least one end event.</value>
-    </data>
-  <data name="STATE_MACHINE_INVALID_TRIGGER" xml:space="preserve">
-        <value>Trigger '{trigger}' is not valid from state '{state}'.</value>
-    </data>
-  <data name="STATE_MACHINE_UNKNOWN_CURRENT_STATE" xml:space="preserve">
-        <value>Current state '{state}' is not defined on the process.</value>
-    </data>
-  <data name="STATE_MACHINE_GATEWAY_UNSUPPORTED" xml:space="preserve">
-        <value>Gateway '{name}' is not supported by the state machine engine.</value>
-    </data>
-  <data name="STATE_MACHINE_GATEWAY_KIND_UNSUPPORTED" xml:space="preserve">
-        <value>Gateway '{name}' is not supported by the state machine engine. Only exclusive and event-based gateways are supported.</value>
-    </data>
-  <data name="STATE_MACHINE_CYCLIC_AUTO_FLOW" xml:space="preserve">
-        <value>Cyclic auto-flow detected at element '{name}'; the process cannot reach a stable state.</value>
-    </data>
-  <data name="STATE_MACHINE_UNKNOWN_TARGET" xml:space="preserve">
-        <value>Unknown target element '{name}'.</value>
-    </data>
-  <data name="STATE_MACHINE_ACTIVITY_UNSUPPORTED" xml:space="preserve">
-        <value>Activity '{name}' is not supported by the state machine engine.</value>
-    </data>
-  <data name="STATE_MACHINE_ACTIVITY_LOOP_UNSUPPORTED" xml:space="preserve">
-        <value>Activity '{name}' has loop characteristics which are not supported by the state machine engine.</value>
-    </data>
-  <data name="STATE_MACHINE_ELEMENT_UNREACHABLE" xml:space="preserve">
-        <value>Element '{name}' is not reachable from the start event.</value>
-    </data>
-  <data name="STATE_MACHINE_FLOW_NO_SOURCE" xml:space="preserve">
-        <value>Sequence flow targeting '{target}' has no source element.</value>
-    </data>
-  <data name="STATE_MACHINE_FLOW_NO_TARGET" xml:space="preserve">
-        <value>Sequence flow from '{source}' has no target element.</value>
-    </data>
-  <data name="STATE_MACHINE_FLOW_UNKNOWN_SOURCE" xml:space="preserve">
-        <value>Sequence flow references unknown source element '{source}'.</value>
-    </data>
-  <data name="STATE_MACHINE_FLOW_UNKNOWN_TARGET" xml:space="preserve">
-        <value>Sequence flow references unknown target element '{target}'.</value>
-    </data>
-  <data name="STATE_MACHINE_ELEMENT_NAME_REQUIRED" xml:space="preserve">
-        <value>Element of type '{type}' has no name. Every flow element requires a non-empty name.</value>
-    </data>
-  <data name="STATE_MACHINE_DUPLICATE_ELEMENT_NAME" xml:space="preserve">
-        <value>Element name '{name}' is used by more than one element. Element names must be unique within a process.</value>
-    </data>
-  <data name="STATE_MACHINE_END_EVENT_OUTGOING" xml:space="preserve">
-        <value>End event '{name}' must not have outgoing flows.</value>
-    </data>
-  <data name="STATE_MACHINE_EVENT_GATEWAY_PARALLEL_UNSUPPORTED" xml:space="preserve">
-        <value>Event-based gateway '{name}' has Parallel=true, which is not supported by the state machine engine. Only exclusive mode (Parallel=false) is supported.</value>
-    </data>
-  <data name="STATE_MACHINE_EVENT_GATEWAY_NO_OUTGOING" xml:space="preserve">
-        <value>Event-based gateway '{name}' must have at least one outgoing flow.</value>
-    </data>
-  <data name="STATE_MACHINE_EVENT_GATEWAY_TARGET" xml:space="preserve">
-        <value>Event-based gateway '{name}' outgoing flow must target an IntermediateCatchEvent.</value>
-    </data>
-  <data name="STATE_MACHINE_EXCLUSIVE_GATEWAY_NO_OUTGOING" xml:space="preserve">
-        <value>Exclusive gateway '{name}' must have at least one outgoing flow.</value>
-    </data>
-  <data name="STATE_MACHINE_BOUNDARY_UNATTACHED" xml:space="preserve">
-        <value>Boundary event '{name}' is not attached to any activity.</value>
-    </data>
-  <data name="STATE_MACHINE_BOUNDARY_UNKNOWN_ACTIVITY" xml:space="preserve">
-        <value>Boundary event '{name}' is attached to unknown activity.</value>
-    </data>
-  <data name="STATE_MACHINE_BOUNDARY_NON_INTERRUPTING" xml:space="preserve">
-        <value>Boundary event '{name}' is non-interrupting, which is not supported by the state machine engine.</value>
-    </data>
-  <data name="STATE_MACHINE_BOUNDARY_OUTGOING_REQUIRED" xml:space="preserve">
-        <value>Boundary event '{name}' must have exactly one outgoing flow.</value>
-    </data>
-  <data name="STATE_MACHINE_CANCEL_BOUNDARY_REQUIRES_TRANSACTION" xml:space="preserve">
-        <value>Cancel boundary event '{name}' must be attached to a transaction sub-process.</value>
-    </data>
-  <data name="STATE_MACHINE_TRANSACTION_REQUIRES_END_EVENT" xml:space="preserve">
-        <value>Transaction sub-process '{name}' must contain at least one end event.</value>
-    </data>
-  <data name="STATE_MACHINE_CATCH_EVENT_NO_OUTGOING" xml:space="preserve">
-        <value>Intermediate catch event '{name}' must have at least one outgoing flow.</value>
-    </data>
-  <data name="STATE_MACHINE_CATCH_EVENT_GATEWAY_REQUIRED" xml:space="preserve">
-        <value>Intermediate catch event '{name}' can only be reached from an EventBasedGateway.</value>
-    </data>
-  <data name="STATE_MACHINE_ACTIVITY_NO_OUTGOING" xml:space="preserve">
-        <value>Activity '{name}' has no outgoing flow and cannot proceed. Route it to an end event or another element.</value>
-    </data>
-  <data name="STATE_MACHINE_ACTIVITY_MIXED_GATEWAY" xml:space="preserve">
-        <value>Activity '{name}' has mixed outgoing paths (direct and gateway). Each activity can have at most one outgoing path type.</value>
-    </data>
-  <data name="STATE_MACHINE_ACTIVITY_MIXED_END" xml:space="preserve">
-        <value>Activity '{name}' has mixed outgoing paths (end event and other). Each activity can have at most one outgoing path type.</value>
-    </data>
-  <data name="STATE_MACHINE_ACTIVITY_MULTIPLE_DIRECT" xml:space="preserve">
-        <value>Activity '{name}' has multiple direct outgoing flows to activities. An activity can have at most one direct outgoing flow.</value>
-    </data>
-  <data name="STATE_MACHINE_MULTI_INSTANCE_CARDINALITY_REQUIRED" xml:space="preserve">
-        <value>Multi-instance activity '{name}' must define loop cardinality.</value>
-    </data>
-  <data name="STATE_MACHINE_MULTI_INSTANCE_EVENT_BEHAVIOR_UNSUPPORTED" xml:space="preserve">
-        <value>Multi-instance activity '{name}' uses a completion event behavior that is not supported by the BPMN engine.</value>
-    </data>
-  <data name="STATE_MACHINE_CALL_ACTIVITY_CALLED_ELEMENT_REQUIRED" xml:space="preserve">
-        <value>Call activity '{name}' must define calledElement.</value>
-    </data>
-  <data name="STATE_MACHINE_EVENT_SUBPROCESS_START_TRIGGER_REQUIRED" xml:space="preserve">
-        <value>Event sub-process start event '{name}' must define a trigger event definition.</value>
-    </data>
-  <data name="STATE_MACHINE_ESCALATION_NAME_REQUIRED" xml:space="preserve">
-        <value>Escalation event '{name}' must define a non-empty escalation name.</value>
-    </data>
-  <data name="STATE_MACHINE_NONE_TASK_BOUNDARY_UNREACHABLE" xml:space="preserve">
-        <value>None task '{name}' passes through to its awaited gateway or end event, so boundary events attached to it can never fire. Use a user task, or move the catches into the Await branches.</value>
-    </data>
-  <data name="STATE_MACHINE_ENTER_TASK_BYPASSED" xml:space="preserve">
-        <value>Activity '{name}' runs enter task '{enter}' on entry, but the flow from '{source}' targets the activity directly and bypasses it. Route inbound flows through the enter task.</value>
-    </data>
-  <data name="BPMN_NOT_IMPLEMENTED" xml:space="preserve">
-        <value>BPMN feature '{feature}' is not yet implemented in this engine version.</value>
-    </data>
-  <data name="BPMN_CALL_ACTIVITY_REQUIRES_SERVICES" xml:space="preserve">
-        <value>BPMN call activity '{name}' requires a service provider; register Schemata.Flow.Bpmn with a process registry.</value>
-    </data>
-  <data name="BPMN_LOOP_NOT_IMPLEMENTED" xml:space="preserve">
-        <value>BPMN activity '{name}' has loop characteristics of type '{type}' which are not yet implemented in this engine version.</value>
-    </data>
-  <data name="BPMN_TRANSPARENT_GATEWAY_NOT_SUPPORTED" xml:space="preserve">
-        <value>BPMN gateway '{type}' cannot be transparently resolved; route through AdvanceAsync to dispatch it.</value>
-    </data>
-  <data name="BPMN_INVALID_TRIGGER" xml:space="preserve">
-        <value>Trigger '{trigger}' is not valid from state '{state}'.</value>
     </data>
 </root>

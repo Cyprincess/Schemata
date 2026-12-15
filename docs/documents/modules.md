@@ -43,7 +43,7 @@ assembly. A reference supplies build metadata; `UseModular()` activates runtime 
 ## Runtime sequence
 
 1. `UseModular()` registers the feature using `DefaultModulesRunner` and `DefaultModulesProvider`.
-   The feature runs at order and priority 540,000,000. It calls `AddSchemataModules` with the
+   The feature runs at order and priority 520,000,000. It calls `AddSchemataModules` with the
    selected types and optional runner instance.
 2. `AddSchemataModules` checks the host's options for an existing selection before discovery.
    The same types and, if supplied, the same runner instance are idempotent. A different type

@@ -1,15 +1,17 @@
-# BPMN Inclusive Merge
+# BPMN inclusive merge
 
 An `InclusiveGateway` can split execution into one or more branches and later merge only the branches
 that were actually taken. The merge is subtle because a join with three incoming flows may need to
 fire after one, two, or three arrivals. Waiting for every inbound sequence flow would deadlock
 whenever an upstream condition did not select a branch.
 
-Schemata implements a subset behavior consistent with BPMN 2.0.2 section 10.6.4: an inclusive merge
-waits while a live token can still reach the merge, then fires when the remaining inbound paths are
-dead. The source of truth is `src/Schemata.Flow.Bpmn/BpmnEngine.cs`, especially
-`ResolveInclusiveBranchesAsync`, `HasLiveUpstreamReachableTo`, `FireJoinAsync`,
-`BranchFromTokenAsync`, `SpawnFromGatewayAsync`, and the `InclusiveGatewayHandler` static methods.
+Schemata's inclusive merge waits while a live token in the relevant scope can still reach the
+merge. When no remaining inbound path can supply a token, the merge can fire.
+
+## Where the code lives
+
+- `src/Schemata.Flow.Bpmn/BpmnEngine.cs`: branch spawning, reachability and join firing.
+- `src/Schemata.Flow.Bpmn/Runtime/Gateways/InclusiveGatewayHandler.cs`: inclusive branch selection.
 
 ## Semantic vocabulary
 
@@ -36,7 +38,7 @@ A naive merge rule says: "wait until one token has arrived on every incoming flo
 for a parallel join because every outgoing path from a parallel fork is taken. It fails for an
 inclusive join because the split chooses a non-empty subset of outgoing paths.
 
-```
+```text
         [Split OR]
         /    |    \
       A      B     C
@@ -95,6 +97,17 @@ one child token per selected branch.
 The start path is `InclusiveGatewayHandler.StartIntoBranchAsync`, which delegates to
 `BpmnEngine.SpawnFromGatewayAsync` to spawn the children without a parent-to-child fork row.
 
+### Complex gateway activation
+
+`ComplexGatewayHandler.FromTokenAsync` applies the same branch selection after its optional
+`ActivationCount` passes. `StartCoreAsync` uses this handler when the start event flows directly
+to a complex gateway, and `AdvanceCoreAsync` uses it again for a token waiting at that gateway.
+An unready arrival parks through `ParkAtGateway`; repeated unready advances return the existing
+waiting snapshot with no new transition or child token. When activation passes,
+`ResolveInclusiveBranchesAsync` selects the outgoing flows and `BranchFromTokenAsync` performs
+one fork. These paths are implemented in `BpmnEngine.cs` and
+`Runtime/Gateways/ComplexGatewayHandler.cs`.
+
 ### Merge decision
 
 `InclusiveGatewayHandler.ArriveAtJoinAsync` handles an `InclusiveGateway` with more than one
@@ -141,7 +154,7 @@ C# process definitions.
 
 ### 1. All branches taken
 
-```
+```text
 Start -> Work -> OR-split -> A -> OR-merge -> After -> End
                       \-> B -/
                       \-> C -/
@@ -154,7 +167,7 @@ child token at `After`.
 
 ### 2. Some branches dead, merge reachable
 
-```
+```text
 Start -> Work -> OR-split -> A -> OR-merge -> After -> End
                       \-> B -/
                       \-> C -/   (C condition false)
@@ -167,7 +180,7 @@ token at `After`.
 
 ### 3. Fully dead non-default branch set
 
-```
+```text
 Start -> Work -> OR-split -> Default -> OR-merge -> After -> End
                       \-> A -----/   (A condition false)
                       \-> B -----/   (B condition false)
@@ -183,7 +196,7 @@ decision. The guard lives in `InclusiveGatewayHandler.BranchFromTokenAsync` (and
 
 ### 4. Nested inclusive inside another gateway
 
-```
+```text
 Start -> Parallel-fork -> Left -> OR-split -> A -> OR-merge -> LeftDone -> Parallel-join
                     \                  \-> B -/                            /
                      \-> Right -------------------------------------------/
@@ -197,7 +210,7 @@ tokens: one token at `LeftDone`; the outer parallel join still waits for the rig
 
 ### 5. Inclusive merge downstream of a parallel fork
 
-```
+```text
 Start -> Parallel-fork -> A -> OR-merge -> After -> End
                     \-> B -> OR-merge
 ```

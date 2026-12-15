@@ -7,15 +7,18 @@ using System.Threading.Tasks;
 using Microsoft.Extensions.Options;
 using Moq;
 using Schemata.Abstractions.Exceptions;
+using Schemata.Authorization.Skeleton.Exceptions;
 using Schemata.Authorization.Foundation.Authentication;
 using Schemata.Authorization.Foundation.Handlers;
 using Schemata.Authorization.Skeleton.Entities;
+using Schemata.Security.Skeleton.Entities;
 using Schemata.Authorization.Skeleton.Managers;
+using Schemata.Security.Skeleton.Services;
 using Schemata.Authorization.Skeleton.Models;
-using Schemata.Common;
 using Xunit;
 using static Schemata.Abstractions.SchemataConstants;
 using static Schemata.Authorization.Skeleton.AuthorizationConstants;
+using Schemata.Authorization.Skeleton.Services;
 
 namespace Schemata.Authorization.Tests;
 
@@ -30,23 +33,24 @@ public class DeviceInteractionHandlerShould
         var authOpts = Options.Create(new SchemataAuthorizationOptions { SessionIdClaimType = "sid" });
 
         var app = new SchemataApplication {
-            Uid           = Identifiers.NewUid(),
+            Uid           = Guid.NewGuid(),
             ClientId      = "device-client",
             Name          = "device-client",
             CanonicalName = "applications/device-client",
-            DisplayName   = "Device Client",
+            ClientName    = "Device Client",
             DisplayNames  = new() { ["zh-Hans"] = "设备客户端" },
             Description   = "Signs in on a TV.",
             Descriptions  = new() { ["zh-Hans"] = "在电视上登录。" },
         };
         var apps = new Mock<IApplicationManager<SchemataApplication>>();
+apps.SetupTypedMetadata();
         apps.Setup(a => a.FindByClientIdAsync("device-client", It.IsAny<CancellationToken>())).ReturnsAsync(app);
 
         var devicePayload = JsonSerializer.Serialize(
             new DeviceCodePayload { Scope = "openid profile", ClientId = "device-client" }, jsonOpts.Value);
 
         var device = new SchemataToken {
-            Uid         = Identifiers.NewUid(),
+            Uid         = Guid.NewGuid(),
             Name        = "device-1",
             Type        = TokenTypes.DeviceCode,
             Status      = TokenStatuses.Valid,
@@ -61,7 +65,7 @@ public class DeviceInteractionHandlerShould
             }, jsonOpts.Value);
 
         var userCode = new SchemataToken {
-            Uid         = Identifiers.NewUid(),
+            Uid         = Guid.NewGuid(),
             Name        = "user-1",
             Type        = TokenTypes.UserCode,
             Status      = TokenStatuses.Valid,
@@ -70,12 +74,12 @@ public class DeviceInteractionHandlerShould
             ExpireTime  = Anchor.AddMinutes(10),
         };
 
-        var tokens = new Mock<ITokenManager<SchemataToken>>();
+        var tokens = new Mock<ITokenStore<SchemataToken>>();
         tokens.Setup(t => t.FindByReferenceIdAsync("user-ref", It.IsAny<CancellationToken>())).ReturnsAsync(userCode);
         tokens.Setup(t => t.FindByNameAsync(device.Name!, It.IsAny<CancellationToken>())).ReturnsAsync(device);
 
         var openid = new SchemataScope {
-            Uid          = Identifiers.NewUid(),
+            Uid          = Guid.NewGuid(),
             Name         = "openid",
             DisplayName  = "Sign you in",
             DisplayNames = new() { ["zh-Hans"] = "登录" },
@@ -131,7 +135,7 @@ public class DeviceInteractionHandlerShould
 
         Assert.Equal("authorizations/auth-generated", f.Device.Authorization);
         Assert.Equal("sess-xyz", f.Device.SessionId);
-        Assert.Equal("users/u-42", f.Device.Subject);
+        Assert.Equal("users/u-42", f.Device.Parent);
         Assert.Equal(TokenStatuses.Authorized, f.Device.Status);
     }
 
@@ -150,7 +154,7 @@ public class DeviceInteractionHandlerShould
         Assert.Equal("Signs in on a TV.", client.Description);
         Assert.Equal("在电视上登录。", client.Descriptions!["zh-Hans"]);
 
-        var scope = Assert.Single(response.Scopes!);
+        var scope = Assert.Single(response.Scopes);
         Assert.Equal("openid", scope.Name);
         Assert.Equal("Sign you in", scope.DisplayName);
         Assert.Equal("登录", scope.DisplayNames!["zh-Hans"]);
@@ -175,7 +179,7 @@ public class DeviceInteractionHandlerShould
 
     private record Fixture(
         DeviceInteractionHandler<SchemataApplication, SchemataAuthorization, SchemataScope, SchemataToken> Handler,
-        Mock<ITokenManager<SchemataToken>>                                                                 Tokens,
+        Mock<ITokenStore<SchemataToken>>                                                                 Tokens,
         Mock<IAuthorizationManager<SchemataAuthorization>>                                                 AuthzMgr,
         SchemataToken                                                                                      Device,
         SchemataToken                                                                                      UserCode

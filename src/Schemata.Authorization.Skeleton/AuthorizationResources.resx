@@ -1,0 +1,401 @@
+<?xml version="1.0" encoding="utf-8"?>
+
+<root>
+  <xsd:schema xmlns:xsd="http://www.w3.org/2001/XMLSchema" xmlns:msdata="urn:schemas-microsoft-com:xml-msdata" id="root"
+              xmlns="">
+    <xsd:element name="root" msdata:IsDataSet="true">
+
+    </xsd:element>
+  </xsd:schema>
+  <resheader name="resmimetype">
+    <value>text/microsoft-resx</value>
+  </resheader>
+  <resheader name="version">
+    <value>1.3</value>
+  </resheader>
+  <resheader name="reader">
+    <value>System.Resources.ResXResourceReader, System.Windows.Forms, Version=2.0.0.0, Culture=neutral,
+      PublicKeyToken=b77a5c561934e089
+    </value>
+  </resheader>
+  <resheader name="writer">
+    <value>System.Resources.ResXResourceWriter, System.Windows.Forms, Version=2.0.0.0, Culture=neutral,
+      PublicKeyToken=b77a5c561934e089
+    </value>
+  </resheader>
+    <data name="UNSUPPORTED_ALGORITHM" xml:space="preserve">
+        <value>Unsupported algorithm: {0}.</value>
+    </data>
+  <data name="NOT_SUPPORTED" xml:space="preserve">
+        <value>'{0}' is not supported.</value>
+  </data>
+  <data name="NOT_SINGLE" xml:space="preserve">
+        <value>The parameter '{0}' MUST NOT be included more than once.</value>
+    </data>
+  <data name="NOT_CONFIGURED" xml:space="preserve">
+        <value>'{0}' is not configured.</value>
+    </data>
+  <data name="SECTOR_IDENTIFIER_URI_REQUIRED" xml:space="preserve">
+        <value>Application has no sector identifier URI and no redirect URIs.</value>
+    </data>
+  <data name="INVALID_CLIENT_CREDENTIALS" xml:space="preserve">
+        <value>The client credentials are missing or invalid.</value>
+    </data>
+  <data name="CLIENT_SECRET_REQUIRED" xml:space="preserve">
+        <value>Client secret is required for confidential clients.</value>
+    </data>
+  <data name="MULTIPLE_CLIENT_AUTH_METHODS" xml:space="preserve">
+        <value>The request uses more than one client authentication method.</value>
+    </data>
+  <data name="UNAUTHORIZED_CLIENT_AUTH_METHOD" xml:space="preserve">
+        <value>The client is registered for a different client authentication method.</value>
+    </data>
+  <data name="INVALID_CLIENT_ASSERTION" xml:space="preserve">
+        <value>The client assertion is not a well-formed JWT.</value>
+    </data>
+  <data name="ASSERTION_ISSUER_MISMATCH" xml:space="preserve">
+        <value>The client assertion issuer does not match the expected issuer.</value>
+    </data>
+  <data name="ASSERTION_SUBJECT_MISMATCH" xml:space="preserve">
+        <value>The client assertion subject must be the client identifier.</value>
+    </data>
+  <data name="ASSERTION_AUDIENCE_MISMATCH" xml:space="preserve">
+        <value>The client assertion audience does not identify the authorization server.</value>
+    </data>
+  <data name="ASSERTION_EXPIRED" xml:space="preserve">
+        <value>The client assertion is expired or has no expiration time.</value>
+    </data>
+  <data name="ASSERTION_NOT_YET_VALID" xml:space="preserve">
+        <value>The client assertion is not yet valid.</value>
+    </data>
+  <data name="ASSERTION_JTI_REQUIRED" xml:space="preserve">
+        <value>The client assertion must contain a non-empty jti claim.</value>
+    </data>
+  <data name="ASSERTION_REPLAYED" xml:space="preserve">
+        <value>The client assertion has already been used.</value>
+    </data>
+  <data name="ASSERTION_ALGORITHM_REJECTED" xml:space="preserve">
+        <value>The client assertion algorithm is missing, unsecured, or not allowed.</value>
+    </data>
+  <data name="ASSERTION_CLIENT_ID_REQUIRED" xml:space="preserve">
+        <value>The client identity must be provided by the client_id parameter or the client assertion subject.</value>
+    </data>
+  <data name="ASSERTION_KEY_NOT_FOUND" xml:space="preserve">
+        <value>No signing key registered for the client can verify the client assertion.</value>
+    </data>
+  <data name="ASSERTION_ISSUER_UNTRUSTED" xml:space="preserve">
+        <value>The assertion issuer is not a trusted jwt-bearer issuer.</value>
+    </data>
+  <data name="ASSERTION_SIGNATURE_INVALID" xml:space="preserve">
+        <value>The assertion signature could not be verified.</value>
+    </data>
+  <data name="DPOP_PROOF_MALFORMED" xml:space="preserve">
+        <value>The DPoP proof is not a single well-formed JWT.</value>
+    </data>
+  <data name="DPOP_PROOF_CLAIMS_REQUIRED" xml:space="preserve">
+        <value>The DPoP proof must contain the jti, htm, htu, and iat claims.</value>
+    </data>
+  <data name="DPOP_PROOF_TYPE_MISMATCH" xml:space="preserve">
+        <value>The DPoP proof typ header must be dpop+jwt.</value>
+    </data>
+  <data name="DPOP_PROOF_ALGORITHM_REJECTED" xml:space="preserve">
+        <value>The DPoP proof algorithm is missing, unsecured, or not allowed.</value>
+    </data>
+  <data name="DPOP_PROOF_JWK_REQUIRED" xml:space="preserve">
+        <value>The DPoP proof must contain a jwk header parameter with the signing public key.</value>
+    </data>
+  <data name="DPOP_PROOF_PRIVATE_KEY" xml:space="preserve">
+        <value>The DPoP proof jwk header parameter must not contain private key material.</value>
+    </data>
+  <data name="DPOP_PROOF_SIGNATURE_INVALID" xml:space="preserve">
+        <value>The DPoP proof signature does not verify with the public key in the jwk header parameter.</value>
+    </data>
+  <data name="DPOP_PROOF_HTM_MISMATCH" xml:space="preserve">
+        <value>The DPoP proof htm claim does not match the HTTP request method.</value>
+    </data>
+  <data name="DPOP_PROOF_HTU_MISMATCH" xml:space="preserve">
+        <value>The DPoP proof htu claim does not match the HTTP request URI.</value>
+    </data>
+  <data name="DPOP_PROOF_NONCE_MISMATCH" xml:space="preserve">
+        <value>The DPoP proof must carry the current server-provided nonce.</value>
+    </data>
+  <data name="DPOP_PROOF_TIME_WINDOW" xml:space="preserve">
+        <value>The DPoP proof creation time is outside the acceptable window.</value>
+    </data>
+  <data name="DPOP_PROOF_REQUIRED" xml:space="preserve">
+        <value>The client is registered to always use DPoP and must send a DPoP proof header.</value>
+    </data>
+  <data name="DPOP_PROOF_REPLAYED" xml:space="preserve">
+        <value>The DPoP proof has already been used.</value>
+    </data>
+  <data name="DPOP_PROOF_ATH_MISMATCH" xml:space="preserve">
+        <value>The DPoP proof ath claim does not match the presented access token.</value>
+    </data>
+  <data name="DPOP_JKT_MALFORMED" xml:space="preserve">
+        <value>The dpop_jkt parameter is not a base64url-encoded SHA-256 JWK thumbprint.</value>
+    </data>
+  <data name="DPOP_JKT_MISMATCH" xml:space="preserve">
+        <value>The DPoP proof key does not match the key bound to the authorization code.</value>
+    </data>
+  <data name="DPOP_REFRESH_PROOF_REQUIRED" xml:space="preserve">
+        <value>The refresh token is bound to a DPoP key and must be presented with a matching DPoP proof.</value>
+    </data>
+  <data name="INVALID_GRANT" xml:space="preserve">
+        <value>The provided grant is invalid, expired, or revoked.</value>
+    </data>
+  <data name="PKCE_VERIFIER_MISMATCH" xml:space="preserve">
+        <value>The code_verifier does not match the code_challenge.</value>
+    </data>
+  <data name="PKCE_VERIFIER_REQUIRED" xml:space="preserve">
+        <value>A code_verifier is required for this authorization code.</value>
+    </data>
+  <data name="PKCE_VERIFIER_INVALID" xml:space="preserve">
+        <value>The code_verifier must be 43 to 128 unreserved ASCII characters (ALPHA / DIGIT / '-' / '.' / '_' / '~').</value>
+    </data>
+  <data name="PKCE_VERIFIER_UNEXPECTED" xml:space="preserve">
+        <value>A code_verifier was sent but the authorization request carried no code_challenge.</value>
+    </data>
+  <data name="CODE_CHALLENGE_INVALID" xml:space="preserve">
+        <value>The code_challenge must be 43 to 128 unreserved ASCII characters (ALPHA / DIGIT / '-' / '.' / '_' / '~').</value>
+    </data>
+  <data name="CODE_CHALLENGE_METHOD_NOT_ALLOWED" xml:space="preserve">
+        <value>The code_challenge_method '{value}' is not allowed; use 'S256'.</value>
+    </data>
+  <data name="INVALID_SCOPE" xml:space="preserve">
+        <value>The requested scope is not allowed for this client.</value>
+    </data>
+  <data name="INVALID_TARGET" xml:space="preserve">
+        <value>The requested resource is invalid, missing, unknown, or malformed.</value>
+    </data>
+  <data name="UNAUTHORIZED_GRANT_TYPE" xml:space="preserve">
+        <value>The client is not authorized to use this grant type.</value>
+    </data>
+  <data name="ACCESS_DENIED" xml:space="preserve">
+        <value>The resource owner or authorization server denied the request.</value>
+    </data>
+  <data name="INVALID_REDIRECT_URI" xml:space="preserve">
+        <value>The redirect_uri does not match any registered URI.</value>
+    </data>
+  <data name="USER_CONSENT_REQUIRED" xml:space="preserve">
+        <value>User consent is required.</value>
+    </data>
+  <data name="USER_AUTHENTICATION_REQUIRED" xml:space="preserve">
+        <value>User authentication is required.</value>
+    </data>
+  <data name="AUTHORIZATION_PENDING" xml:space="preserve">
+        <value>The authorization request is still pending.</value>
+    </data>
+  <data name="SLOW_DOWN" xml:space="preserve">
+        <value>The polling interval is too short. Increase the interval and retry.</value>
+    </data>
+  <data name="INVALID_PROMPT_COMBINATION" xml:space="preserve">
+        <value>The '{0}' prompt value cannot be combined with other values.</value>
+    </data>
+  <data name="UNSUPPORTED_PROMPT" xml:space="preserve">
+        <value>The '{0}' prompt value is not supported for this client.</value>
+    </data>
+  <data name="USER_IDENTITY_REQUIRED" xml:space="preserve">
+        <value>A valid user identity is required for this request.</value>
+    </data>
+  <data name="INVALID_AUTHORIZATION_DETAILS_JSON" xml:space="preserve">
+        <value>The authorization_details parameter is not a valid JSON document.</value>
+    </data>
+  <data name="INVALID_AUTHORIZATION_DETAILS_ARRAY" xml:space="preserve">
+        <value>The authorization_details parameter must be a JSON array.</value>
+    </data>
+  <data name="INVALID_AUTHORIZATION_DETAILS_OBJECT" xml:space="preserve">
+        <value>Every authorization_details element must be a JSON object.</value>
+    </data>
+  <data name="INVALID_AUTHORIZATION_DETAILS_TYPE_MEMBER" xml:space="preserve">
+        <value>Every authorization_details object must carry a string type member.</value>
+    </data>
+  <data name="INVALID_AUTHORIZATION_DETAILS_TYPE_UNSUPPORTED" xml:space="preserve">
+        <value>The authorization details type '{0}' is not supported.</value>
+    </data>
+  <data name="INVALID_AUTHORIZATION_DETAILS_NARROWING" xml:space="preserve">
+        <value>The requested authorization details exceed the granted authorization details.</value>
+    </data>
+  <data name="REQUIRED_SETTING_MISSING" xml:space="preserve">
+        <value>{0} is enabled but {1} is not set.</value>
+    </data>
+  <data name="ABSOLUTE_URI_REQUIRED" xml:space="preserve">
+        <value>{0} must be an absolute URI.</value>
+    </data>
+  <data name="MISSING_DEPENDENT_SETTING" xml:space="preserve">
+        <value>{0} is set but {1} is not set.</value>
+    </data>
+  <data name="BACK_CHANNEL_LOGOUT_REQUIRES_SCHEDULING" xml:space="preserve">
+        <value>Back-channel logout requires Scheduling.</value>
+    </data>
+  <data name="INVALID_REQUEST" xml:space="preserve">
+        <value>The request is malformed or missing a required parameter.</value>
+    </data>
+  <data name="INVALID_CLIENT" xml:space="preserve">
+        <value>Client authentication failed.</value>
+    </data>
+  <data name="CONSENT_REQUIRED" xml:space="preserve">
+        <value>The authorization server requires end-user consent.</value>
+    </data>
+  <data name="LOGIN_REQUIRED" xml:space="preserve">
+        <value>The authorization server requires end-user authentication.</value>
+    </data>
+  <data name="EXPIRED_TOKEN" xml:space="preserve">
+        <value>The provided token has expired.</value>
+    </data>
+  <data name="INTERACTION_REQUIRED" xml:space="preserve">
+        <value>The end-user must interact with the authorization server to continue.</value>
+    </data>
+  <data name="ACCOUNT_SELECTION_REQUIRED" xml:space="preserve">
+        <value>The end-user must select an account to continue.</value>
+    </data>
+  <data name="INVALID_AUTHORIZATION_DETAILS" xml:space="preserve">
+        <value>The authorization_details parameter is invalid.</value>
+    </data>
+  <data name="INVALID_CLIENT_METADATA" xml:space="preserve">
+        <value>The client registration metadata is invalid.</value>
+    </data>
+  <data name="INVALID_DPOP_PROOF" xml:space="preserve">
+        <value>The DPoP proof JWT is invalid.</value>
+    </data>
+  <data name="INVALID_REQUEST_OBJECT" xml:space="preserve">
+        <value>The request object is invalid.</value>
+    </data>
+  <data name="INVALID_REQUEST_URI" xml:space="preserve">
+        <value>The request_uri does not resolve to a valid request object.</value>
+    </data>
+  <data name="INVALID_SOFTWARE_STATEMENT" xml:space="preserve">
+        <value>The software statement is invalid.</value>
+    </data>
+  <data name="UNAPPROVED_SOFTWARE_STATEMENT" xml:space="preserve">
+        <value>The software statement is not approved for use.</value>
+    </data>
+  <data name="REGISTRATION_NOT_SUPPORTED" xml:space="preserve">
+        <value>The authorization server does not support dynamic client registration.</value>
+    </data>
+  <data name="REQUEST_NOT_SUPPORTED" xml:space="preserve">
+        <value>The authorization server does not support the request parameter.</value>
+    </data>
+  <data name="REQUEST_URI_NOT_SUPPORTED" xml:space="preserve">
+        <value>The authorization server does not support the request_uri parameter.</value>
+    </data>
+  <data name="REGISTRATION_REDIRECT_URIS_REQUIRED" xml:space="preserve">
+        <value>redirect_uris is required.</value>
+    </data>
+  <data name="REGISTRATION_APPLICATION_TYPE_INVALID" xml:space="preserve">
+        <value>application_type must be web or native, not '{value}'.</value>
+    </data>
+  <data name="REGISTRATION_REDIRECT_URI_NOT_ABSOLUTE" xml:space="preserve">
+        <value>redirect_uris entry is not an absolute URI: '{value}'.</value>
+    </data>
+  <data name="REGISTRATION_REDIRECT_URI_FRAGMENT" xml:space="preserve">
+        <value>redirect_uris entry must not contain a fragment: '{value}'.</value>
+    </data>
+  <data name="REGISTRATION_REDIRECT_URI_USERINFO" xml:space="preserve">
+        <value>redirect_uris entry must not contain userinfo: '{value}'.</value>
+    </data>
+  <data name="REGISTRATION_REDIRECT_URI_HTTPS_REQUIRED" xml:space="preserve">
+        <value>web clients must register https redirect URIs: '{value}'.</value>
+    </data>
+  <data name="REGISTRATION_REDIRECT_URI_LOOPBACK_FORBIDDEN" xml:space="preserve">
+        <value>web clients must not register loopback redirect URIs.</value>
+    </data>
+  <data name="REGISTRATION_REDIRECT_URI_LOOPBACK_REQUIRED" xml:space="preserve">
+        <value>native http redirect URIs must use loopback IP literals: '{value}'.</value>
+    </data>
+  <data name="REGISTRATION_REDIRECT_URI_LOCALHOST_FORBIDDEN" xml:space="preserve">
+        <value>native private scheme redirect URIs must not use the localhost host: '{value}'.</value>
+    </data>
+  <data name="REGISTRATION_POST_LOGOUT_URI_INVALID" xml:space="preserve">
+        <value>post_logout_redirect_uris entry is not an absolute fragment-free URI: '{value}'.</value>
+    </data>
+  <data name="REGISTRATION_METADATA_URI_INVALID" xml:space="preserve">
+        <value>'{name}' must be an absolute https URI without a fragment: '{value}'.</value>
+    </data>
+  <data name="REGISTRATION_RESPONSE_TYPE_UNSUPPORTED" xml:space="preserve">
+        <value>unsupported response_type: '{value}'.</value>
+    </data>
+  <data name="REGISTRATION_RESPONSE_TYPE_GRANT_REQUIRED" xml:space="preserve">
+        <value>response_type '{value}' requires grant_types '{required}'.</value>
+    </data>
+  <data name="REGISTRATION_TOKEN_AUTH_METHOD_NOT_ALLOWED" xml:space="preserve">
+        <value>token_endpoint_auth_method '{value}' is not among the server's allowed methods.</value>
+    </data>
+  <data name="REGISTRATION_DEFAULT_MAX_AGE_INVALID" xml:space="preserve">
+        <value>default_max_age must be an integer between 0 and 2147483647: '{value}'.</value>
+    </data>
+  <data name="REGISTRATION_JWKS_EXCLUSIVE" xml:space="preserve">
+        <value>jwks and jwks_uri are mutually exclusive.</value>
+    </data>
+  <data name="REGISTRATION_JWKS_NOT_OBJECT" xml:space="preserve">
+        <value>jwks must be a JSON Web Key Set document (a JSON object).</value>
+    </data>
+  <data name="REGISTRATION_SECTOR_URI_INVALID" xml:space="preserve">
+        <value>sector_identifier_uri must be an absolute https URI.</value>
+    </data>
+  <data name="REGISTRATION_SECTOR_URI_FETCH_FAILED" xml:space="preserve">
+        <value>sector_identifier_uri could not be fetched.</value>
+    </data>
+  <data name="REGISTRATION_SECTOR_URI_NOT_ARRAY" xml:space="preserve">
+        <value>sector_identifier_uri returned a non-array document.</value>
+    </data>
+  <data name="REGISTRATION_SECTOR_URI_EMPTY" xml:space="preserve">
+        <value>sector_identifier_uri returned an empty redirect_uris array.</value>
+    </data>
+  <data name="REGISTRATION_SECTOR_URI_MEMBER_REQUIRED" xml:space="preserve">
+        <value>redirect URI is not a member of the sector_identifier_uri document: '{value}'.</value>
+    </data>
+  <data name="REGISTRATION_URI_HOST_MISMATCH" xml:space="preserve">
+        <value>'{name}' host does not match any redirect_uris host.</value>
+    </data>
+  <data name="CLAIMS_PARAMETER_NOT_VALID" xml:space="preserve">
+        <value>The claims parameter is not a valid JSON object.</value>
+    </data>
+  <data name="REGISTRATION_INITIAL_ACCESS_TOKEN_INVALID" xml:space="preserve">
+        <value>The initial access token is invalid or absent.</value>
+    </data>
+  <data name="REGISTRATION_FIELDS_SERVER_MANAGED" xml:space="preserve">
+        <value>registration_access_token, registration_client_uri, client_id_issued_at, and client_secret_expires_at are server-managed and must not be submitted.</value>
+    </data>
+  <data name="REGISTRATION_CLIENT_ID_MISMATCH" xml:space="preserve">
+        <value>client_id is required and must match the registered client.</value>
+    </data>
+  <data name="REGISTRATION_CLIENT_SECRET_MISMATCH" xml:space="preserve">
+        <value>client_secret does not match the registered credential.</value>
+    </data>
+  <data name="SOFTWARE_STATEMENT_NOT_WELL_FORMED" xml:space="preserve">
+        <value>software_statement is not a well-formed JWS.</value>
+    </data>
+  <data name="SOFTWARE_STATEMENT_ISSUER_NOT_APPROVED" xml:space="preserve">
+        <value>software_statement issuer is not approved.</value>
+    </data>
+  <data name="REQUEST_OBJECT_SIGNING_ALG_NOT_SUPPORTED" xml:space="preserve">
+        <value>The request_object_signing_alg '{value}' is not supported by the authorization server.</value>
+    </data>
+  <data name="SERVER_ERROR" xml:space="preserve">
+        <value>The authorization server encountered an unexpected condition.</value>
+    </data>
+  <data name="UNAUTHORIZED_CLIENT" xml:space="preserve">
+        <value>The client is not authorized to use this method.</value>
+    </data>
+  <data name="UNSUPPORTED_GRANT_TYPE" xml:space="preserve">
+        <value>The authorization grant type is not supported by the authorization server.</value>
+    </data>
+  <data name="UNSUPPORTED_RESPONSE_TYPE" xml:space="preserve">
+        <value>The authorization server does not support obtaining an authorization code using this method.</value>
+    </data>
+  <data name="UNSUPPORTED_TOKEN_TYPE" xml:space="preserve">
+        <value>The requested token type is not supported.</value>
+    </data>
+  <data name="USE_DPOP_NONCE" xml:space="preserve">
+        <value>The DPoP proof must carry the server-issued nonce.</value>
+    </data>
+  <data name="LOGOUT_PAGE_TITLE" xml:space="preserve">
+        <value>Logging out</value>
+    </data>
+  <data name="LOGOUT_PAGE_TEXT" xml:space="preserve">
+        <value>Logging out…</value>
+    </data>
+  <data name="LOGOUT_PAGE_CONTINUE" xml:space="preserve">
+        <value>Continue</value>
+    </data>
+</root>

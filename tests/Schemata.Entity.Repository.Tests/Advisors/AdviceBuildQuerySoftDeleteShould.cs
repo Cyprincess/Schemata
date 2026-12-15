@@ -6,7 +6,6 @@ using System.Threading.Tasks;
 using Microsoft.Extensions.DependencyInjection;
 using Moq;
 using Schemata.Abstractions.Advisors;
-using Schemata.Common;
 using Schemata.Entity.Repository.Advisors;
 using Schemata.Entity.Repository.Tests.Fixtures;
 using Xunit;
@@ -21,8 +20,8 @@ public class AdviceBuildQuerySoftDeleteShould
         var ctx        = new AdviceContext(new ServiceCollection().BuildServiceProvider());
         var repository = new Mock<IRepository<Student>>().Object;
         var data = new List<Student> {
-            new() { Uid = Identifiers.NewUid(), FullName = "Active", DeleteTime  = null },
-            new() { Uid = Identifiers.NewUid(), FullName = "Deleted", DeleteTime = DateTime.UtcNow },
+            new() { Uid = Guid.NewGuid(), FullName = "Active", DeleteTime  = null },
+            new() { Uid = Guid.NewGuid(), FullName = "Deleted", DeleteTime = DateTime.UtcNow },
         }.AsQueryable();
         var container = new QueryContainer<Student>(repository, data);
 
@@ -49,16 +48,15 @@ public class AdviceBuildQuerySoftDeleteShould
     }
 
     [Fact]
-    public async Task Advise_Suppressed_DoesNotFilter() {
-        var advisor = new AdviceBuildQuerySoftDelete<Student>();
-        var ctx     = new AdviceContext(new ServiceCollection().BuildServiceProvider());
-        ctx.Set(new QuerySoftDeleteSuppressed());
+    public async Task Advise_IgnoreSoftDelete_DoesNotFilter() {
+        var advisor    = new AdviceBuildQuerySoftDelete<Student>();
+        var ctx        = new AdviceContext(new ServiceCollection().BuildServiceProvider());
         var repository = new Mock<IRepository<Student>>().Object;
         var data = new List<Student> {
-            new() { Uid = Identifiers.NewUid(), DeleteTime = null },
-            new() { Uid = Identifiers.NewUid(), DeleteTime = DateTime.UtcNow },
+            new() { Uid = Guid.NewGuid(), DeleteTime = null },
+            new() { Uid = Guid.NewGuid(), DeleteTime = DateTime.UtcNow },
         }.AsQueryable();
-        var container = new QueryContainer<Student>(repository, data);
+        var container = new QueryContainer<Student>(repository, data, new QueryOptions(IgnoreSoftDelete: true));
 
         var result = await advisor.AdviseAsync(ctx, container, CancellationToken.None);
 

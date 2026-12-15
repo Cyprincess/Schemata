@@ -1,130 +1,61 @@
-# Access Control
+# Add access control to the Student API
 
-Gate the Student CRUD operations behind permission claims and filter list results per user, using
-`UseSecurity()` and the resource builder's `WithAuthorization()`. This guide builds on
-[Identity](identity.md) for the user store, and on [Object Mapping](object-mapping.md) for the
-`StudentRequest`, `StudentDetail`, and `StudentSummary` types the access and entitlement providers
-are declared against. Readers who skipped Object Mapping either add those DTOs first or substitute
-`Student` for all four type parameters.
+Require an Identity bearer token and permission claims on Student operations, then limit Student lists to the caller's rows. Start with [Identity](identity.md) for account registration and login. Keep the Student resource and DTOs you already registered; [Object Mapping](object-mapping.md) shows how to use separate DTOs.
 
 ## Add the package
 
-`Schemata.Application.Complex.Targets` already includes `Schemata.Security.Foundation`. To compose
-manually:
+`Schemata.Application.Complex.Targets` includes `Schemata.Security.Foundation`. If your project uses individual packages and does not already reference Security Foundation, add it:
 
 ```shell
 dotnet add package --prerelease Schemata.Security.Foundation
 ```
 
-## Enable security
+## Activate the Resource checks
 
-Add `UseSecurity()` in `Program.cs`:
+In `Program.cs`, add `UseSecurity()` and replace the existing Student resource builder chain in `UseSchemata`:
 
 ```csharp
+using Microsoft.AspNetCore.Builder;
+using Microsoft.AspNetCore.Identity;
+
+// Inside UseSchemata, alongside the existing UseIdentity() registration:
 schema.UseSecurity();
-```
-
-`SchemataSecurityFeature` registers four scoped services with `TryAdd`: an access provider, an
-entitlement provider, a permission resolver, and a permission matcher. Then opt the `Student`
-resource into authorization on the resource builder:
-
-```csharp
 schema.UseResource()
+      .WithAuthentication(IdentityConstants.BearerScheme)
       .WithAuthorization()
       .MapHttp()
       .Use<Student, StudentRequest, StudentDetail, StudentSummary>();
 ```
 
-`WithAuthorization()` registers two advisor families per operation: the anonymous advisors (which
-mark operations allowed by an entity's `[Anonymous]` attribute) run first, then the authorize
-advisors (which call the access and entitlement providers). Without `WithAuthorization()`, the
-providers are never invoked. Advisor orders are listed in [Security](../documents/security.md).
+Use `.Use<Student>()` if you have kept the entity as the only role. `UseSecurity()` supplies the default services. `WithAuthentication()` activates the authentication wrap and selects the Identity bearer scheme for the Resource endpoint. `WithAuthorization()` activates the coarse check and the Resource access and entitlement stages. `[Anonymous]` operations bypass the authentication and access checks, but still use registered entitlement filters.
 
-## How permissions work
+## Grant operation permissions
 
-`DefaultAccessProvider` denies any unauthenticated caller, then resolves a permission and asks the
-matcher whether the principal holds it. `DefaultPermissionResolver` produces `{entity}.{operation}`
-in kebab-case. For `Student`:
+The default resolver uses the kebab-case CLR entity type and operation. The default matcher reads `role` claims. Grant `student.list` to list, `student.create` to create, and `student.get`, `student.update`, or `student.delete` for the other verbs. The claim `student.*` grants every Student operation; `*.list` matches List for a two-segment permission. A bare `*` does not match these permissions.
 
-| Operation | Permission       |
-| --------- | ---------------- |
-| List      | `student.list`   |
-| Get       | `student.get`    |
-| Create    | `student.create` |
-| Update    | `student.update` |
-| Delete    | `student.delete` |
-
-`DefaultPermissionMatcher` reads claims of the type in `SchemataSecurityOptions.PermissionClaimType`
-(default `"role"`) and supports exact matches plus a single `*` wildcard segment:
-
-- `student.*` grants every operation on `Student`.
-- `*.list` grants `List` on any single-word entity.
-- A bare `*` matches nothing.
-
-## Assign permission claims
+For a local test account, grant `student.*` in trusted code after Alice has registered, then sign in again to get a token containing the new claim. Never expose this grant on a public registration route:
 
 ```csharp
-var user = await userManager.FindByEmailAsync("alice@example.com");
-await userManager.AddClaimAsync(user!, new Claim("role", "student.*"));
-```
-
-## Custom access provider
-
-Register a closed-generic `IAccessProvider<Student, StudentRequest>` to authorize one entity; the
-open-generic default covers the rest:
-
-```csharp
+using System;
 using System.Security.Claims;
-using System.Threading;
-using System.Threading.Tasks;
-using Schemata.Security.Skeleton;
-using static Schemata.Abstractions.SchemataConstants;
+using Microsoft.AspNetCore.Identity;
+using Microsoft.Extensions.DependencyInjection;
+using Schemata.Identity.Skeleton.Entities;
 
-public sealed class StudentAccessProvider : IAccessProvider<Student, StudentRequest>
-{
-    public Task<bool> HasAccessAsync(
-        Student?                      entity,
-        AccessContext<StudentRequest> context,
-        ClaimsPrincipal?              principal,
-        CancellationToken             ct = default)
-    {
-        // context.Operation is "List" / "Get" / "Create" / "Update" / "Delete"
-        return Task.FromResult(principal?.Identity?.IsAuthenticated == true);
-    }
-}
+// In an administrator-controlled service scope:
+var users = scope.ServiceProvider.GetRequiredService<UserManager<SchemataUser>>();
+var alice = await users.FindByEmailAsync("alice@example.com")
+    ?? throw new InvalidOperationException("Register Alice before granting permissions.");
+var result = await users.AddClaimAsync(alice, new Claim("role", "student.*"));
+if (!result.Succeeded)
+    throw new InvalidOperationException("The Student permission was not granted.");
 ```
 
-A closed-generic registration takes precedence over the open-generic default no matter where it
-appears in startup:
+## Limit list visibility
 
-```csharp
-schema.UseSecurity();
-schema.ConfigureServices(services =>
-    services.AddScoped<IAccessProvider<Student, StudentRequest>, StudentAccessProvider>());
-```
+Add `IOwnable` and populate `Owner` as described in [Ownership and row ACL](../cookbook/ownership-and-row-acl.md). Use the caller's canonical subject as the value, not the username or UID. Update the database schema before starting the app.
 
-## Row-level filtering
-
-`IEntitlementProvider<T, TRequest>` returns a LINQ predicate composed into the repository query, or
-`null` for no filter. The default returns `null`. To restrict each user to their own rows, first add
-the `IOwnable` trait to `Student.cs`:
-
-```csharp
-using Microsoft.EntityFrameworkCore;
-using Schemata.Abstractions.Entities;
-
-[PrimaryKey(nameof(Uid))]
-[CanonicalName("students/{student}")]
-public class Student : IIdentifier, ICanonicalName, ITimestamp, ISoftDelete, IConcurrency, IOwnable
-{
-    // ... the properties from the earlier guides
-
-    // IOwnable
-    public string? Owner { get; set; }
-}
-```
-
-Delete `app.db` so EF Core recreates the schema with the new `Owner` column. Then filter on it:
+A Resource List entitlement provider receives `ListRequest` as its payload type argument. Register this provider if the List operation needs its own row filter in addition to the repository policy, or use it with another trusted mechanism that stamps `Owner` at insert:
 
 ```csharp
 using System;
@@ -132,66 +63,59 @@ using System.Linq.Expressions;
 using System.Security.Claims;
 using System.Threading;
 using System.Threading.Tasks;
+using Schemata.Abstractions.Resource;
 using Schemata.Security.Skeleton;
 using static Schemata.Abstractions.SchemataConstants;
 
-public sealed class StudentEntitlementProvider
-    : IEntitlementProvider<Student, StudentRequest>
+public sealed class StudentListEntitlement : IEntitlementProvider<Student, ListRequest>
 {
     public Task<Expression<Func<Student, bool>>?> GenerateEntitlementExpressionAsync(
-        AccessContext<StudentRequest> context,
-        ClaimsPrincipal?              principal,
-        CancellationToken             ct = default)
+        AccessContext<ListRequest> context,
+        ClaimsPrincipal? principal,
+        CancellationToken ct = default)
     {
-        var id = principal?.FindFirstValue(IdentityClaims.Subject);
-
-        Expression<Func<Student, bool>> filter = string.IsNullOrEmpty(id)
-            ? _ => false
-            : s => s.Owner == id;
-
+        var subject = principal?.FindFirstValue(IdentityClaims.Subject);
+        Expression<Func<Student, bool>> filter = string.IsNullOrEmpty(subject)
+            ? student => false
+            : student => student.Owner == subject;
         return Task.FromResult<Expression<Func<Student, bool>>?>(filter);
     }
 }
 ```
 
-The Identity bridge supplies `IdentityClaims.Subject` as the canonical user name (`users/{uid}`), so the
-filter compares `Owner` with the same canonical reference used by the ownership advisor.
+```csharp
+using Microsoft.Extensions.DependencyInjection;
+using Schemata.Abstractions.Resource;
+using Schemata.Security.Skeleton;
 
-Populating `Owner` on create is your side of the contract — set it in an add advisor, or wire the
-`Schemata.Entity.Owner` package's `UseOwner()` which fills it through an `IOwnerResolver` (see the
-[ownership cookbook](../cookbook/ownership-and-row-acl.md)). Register the provider the same way as
-the access provider. Entitlement filtering applies to List, Get, Update, and Delete; Create has no
-entitlement step.
+// Inside UseSchemata:
+schema.ConfigureServices(services =>
+    services.AddScoped<IEntitlementProvider<Student, ListRequest>, StudentListEntitlement>());
+```
+
+The default entitlement provider returns `null` for uncustomized payloads. A List-only entitlement does not protect Get, Update, Delete, or custom methods. Use repository ownership or provide the corresponding operation policies when those operations must protect the same rows. See [Security](../documents/security.md#extension-points) for choosing `IAccessProvider` instead of a row predicate.
 
 ## Verify
 
-```shell
-dotnet run
-```
+Start the app and use [the Identity login request](identity.md) to obtain a fresh token. Replace the example token before running the requests. The commands and responses below describe expected behavior; the integration was traced in source, not executed.
 
 ```shell
-# Login as Alice (Identity guide)
-curl -X POST http://localhost:5000/Authenticate/Login \
-     -H "Content-Type: application/json" \
-     -d '{"username":"alice","password":"P@ssw0rd!"}'
+ACCESS_TOKEN='paste-alices-access-token-here'
 
-# Create a student — succeeds with the student.* claim
-curl -X POST http://localhost:5000/v1/students \
-     -H "Content-Type: application/json" \
-     -H "Authorization: Bearer <alice_token>" \
-     -d '{"full_name":"Bob","age":22}'
-
-# Without a token the access provider denies the request: 403
-curl http://localhost:5000/v1/students
+curl -i http://localhost:5000/v1/students
+curl -i http://localhost:5000/v1/students \
+     -H "Authorization: Bearer $ACCESS_TOKEN"
 ```
+
+Expect 401 without a token, 403 with a valid token lacking `student.list`, and a list of Alice's rows with the granted permission. Create a row as a second permitted test user, then repeat as Alice to distinguish an actual row filter from a list that happens to be empty.
 
 ## Next steps
 
-- [Authorization](authorization.md) — issue OAuth 2.0 / OpenID Connect tokens that carry the same claims
-- [Multi-Tenancy](multi-tenancy.md) — combine row-level security with per-tenant isolation
-- [gRPC Transport](grpc-transport.md) — the same authorization advisors apply to gRPC
+- [Apply repository ownership](../cookbook/ownership-and-row-acl.md) to protect more than the List operation.
+- [Expose a gRPC adapter](grpc-transport.md) and exercise authentication and permissions there too.
 
 ## See also
 
-- [Security](../documents/security.md) — providers, permission resolution, advisor orders
-- [Ownership](../documents/repository/ownership.md) — `UseOwner()` for automatic ownership filtering
+- [Security](../documents/security.md)
+- [Repository ownership](../documents/repository/ownership.md)
+- [Resource authorization requirements](../documents/resource/aip-business-logic.md#requirement-matrix)

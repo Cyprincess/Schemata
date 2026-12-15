@@ -2,7 +2,6 @@ using System;
 using System.Collections.Generic;
 using System.Linq;
 using System.Threading.Tasks;
-using Schemata.Common;
 using Schemata.Entity.LinqToDB.Integration.Tests.Fixtures;
 using Xunit;
 
@@ -37,7 +36,7 @@ public class AddRangeShould : IAsyncLifetime
                 foreach (var student in batch) {
                     var found = await verifier.FirstOrDefaultAsync<Student>(q => q.Where(s => s.Uid == student.Uid));
                     Assert.NotNull(found);
-                    Assert.Equal(student.Name, found!.Name);
+                    Assert.Equal(student.Name, found.Name);
                 }
             }
         }
@@ -59,7 +58,8 @@ public class AddRangeShould : IAsyncLifetime
                 foreach (var student in batch) {
                     var found = await verifier.FirstOrDefaultAsync<Student>(q => q.Where(s => s.Uid == student.Uid));
                     // The add-concurrency advisor stamps a token per entity before persistence.
-                    Assert.NotEqual(Guid.Empty, found!.Timestamp);
+                    Assert.NotNull(found);
+                    Assert.NotEqual(Guid.Empty, found.Timestamp);
                 }
             }
         }
@@ -92,7 +92,7 @@ public class AddRangeShould : IAsyncLifetime
         var batch = new List<Student>();
         for (var i = 0; i < count; i++) {
             batch.Add(new() {
-                          Uid      = Identifiers.NewUid(),
+                          Uid      = Guid.NewGuid(),
                           FullName = $"{prefix}-{i}",
                           Name     = $"{prefix}-{i}",
                           Age      = 20 + i,

@@ -1,0 +1,187 @@
+<?xml version="1.0" encoding="utf-8"?>
+<xliff xmlns="urn:oasis:names:tc:xliff:document:1.2" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" version="1.2" xsi:schemaLocation="urn:oasis:names:tc:xliff:document:1.2 xliff-core-1.2-transitional.xsd">
+  <file datatype="xml" source-language="en" target-language="pt-BR" original="../InsightResources.resx">
+    <body>
+      <trans-unit id="INSIGHT_ACCESS_DENIED">
+        <source>Access to source '{name}' is denied.</source>
+        <target state="translated">O acesso à origem '{name}' foi negado.</target>
+        <note />
+      </trans-unit>
+      <trans-unit id="INSIGHT_SOURCE_REQUIRES_RESOURCE">
+        <source>A repository source requires a resource parameter.</source>
+        <target state="translated">Uma origem de repositório exige um parâmetro de recurso.</target>
+        <note />
+      </trans-unit>
+      <trans-unit id="INSIGHT_UNKNOWN_SOURCE">
+        <source>Unknown resource '{name}'.</source>
+        <target state="translated">Recurso desconhecido '{name}'.</target>
+        <note />
+      </trans-unit>
+      <trans-unit id="INSIGHT_NODE_UNSUPPORTED">
+        <source>Plan node '{node}' is not supported by the repository driver.</source>
+        <target state="translated">O nó do plano '{node}' não tem suporte do driver do repositório.</target>
+        <note />
+      </trans-unit>
+      <trans-unit id="INSIGHT_NESTED_STAGE_REQUIRED">
+        <source>Plan node '{node}' is not a nested stage.</source>
+        <target state="translated">O nó do plano '{node}' não é um estágio aninhado.</target>
+        <note />
+      </trans-unit>
+      <trans-unit id="INSIGHT_NESTED_COLLECTION_MISSING">
+        <source>Driver '{driver}' returned no child collection for nested selection '{alias}' (path '{field}'); declare Nested or include the child collection in raw rows.</source>
+        <target state="translated">O driver '{driver}' não retornou nenhuma coleção filho para a seleção aninhada '{alias}' (caminho '{field}'); declare Nested ou inclua a coleção filho nas linhas brutas.</target>
+        <note />
+      </trans-unit>
+      <trans-unit id="INSIGHT_NESTED_ANCHOR_INVALID">
+        <source>Nested selection '{alias}' (path '{field}') cannot be anchored to a single source.</source>
+        <target state="translated">A seleção aninhada '{alias}' (caminho '{field}') não pode ser ancorada a uma só origem.</target>
+        <note />
+      </trans-unit>
+      <trans-unit id="INSIGHT_NESTED_NOT_COLLECTION">
+        <source>Nested selection '{alias}' (path '{field}') targets a non-collection value.</source>
+        <target state="translated">A seleção aninhada '{alias}' (caminho '{field}') tem como destino um valor que não é uma coleção.</target>
+        <note />
+      </trans-unit>
+      <trans-unit id="INSIGHT_LOCAL_STAGE_REQUIRED">
+        <source>Plan node '{stage}' is not a local stage.</source>
+        <target state="translated">O nó do plano '{stage}' não é um estágio local.</target>
+        <note />
+      </trans-unit>
+      <trans-unit id="INSIGHT_AGGREGATION_UNSUPPORTED">
+        <source>Unsupported aggregation '{function}'.</source>
+        <target state="translated">Agregação sem suporte: '{function}'.</target>
+        <note />
+      </trans-unit>
+      <trans-unit id="INSIGHT_SOURCE_REQUIRED">
+        <source>The plan has no source.</source>
+        <target state="translated">O plano não tem nenhuma origem.</target>
+        <note />
+      </trans-unit>
+      <trans-unit id="INSIGHT_JOIN_SOURCE_REQUIRED">
+        <source>A join input has no source.</source>
+        <target state="translated">Uma entrada de junção não tem nenhuma origem.</target>
+        <note />
+      </trans-unit>
+      <trans-unit id="INSIGHT_DRIVER_UNREGISTERED">
+        <source>No driver '{driver}' is registered.</source>
+        <target state="translated">Nenhum driver '{driver}' está registrado.</target>
+        <note />
+      </trans-unit>
+      <trans-unit id="INSIGHT_SINGLE_SOURCE_STAGE_REQUIRED">
+        <source>Plan node '{stage}' is not a single-source stage.</source>
+        <target state="translated">O nó do plano '{stage}' não é um estágio de origem única.</target>
+        <note />
+      </trans-unit>
+      <trans-unit id="INSIGHT_AT_LEAST_ONE_SOURCE">
+        <source>At least one source is required.</source>
+        <target state="translated">É necessária pelo menos uma origem.</target>
+        <note />
+      </trans-unit>
+      <trans-unit id="INSIGHT_ALIAS_DUPLICATE">
+        <source>Duplicate source alias '{alias}'.</source>
+        <target state="translated">Alias de origem duplicado '{alias}'.</target>
+        <note />
+      </trans-unit>
+      <trans-unit id="INSIGHT_JOIN_KIND_REQUIRED">
+        <source>A join must specify a kind.</source>
+        <target state="translated">Uma junção deve especificar um tipo.</target>
+        <note />
+      </trans-unit>
+      <trans-unit id="INSIGHT_JOIN_ALREADY_JOINED">
+        <source>Join aliases '{left}' and '{right}' are already joined.</source>
+        <target state="translated">Os alias de junção '{left}' e '{right}' já estão unidos.</target>
+        <note />
+      </trans-unit>
+      <trans-unit id="INSIGHT_JOIN_ALL_CONNECTED">
+        <source>All sources must be connected by joins.</source>
+        <target state="translated">Todas as origens devem estar conectadas por junções.</target>
+        <note />
+      </trans-unit>
+      <trans-unit id="INSIGHT_JOIN_ALIAS_UNKNOWN">
+        <source>Join references unknown alias '{alias}'.</source>
+        <target state="translated">A junção referencia o alias desconhecido '{alias}'.</target>
+        <note />
+      </trans-unit>
+      <trans-unit id="INSIGHT_TOP_SKIP_UNSUPPORTED">
+        <source>Mid-pipeline top/skip is not supported at the top level; use top-level page_size/skip.</source>
+        <target state="translated">Não há suporte para top/skip no meio do pipeline no nível superior; use page_size/skip de nível superior.</target>
+        <note />
+      </trans-unit>
+      <trans-unit id="INSIGHT_TRANSFORM_ONE_OPERATION">
+        <source>A transformation must set exactly one operation.</source>
+        <target state="translated">Uma transformação deve definir exatamente uma operação.</target>
+        <note />
+      </trans-unit>
+      <trans-unit id="INSIGHT_EXPRESSION_LANGUAGE_UNKNOWN">
+        <source>Unknown expression language '{language}'.</source>
+        <target state="translated">Linguagem de expressão desconhecida '{language}'.</target>
+        <note />
+      </trans-unit>
+      <trans-unit id="INSIGHT_EXPRESSION_NOT_VALUE_CAPABLE">
+        <source>Language '{language}' cannot compile value expressions.</source>
+        <target state="translated">A linguagem '{language}' não pode compilar expressões de valor.</target>
+        <note />
+      </trans-unit>
+      <trans-unit id="INSIGHT_EXPRESSION_INVALID">
+        <source>Invalid expression '{expression}'.</source>
+        <target state="translated">A expressão '{expression}' é inválida.</target>
+        <note />
+      </trans-unit>
+      <trans-unit id="INSIGHT_FLAT_SELECTION_TRANSFORMATIONS">
+        <source>A flat selection cannot carry transformations.</source>
+        <target state="translated">Uma seleção simples não pode conter transformações.</target>
+        <note />
+      </trans-unit>
+      <trans-unit id="INSIGHT_SELECTION_ALIAS_REQUIRED">
+        <source>A computed selection requires an alias.</source>
+        <target state="translated">Uma seleção computada exige um alias.</target>
+        <note />
+      </trans-unit>
+      <trans-unit id="INSIGHT_SELECTION_FIELD_REQUIRED">
+        <source>A selection must specify a field.</source>
+        <target state="translated">Uma seleção deve especificar um campo.</target>
+        <note />
+      </trans-unit>
+      <trans-unit id="INSIGHT_NESTED_FIELD_REQUIRED">
+        <source>A nested selection must name its navigation field.</source>
+        <target state="translated">Uma seleção aninhada deve nomear seu campo de navegação.</target>
+        <note />
+      </trans-unit>
+      <trans-unit id="INSIGHT_NESTED_ALIAS_UNKNOWN">
+        <source>A nested selection '{field}' must name an existing source alias.</source>
+        <target state="translated">Uma seleção aninhada '{field}' deve nomear um alias de origem existente.</target>
+        <note />
+      </trans-unit>
+      <trans-unit id="INSIGHT_PUBLIC_FIELD_INVALID">
+        <source>Field '{field}' is not part of the public query model.</source>
+        <target state="new">Field '{field}' is not part of the public query model.</target>
+        <note />
+      </trans-unit>
+      <trans-unit id="INSIGHT_NESTED_PUBLIC_MODEL_REQUIRED">
+        <source>Nested query rows must use their declared public model.</source>
+        <target state="new">Nested query rows must use their declared public model.</target>
+        <note />
+      </trans-unit>
+      <trans-unit id="INSIGHT_REFERENCE_PROVIDER_REQUIRED">
+        <source>Language '{language}' does not provide query field references.</source>
+        <target state="new">Language '{language}' does not provide query field references.</target>
+        <note />
+      </trans-unit>
+      <trans-unit id="INSIGHT_VALUE_TYPE_UNSUPPORTED">
+        <source>Type '{type}' cannot be represented as a public Insight value.</source>
+        <target state="new">Type '{type}' cannot be represented as a public Insight value.</target>
+        <note />
+      </trans-unit>
+      <trans-unit id="INSIGHT_SCAN_LIMIT_EXCEEDED">
+        <source>Insight source scan exceeded the maximum of {cap} rows.</source>
+        <target state="new">Insight source scan exceeded the maximum of {cap} rows.</target>
+        <note />
+      </trans-unit>
+      <trans-unit id="INSIGHT_REFERENCE_ANALYSIS_FAILED">
+        <source>Query field reference analysis failed for language '{language}'.</source>
+        <target state="new">Query field reference analysis failed for language '{language}'.</target>
+        <note />
+      </trans-unit>
+    </body>
+  </file>
+</xliff>

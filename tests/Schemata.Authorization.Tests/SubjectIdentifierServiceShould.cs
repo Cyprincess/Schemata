@@ -84,6 +84,18 @@ public class SubjectIdentifierServiceShould
     }
 
     [Fact]
+    public void Resolve_PairwiseType_Length_Frames_The_Salted_Sector_Tuple() {
+        var service = CreateService(SubjectTypes.Pairwise, Salt);
+        var alpha   = CreateApplication(redirectUri: "https://a.example/callback");
+        var beta    = CreateApplication(redirectUri: "https://a.examplex/callback");
+
+        var first  = service.Resolve("x123", alpha);
+        var second = service.Resolve("123", beta);
+
+        Assert.NotEqual(first, second);
+    }
+
+    [Fact]
     public void Resolve_AppOverride_UsesAppSubjectType() {
         var service     = CreateService(SubjectTypes.Public, Salt);
         var application = CreateApplication(SubjectTypes.Pairwise);
@@ -101,5 +113,15 @@ public class SubjectIdentifierServiceShould
         var result = service.Resolve("user-42", application);
 
         Assert.NotEqual("user-42", result);
+    }
+
+    [Theory]
+    [InlineData(null)]
+    [InlineData("")]
+    [InlineData("   ")]
+    public void Resolve_PairwiseType_ThrowsInvalidOperation_WhenSaltMissing_WhilePublicUnaffected(string? salt) {
+        var service = CreateService(SubjectTypes.Public, salt);
+        Assert.Equal("user-42", service.Resolve("user-42", CreateApplication(SubjectTypes.Public)));
+        Assert.Throws<InvalidOperationException>(() => service.Resolve("user-42", CreateApplication(SubjectTypes.Pairwise)));
     }
 }

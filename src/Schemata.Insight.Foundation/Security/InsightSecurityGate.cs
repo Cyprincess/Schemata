@@ -8,9 +8,10 @@ using Microsoft.Extensions.DependencyInjection;
 using Schemata.Abstractions;
 using Schemata.Abstractions.Exceptions;
 using Schemata.Insight.Skeleton;
+using Schemata.Insight.Skeleton.Queries;
 using Schemata.Security.Skeleton;
 
-namespace Schemata.Insight.Foundation;
+namespace Schemata.Insight.Foundation.Security;
 
 /// <summary>
 ///     Enforces source-level access and produces a row-level entitlement expression for a source's
@@ -19,7 +20,11 @@ namespace Schemata.Insight.Foundation;
 /// </summary>
 public static class InsightSecurityGate
 {
-    private const string Operation = "Insight";
+    static InsightSecurityGate() {
+        InsightLocalization.EnsureRegistered();
+    }
+
+    private const string Operation = InsightConstants.Operations.Insight;
 
     /// <summary>
     ///     Checks source-level access (throwing on denial) and returns the row-level entitlement
@@ -42,9 +47,9 @@ public static class InsightSecurityGate
         var context = new AccessContext<QueryInsightRequest> { Operation = Operation, Request = request };
 
         var access = services.GetService<IAccessProvider<TEntity, QueryInsightRequest>>();
-        if (access is not null && !await access.HasAccessAsync(null, context, principal, ct)) {
+        if (access is not null && await access.HasAccessAsync(null, context, principal, ct) != AccessDecision.Allowed) {
             throw new PermissionDeniedException(
-                SchemataResources.INSIGHT_ACCESS_DENIED,
+                InsightResources.INSIGHT_ACCESS_DENIED,
                 new Dictionary<string, string?> { ["name"] = typeof(TEntity).Name });
         }
 

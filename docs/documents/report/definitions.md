@@ -4,10 +4,15 @@ A report definition resolves to one `QueryInsightRequest`. Reports locate a defi
 `IReportDefinitionStore`, then pass the resolved query through `IReportDefinitionAdvisor` before
 Insight builds the plan.
 
+## Where the code lives
+
+- `src/Schemata.Report.Foundation/Definitions/CompositeReportDefinitionStore.cs` resolves the registered sources in order.
+- `src/Schemata.Report.Foundation/Definitions/ConfigurationReportDefinitionStore.cs` and `DatabaseReportDefinitionStore.cs` load definitions.
+- `src/Schemata.Report.Foundation/SchemataReportBuilder.Dsl.cs` and `Dsl/ReportDefinitionBuilder.cs` register and construct DSL definitions.
+
 ## Definition sources and precedence
 
-`SchemataReportFeature` registers exactly two `IReportDefinitionSource` implementations in this
-order:
+The built-in `IReportDefinitionSource` registrations have this precedence:
 
 | Order | Source | Resolves |
 | ---: | --- | --- |
@@ -15,8 +20,9 @@ order:
 | 2 | `DatabaseReportDefinitionStore<TReport>` | Persisted `TReport` rows through `IRepository<TReport>`. |
 
 `CompositeReportDefinitionStore` resolves sources in DI registration order and returns the first
-result. A configuration definition therefore wins when configuration and database definitions share a
-name. Its periodic listing also suppresses duplicate names in that same order.
+result. A configuration definition wins when both sources resolve the same lookup name.
+Periodic enumeration also suppresses duplicate names and consults earlier sources for shadowing,
+including an earlier definition that is not periodic.
 
 Program-backed definitions are held by `ConfigurationReportDefinitionStore`. `Define` registers an
 `IReportDefinitionProvider` under the report name and writes a program registration into
@@ -32,15 +38,13 @@ The three Report entities carry these `[CanonicalName]` patterns:
 | `SchemataReportSnapshot` | `reports/{report}/snapshots/{snapshot}` | Persisted materialization header. |
 | `SchemataReportSnapshotChunk` | `reports/{report}/snapshots/{snapshot}/chunks/{chunk}` | Internal persisted row-data chunk. |
 
-[AIP-122](https://google.aip.dev/122) specifies resource names as URI-path schemas without a leading
-slash and directs collection identifiers to use plural nouns. `SchemataReport` and
-`SchemataReportSnapshot` are registered by the Report transport features. The chunk entity remains an
-internal storage type: the transport features never register it as a resource, and
-`SchemataReportSnapshotChunkShould.Chunk_Is_Not_Auto_Registered_As_Resource` asserts that boundary.
+Report and snapshot headers are registered resources. Chunks are internal storage rows and are not
+mapped by either Report feature. See [Report transports](transports.md#protocol-requirements) for
+the resource name assessment.
 
-`SchemataReport` stores an expression definition in `Definition`, selects its kind through
-`SourceKind`, and carries `Provider`, `Periodic`, `ScheduleKind`, `CronExpression`, `IntervalTicks`,
-and chunk counts, schema, and an error message when materialization fails.
+`SchemataReport` stores an expression definition in `Definition` or a program provider key in
+`Provider`, selected by `SourceKind`. It also holds periodic schedule settings and retention.
+Snapshot headers, not definition rows, store result schema, counts, and materialization errors.
 
 ## Configuration definitions
 
@@ -49,8 +53,7 @@ expression-backed registration; `SourceKind` defaults to `ReportSourceKind.Expre
 
 ```csharp
 using Microsoft.AspNetCore.Builder;
-using Schemata.Insight.Skeleton;
-using Schemata.Report.Foundation;
+using Schemata.Insight.Skeleton.Queries;
 
 builder.UseSchemata(schema => {
     schema.UseReport(options => options.Definitions.Add(new() {
@@ -95,8 +98,8 @@ builder.UseSchemata(schema => {
 | `Retain(int? days = null, int? count = null)` | Sets the successful-snapshot age and/or count limits. |
 
 `ProgramReportDefinitionProvider.GetDefinitionAsync` builds a fresh `QueryInsightRequest` from the
-DSL definition. Its keyed DI registration uses the report name unless a registration specifies a
-different `Provider` key.
+DSL definition. The DSL registers the provider using the report name as its key.
+Configuration-supplied program registrations can name a different provider key.
 
 ## Database definitions
 

@@ -1,44 +1,27 @@
-# Flow with Events
+# Flow with events
 
 ## What you'll build
 
-A BPMN process that parks at an event-based gateway and resumes when either a message or a signal
-arrives on the event bus. `UseEvent()` on the flow builder wires `FlowEventCatchHandler`, which
-upserts and removes `IRepository<SchemataEventSubscription>` rows as the instance waits and
-advances. Publishing through `IEventBus` lets `FlowEventHandler` correlate the event back to the
-waiting instance.
+Complete an order review to arm a message and a signal catch. Publish one event to demonstrate message delivery, then use a separate instance to verify the signal branch.
 
 ## Prerequisites
 
-- A working Flow setup from [flow.md](../guides/flow.md).
-- A working event bus from [event-bus.md](../guides/event-bus.md).
-- `Schemata.Flow.Event` added to the project.
-- `Schemata.Flow.Http` added to the project (the start call in Step 4 uses its endpoint).
+- The host, repository mappings, and consumer name generation from the [Flow guide](../guides/flow.md).
+- The in-process setup from the [Event Bus guide](../guides/event-bus.md), including a repository for `SchemataEventSubscription` that can join the Flow unit of work.
+- `Schemata.Flow.Event` and `Schemata.Flow.Http`.
 
 ## Step 1: Define the event types
 
 ```csharp
 using Schemata.Event.Skeleton;
 
-// Correlated to one instance (message semantics).
-public sealed class PaymentReceived : IEvent { public string OrderId { get; init; } = ""; }
-
-// Broadcast to all waiting instances (signal semantics).
+public sealed class PaymentReceived : IEvent;
 public sealed class SystemShutdown : IEvent;
 ```
 
-`IEvent` is a marker interface with no members. `PaymentReceived` and `SystemShutdown` are
-distinguished at the BPMN level by which catch event they back; the advisor keys off the
-subscription's `EventType`, so the CLR types serve only as bus routing markers.
+The process catch defines whether the bus event is delivered as a message or signal. The CLR type identifies the event to the bus.
 
-Message versus signal is a property of the BPMN element, not the CLR type. A `Message` catch creates
-a subscription correlated by the instance canonical name; a `Signal` catch creates a broadcast
-subscription with no correlation key.
-
-## Step 2: Model the process
-
-Declare the catches as magic properties and wire them with `.Await(...)`. The first event to fire
-wins; the other subscription is removed as the instance advances.
+## Step 2: Model competing catches
 
 ```csharp
 using Schemata.Flow.Skeleton.Builders;
@@ -46,40 +29,33 @@ using Schemata.Flow.Skeleton.Models;
 
 public sealed class OrderProcess : ProcessDefinition
 {
-    public NoneTask New      { get; } = null!;
-    public NoneTask Fulfill  { get; } = null!;
-    public NoneTask Cancel   { get; } = null!;
-
-    public Message Pay      { get; } = null!;
-    public Signal  Shutdown { get; } = null!;
+    public UserTask Review { get; } = null!;
+    public EndEvent Fulfilled { get; } = null!;
+    public EndEvent Cancelled { get; } = null!;
+    public Message Pay { get; } = null!;
+    public Signal Shutdown { get; } = null!;
 
     public OrderProcess()
     {
-        Pay.Name      = "payment-received";
-        Shutdown.Name = "system-shutdown";
+        Pay.Name = "orders/payment-received";
+        Shutdown.Name = "system/shutdown";
 
-        this.Start().Go(New);
-
-        this.During(New).Await(
-            this.On(Pay).Go(Fulfill),
-            this.On(Shutdown).Go(Cancel));
-
-        this.During(Fulfill).End();
-        this.During(Cancel).End();
+        this.Start().Go(Review);
+        this.During(Review).Await(
+            this.On(Pay).Go(Fulfilled),
+            this.On(Shutdown).Go(Cancelled));
     }
 }
 ```
 
-`.Await(...)` builds an event-based gateway with one intermediate catch per branch. `Message.Name`
-and `Signal.Name` (`payment-received`, `system-shutdown`) are the BPMN-level names the
-subscription carries as its `EventType`. `Name` is settable on `Message` and `Signal` after
-construction.
+`.Await(...)` creates an event-based gateway with one intermediate catch per branch. Set the catch names to the same names used by the event registry; subscription lookup compares the dispatched wire name against the stored catch `EventType`.
 
-## Step 3: Register and enable flow events
-
-`UseEvent()` chains off the `SchemataFlowBuilder` that `UseFlow` returns:
+## Step 3: Register the process and bus routing
 
 ```csharp
+using Microsoft.AspNetCore.Builder;
+using Schemata.Flow.StateMachine.Extensions;
+
 builder.UseSchemata(schema => {
     schema.UseEvent()
           .RegisterEvent<PaymentReceived>("orders/payment-received")
@@ -95,132 +71,56 @@ builder.UseSchemata(schema => {
 });
 ```
 
-`MapHttp()` exposes the process verbs over HTTP; the start call in Step 4 goes through it.
+The Flow-builder `UseEvent()` registers catch arming and an event handler. Keep one bus configuration if the host already enables it.
 
-The flow-builder `UseEvent()` adds `SchemataFlowEventFeature` (priority `480_300_000`). It depends
-on both `SchemataFlowFeature` and `SchemataEventFeature`, so `UseEvent()` composes at any position
-in the builder chain. The bus still needs a producer and a consumer for events to flow.
+## Step 4: Start the process and complete review
 
-`SchemataFlowEventFeature.ConfigureServices` registers `FlowEventCatchHandler` as a scoped
-`IFlowCatchHandler` and `FlowEventHandler` as a scoped `IEventHandler<IEvent>`.
-
-**Check:** the app starts and `IRepository<SchemataEventSubscription>` resolves from DI.
-
-## Step 4: Start an instance
-
-`Schemata.Flow.Http` provides the start endpoint:
-
-```
+```http
 POST /v1/processes:start
 Content-Type: application/json
 
-{ "definitionName": "OrderProcess" }
+{ "definition_name": "OrderProcess" }
 ```
 
-The engine advances through the start event and parks at the event-based gateway.
-`FlowEventCatchHandler` runs inside the transition's unit of work and adds two subscriptions that
-commit atomically with the transition:
+Use the returned process ID in the next route; `p1` is the ID in `processes/p1`:
 
-- `flow:{processName}:{payElementId}:{tokenName}` with `CorrelationKey = {processName}` and the
-  waiting token's canonical name in the `Token` column, for the message catch.
-- `flow:{processName}:{shutdownElementId}:broadcast` with `CorrelationKey = null` and
-  `Token = null`, for the signal catch.
+```http
+POST /v1/processes/p1:complete
+Content-Type: application/json
 
-The registered process name is the type name, `OrderProcess`. Message subscriptions are
-token-scoped so two tokens waiting on the same message correlate deterministically; signals stay
-process-level broadcasts. Boundary message and signal catches attached to the activity hosting an
-active token are armed the same way — the advisor follows the token's active state rather than a
-waiting element for those.
+{}
+```
 
-**Check:** `POST /v1/processes:start` returns `200 OK` with the process row; two
-`SchemataEventSubscription` rows appear in the repository.
+The completion parks the token at the gateway. Verify that the subscription repository holds a message row addressed to the token and a signal row addressed to the process. Both rows commit with the transition.
 
-## Step 5: Correlate a message to advance one instance
+## Step 5: Publish a message and verify the branch
 
-Publishing the business event is application code; only this part needs a controller:
+In application code with an injected `IEventBus` and a `CancellationToken ct`, publish while only the example instance is waiting for payment:
 
 ```csharp
-using System.Threading;
-using System.Threading.Tasks;
-using Microsoft.AspNetCore.Mvc;
-using Schemata.Event.Skeleton;
-
-public sealed class OrdersController(IEventBus bus) : ControllerBase
-{
-    [HttpPost("orders/{name}/pay")]
-    public async Task<IActionResult> Pay(string name, CancellationToken ct) {
-        await bus.PublishAsync(new PaymentReceived { OrderId = name }, ct);
-        return Accepted();
-    }
-}
+await bus.PublishAsync(new PaymentReceived(), ct);
 ```
 
-When the consumer dispatches `PaymentReceived`, the bus populates
-`IEventDispatchContext.MatchedSubscriptions`. `FlowEventHandler.HandleAsync` serializes the
-inbound event to JSON once, then iterates the matches. Because the subscription's
-`CorrelationKey` is non-null, it invokes `CorrelateMessageHandler` with
-`MessageName = sub.EventType`, the serialized payload, and `Token = sub.Token`, so the waiting
-instance receives both the BPMN-level event name and the event body.
+Read the transition history at `GET /v1/processes/p1/transitions`. The message catch routes to `Fulfilled`; the two subscriptions for this wait are removed. Message delivery addresses the token named on each matching subscription. The built-in bridge does not select a single order from the payload, so use a direct process `:correlate` call when your caller needs to target one known process among multiple matching waits.
 
-The correlated instance advances from the gateway to `Fulfill`, then to the end event.
+## Step 6: Publish a signal and verify the branch
 
-**Check:** the `SchemataProcess` row for that instance ends with `WaitingAtName = null`; both of its
-subscriptions are gone.
-
-## Step 6: Throw a signal to advance every waiting instance
-
-Add a second action to the same controller:
+Start and complete review on fresh instances, then publish through the same bus:
 
 ```csharp
-[HttpPost("system/shutdown")]
-public async Task<IActionResult> Shutdown(CancellationToken ct) {
-    await bus.PublishAsync(new SystemShutdown(), ct);
-    return Accepted();
-}
+await bus.PublishAsync(new SystemShutdown(), ct);
 ```
 
-For signal subscriptions, `CorrelationKey` is null. `FlowEventHandler` invokes `ThrowSignalHandler`
-once per distinct `EventType`, again forwarding the serialized payload. The handler drives
-`FlowRunner.ThrowSignalAsync`, which snapshots the waiting processes whose definition declares the
-named signal and advances each one through `Cancel` to its end. Every target commits on its own, and
-the call returns a `SignalDeliveryResult` per target — `ThrowSignalHandler` does not surface them, so
-a component that needs to know which targets landed should call the runner directly.
-
-**Check:** every instance parked at the gateway transitions to complete via the `Cancel` path.
+Each matched target process receives one signal delivery for the event. Read its transition history to verify the `Cancelled` branch. This is the **end event name**; the process itself completes normally.
 
 ## Common pitfalls
 
-**The event bus needs a producer and consumer.** `SchemataFlowEventFeature` pulls in
-`SchemataEventFeature` through `[DependsOn]`, but without `UseProducer` and `UseConsumer` published
-events are dropped. Configure the transports on the schema-level `UseEvent()`.
-
-**`FlowEventHandler` works off the dispatch context.** It reads
-`IEventDispatchContext.MatchedSubscriptions`, which the bus fills before handler dispatch. Calling
-`FlowRunner.CorrelateAsync` or `FlowRunner.ThrowSignalAsync` directly bypasses that context; use
-them for out-of-band correlation from your own code paths. Inject `FlowRunner` rather than
-`IFlowRunner` to access those methods.
-
-**Two names, two layers.** `Message.Name` / `Signal.Name` (`payment-received`) is the BPMN
-subscription `EventType`. The wire name registered with `RegisterEvent<T>` (`orders/payment-received`)
-is the transport routing key. They are separate identifiers; the handler bridges from the routed
-event to the BPMN-level name through the matched subscription row.
-
-**The payload crosses onto the BPMN side as JSON.** `FlowEventHandler` serializes the CLR event
-the publisher passed to `bus.PublishAsync` and forwards the JSON as `Payload` to
-`CorrelateMessageHandler` / `ThrowSignalHandler`. What the engine does with the payload is the
-runtime's business — a typed `Message<TPayload>` / `Signal<TPayload>` declaration lets the engine
-bind it back to a typed value; without one, treat the payload as an opaque JSON string.
-
-**A bound source shows the business node, never the gateway.** While the instance waits at the
-event-based gateway, a projected source state member carries the name of the activity the token
-arrived from (`New` in this recipe), not the synthetic `Await_*` gateway name; the gateway name
-lives on the token row's `WaitingAtName`. Under the default `Auto` projection the member flips to
-the process lifecycle state (`Completed`) once the process ends. Treat projected values as part of
-your API surface: renaming `New` or `Fulfill` changes what consumers read from the source row.
+- **Catch names must match the bus event names.** A CLR type registered under a different wire name does not match the subscription.
+- **Fields on the event are payload, not routing metadata.** The bus checks `EventType` and any configured `CorrelationFilter`; it does not match payload fields or use `CorrelationKey` to select subscriptions.
+- **The first transition from review arms the catches.** Starting the process alone leaves the token on `Review`.
 
 ## See also
 
-- [flow.md](../guides/flow.md) — BPMN basics and `UseFlow`
-- [event-bus.md](../guides/event-bus.md) — `UseEvent`, producers, consumers, handlers
-- [flow-with-timers.md](flow-with-timers.md) — intermediate timer catches
-- [event.md](../documents/flow/event.md) — the advisor and subscription internals
+- [Flow event integration](../documents/flow/event.md)
+- [Flow HTTP transport](../documents/flow/http.md)
+- [Flow with timers](flow-with-timers.md)

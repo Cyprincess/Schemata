@@ -1,0 +1,187 @@
+<?xml version="1.0" encoding="utf-8"?>
+<xliff xmlns="urn:oasis:names:tc:xliff:document:1.2" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" version="1.2" xsi:schemaLocation="urn:oasis:names:tc:xliff:document:1.2 xliff-core-1.2-transitional.xsd">
+  <file datatype="xml" source-language="en" target-language="zh-Hans" original="../InsightResources.resx">
+    <body>
+      <trans-unit id="INSIGHT_ACCESS_DENIED">
+        <source>Access to source '{name}' is denied.</source>
+        <target state="translated">对源 '{name}' 的访问被拒绝。</target>
+        <note />
+      </trans-unit>
+      <trans-unit id="INSIGHT_SOURCE_REQUIRES_RESOURCE">
+        <source>A repository source requires a resource parameter.</source>
+        <target state="translated">存储库源需要资源参数。</target>
+        <note />
+      </trans-unit>
+      <trans-unit id="INSIGHT_UNKNOWN_SOURCE">
+        <source>Unknown resource '{name}'.</source>
+        <target state="translated">未知的资源 '{name}'。</target>
+        <note />
+      </trans-unit>
+      <trans-unit id="INSIGHT_NODE_UNSUPPORTED">
+        <source>Plan node '{node}' is not supported by the repository driver.</source>
+        <target state="translated">存储库驱动程序不支持计划节点 '{node}'。</target>
+        <note />
+      </trans-unit>
+      <trans-unit id="INSIGHT_NESTED_STAGE_REQUIRED">
+        <source>Plan node '{node}' is not a nested stage.</source>
+        <target state="translated">计划节点 '{node}' 不是嵌套阶段。</target>
+        <note />
+      </trans-unit>
+      <trans-unit id="INSIGHT_NESTED_COLLECTION_MISSING">
+        <source>Driver '{driver}' returned no child collection for nested selection '{alias}' (path '{field}'); declare Nested or include the child collection in raw rows.</source>
+        <target state="translated">驱动程序 '{driver}' 未为嵌套选择 '{alias}'(路径 '{field}')返回子集合;请声明 Nested,或在原始行中包含子集合。</target>
+        <note />
+      </trans-unit>
+      <trans-unit id="INSIGHT_NESTED_ANCHOR_INVALID">
+        <source>Nested selection '{alias}' (path '{field}') cannot be anchored to a single source.</source>
+        <target state="translated">嵌套选择 '{alias}'(路径 '{field}')无法锚定到单一源。</target>
+        <note />
+      </trans-unit>
+      <trans-unit id="INSIGHT_NESTED_NOT_COLLECTION">
+        <source>Nested selection '{alias}' (path '{field}') targets a non-collection value.</source>
+        <target state="translated">嵌套选择 '{alias}'(路径 '{field}')以非集合值为目标。</target>
+        <note />
+      </trans-unit>
+      <trans-unit id="INSIGHT_LOCAL_STAGE_REQUIRED">
+        <source>Plan node '{stage}' is not a local stage.</source>
+        <target state="translated">计划节点 '{stage}' 不是本地阶段。</target>
+        <note />
+      </trans-unit>
+      <trans-unit id="INSIGHT_AGGREGATION_UNSUPPORTED">
+        <source>Unsupported aggregation '{function}'.</source>
+        <target state="translated">不支持的聚合 '{function}'。</target>
+        <note />
+      </trans-unit>
+      <trans-unit id="INSIGHT_SOURCE_REQUIRED">
+        <source>The plan has no source.</source>
+        <target state="translated">计划没有源。</target>
+        <note />
+      </trans-unit>
+      <trans-unit id="INSIGHT_JOIN_SOURCE_REQUIRED">
+        <source>A join input has no source.</source>
+        <target state="translated">联接输入没有源。</target>
+        <note />
+      </trans-unit>
+      <trans-unit id="INSIGHT_DRIVER_UNREGISTERED">
+        <source>No driver '{driver}' is registered.</source>
+        <target state="translated">未注册驱动程序 '{driver}'。</target>
+        <note />
+      </trans-unit>
+      <trans-unit id="INSIGHT_SINGLE_SOURCE_STAGE_REQUIRED">
+        <source>Plan node '{stage}' is not a single-source stage.</source>
+        <target state="translated">计划节点 '{stage}' 不是单源阶段。</target>
+        <note />
+      </trans-unit>
+      <trans-unit id="INSIGHT_AT_LEAST_ONE_SOURCE">
+        <source>At least one source is required.</source>
+        <target state="translated">至少需要一个源。</target>
+        <note />
+      </trans-unit>
+      <trans-unit id="INSIGHT_ALIAS_DUPLICATE">
+        <source>Duplicate source alias '{alias}'.</source>
+        <target state="translated">源别名 '{alias}' 重复。</target>
+        <note />
+      </trans-unit>
+      <trans-unit id="INSIGHT_JOIN_KIND_REQUIRED">
+        <source>A join must specify a kind.</source>
+        <target state="translated">联接必须指定类型。</target>
+        <note />
+      </trans-unit>
+      <trans-unit id="INSIGHT_JOIN_ALREADY_JOINED">
+        <source>Join aliases '{left}' and '{right}' are already joined.</source>
+        <target state="translated">联接别名 '{left}' 和 '{right}' 已联接。</target>
+        <note />
+      </trans-unit>
+      <trans-unit id="INSIGHT_JOIN_ALL_CONNECTED">
+        <source>All sources must be connected by joins.</source>
+        <target state="translated">所有源都必须通过联接连通。</target>
+        <note />
+      </trans-unit>
+      <trans-unit id="INSIGHT_JOIN_ALIAS_UNKNOWN">
+        <source>Join references unknown alias '{alias}'.</source>
+        <target state="translated">联接引用了未知别名 '{alias}'。</target>
+        <note />
+      </trans-unit>
+      <trans-unit id="INSIGHT_TOP_SKIP_UNSUPPORTED">
+        <source>Mid-pipeline top/skip is not supported at the top level; use top-level page_size/skip.</source>
+        <target state="translated">不支持在顶层使用管道中段的 top/skip;请使用顶层的 page_size/skip。</target>
+        <note />
+      </trans-unit>
+      <trans-unit id="INSIGHT_TRANSFORM_ONE_OPERATION">
+        <source>A transformation must set exactly one operation.</source>
+        <target state="translated">一个转换必须恰好设置一个操作。</target>
+        <note />
+      </trans-unit>
+      <trans-unit id="INSIGHT_EXPRESSION_LANGUAGE_UNKNOWN">
+        <source>Unknown expression language '{language}'.</source>
+        <target state="translated">未知的表达式语言 '{language}'。</target>
+        <note />
+      </trans-unit>
+      <trans-unit id="INSIGHT_EXPRESSION_NOT_VALUE_CAPABLE">
+        <source>Language '{language}' cannot compile value expressions.</source>
+        <target state="translated">语言 '{language}' 无法编译值表达式。</target>
+        <note />
+      </trans-unit>
+      <trans-unit id="INSIGHT_EXPRESSION_INVALID">
+        <source>Invalid expression '{expression}'.</source>
+        <target state="translated">表达式 '{expression}' 无效。</target>
+        <note />
+      </trans-unit>
+      <trans-unit id="INSIGHT_FLAT_SELECTION_TRANSFORMATIONS">
+        <source>A flat selection cannot carry transformations.</source>
+        <target state="translated">扁平选择不能包含转换。</target>
+        <note />
+      </trans-unit>
+      <trans-unit id="INSIGHT_SELECTION_ALIAS_REQUIRED">
+        <source>A computed selection requires an alias.</source>
+        <target state="translated">计算的选择需要别名。</target>
+        <note />
+      </trans-unit>
+      <trans-unit id="INSIGHT_SELECTION_FIELD_REQUIRED">
+        <source>A selection must specify a field.</source>
+        <target state="translated">选择必须指定字段。</target>
+        <note />
+      </trans-unit>
+      <trans-unit id="INSIGHT_NESTED_FIELD_REQUIRED">
+        <source>A nested selection must name its navigation field.</source>
+        <target state="translated">嵌套选择必须指定其导航字段。</target>
+        <note />
+      </trans-unit>
+      <trans-unit id="INSIGHT_NESTED_ALIAS_UNKNOWN">
+        <source>A nested selection '{field}' must name an existing source alias.</source>
+        <target state="translated">嵌套选择 '{field}' 必须指定现有的源别名。</target>
+        <note />
+      </trans-unit>
+      <trans-unit id="INSIGHT_PUBLIC_FIELD_INVALID">
+        <source>Field '{field}' is not part of the public query model.</source>
+        <target state="new">Field '{field}' is not part of the public query model.</target>
+        <note />
+      </trans-unit>
+      <trans-unit id="INSIGHT_NESTED_PUBLIC_MODEL_REQUIRED">
+        <source>Nested query rows must use their declared public model.</source>
+        <target state="new">Nested query rows must use their declared public model.</target>
+        <note />
+      </trans-unit>
+      <trans-unit id="INSIGHT_REFERENCE_PROVIDER_REQUIRED">
+        <source>Language '{language}' does not provide query field references.</source>
+        <target state="new">Language '{language}' does not provide query field references.</target>
+        <note />
+      </trans-unit>
+      <trans-unit id="INSIGHT_VALUE_TYPE_UNSUPPORTED">
+        <source>Type '{type}' cannot be represented as a public Insight value.</source>
+        <target state="new">Type '{type}' cannot be represented as a public Insight value.</target>
+        <note />
+      </trans-unit>
+      <trans-unit id="INSIGHT_SCAN_LIMIT_EXCEEDED">
+        <source>Insight source scan exceeded the maximum of {cap} rows.</source>
+        <target state="new">Insight source scan exceeded the maximum of {cap} rows.</target>
+        <note />
+      </trans-unit>
+      <trans-unit id="INSIGHT_REFERENCE_ANALYSIS_FAILED">
+        <source>Query field reference analysis failed for language '{language}'.</source>
+        <target state="new">Query field reference analysis failed for language '{language}'.</target>
+        <note />
+      </trans-unit>
+    </body>
+  </file>
+</xliff>

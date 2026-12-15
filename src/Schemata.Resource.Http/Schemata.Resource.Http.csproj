@@ -15,4 +15,8 @@
     <ProjectReference Include="..\Schemata.Transport.Http\Schemata.Transport.Http.csproj" />
   </ItemGroup>
 
+  <ItemGroup>
+    <AssemblyAttribute Include="Schemata.Abstractions.SchemataExtensionAssemblyAttribute" />
+  </ItemGroup>
+
 </Project>
