@@ -173,6 +173,8 @@
   items:
     - name: Overview
       href: push/overview.md
+    - name: Control Plane
+      href: push/control-plane.md
     - name: Dispatch
       href: push/dispatch.md
     - name: Subscriptions
