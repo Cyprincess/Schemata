@@ -184,6 +184,12 @@ pipeline.
 - A `*` wildcard claim only matches permissions with the same segment count. `student.*` does not
   match a three-segment permission.
 
+## Verify a stored credential
+
+`SecretVerifier` resolves the password hasher by the stored algorithm, defaulting to PBKDF2.
+For a shared secret it compares UTF-8 bytes with `CryptographicOperations.FixedTimeEquals`.
+Both paths reject blank values. See `src/Schemata.Security.Foundation/Services/SecretVerifier.cs`.
+
 ## See also
 
 - [Access Control](../guides/access-control.md) — a worked roles-and-row-level-security setup
