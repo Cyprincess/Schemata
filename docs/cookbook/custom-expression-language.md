@@ -1,194 +1,114 @@
-# Custom Expression Language
+# Custom expression language
 
 ## What you'll build
 
-A minimal `IExpressionCompiler` for a "Simple" filter language, registered through the expression language builder seam and enabled on a module. The compiler matches every row, so the focus stays on language registration, profile selection, and resource list integration.
+Add a `simple` resource filter that accepts `full_name = 'Alice'` on the Student API. The compiler emits a LINQ predicate for the repository query. The language is predicate-only and uses strict filtering.
 
 ## Prerequisites
 
-- Familiarity with [Expressions Overview](../documents/expressions/overview.md).
-- NuGet packages: `Schemata.Expressions.Skeleton` and the module package you want to configure.
+- The HTTP Student API and database from [Getting started](../guides/getting-started.md).
+- A reference to `Schemata.Expressions.Skeleton` in the project that implements the language.
+- Two students with different `FullName` values, one of them `Alice`.
 
-## Step 1: Implement the AST node
+## Step 1: Parse and compile the filter
 
-`IExpressionTree` requires a `Language` property. The AST root also carries the source string used for cache keying:
-
-```csharp
-using Schemata.Expressions.Skeleton;
-
-public static class SimpleLanguage
-{
-    public const string Name = "simple";
-}
-
-public sealed class SimpleTree : IExpressionTree
-{
-    public SimpleTree(string source) { Source = source; }
-
-    public string Language => SimpleLanguage.Name;
-    public string Source { get; }
-}
-```
-
-**Assertion:** `new SimpleTree("*").Language` is `"simple"`.
-
-## Step 2: Implement the compiler
+Add `SimpleCompiler.cs` next to `Student.cs`. Parse first, keeping the decoded value in an immutable tree. This grammar accepts exactly one equality and has no escaping inside the quoted value.
 
 ```csharp
 using System;
 using System.Linq.Expressions;
+using System.Text.RegularExpressions;
 using Schemata.Expressions.Skeleton;
+
+public sealed record SimpleTree(string FullName) : IExpressionTree
+{
+    public string Language => SimpleCompiler.Name;
+}
 
 public sealed class SimpleCompiler : IExpressionCompiler
 {
-    public string Language => SimpleLanguage.Name;
+    public const string Name = "simple";
+    public string Language => Name;
 
-    public IExpressionTree Parse(string source) {
-        var key = ExpressionCacheKey.Create(Language, source, null, null, null);
-        return ExpressionCache.GetOrAddTree(key, () => new SimpleTree(source));
+    public IExpressionTree Parse(string source)
+    {
+        var match = Regex.Match(source, @"\Afull_name\s*=\s*'([^']*)'\z", RegexOptions.CultureInvariant);
+        if (!match.Success) {
+            throw new ExpressionException("Expected full_name = 'value'.");
+        }
+
+        return new SimpleTree(match.Groups[1].Value);
     }
 
     public Expression<Func<TContext, TResult>> Compile<TContext, TResult>(
-        IExpressionTree tree,
-        ExpressionCompileOptions? options = null) {
-        if (tree is not SimpleTree node) {
-            throw new ArgumentException("Tree must be a SimpleTree.", nameof(tree));
+        IExpressionTree tree, ExpressionCompileOptions? options = null)
+    {
+        if (tree is not SimpleTree filter || typeof(TContext) != typeof(Student) || typeof(TResult) != typeof(bool)) {
+            throw new ExpressionException("The simple language compiles Student predicates only.");
         }
 
-        if (typeof(TResult) != typeof(bool)) {
-            throw new NotSupportedException("SimpleCompiler only supports a bool result.");
-        }
-
-        var key = ExpressionCacheKey.Create(
-            Language,
-            node.Source,
-            typeof(TContext),
-            typeof(TResult),
-            ExpressionCompileOptions.Fingerprint(options));
-
-        return ExpressionCache.GetOrAddExpression(key, () => {
-            var param = Expression.Parameter(typeof(TContext), "e");
-            var body = Expression.Constant(true);
-            var lambda = Expression.Lambda<Func<TContext, bool>>(body, param);
-            return (Expression<Func<TContext, TResult>>)(object)lambda;
-        });
+        var student = Expression.Parameter(typeof(Student), "student");
+        var member = Expression.Property(student, nameof(Student.FullName));
+        var body = Expression.Equal(member, Expression.Constant(filter.FullName));
+        return Expression.Lambda<Func<TContext, TResult>>(body, student);
     }
 }
 ```
 
-**Assertion:** `Parse("title = 'foo'")` returns a `SimpleTree`, and `Compile<Book, bool>(tree)` returns a lambda that evaluates to `true`.
+## Step 2: Register and enable the language
 
-## Step 3: Register the language services
-
-Create a service registration extension that mirrors the built-in language packages:
+Add `SimpleExpressionExtensions.cs`. Key the compiler and descriptor by the same name, then enable that name in the module profile.
 
 ```csharp
-using System;
-using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.DependencyInjection.Extensions;
 using Schemata.Expressions.Skeleton;
 
-public static class SimpleServiceCollectionExtensions
+public static class SimpleExpressionExtensions
 {
-    public static IServiceCollection AddSimpleExpressions(
-        this IServiceCollection services,
-        Action<ExpressionLanguageOptions>? configure = null) {
-        var options = new ExpressionLanguageOptions();
-        configure?.Invoke(options);
-
-        services.AddKeyedSingleton<IExpressionCompiler, SimpleCompiler>(SimpleLanguage.Name);
-        services.AddKeyedSingleton(
-            SimpleLanguage.Name,
-            new ExpressionLanguageDescriptor(
-                SimpleLanguage.Name,
-                options.Filtering,
-                options.MaxResidualScanRows,
-                SupportsValues: false));
-
-        return services;
-    }
-}
-```
-
-**Assertion:** resolving `IExpressionCompiler` keyed by `SimpleLanguage.Name` yields a `SimpleCompiler`, and resolving `ExpressionLanguageDescriptor` with the same key yields `SupportsValues == false`.
-
-## Step 4: Add the builder seam
-
-Expose a `UseSimple` extension over `IExpressionLanguageBuilder`:
-
-```csharp
-using System;
-using Schemata.Expressions.Skeleton;
-
-public static class SimpleLanguageBuilderExtensions
-{
-    public static T UseSimple<T>(
-        this T builder,
-        Action<ExpressionLanguageEntry>? configure = null)
-        where T : IExpressionLanguageBuilder {
-        builder.Services.AddSimpleExpressions();
-        var entry = builder.Languages.Enable(SimpleLanguage.Name);
-        configure?.Invoke(entry);
+    public static T UseSimple<T>(this T builder) where T : IExpressionLanguageBuilder
+    {
+        builder.Services.TryAddKeyedSingleton<IExpressionCompiler, SimpleCompiler>(SimpleCompiler.Name);
+        builder.Services.TryAddKeyedSingleton<ExpressionLanguageDescriptor>(
+            SimpleCompiler.Name,
+            new ExpressionLanguageDescriptor(SimpleCompiler.Name, FilteringMode.Strict, 0));
+        builder.Languages.Enable(SimpleCompiler.Name);
         return builder;
     }
 }
 ```
 
-**Assertion:** calling `UseSimple(entry => entry.Filtering = FilteringMode.Residual)` adds one profile entry named `"simple"` and stores the entry override.
-
-## Step 5: Enable it on a module builder
-
-Use the host module's builder rather than raw `services.AddKeyedSingleton` calls:
+In the guide's existing `UseSchemata` configuration, change the resource builder chain to enable the language before registering `Student`. The web project supplies the `Microsoft.AspNetCore.Builder` import through its implicit usings. Keep the rest of the host configuration unchanged.
 
 ```csharp
-builder.UseSchemata(schema => {
-    schema.UseResource()
-          .UseSimple(entry => {
-              entry.Filtering = FilteringMode.Strict;
-          })
-          .UseOrdering();
-});
+schema.UseResource()
+      .UseSimple()
+      .MapHttp()
+      .Use<Student>();
 ```
 
-`UseSimple` writes the language into the module profile. `UseOrdering` registers the language-independent AIP-132 order compiler for `order_by`.
+The resource handler resolves the keyed compiler when a non-empty `filter` selects `simple`. Strict mode applies the whole predicate in the repository query and does not resolve a pushdown planner.
 
-**Assertion:** a resource list request without `language` uses `SimpleLanguage.Name` when `UseSimple` is the first enabled language in the resource profile.
+## Step 3: Verify the results
 
-## Step 6: Use the compiler directly
+Restart the app, adjust the port to match its URL, and request the Student collection:
 
-Direct use still works when you do not need a module profile:
-
-```csharp
-var compiler = sp.GetRequiredKeyedService<IExpressionCompiler>(SimpleLanguage.Name);
-var tree = compiler.Parse("title = 'Les Misérables'");
-var filter = compiler.Compile<Book, bool>(tree);
-
-var results = books.Where(filter).ToList();
-var matches = ExpressionCache.GetOrAddDelegate(filter)(book);
+```shell
+curl -G 'http://localhost:5000/v1/students' \
+     --data-urlencode 'language=simple' \
+     --data-urlencode "filter=full_name = 'Alice'"
 ```
 
-**Assertion:** the compiled filter applies to an `IQueryable<Book>` and evaluates against a single `Book`.
-
-## Resource list integration
-
-`ResourceOperationHandler.ListAsync` resolves a language through `ExpressionLanguageResolver` against `SchemataResourceOptions.Expressions`. A resource profile is populated when the resource builder calls `UseSimple`, `UseAip`, or `UseCel`.
-
-In `Strict`, the handler compiles the whole parsed tree and applies it to the repository query. In `Residual`, the handler also resolves an `IExpressionPushdownPlanner` keyed by the selected language, applies the pushed tree to the query, and runs the residual through `ResidualPage`.
-
-The Simple language above does not register a pushdown planner, so configure it as `FilteringMode.Strict` for resource filtering or add a planner before enabling residual mode.
-
-**Assertion:** with `UseSimple()` enabled on the resource builder, `GET /v1/books?language=simple&filter=anything` resolves `SimpleCompiler` instead of AIP.
+Check that the response lists Alice and excludes the differently named student. Replace `=` with `>` and check that the response reports the `INVALID_FILTER` field violation. When `simple` is the first enabled language, omitting `language` selects it for a non-empty filter.
 
 ## Common pitfalls
 
-- **Registering without a key.** `services.AddSingleton<IExpressionCompiler, SimpleCompiler>()` is not discoverable by `GetRequiredKeyedService`. Use `AddKeyedSingleton` with the language name.
-- **Skipping the descriptor.** `ExpressionLanguageResolver` reads `ExpressionLanguageDescriptor` for global defaults and `SupportsValues`.
-- **Skipping the builder seam.** Raw service registration does not add the language to a module profile.
-- **Enabling residual without a planner.** A residual resource filter resolves `IExpressionPushdownPlanner` keyed by the same language.
-- **Expecting CEL order-by.** CEL has no `IOrderCompiler`; use `Schemata.Expressions.Order` through `UseOrdering()`.
+- An unkeyed compiler, or a keyed compiler without an enabled profile entry, is not selected by this resource endpoint.
+- This example compiles only `Student` predicates. Enabling `simple` on the Resource module makes it selectable for all resources in that module, so keep this example in the Student host or implement the other context types your host accepts.
+- Strict mode leaves translation to the repository provider. Keep the emitted expression within the provider's supported operators.
+- Insight also needs a keyed `IExpressionReferenceProvider` and a compiler that understands the contexts used by the plan. A resource-only language does not meet those requirements automatically.
 
 ## See also
 
-- [Custom Expression Language](../documents/expressions/custom-language.md) — the full reference
-- [Expressions Overview](../documents/expressions/overview.md)
-- [Pushdown and Residual Evaluation](../documents/expressions/pushdown.md)
-- [Resource Filtering](../documents/resource/filtering.md)
+- [Custom language contract](../documents/expressions/custom-language.md)
+- [Expressions overview](../documents/expressions/overview.md)
+- [Pushdown and residual evaluation](../documents/expressions/pushdown.md)

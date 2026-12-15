@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Text.Json;
 using Xunit;
 
 namespace Schemata.Expressions.Cel.Tests.Compilation;
@@ -49,6 +50,29 @@ public class CelDynamicEvaluationShould
         Assert.Equal(new CelError("no matching overload"), compute(Combined(("c", "discount", 0.2), ("o", "amount", 100))));
     }
 
+    [Trait("Layer", "Unit")]
+    [Theory]
+    [Trait("Category", "Integration")]
+    [InlineData(false, "missing", "undeclared reference to 'missing' (in container '')")]
+    [InlineData(true, "missing", "undeclared reference to 'missing' (in container '')")]
+    [InlineData(false, "numerator / denominator", "divide by zero")]
+    [InlineData(true, "numerator / denominator", "divide by zero")]
+    public void Return_Standalone_Error_Values_With_Message_Equality_And_Json(bool objectContext, string source, string message) {
+        var tree = _compiler.Parse(source);
+        IReadOnlyDictionary<string, object?> input = new Dictionary<string, object?> { ["numerator"] = 42L, ["denominator"] = 0L };
+        var result = objectContext
+            ? _compiler.Compile<object, object>(tree).Compile()(input)
+            : _compiler.Compile<IReadOnlyDictionary<string, object?>, object>(tree).Compile()(input);
+
+        var error = Assert.IsType<CelError>(result);
+        Assert.Equal(new CelError(message), error);
+        var json = JsonSerializer.Serialize(error);
+        using var document = JsonDocument.Parse(json);
+        Assert.Equal("Message", Assert.Single(document.RootElement.EnumerateObject()).Name);
+        Assert.Equal(message, document.RootElement.GetProperty("Message").GetString());
+        Assert.Equal(error, JsonSerializer.Deserialize<CelError>(json));
+    }
+
     [Fact]
     public void Evaluate_Presence_As_Present_And_NonNull() {
         var predicate = Predicate("has(o.email)");
@@ -72,6 +96,40 @@ public class CelDynamicEvaluationShould
         var func = _compiler.Compile<IReadOnlyDictionary<string, object?>, bool>(tree).Compile();
 
         Assert.True(func(Row("o", ("tags", new object?[] { 0, 1, 2 }))));
+    }
+
+    [Fact]
+    public void Evaluate_StringOrdering_UsesUnicodeCodePoints() {
+        var predicate = Predicate("'\\uE000' < '\\U00010000'");
+
+        Assert.True(predicate(new Dictionary<string, object?>()));
+    }
+
+    [Fact]
+    public void Evaluate_StructuralEquality_ComparesNestedArraysAndMaps() {
+        var predicate = Predicate("left == right");
+        var row = new Dictionary<string, object?> {
+            ["left"] = new object?[] { 1L, new Dictionary<string, string> { ["nested"] = "value" } },
+            ["right"] = new object?[] { 1L, new Dictionary<string, string> { ["nested"] = "value" } },
+        };
+
+        Assert.True(predicate(row));
+
+        row["right"] = new object?[] { 1L, new Dictionary<string, string> { ["nested"] = "other" } };
+        Assert.False(predicate(row));
+    }
+
+    [Fact]
+    public void Evaluate_MapEquality_IgnoresEntryOrder() {
+        var equal    = Predicate("left == right");
+        var notEqual = Predicate("left != right");
+        var row = new Dictionary<string, object?> {
+            ["left"] = new Dictionary<string, string> { ["first"] = "1", ["second"] = "2" },
+            ["right"] = new Dictionary<string, string> { ["second"] = "2", ["first"] = "1" },
+        };
+
+        Assert.True(equal(row));
+        Assert.False(notEqual(row));
     }
 
     private Func<IReadOnlyDictionary<string, object?>, bool> Predicate(string source) {

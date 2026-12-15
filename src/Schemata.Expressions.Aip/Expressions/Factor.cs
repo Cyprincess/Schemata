@@ -1,4 +1,5 @@
 using System.Collections.Generic;
+using System.Collections.Immutable;
 using System.Linq;
 using System.Linq.Expressions;
 using Parlot;
@@ -16,17 +17,19 @@ public class Factor : LogicalBase
     /// </summary>
     public Factor(TextPosition position, Term term, IReadOnlyCollection<Term>? terms) {
         Position = position;
-        Terms.Add(term);
-
+        var builder = ImmutableArray.CreateBuilder<Term>(1 + (terms?.Count ?? 0));
+        builder.Add(term);
         if (terms is not null) {
-            Terms.AddRange(terms);
+            builder.AddRange(terms);
         }
+
+        Terms = builder.MoveToImmutable();
     }
 
     /// <summary>
     ///     Gets the terms joined by this factor.
     /// </summary>
-    public List<Term> Terms { get; } = [];
+    public IReadOnlyList<Term> Terms { get; }
 
     public override IEnumerable<IToken> Tokens => Terms;
 

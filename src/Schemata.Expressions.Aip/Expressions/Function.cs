@@ -1,4 +1,5 @@
 using System.Collections.Generic;
+using System.Collections.Immutable;
 using Parlot;
 
 namespace Schemata.Expressions.Aip.Expressions;
@@ -14,10 +15,7 @@ public class Function : IComparableArg
     public Function(TextPosition position, Member member, IReadOnlyCollection<IArg>? args) {
         Position = position;
         Member   = member;
-
-        if (args is not null) {
-            Args.AddRange(args);
-        }
+        Args     = args is null ? ImmutableArray<IArg>.Empty : [..args];
     }
 
     /// <summary>
@@ -28,7 +26,7 @@ public class Function : IComparableArg
     /// <summary>
     ///     Gets the function arguments.
     /// </summary>
-    public List<IArg> Args { get; } = [];
+    public IReadOnlyList<IArg> Args { get; }
 
     #region IComparableArg Members
 

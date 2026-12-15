@@ -1,7 +1,10 @@
 using System;
+using System.Collections.Concurrent;
 using System.Collections.Generic;
+using System.Diagnostics.CodeAnalysis;
 using System.Linq.Expressions;
 using System.Runtime.CompilerServices;
+using System.Threading;
 
 namespace Schemata.Expressions.Skeleton;
 
@@ -66,11 +69,13 @@ public static class ExpressionCache
 
     private sealed class LruCache<TKey, TValue>
         where TKey : notnull
+        where TValue : class
     {
-        private readonly int                                     _capacity;
-        private readonly object                                  _gate = new();
-        private readonly LinkedList<Entry>                       _list = [];
-        private readonly Dictionary<TKey, LinkedListNode<Entry>> _map;
+        private readonly int                                    _capacity;
+        private readonly object                                 _evictionGate = new();
+        private readonly ConcurrentDictionary<TKey, CacheEntry> _map;
+        private          long                                   _tick;
+        private          int                                    _count;
 
         /// <summary>
         ///     Creates a cache with the supplied entry capacity and key comparer.
@@ -81,7 +86,7 @@ public static class ExpressionCache
             }
 
             _capacity = capacity;
-            _map      = new(comparer);
+            _map      = new(comparer ?? EqualityComparer<TKey>.Default);
         }
 
         /// <summary>
@@ -92,72 +97,89 @@ public static class ExpressionCache
                 throw new ArgumentNullException(nameof(factory));
             }
 
-            lock (_gate) {
-                if (_map.TryGetValue(key, out var found)) {
-                    _list.Remove(found);
-                    _list.AddFirst(found);
-                    return found.Value.Value;
-                }
+            if (_map.TryGetValue(key, out var hit)) {
+                hit.Touch(Interlocked.Increment(ref _tick));
+                return hit.Value;
             }
 
             var value = factory();
+            var entry = new CacheEntry(value, Interlocked.Increment(ref _tick));
+            while (true) {
+                if (_map.TryAdd(key, entry)) {
+                    if (Interlocked.Increment(ref _count) > _capacity) {
+                        EvictIfNeeded();
+                    }
 
-            lock (_gate) {
+                    return value;
+                }
+
+                // Lost the race; another thread inserted while we were compiling.
+                // Return the winning value so the cache stays single-instance per key.
                 if (_map.TryGetValue(key, out var existing)) {
-                    // Lost the race; another thread inserted while we were compiling.
-                    // Return the winning value so the cache stays single-instance per key.
-                    _list.Remove(existing);
-                    _list.AddFirst(existing);
-                    return existing.Value.Value;
+                    existing.Touch(Interlocked.Increment(ref _tick));
+                    return existing.Value;
                 }
-
-                var node = new LinkedListNode<Entry>(new(key, value));
-                _list.AddFirst(node);
-                _map[key] = node;
-
-                if (_map.Count > _capacity) {
-                    var last = _list.Last!;
-                    _list.RemoveLast();
-                    _map.Remove(last.Value.Key);
-                }
-
-                return value;
             }
         }
 
         /// <summary>
-        ///     Attempts to get a cached value and promotes the entry when found.
+        ///     Attempts to get a cached value and updates its access sequence when found.
         /// </summary>
-        public bool TryGet(TKey key, out TValue value) {
-            lock (_gate) {
-                if (_map.TryGetValue(key, out var node)) {
-                    _list.Remove(node);
-                    _list.AddFirst(node);
-                    value = node.Value.Value;
-                    return true;
-                }
+        public bool TryGet(TKey key, [NotNullWhen(true)] out TValue? value) {
+            if (_map.TryGetValue(key, out var entry)) {
+                entry.Touch(Interlocked.Increment(ref _tick));
+                value = entry.Value;
+                return true;
+            }
 
-                value = default!;
-                return false;
+            value = default;
+            return false;
+        }
+
+        private void EvictIfNeeded() {
+            lock (_evictionGate) {
+                while (Volatile.Read(ref _count) > _capacity) {
+                    TKey?       oldestKey   = default;
+                    CacheEntry? oldestEntry = null;
+                    var         oldestTick  = long.MaxValue;
+
+                    foreach (var pair in _map) {
+                        var access = pair.Value.LastAccess;
+                        if (oldestEntry is null || access < oldestTick) {
+                            oldestTick  = access;
+                            oldestKey   = pair.Key;
+                            oldestEntry = pair.Value;
+                        }
+                    }
+
+                    if (oldestEntry is null || oldestKey is null) {
+                        break;
+                    }
+
+                    if (_map.TryRemove(new KeyValuePair<TKey, CacheEntry>(oldestKey, oldestEntry))) {
+                        Interlocked.Decrement(ref _count);
+                    }
+                }
             }
         }
 
-        #region Nested type: Entry
 
-        private sealed class Entry
+        #region Nested type: CacheEntry
+
+        private sealed class CacheEntry(TValue value, long tick)
         {
-            public Entry(TKey key, TValue value) {
-                Key   = key;
-                Value = value;
-            }
+            private long _lastAccess = tick;
 
-            public TKey Key { get; }
+            public TValue Value { get; } = value;
 
-            public TValue Value { get; }
+            public long LastAccess => Volatile.Read(ref _lastAccess);
+
+            public void Touch(long tick) => Volatile.Write(ref _lastAccess, tick);
         }
 
         #endregion
     }
+
 
     #endregion
 }

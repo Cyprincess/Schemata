@@ -1,4 +1,5 @@
 using System.Collections.Generic;
+using System.Collections.Immutable;
 using Parlot;
 
 namespace Schemata.Expressions.Aip.Expressions;
@@ -14,10 +15,7 @@ public class Member : IComparableArg
     public Member(TextPosition position, IValue value, IReadOnlyCollection<IField>? fields) {
         Position = position;
         Value    = value;
-
-        if (fields is not null) {
-            Fields.AddRange(fields);
-        }
+        Fields   = fields is null ? ImmutableArray<IField>.Empty : [..fields];
     }
 
     /// <summary>
@@ -28,7 +26,7 @@ public class Member : IComparableArg
     /// <summary>
     ///     Gets the field segments after the root value.
     /// </summary>
-    public List<IField> Fields { get; } = [];
+    public IReadOnlyList<IField> Fields { get; }
 
     #region IComparableArg Members
 

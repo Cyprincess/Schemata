@@ -1,151 +1,71 @@
-# AIP Expressions
+# AIP filtering and ordering
 
-`AipCompiler` implements the AIP-160 filter language. `AipPushdownPlanner` can split AIP filters for backend pushdown and local residual evaluation. AIP-132 order-by now lives in `Schemata.Expressions.Order`, not in the AIP package.
+`Schemata.Expressions.Aip` implements a predicate language based on [AIP-160](https://google.aip.dev/160). The separate `Schemata.Expressions.Order` package handles the [AIP-132 ordering syntax](https://google.aip.dev/132#ordering) regardless of the filter language. This page describes the behavior of activated resource List endpoints, not whole-method conformance.
 
 ## Where the code lives
 
-| Package                      | Key files                                                                                           |
-| ---------------------------- | --------------------------------------------------------------------------------------------------- |
-| `Schemata.Expressions.Aip`   | `AipLanguage.cs`, `AipParser.cs`                                                                    |
-| `Schemata.Expressions.Aip`   | `AipCompiler.cs`, `AipCompileVisitor.cs`, `AipBuiltInFunctions.cs`                                  |
-| `Schemata.Expressions.Aip`   | `AipPushdownPlanner.cs`, `ExpressionLanguageBuilderExtensions.cs`, `ServiceCollectionExtensions.cs` |
-| `Schemata.Expressions.Order` | `OrderCompiler.cs`, `ServiceCollectionExtensions.cs`                                                |
+| Concern | Source |
+| --- | --- |
+| Grammar, compilation and reference analysis | `src/Schemata.Expressions.Aip/AipParser.cs`, `AipCompiler.cs`, `AipCompileVisitor.cs`, `AipReferenceProvider.cs` |
+| Functions and pushdown | `src/Schemata.Expressions.Aip/AipBuiltInFunctions.cs`, `AipPushdownPlanner.cs` |
+| Ordering | `src/Schemata.Expressions.Order/OrderCompiler.cs` |
+| Shared List handler | `src/Schemata.Resource.Foundation/ResourceOperationHandler.List.cs` |
+| Transport | `src/Schemata.Resource.Http/ResourceController.cs`, `ListRequestBindingMetadataProvider.cs`; `src/Schemata.Resource.Grpc/ResourceService.cs`, `ResourceServiceMethodProvider.cs` |
+| Error mapping | `src/Schemata.Abstractions/Exceptions/ValidationException.cs`, `src/Schemata.Transport.Http/Extensions/ApplicationBuilderExtensions.cs`, `src/Schemata.Transport.Grpc/Interceptors/ExceptionMappingInterceptor.cs` |
 
-## Registration
+## Activation
 
-Raw service registration is still available:
+Call `UseAip()` on the resource builder to enable `aip` in its module profile. `AddAipExpressions()` registers a keyed compiler, planner, reference provider, and descriptor without enabling a profile. The descriptor marks AIP as predicate-only. Enable ordering separately with `UseOrdering()` or register `AddOrderExpressions()` to supply the unkeyed `IOrderCompiler`. [Language profiles](overview.md#language-profiles) explains default choice and filtering modes.
 
-```csharp
-services.AddAipExpressions(options => {
-    options.Filtering = FilteringMode.Residual;
-    options.MaxResidualScanRows = 10_000;
-});
-```
+## Syntax and evaluation
 
-`AddAipExpressions` registers three keyed services under `AipLanguage.Name` (`"aip"`):
-
-| Service                        | Implementation / value                                                                                 |
-| ------------------------------ | ------------------------------------------------------------------------------------------------------ |
-| `IExpressionCompiler`          | `AipCompiler`                                                                                          |
-| `IExpressionPushdownPlanner`   | `AipPushdownPlanner`                                                                                   |
-| `ExpressionLanguageDescriptor` | `Language = "aip"`, configured `Filtering`, configured `MaxResidualScanRows`, `SupportsValues = false` |
-
-Modules should prefer the language-builder seam:
-
-```csharp
-schema.UseResource()
-      .UseAip(entry => {
-          entry.Filtering = FilteringMode.Residual;
-          entry.MaxResidualScanRows = 20_000;
-      })
-      .UseOrdering();
-```
-
-`UseAip<T>(this T builder, Action<ExpressionLanguageEntry>? configure = null)` works over any `IExpressionLanguageBuilder`. It registers AIP services, enables `ExpressionLanguages.Aip` on the module profile, then applies entry-level overrides.
-
-## Parser
-
-`AipParser.Filter` is a compiled Parlot parser that produces a `Filter` AST node. The parser is built once at class initialization.
-
-## Filter grammar
+See the [filter and ordering grammar](../../ebnf-filtering.txt) for parser rules. Case-insensitive `OR` binds more tightly than explicit `AND` or juxtaposition. `NOT` and `-` both negate a term. Use parentheses to make grouping clear:
 
 ```text
-filter      = sequence (AND sequence)*
-sequence    = factor+
-factor      = term (OR term)*
-term        = [NOT | -] simple
-simple      = restriction | composite
-composite   = "(" filter ")"
-restriction = comparable [comparator arg]
-comparable  = function | member
-function    = path "(" [args] ")"
-member      = value ("." field)*
-comparator  = "<=" | "<" | ">=" | ">" | "!=" | "=" | ":"
-value       = integer | number | TRUE | FALSE | NULL | unquoted | quoted
+age >= 21 AND (full_name = 'Alice' OR full_name = 'Bob')
 ```
 
-### Operators
+Quote strings with punctuation or spaces. On typed contexts a bare name tests the referenced field: for booleans it tests the value; for collections it tests that an element exists; for references or nullable values it tests presence. An unresolved bare word does not search across the resource. Member resolution accepts CLR names and common wire-name forms. A typed comparison whose intermediate access encounters null evaluates that restriction as a nonmatch before surrounding boolean operators apply.
 
-| Operator                   | Symbol     | Notes                                                               |
-| -------------------------- | ---------- | ------------------------------------------------------------------- |
-| Equality                   | `=`        | String and numeric equality.                                        |
-| Inequality                 | `!=`       | String and numeric inequality.                                      |
-| Less / less-or-equal       | `<`, `<=`  | Numeric comparison.                                                 |
-| Greater / greater-or-equal | `>`, `>=`  | Numeric comparison.                                                 |
-| Has                        | `:`        | Substring on strings, membership on collections, presence with `*`. |
-| Logical AND                | `AND`      | Case-insensitive; adjacent terms are ANDed.                         |
-| Logical OR                 | `OR`       | Case-insensitive.                                                   |
-| Logical NOT                | `NOT`, `-` | Case-insensitive.                                                   |
+`=` on a string supports quoted edge wildcards: `'Ada*'` matches a prefix, `'*Ada'` a suffix, and `'*Ada*'` a substring. An interior wildcard is not a glob. Typed string ordering comparisons use ordinal comparison; backend translation and collation can affect database evaluation.
 
-`OR` binds tighter than `AND`; adjacent terms with no explicit operator are implicitly ANDed.
+`:` supports string substring matching, collection membership, repeated-field traversal such as `authors.name:'Ada'`, and key membership for supported dictionaries. Use a quoted `'*'` for presence: a collection must be nonempty, and other reference or nullable values must be non-null. A nonnullable scalar always passes that presence test. The compiler does not treat protobuf default values as absent.
 
-### Literals
+Quoted timestamp values can bind to `DateTime` or `DateTimeOffset`. `DateTimeOffset.TryParse` handles the conversion without enforcing strict [RFC 3339 §5.6](https://www.rfc-editor.org/rfc/rfc3339#section-5.6) syntax. A `TimeSpan` comparison accepts seconds literals such as `20s` and `1.2s`. Numeric tokenization tries integer first unless a decimal point and digit follow; do not rely on integer-shaped exponent notation such as `1e3` being read as a single value.
 
-| Type            | Examples                  |
-| --------------- | ------------------------- |
-| Integer         | `42`, `-7`                |
-| Number          | `3.14`, `-0.5`            |
-| Boolean         | `TRUE`, `FALSE`           |
-| Null            | `NULL`                    |
-| Unquoted string | `alice`, `les-miserables` |
-| Quoted string   | `"hello world"`           |
+## Resource requirement matrix
 
-### Member access
+The following applies when the List endpoint is mapped, `aip` handles the filter, and the order compiler is registered for the ordering rows. HTTP binds query parameters; gRPC reads the corresponding List request fields. Both send a List query through the same dispatcher and handler.
 
-Members are dot paths: `author.display_name`. Each segment resolves against the context type through `MemberAccess.Resolve`, which accepts common CLR and wire-name forms.
+| Requirement | HTTP | gRPC | Implementation boundary |
+| --- | --- | --- | --- |
+| AIP-160: one string `filter` when filtering is offered (SHOULD) | Enforced | Enforced | `filter` is the expression; `language` selects the evaluator rather than providing another filter. |
+| AIP-160: bare literals normally match across fields; services may document a subset (SHOULD / MAY) | Not implemented | Not implemented | Bare field tests replace cross-field literal search; the compiler provides no ranking or scoring. |
+| AIP-160: `AND`, `OR`, and both negation forms (SHOULD; both negations required if supported) | Enforced | Enforced | The grammar preserves OR-before-AND precedence and also accepts lowercase operators. |
+| AIP-160: six comparison operators and typed literal conversions (SHOULD) | Partial | Partial | Operators are available, but operand support follows CLR types. Conversion does not validate every standardized form or enum value. |
+| AIP-160: field on the left, only literals and logical operators on the right (MUST) | Not implemented | Not implemented | Typed member binding can resolve either operand to a field; the compiler does not enforce these operand roles. |
+| AIP-160: dot traversal (SHOULD) | Enforced | Enforced | Typed compilation resolves member paths and guards comparisons through null intermediates. |
+| AIP-160: do not traverse a repeated field outside `:` (MUST NOT) | Not implemented | Not implemented | A numeric dot segment can select an element on some collection paths. |
+| AIP-160: `:` for collection, map and message tests (MUST) | Partial | Partial | Membership and presence depend on the mapped CLR type; non-default message-field presence is not enforced. |
+| AIP-160: invalid syntax or schema should return `INVALID_ARGUMENT` (SHOULD) | Partial: HTTP 422 with canonical `INVALID_ARGUMENT` for detected filter validation errors | Partial: gRPC `INVALID_ARGUMENT` for detected filter validation errors | Missing full-input validation can let an invalid suffix go unnoticed. Some unresolved comparison operands can bind as string constants, and some errors can surface later in the provider. |
+| AIP-132: string `order_by`, comma-separated fields, ascending by default, `desc`, insignificant surrounding spaces and dot paths (SHOULD) | Enforced | Enforced | `OrderCompiler` also accepts `asc` and skips empty comma segments. `ResourceOperationHandler.ListAsync` adds the resource key as an ordering fallback or tie-breaker. |
+| AIP-132: natural ordering or documented deviation (SHOULD / MUST) | Application responsibility | Application responsibility | The built-in compiler orders the typed member through the repository provider. Document any collation, null ordering or custom comparator deviations. |
 
-## Order-by is language-independent
+Detected filter and order failures become field violations with reasons `INVALID_FILTER` and `INVALID_ORDER_BY`. HTTP uses the validation exception's 422 status rather than the 400 mapping in [`google.rpc.Code`](https://github.com/googleapis/googleapis/blob/master/google/rpc/code.proto); gRPC maps its canonical code to `INVALID_ARGUMENT`.
 
-AIP-132 order-by is implemented by `Schemata.Expressions.Order.OrderCompiler` and registered with `UseOrdering()` or `services.AddOrderExpressions()`. CEL, AIP, and custom filter languages all use the same non-keyed `IOrderCompiler` when a module enables ordering. See [Expressions Overview](overview.md) for the contract.
+## Extension points
 
-## Built-in functions
-
-`AipBuiltInFunctions.Resolve` checks `ExpressionCompileOptions.Functions` first, then the built-ins:
-
-| Function       | Argument           | Returns                                              |
-| -------------- | ------------------ | ---------------------------------------------------- |
-| `timestamp(s)` | One string literal | `DateTime.Parse(s, InvariantCulture, RoundtripKind)` |
-| `duration(s)`  | One string literal | `TimeSpan` summed from `h`/`m`/`s` units             |
-
-```text
-create_time > timestamp("2024-01-01T00:00:00Z")
-elapsed > duration("1h30m")
-```
-
-Inject custom functions when calling `Compile` directly:
-
-```csharp
-var options = new ExpressionCompileOptions();
-options.Functions["now"] = new ExpressionFunction(_ => Expression.Constant(DateTime.UtcNow));
-var expr = compiler.Compile<Student, bool>(tree, options);
-```
-
-AIP is predicate-only. Its descriptor registers `SupportsValues: false`, and dynamic dictionary evaluation returns boolean predicates through `DynamicValues` rather than scalar CEL values.
-
-## Compilation
-
-`AipCompiler.Parse` caches the AST keyed by `(language, source, null, null, null)`. `AipCompiler.Compile` caches the lambda keyed by language, source, context type, result type, and `AipBuiltInFunctions.Fingerprint(options)`. `AipCompileVisitor` walks the AST: restrictions become comparison expressions, `:` becomes presence or membership logic, functions resolve through `AipBuiltInFunctions.Resolve`, members resolve through `MemberAccess.Resolve`, and `NOT`/`AND`/`OR` become `Expression.Not`/`AndAlso`/`OrElse`.
-
-When compiling against `IReadOnlyDictionary<string, object?>`, AIP uses `DynamicValues.Member`, `Truthy`, `Equal`, and comparison helpers for alias-keyed rows.
-
-## AIP pushdown
-
-`AipPushdownPlanner` splits top-level conjunctions. Flat-field comparisons, presence checks, membership checks, and wildcard equality push when the supplied `ExpressionCapabilities` allow them. Navigation chains, functions, and unsafe disjunctions stay residual. See [Pushdown and Residual Evaluation](pushdown.md).
-
-## Error handling
-
-`Parse` and `Compile` wrap Parlot parse failures in `ExpressionException`; invalid tree types and member paths raise `ArgumentException` or `ParseException`. `ResourceOperationHandler.ListAsync` maps expression failures to `ValidationException` with `Reason = INVALID_FILTER`. Order-by failures from `OrderCompiler` map to `Reason = INVALID_ORDER_BY`.
+For direct compilation on typed contexts, `ExpressionCompileOptions.Functions` binds named functions ahead of built-ins. The built-in `timestamp(s)` returns a `DateTime`; `duration(s)` sums integer `h`, `m`, and `s` components into a `TimeSpan`. These functions need one argument that lowers to a string constant; the grammar itself allows nested calls. The default Resource handler does not pass custom compile options. Consumers exposing extra functions must document them as required by AIP-160.
 
 ## Caveats
 
-- `duration` accepts integer counts before `h`/`m`/`s`; a fractional count such as `"1.5h"` raises `ParseException`.
-- `timestamp` parses with `DateTimeStyles.RoundtripKind`; malformed strings fail at compile time.
-- A function argument must be a string literal; nested calls like `timestamp(now())` are not parsed.
+- `Parse` returns a cached tree with immutable parser-produced collections. `Compile` keys the lambda by the tree's structure, target types and function bindings rather than the source annotation.
+- Dynamic dictionary contexts use different member resolution and comparison logic from typed resources. AIP rejects function calls in dynamic mode.
+- A successful parse does not certify the entire input was consumed or the provider can translate the expression. See [Pushdown and residual evaluation](pushdown.md) for what the planner can and cannot move to the backend.
 
 ## See also
 
-- [Expressions Overview](overview.md)
-- [Pushdown and Residual Evaluation](pushdown.md)
-- [CEL Expressions](cel.md)
-- [Custom Language](custom-language.md)
-- [Resource Filtering](../resource/filtering.md)
+- [Expressions overview](overview.md)
+- [Resource filtering](../resource/filtering.md)
+- [CEL expressions](cel.md)
+- [Pushdown and residual evaluation](pushdown.md)

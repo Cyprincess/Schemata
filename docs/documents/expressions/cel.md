@@ -1,160 +1,80 @@
-# CEL Expressions
+# CEL expressions
 
-`CelCompiler` implements the [Common Expression Language (CEL)](https://github.com/google/cel-spec) as an `IExpressionCompiler`. It registers under `CelLanguage.Name` (`"cel"`), supports backend pushdown through `CelPushdownPlanner`, and exposes value-capable semantics through `CelValues`.
+`Schemata.Expressions.Cel` compiles a subset of the [Common Expression Language (CEL)](https://github.com/cel-expr/cel-spec/blob/cb51b4176013ad19bd00df94be273c322916a620/doc/langdef.md) to LINQ expression trees. It provides a typed CLR path for queries and a value evaluator for dynamic contexts.
 
 ## Where the code lives
 
-| Package                    | Key files                                                                                           |
-| -------------------------- | --------------------------------------------------------------------------------------------------- |
-| `Schemata.Expressions.Cel` | `CelLanguage.cs`, `CelParser.cs`                                                                    |
-| `Schemata.Expressions.Cel` | `CelCompiler.cs`, `CelCompileVisitor.cs`, `CelValues.cs`                                            |
-| `Schemata.Expressions.Cel` | `CelDuration.cs`, `CelTimestamp.cs`, `CelError.cs`, `CelType.cs`                                    |
-| `Schemata.Expressions.Cel` | `CelPushdownPlanner.cs`, `ExpressionLanguageBuilderExtensions.cs`, `ServiceCollectionExtensions.cs` |
-| `Schemata.Expressions.Cel` | `Expressions/CelNode.cs` and sibling AST nodes                                                      |
+| Concern | Source |
+| --- | --- |
+| Grammar and expression compilation | `src/Schemata.Expressions.Cel/CelParser.cs`, `CelCompiler.cs`, `CelCompileVisitor.cs` |
+| Scalar, collection and time semantics | `src/Schemata.Expressions.Cel/CelValues.cs` (including the key comparer), `CelTimestamp.cs`, `CelDuration.cs`, `CelError.cs` |
+| Integration | `src/Schemata.Expressions.Cel/ServiceCollectionExtensions.cs`, `ExpressionLanguageBuilderExtensions.cs`, `CelReferenceProvider.cs`, `CelPushdownPlanner.cs` |
+| Cache identity | `src/Schemata.Expressions.Cel/CelTreeFingerprint.cs` |
+| Conformance scope | `tests/Schemata.Expressions.Cel.Tests/Conformance/CelSpecLoader.cs`, `cel-spec-skips.txt`; `specs/cel` |
 
 ## Registration
 
-Raw registration:
-
-```csharp
-services.AddCelExpressions(options => {
-    options.Filtering = FilteringMode.Residual;
-    options.MaxResidualScanRows = 25_000;
-});
-```
-
-`AddCelExpressions` registers three keyed services under `CelLanguage.Name`:
-
-| Service                        | Implementation / value                                                                                |
-| ------------------------------ | ----------------------------------------------------------------------------------------------------- |
-| `IExpressionCompiler`          | `CelCompiler`                                                                                         |
-| `IExpressionPushdownPlanner`   | `CelPushdownPlanner`                                                                                  |
-| `ExpressionLanguageDescriptor` | `Language = "cel"`, configured `Filtering`, configured `MaxResidualScanRows`, `SupportsValues = true` |
-
-Modules should enable CEL through the builder seam:
-
-```csharp
-schema.UseResource()
-      .UseCel(entry => entry.Filtering = FilteringMode.Residual)
-      .UseOrdering();
-```
-
-`UseCel<T>(this T builder, Action<ExpressionLanguageEntry>? configure = null)` works over any `IExpressionLanguageBuilder`. It registers CEL services, enables `ExpressionLanguages.Cel` in the module profile, then applies entry-level overrides.
-
-## Parser
-
-`CelParser.Expression` is a compiled Parlot parser that produces a `CelNode` AST. Concrete nodes include `CelConstant`, `CelIdentifier`, `CelMember`, `CelIndex`, `CelUnary`, `CelBinary`, `CelCall`, `CelMemberCall`, `CelConditional`, `CelList`, and `CelMap`.
+`AddCelExpressions()` registers the compiler, reference provider, pushdown planner, and descriptor under `cel`. The descriptor marks the compiler as value-capable. `UseCel()` also enables the language in a module profile. Selecting CEL for filters does not select an order compiler; register that independently.
 
 ## Supported syntax
 
-### Literals
+| Form | Examples |
+| --- | --- |
+| Numbers and other literals | `42`, `0x1F`, `42u`, `3.14`, `1e10`, `true`, `false`, `null` |
+| Strings and bytes | `'text'`, `"text"`, `r"raw"`, `r"""raw multiline"""`, `b"bytes"` |
+| Comparison and boolean operators | `==`, `!=`, `<`, `<=`, `>`, `>=`, `in`, `&&`, `\|\|`, `!` |
+| Arithmetic and conditional | `+`, `-`, `*`, `/`, `%`, `condition ? a : b` |
+| Access and values | `o.amount`, `items[0]`, `[1, 2]`, `{"name": "Ada"}` |
+| Calls and macros | `has(o.amount)`, `size(items)`, `text.startsWith('A')`, `items.exists(x, x > 0)` |
 
-| Type               | Examples                                       |
-| ------------------ | ---------------------------------------------- |
-| Integer / unsigned | `42`, `-7`, `0x1F`, `42u`                      |
-| Double             | `3.14`, `-0.5`, `1e10`                         |
-| Boolean / null     | `true`, `false`, `null`                        |
-| String             | `"hello"`, `'world'`, `"""triple"""`, `r"raw"` |
-| Bytes              | `b"bytes"`                                     |
-| List / map         | `[1, 2]`, `{"name": "Alice"}`                  |
+The syntax accepted by the parser is broader than the set that can run in typed mode or translate to a backend. Indexing and conversions such as `timestamp`, `duration`, `uint` and `dyn` use the value evaluator. Ordinary quoted strings decode `\xNN` and `\XNN` with exactly two hexadecimal digits.
 
-### Operators
+## Typed and value modes
 
-| Category    | Symbols                          |
-| ----------- | -------------------------------- |
-| Comparison  | `==`, `!=`, `<`, `<=`, `>`, `>=` |
-| Membership  | `in`                             |
-| Logical     | `&&`, `\|\|`, `!`                |
-| Arithmetic  | `+`, `-`, `*`, `/`, `%`          |
-| Conditional | `? :`                            |
+| Context passed to `Compile` | Evaluation |
+| --- | --- |
+| CLR entity or other statically typed object | Resolve CLR members and emit LINQ operators. Integral `+`, `-` and `*` use checked arithmetic. Invalid typed combinations fail compilation or evaluation depending on the operator. |
+| `object`, a compatible `IReadOnlyDictionary<string, object?>` / `IDictionary<string, object?>`, or `IDictionary` | Evaluate through `CelValues`. Request `object?` for CEL values, including `CelError`. Request `bool` for a predicate: only CEL `true` passes. Errors, null, and other values do not match. |
 
-### Functions, member calls, and macros
+In value mode, nested string-keyed dictionaries can represent aliases. The following evaluates a scalar against a dictionary row:
 
-| Syntax                             | Behavior                                                   |
-| ---------------------------------- | ---------------------------------------------------------- |
-| `has(expr)`                        | Presence check.                                            |
-| `size(expr)`                       | Size of string, list, map, array, or countable collection. |
-| `s.contains(x)`                    | String/list/map membership.                                |
-| `s.startsWith(x)`, `s.endsWith(x)` | Ordinal string prefix/suffix checks.                       |
-| `s.matches(pattern)`               | Regex match with a 100 ms timeout.                         |
-| `list.exists(x, pred)`             | Existential macro.                                         |
-| `list.all(x, pred)`                | Universal macro.                                           |
-| `list.filter(x, pred)`             | Filtering macro.                                           |
-| `list.map(x, expr)`                | Mapping macro.                                             |
+```csharp
+using System.Collections.Generic;
+using Schemata.Expressions.Cel;
+using Schemata.Expressions.Skeleton;
 
-Value mode also supports CEL conversion functions: `dyn`, `type`, `int`, `uint`, `double`, `string`, `bytes`, `bool`, `timestamp`, and `duration`.
+var compiler = new CelCompiler();
+var tree = compiler.Parse("o.amount * 2");
+var expression = compiler.Compile<IReadOnlyDictionary<string, object?>, object?>(tree);
+var row = new Dictionary<string, object?> {
+    ["o"] = new Dictionary<string, object?> { ["amount"] = 10L },
+};
+var result = ExpressionCache.GetOrAddDelegate(expression)(row);
+```
+
+The result is `20L`. Missing members stay distinguishable from explicit null; `has(o.amount)` tests presence without requiring a value result from that member.
 
 ## Value semantics
 
-`CelValues.cs` is the value runtime. It implements CEL scalar, collection, error, timestamp, duration, conversion, macro, and member-call behavior over `object?` values. `CelDuration`, `CelTimestamp`, `CelError`, and `CelType` represent CEL-specific values.
+- Strings use Unicode code points for length and ordering. Lists and maps compare structurally, including nested values; map entry order does not matter.
+- Value-mode integral pairs retain signed and unsigned precision. Mixed integer and double operands compare in the double domain after range checks. A large integer can therefore compare equal to a rounded double.
+- Map keys use lossless matching across numeric types. Keys `1` and `1.0` identify the same entry; `9007199254740993` and `9007199254740992.0` do not. The signed-integer lower endpoint `-9223372036854775808` and its double representation also remain distinct keys.
+- `int(double)` rejects the rounded `Int64` endpoints. `uint(double)` accepts zero and rejects negatives and values at or above `18446744073709551616.0`. A successful conversion truncates toward zero.
+- Value-mode `matches` uses .NET regex with a 100 ms timeout. Invalid patterns and timeouts produce `CelError`; typed local evaluation uses the regex call directly. Do not assume .NET pattern semantics match another CEL host.
 
-The value families covered are:
+## Extension points
 
-- null;
-- bool;
-- int64 (`long`);
-- uint64 (`ulong`);
-- double;
-- string;
-- bytes (`byte[]`);
-- list (`IReadOnlyList<object?>`);
-- map (`IReadOnlyDictionary<object, object?>` using `CelValues.KeyComparer`);
-- type (`CelType`);
-- `Duration` (`CelDuration`);
-- `Timestamp` (`CelTimestamp`);
-- error (`CelError`).
-
-`CelCompileVisitor` chooses value mode when the context type is `object`, `IReadOnlyDictionary<string, object?>`, `IDictionary<string, object?>`, or `IDictionary`. In value mode it emits calls to `CelValues.Identifier`, `Member`, `Has`, `And`, `Or`, arithmetic helpers, comparison helpers, `Contains`, `Index`, `List`, `Map`, macro helpers, conversion helpers, and `Call` for member functions. It still uses `DynamicValues.Member` for alias-keyed dictionary access under `CelValues.Member`.
-
-When compiling a value-mode CEL expression to `bool`, `CelCompiler` wraps the result with `CelValues.IsTrue`. Only the CEL value `true` passes as a predicate; errors and other values do not become true.
-
-CEL registers `SupportsValues: true`. Insight planning and Flow conditions can inspect the descriptor and route scalar/value evaluation through CEL, while AIP remains predicate-only.
-
-## Dynamic row evaluation
-
-Alias-keyed rows use nested dictionaries:
-
-```csharp
-var row = new Dictionary<string, object?> {
-    ["o"] = new Dictionary<string, object?> {
-        ["status"] = "paid",
-        ["amount"] = 10L,
-    },
-};
-```
-
-A CEL expression like `o.status == 'paid'` compiles against `IReadOnlyDictionary<string, object?>`. Missing fields become `DynamicValues.Missing`, `has(o.email)` checks presence, and numeric comparisons follow `CelValues` numeric rules.
-
-## Compilation
-
-`CelCompiler.Parse` caches the AST keyed by `(language, source, null, null, null)`. `CelCompiler.Compile` caches the lambda through `ExpressionCache.GetOrAddExpression`, keyed by language, source, context type, result type, and `ExpressionCompileOptions.Fingerprint(options)`.
-
-`CelCompileVisitor` has a typed mode for CLR objects and a value mode for dynamic/object contexts. Typed mode resolves members by CLR access and compiles LINQ expression operators. Value mode emits calls into `CelValues`.
-
-## CEL pushdown
-
-`CelPushdownPlanner` flattens top-level `&&` when `ExpressionCapabilities.Logical` is enabled. Flat identifiers, constants, simple comparisons, arithmetic with a flat field, `in`, `has(identifier)`, and selected string calls push when the matching capability flag is true. Navigation chains, macros, regex, indexes, conditionals, lists, and maps stay residual. See [Pushdown and Residual Evaluation](pushdown.md).
-
-## Conformance tests
-
-`tests/Schemata.Expressions.Cel.Tests/Conformance/CelSpecLoader.cs` reads CEL `.textproto` suites from `specs/cel/tests/simple/testdata/`. The loader covers the in-scope suite list in `CelSpecLoader.Suites`, parses each section and test, skips entries listed in `cel-spec-skips.txt`, and yields bindings plus typed expected values.
-
-`CelSpecShould.Pass_InScopeConformanceVectors` parses each expression, compiles it against `IReadOnlyDictionary<string, object?>` to `object?`, evaluates it through the value-semantics machinery in `CelValues.cs`, and compares the result with the expected typed value. `Loads_InScopeConformanceCases` expects at least 850 in-scope cases, so the `specs/cel` submodule must be present.
-
-## Order-by
-
-CEL has no `IOrderCompiler`. Order-by is not part of CEL; use `Schemata.Expressions.Order` through `UseOrdering()` or `services.AddOrderExpressions()` for AIP-132 ordering alongside CEL filters.
+`ExpressionCompileOptions` can bind functions and a context alias. `CelReferenceProvider` reports field references even when lowering would erase the access. `CelPushdownPlanner` classifies backend-safe predicates using the element type and capability flags; see [Pushdown and residual evaluation](pushdown.md).
 
 ## Caveats
 
-- `matches` runs `Regex.IsMatch` with a 100 ms timeout; slow patterns surface a regex timeout error.
-- The conformance suite requires the `specs/cel` submodule.
-- Typed mode and value mode differ by context type. Use dictionary/object contexts when CEL value semantics are required.
+- Treat parser-produced CEL trees as read-only. `Parse` returns a cached instance, while the public `Source` annotation is mutable. The compile cache keys by structural fingerprint and options, not `Source`.
+- The parser can accept a valid prefix and leave malformed trailing input unread. It handles raw triple-quoted strings but supports only a subset of the quoted forms in the CEL specification.
+- The conformance harness reads selected simple-case suites from the pinned `specs/cel` submodule and evaluates them via dictionary value mode. `cel-spec-skips.txt` lists excluded protobuf cases. Those tests do not establish full syntax, protobuf integration, typed CLR mode, or repository translation conformance.
 
 ## See also
 
-- [Expressions Overview](overview.md)
-- [Pushdown and Residual Evaluation](pushdown.md)
-- [AIP Expressions](aip.md)
-- [Custom Language](custom-language.md)
-- [Resource Filtering](../resource/filtering.md)
+- [Expressions overview](overview.md)
+- [AIP filtering and ordering](aip.md)
+- [Pushdown and residual evaluation](pushdown.md)
+- [Custom language contract](custom-language.md)
