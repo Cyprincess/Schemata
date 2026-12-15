@@ -9,7 +9,7 @@
     "dotnet": "10.0.201",
 
     "runtimes": {
-      "aspnetcore": ["8.0.25"]
+      "aspnetcore": ["8.0.34"]
     }
   },
 
