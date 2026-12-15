@@ -1,7 +1,7 @@
 # Fields
 
-A field declares a type, a name, optional constraints in square brackets, and optional metadata
-in curly braces. Fields appear in trait and entity bodies.
+A field declares a type and a name in a trait or entity body. Square brackets and braces hold
+optional metadata for the parser.
 
 ## Syntax
 
@@ -57,9 +57,9 @@ long user_id [
 
 ## Field properties
 
-Properties supply column-level metadata as `Key Expression` pairs inside curly braces. The
-property value is an [expression](expressions.md). `SkmConstants.Properties` names four keys;
-any other key parses and is stored on the field.
+Properties are `Key Expression` pairs inside braces. The parser accepts any identifier as a key
+and stores its [expression](expressions.md). The following names describe common modeling intent;
+the generator does not interpret them.
 
 | Property    | Meaning               |
 | ----------- | --------------------- |
@@ -88,3 +88,9 @@ that spans multiple lines'''
 
 Field options, field properties, and notes are stored on the field's AST node. The entity and
 trait generators emit only the type and name; they do not read options, properties, or notes.
+
+## See also
+
+- [Types](types.md)
+- [Expressions](expressions.md)
+- [Diagnostics](overview.md#diagnostics)

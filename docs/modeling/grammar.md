@@ -1,196 +1,41 @@
 # Grammar
 
-The complete grammar for SKM, derived from `Parser.cs`. Whitespace and comments are permitted
-between any two tokens and are not shown in the production rules; at least one whitespace
-character separates adjacent identifier or keyword tokens. Keywords are case-insensitive.
+The [SKM grammar](../ebnf-modeling.txt) describes the document parser in
+`generators/Schemata.Modeling.Generator/Parser.cs`. The parser reads an optional initial
+`Namespace`, then top-level `Entity`, `Trait`, and `Enum` declarations, and requires end of input.
 
-## Document structure
+## Declarations and composition
 
-```ebnf
-document = [ namespace ], { declaration } ;
+An entity can contain fields, notes, `Use` declarations, enums, nested traits, `Object` blocks,
+and `Index` declarations. A trait body accepts only fields, notes, and `Use` declarations. Nested
+traits are parsed but do not take part in resolution or emission.
 
-declaration = entity
-            | trait
-            | enumeration ;
-```
+A colon base list and a `Use` declaration use the same type-name grammar. It includes qualified
+names and closed generic arguments, including nested generics, nullable types, and arrays.
+Field type names are narrower: a qualified name with an optional `?`.
 
-`Namespace`, when present, is the first declaration. `Entity`, `Trait`, and `Enum` are the only
-top-level declarations; `Object` blocks and `Index` declarations are nested inside entity bodies.
+## Object fields
 
-## Declarations
+In an `Object` body, `?` marks the preceding qualified name as a type. For a non-nullable typed
+field, the parser looks past the second identifier for `[`, `{`, or `=`. Without that continuation,
+adjacent identifiers are treated as separate fields in a valid document. The standalone field
+sub-parser also accepts a bare type/name pair; it is not the grammar used inside an `Object` body.
 
-```ebnf
-namespace = "Namespace", qualified name ;
+## Tokens and literals
 
-entity = "Entity", identifier,
-         [ ":", name list ],
-         "{", { entity member }, "}" ;
+Keywords ignore case; declaration and identifier spelling is preserved. The document parser skips
+whitespace, `//` line comments, and `/* … */` block comments. Option entries ignore case, spaces,
+and underscores, so `not null`, `NotNull`, and `not_null` are equivalent. An unknown option is a
+syntax error.
 
-entity member = note | use | enumeration | trait
-              | view | pointer | field ;
+Expression positions try literals, function calls, then references. The parser tries triple-quoted
+strings before standard quoted strings. Enum assignments parse a literal and the generator then
+requires an `Int32` decimal integer. See [Diagnostics](overview.md#diagnostics) for the distinction
+between parser and generator errors.
 
-trait = "Trait", identifier,
-        [ ":", name list ],
-        "{", { trait member }, "}" ;
+## See also
 
-trait member = note | use | field ;
-
-enumeration = "Enum", identifier,
-              "{", { [ "," ], ( note | enum value ) }, "}" ;
-
-enum value = identifier,
-             [ "=", literal ],
-             [ "{", { note }, "}" ] ;
-```
-
-A base list is equivalent to a `Use` declaration: `Entity Foo : Bar, Baz` is sugar for
-`Use Bar, Baz`. Both resolve through `EntityGenerator.GenerateUses`.
-
-## Field
-
-```ebnf
-field = type specifier, identifier,
-        [ field options ],
-        [ "{", { note | property }, "}" ] ;
-
-type specifier = qualified name, [ "?" ] ;
-```
-
-Field names are written in `snake_case` and converted to PascalCase by `Utilities.ToCamelCase`.
-
-## View (Object block)
-
-```ebnf
-view = "Object", identifier,
-       "{", { note | view field }, "}" ;
-
-view field = nullable view field
-           | typed view field
-           | untyped view field ;
-
-nullable view field = qualified name, "?", identifier,
-                      [ view options ],
-                      [ "{", { note | view field }, "}" ],
-                      [ "=", expression ] ;
-
-typed view field = qualified name, identifier,
-                   ( view options | "{" | "=" ),
-                   [ view options ],
-                   [ "{", { note | view field }, "}" ],
-                   [ "=", expression ] ;
-
-untyped view field = qualified name,
-                     [ view options ],
-                     [ "{", { note | view field }, "}" ],
-                     [ "=", expression ] ;
-```
-
-The parser distinguishes typed from untyped by the token after the second identifier: `[`, `{`,
-or `=` confirms the first qualified name is the type.
-
-## Pointer (Index declaration)
-
-```ebnf
-pointer = "Index", identifier, { identifier },
-          [ pointer options ],
-          [ "{", { note }, "}" ] ;
-```
-
-The identifiers after `Index` name the indexed columns.
-
-## Annotations
-
-```ebnf
-note = "Note", string ;
-
-property = identifier, expression ;
-```
-
-Recognized property keys are `Default`, `Length`, `Precision`, and `Algorithm`; any other key is
-accepted syntactically.
-
-## Options
-
-```ebnf
-field options = "[", field option, { ",", field option }, "]" ;
-
-field option = "Required" | "NotNull" | ( "Not", "Null" )
-             | "Unique"
-             | "PrimaryKey" | ( "Primary", "Key" )
-             | "AutoIncrement" | ( "Auto", "Increment" )
-             | "BTree" | ( "B", "Tree" )
-             | "Hash" ;
-
-view options = "[", view option, { ",", view option }, "]" ;
-
-view option = "Omit"
-            | "OmitAll" | ( "Omit", "All" ) ;
-
-pointer options = "[", pointer option, { ",", pointer option }, "]" ;
-
-pointer option = "Unique"
-               | "BTree" | ( "B", "Tree" )
-               | "Hash" ;
-```
-
-The parser lowercases each option and strips spaces and underscores before matching, so a
-multi-word form and its concatenated form are interchangeable.
-
-## Composition
-
-```ebnf
-use = "Use", name list ;
-
-name list = qualified name, { ",", qualified name } ;
-```
-
-## Expressions
-
-```ebnf
-expression = literal
-           | function call
-           | reference ;
-
-function call = qualified name, "(", [ expression, { ",", expression } ], ")" ;
-
-reference = qualified name ;
-```
-
-Literals are tested first, then function call, then reference. There are no operators or
-precedence.
-
-## Literals
-
-```ebnf
-literal = string | boolean | "null" | number ;
-
-string = triple single string | triple double string | quoted string ;
-
-triple single string = "'''", { any character }, "'''" ;
-
-triple double string = '"""', { any character }, '"""' ;
-
-quoted string = Terms.String() ;
-
-number = Terms.Decimal() ;
-
-boolean = "true" | "false" ;
-```
-
-Standard quoting delegates to Parlot's `Terms.String()` and numbers to `Terms.Decimal()`. The
-triple-quoted forms are tried first.
-
-## Lexical
-
-```ebnf
-qualified name = identifier, { ".", identifier } ;
-
-identifier = Terms.Identifier() ;
-
-line comment = "//", { any character except newline }, ( newline | end of input ) ;
-
-block comment = "/*", { any character }, "*/" ;
-```
-
-Comments are registered on the `Entity` and `Document` parsers through Parlot's `.WithComments`
-and skipped during parsing.
+- [Entities](entities.md)
+- [Fields](fields.md)
+- [Objects](objects.md)
+- [Expressions](expressions.md)

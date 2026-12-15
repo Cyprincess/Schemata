@@ -1,9 +1,8 @@
 # Objects
 
-An `Object` block declares a projection over an entity. The parser stores it as a `View` node on
-the enclosing entity; the generator produces no C# from it. To define request, detail, or summary
-DTOs for a resource, write conventional C# types — see
-[Documents: Resource Overview](../documents/resource/overview.md).
+An `Object` block records projection syntax on an entity's parsed `View` node. The generator
+emits no projection types, infers no field types, and evaluates no assignments. Define request,
+detail or summary DTOs in C#; see [Resource overview](../documents/resource/overview.md).
 
 ## Syntax
 
@@ -18,11 +17,11 @@ The keyword is `Object` (case-insensitive).
 
 ## ViewField forms
 
-A ViewField takes one of three forms. The parser distinguishes them by peeking at the token after
-the second identifier: when it is `[`, `{`, or `=`, the first qualified name is the type and the
-second identifier is the field name; otherwise the qualified name is the field name with no type.
+A view field takes one of three forms. In an object body, the parser accepts a non-nullable
+type and field name as a pair only if `[`, `{` or `=` follows in a valid document. Otherwise
+each identifier can begin a separate untyped field.
 
-**Untyped** — field name only; the type is inherited from the parent entity:
+**Untyped:** The AST stores the name without an explicit type:
 
 ```text
 id
@@ -30,14 +29,14 @@ full_name
 create_time
 ```
 
-**Nullable typed** — type with `?`, then field name:
+**Nullable typed:** The type ends in `?` and is followed by a field name:
 
 ```text
 string? display_name
 timestamp? deleted_at
 ```
 
-**Typed** — type then field name, followed by `[`, `{`, or `=`:
+**Typed:** The type and name are followed by `[`, `{`, or `=`:
 
 ```text
 string title [omit]
@@ -47,10 +46,8 @@ string label = format(first_name, last_name)
 
 ## Options
 
-```text
-[omit]      -- mark the field as omittable
-[omit all]  -- embedded projection: include only the listed subfields
-```
+The parser recognizes `[omit]` and `[omit all]`. Both are metadata; neither changes the emitted
+entity or implements projection behavior.
 
 ## Nested and computed fields
 

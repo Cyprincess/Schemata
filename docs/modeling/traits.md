@@ -20,23 +20,35 @@ and `Enum` declarations are entity-only.
 ## Composition
 
 A base list is equivalent to a `Use` declaration. `EntityGenerator.GenerateUses` collects names
-from both `Uses` and `Bases`, prefixes any name that resolves to a trait declared in the same
-document with `I`, deduplicates, and writes them as the interface's base list.
+from both `Uses` and `Bases`. For a trait named `Marker` in the same document, `LocalTraitResolver`
+accepts both `Marker` and the generated interface spelling `IMarker`. Matching is ordinal, and both
+spellings resolve to the canonical emitted name `IMarker`. Emission deduplicates by that name, while
+property traversal uses the same canonical key for visited traits, including transitive trait walks.
+
+Other base names are emitted as written. A consuming entity walks its local trait graph and
+checks imported C# interfaces as described in [Entities](entities.md#composition).
 
 ```text
-// Equivalent:
-Trait Entity : Identifier, Timestamp { }
+Trait Identifier { guid uid }
+Trait Timestamp { timestamp? create_time }
 
-Trait Entity {
-    Use Identifier, Timestamp
-}
+Trait Entity : Identifier, Timestamp {}
+Trait Auditable { Use Identifier, Timestamp }
 ```
+
+`IEntity` and `IAuditable` both extend `IIdentifier` and `ITimestamp`. Use the base-list or the
+`Use` form for a given declaration.
 
 ## Emission
 
 `TraitGenerator` emits a `public interface I{Name}`. Each field becomes a
 `public <CLRType> <PascalCaseName> { get; set; }` property. Base and `Use` names that resolve to
 known traits appear as base interfaces.
+
+Entities recursively implement local trait fields and inherited trait fields. Equivalent DSL
+type aliases share one property; incompatible declarations produce `SKM001`. Entity `Use` also
+supports external C# interface contracts; see [Entities](entities.md#composition).
+
 
 ```text
 Namespace My.Models
@@ -69,4 +81,4 @@ namespace My.Models {
 ## See also
 
 - [Entities](entities.md) — how entities compose traits
-- [Documents: Entity Traits](../documents/entity/traits.md) — the runtime trait interfaces a generated trait can stand in for
+- [Runtime entity traits](../documents/entity/traits.md): framework behavior bound to specific CLR interfaces. A generated trait with the same shape is a separate interface.
