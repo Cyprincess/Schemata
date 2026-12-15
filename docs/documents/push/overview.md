@@ -1,62 +1,39 @@
 # Push
 
-Push fans one `PushContext` out to every registered `IPushTransport`. Each transport decides whether it owns the target and returns a `TransportResult`; `IPushService.SendAsync` yields the collected results.
+Push hands one `PushContext` to each registered delivery transport. A transport decides whether to handle the target and reports its outcome. The HTTP and gRPC control APIs are separate adapters for managing subscriptions and requesting a send.
 
-## Packages
+## Where the code lives
 
-| Package | Role |
+| Package | Key files |
 | --- | --- |
-| `Schemata.Push.Skeleton` | Push contracts, targets, transports, results, subscriptions, and shared control requests/policies |
-| `Schemata.Push.Http` | HTTP binding for subscription and send control requests |
-| `Schemata.Push.Grpc` | gRPC binding for subscription and send control requests |
-| `Schemata.Push.Foundation` | Push service, subscription manager, builder, feature, and shared control handler |
-| `Schemata.Push.Scheduling` | Deferred push delivery through Scheduling |
+| `Schemata.Push.Skeleton` | `PushContext.cs`, `IPushTransport.cs`, `IPushService.cs`, `IPushSubscriptionManager.cs`, `Control/PushControlRequests.cs` |
+| `Schemata.Push.Foundation` | `Extensions/ServiceCollectionExtensions.cs`, `Builders/SchemataPushBuilder.cs`, `Handlers/SendPushHandler.cs`, `Handlers/PushControlHandler.cs` |
+| `Schemata.Push.Http`, `Schemata.Push.Grpc` | `Controllers/PushController.cs`, `PushControlGrpcService.cs`, `PushGrpcModel.cs` |
+| `Schemata.Push.WebPush` | `Extensions/WebPushBuilderExtensions.cs`, `WebPushTransport.cs`, `WebPushEncryption.cs` |
+| `Schemata.Push.Scheduling`, `Schemata.Push.Actor` | `Handlers/SchedulePushHandler.cs`, `Runtime/PushDispatchJob.cs`, `Features/SchemataPushActorFeature.cs` |
 
-## Startup
+## Activation
 
-```csharp
-builder.UseSchemata(schema => {
-    schema.UsePush()
-          .AddTransport<SignalRPushTransport>()
-          .AddTransport<FcmPushTransport>();
-});
-```
+| Goal | Entry point | Additional requirements |
+| --- | --- | --- |
+| Send immediately from application code | `UsePush()` in `builder.UseSchemata(...)`, or `AddSchemataPush()` on the service collection | Register at least one delivery transport to send anything. |
+| Store endpoint addresses | `IPushSubscriptionManager` | Register a repository, provision the subscription table, and supply a resource-name advisor. |
+| Expose subscription and send controls | `MapHttp()` and/or `UseGrpc()` on the Push builder | Reference the corresponding adapter packages and configure [control security](control-plane.md#trust-boundary) separately. |
+| Send browser notifications | `AddWebPush()` on the Push builder | Reference `Schemata.Push.WebPush`, configure VAPID keys, and store browser-issued subscription addresses and keys. |
+| Defer a send | `UseScheduling()` on the Push builder | Install `Schemata.Push.Scheduling`, activate the host scheduler and configure its execution store. See [scheduled delivery](dispatch.md#scheduled-delivery). |
+| Serialize subscription writers by address | `UseActor()` on the Push builder | Install `Schemata.Push.Actor` and activate the host's [actor system](../actor/overview.md). |
 
-The feature registers `IPushService`, `IPushSubscriptionManager`, and the `SchemataPushSubscription` resource. An active Resource HTTP or gRPC transport exposes the subscription resource.
-`AddSchemataPushHttp()` and `AddSchemataPushGrpc()` expose the owner-derived subscription and send
-control endpoints over HTTP and gRPC; see [Control plane](control-plane.md).
+`UsePush()` selects `SchemataPushSubscription`. Use `UsePush<TPushSubscription>()` or `AddSchemataPush<TPushSubscription>()` with one host-selected derived type and register the repository for that exact type. Push activation alone does not register generic resource CRUD endpoints.
 
+## Extension points
 
-The control handler owns action authorization, subscription owner resolution, required input
-validation, target/default options, and secret-free subscription results. Local management callers
-dispatch the same requests with a trusted principal. Application-internal `IPushService` and
-`IPushSubscriptionManager` remain the entry points for background dispatch and explicit-owner
-subscription work.
-
-Control messages retain arbitrary JSON values, including null. Missing priority uses Normal;
-explicit Low remains Low. See [Control plane](control-plane.md) for binding and duration contracts.
-
-## Dispatch
-
-`DefaultPushService` creates `SendPushRequest` and sends it through `IRequestDispatcher`. A registered `IRequestPipelineAdvisor<SendPushRequest,ImmutableArray<TransportResult>>` wraps fan-out. A wrap can short-circuit by returning an empty immutable array without calling its continuation. `SendPushHandler` invokes all resolved transports and collects one result per transport.
-
-Implement a closed request-pipeline advisor for request-wide Push gates, rate limiting, auditing, or response shaping. Register it through `TryAddEnumerable`.
-
-## Scheduled delivery
-
-`UseScheduling()` on `SchemataPushBuilder` activates the Push Scheduling bridge. It serializes a context, triggers a Scheduling job, and returns a durable operation envelope. Immediate sends still dispatch through the Push request pipeline.
-
-## Subscription links
-
-`Schemata.Push.Foundation/Linking/PushLinkContributor.cs` consumes `IPushLinkResult` on both list
-response shapes. It emits the list self relation and provider-filtered alternatives from provider
-names only. HTTP projects the registered subscription list route with a provider query parameter;
-gRPC projects `/schemata.push.v1.PushControl/List` with a `provider` input attribute.
-Provider credentials never enter link inputs. A filtered list offers an all-providers alternative.
-Send, delete, and unregistered provider operations have no generated links.
+- `AddTransport<T>()` registers a scoped `IPushTransport` in the fan-out collection. A transport can use Push subscriptions, keep its own connection state, or delegate delivery to a provider.
+- Wrap `SendPushRequest` to enforce application-wide send rules, inspect outcomes, or block dispatch. Use the [control security hooks](control-plane.md#extension-points) for permission to invoke a management action.
+- Use `IPushService` and `IPushSubscriptionManager` only inside a trusted application boundary. Both bypass the control-specific permission checks.
 
 ## See also
 
-- [Dispatch](dispatch.md)
+- [Push guide](../../guides/push.md)
+- [Control plane](control-plane.md)
+- [Dispatch and Web Push delivery](dispatch.md)
 - [Subscriptions](subscriptions.md)
-- [Scheduling](../scheduling/overview.md)

@@ -1,48 +1,78 @@
 # Push
 
-Add push notifications to the Student CRUD app: register a transport, record a subscription, and
-broadcast a message to a recipient. This is a notification branch after [Scheduling](scheduling.md)
-and only requires the Student persistence setup from [Getting Started](getting-started.md).
-
-Push is a broadcast fan-out layer. One `SendAsync` call hands the same message to every registered
-transport; each transport decides whether the target is its concern. Push ships no transport of its
-own, so this guide implements a small console transport to see delivery end to end.
+Add a console notification transport to the Student app from [Getting Started](getting-started.md). You will store a recipient's subscription, send a message, and inspect the delivery outcome locally.
 
 ## Add the package
 
-Push is not bundled in the meta-targets, so add `Schemata.Push.Foundation` directly:
+From the Student app directory:
 
 ```shell
 dotnet add package --prerelease Schemata.Push.Foundation
 ```
 
-## Enable push
+## Configure subscription storage
 
-`UsePush()` returns a `SchemataPushBuilder`. Register transports on it:
+Add this property inside `AppDbContext` so the existing EF Core setup includes the subscription table:
 
 ```csharp
-schema.UsePush().AddTransport<ConsolePushTransport>();
+public DbSet<SchemataPushSubscription> PushSubscriptions => Set<SchemataPushSubscription>();
 ```
 
-`AddTransport<T>()` appends the transport to the collection that the push service fans out to.
-`UsePush` also registers the push service, the subscription manager, and the
-`SchemataPushSubscription` resource. Subscriptions persist through the repository, so the EF Core
-setup from Getting Started must be configured. The full service registration list is in
-[Push Overview](../documents/push/overview.md).
+Import `Schemata.Push.Skeleton.Entities` at the top of `AppDbContext.cs` and `Program.cs`. In the `schema.ConfigureServices` callback in `Program.cs`, add the closed repository and the application's naming advisor:
+
+```csharp
+services.AddRepository<SchemataPushSubscription, EfCoreRepository<AppDbContext, SchemataPushSubscription>>();
+services.TryAddEnumerable(ServiceDescriptor.Scoped<
+    IRepositoryAddAdvisor<SchemataPushSubscription>, AdviceAddResourceName<SchemataPushSubscription>>());
+```
+
+Create `AdviceAddResourceName.cs`:
+
+```csharp
+using System;
+using System.Threading;
+using System.Threading.Tasks;
+using Schemata.Abstractions.Advisors;
+using Schemata.Abstractions.Entities;
+using Schemata.Entity.Repository;
+using Schemata.Entity.Repository.Advisors;
+
+public sealed class AdviceAddResourceName<TEntity> : IRepositoryAddAdvisor<TEntity>
+    where TEntity : class, ICanonicalName
+{
+    public int Order => 0;
+
+    public Task<AdviseResult> AdviseAsync(
+        AdviceContext ctx,
+        IRepository<TEntity> repository,
+        TEntity entity,
+        MutationOptions options,
+        CancellationToken ct = default)
+    {
+        if (string.IsNullOrWhiteSpace(entity.Name))
+        {
+            entity.Name = Guid.NewGuid().ToString("N");
+        }
+
+        return Task.FromResult(AdviseResult.Continue);
+    }
+}
+```
+
+The advisor sets the resource's short name so the repository can derive `pushSubscriptions/{push_subscription}`. It does not change the recipient's owner address. For the guide's `EnsureCreatedAsync()` setup, point the app at a new local SQLite file so both tables are created. For a database you need to keep, apply a schema migration instead.
 
 ## Implement a transport
 
-Create `ConsolePushTransport.cs`. A transport implements `IPushTransport`:
+Create `ConsolePushTransport.cs`:
 
 ```csharp
+using System;
+using System.Threading;
+using System.Threading.Tasks;
 using Schemata.Push.Skeleton;
 
-public sealed class ConsolePushTransport : IPushTransport
+public sealed class ConsolePushTransport(IPushSubscriptionManager subscriptions) : IPushTransport
 {
-    private readonly IPushSubscriptionManager _subscriptions;
-
-    public ConsolePushTransport(IPushSubscriptionManager subscriptions) { _subscriptions = subscriptions; }
-
     public string Name => "console";
 
     public async ValueTask<TransportResult> TrySendAsync(PushContext context, CancellationToken ct = default)
@@ -52,137 +82,79 @@ public sealed class ConsolePushTransport : IPushTransport
             return TransportResult.Skipped(Name);
         }
 
-        var delivered = false;
-        await foreach (var subscription in _subscriptions.GetForOwnerAsync(recipient.Subject, Name, ct))
+        var sent = false;
+        await foreach (var subscription in subscriptions.GetForOwnerAsync(recipient.Subject, Name, ct))
         {
             Console.WriteLine($"[console:{subscription.ProviderKey}] {context.Message}");
-            delivered = true;
+            sent = true;
         }
 
-        return delivered ? TransportResult.Sent(Name) : TransportResult.Skipped(Name);
+        return sent ? TransportResult.Sent(Name) : TransportResult.Skipped(Name);
     }
 }
 ```
 
-`Name` identifies the transport and is the `provider` it stores subscriptions under. A transport
-returns `TransportResult.Skipped(Name)` for a target it does not handle — it never throws to mean
-"not mine". The push service catches any thrown exception and reports it as `Failed`, isolating the
-failure from the other transports.
+The transport looks up `console` subscriptions for the exact recipient address. It writes a line per address but returns one transport outcome.
 
-## Record a subscription
+## Enable push
 
-A `RecipientTarget` resolves to a delivery endpoint through the `SchemataPushSubscription` table.
-Inject `IPushSubscriptionManager` and add a row:
+In the `UseSchemata` callback in `Program.cs`, register Push and the scoped transport:
 
 ```csharp
-using Schemata.Push.Skeleton;
-using Schemata.Push.Skeleton.Entities;
-
-public sealed class SubscriptionService(IPushSubscriptionManager subscriptions)
-{
-    public ValueTask<SchemataPushSubscription> SubscribeAsync(string userId, string device, CancellationToken ct)
-    {
-        return subscriptions.AddAsync(
-            owner:       $"users/{userId}",
-            provider:    "console",
-            providerKey: device,
-            ct:          ct);
-    }
-}
+schema.UsePush().AddTransport<ConsolePushTransport>();
 ```
 
-`AddAsync` is idempotent on `(owner, provider, providerKey)`: calling it twice with the same triple
-returns the existing row. The owner is a free-form canonical name, so `groups/{id}` and `tags/{id}`
-address groups and tags through the same table.
-
-## Send a notification
-
-Inject `IPushService` and call `SendAsync`:
-
-```csharp
-using Schemata.Push.Skeleton;
-
-public sealed class NotificationService(IPushService push)
-{
-    public async Task NotifyAsync(string userId, string body, CancellationToken ct)
-    {
-        var context = new PushContext(body, new RecipientTarget($"users/{userId}"));
-
-        await foreach (var result in push.SendAsync(context, ct))
-        {
-            Console.WriteLine($"{result.Transport}: {result.Status}");
-        }
-    }
-}
-```
-
-`SendAsync` runs the advisor pipeline and fans out to every transport concurrently. The facade keeps
-its `IAsyncEnumerable<TransportResult>` signature, but it now awaits the whole dispatch and then
-yields the collected results, so every transport's outcome arrives together rather than one per
-completion; the result set is unchanged. The console transport delivers to the subscribed device and
-reports `Sent`; a transport with no matching subscription reports `Skipped`.
-
-## Targets
-
-`PushTarget` has five built-in shapes. Each transport decides which it handles:
-
-| Target                       | Addresses                          |
-| ---------------------------- | ---------------------------------- |
-| `RecipientTarget(subject)`   | one recipient by canonical name    |
-| `ChannelTarget(channel)`     | a named channel or group           |
-| `TopicTarget(topic)`         | a publish/subscribe topic          |
-| `BroadcastTarget()`          | every connection a transport holds |
-| `CustomTarget(kind, params)` | transports matching `kind`         |
+`UsePush()` installs the local subscription and dispatch services. For browser delivery, use the optional [Web Push transport](../documents/push/dispatch.md#web-push-delivery). Remote management is a separate [control surface](../documents/push/control-plane.md); map and secure it only if clients need it.
 
 ## Verify
 
-Add a temporary endpoint after `var app = builder.Build()` to exercise the subscription and dispatch
-paths together:
+Add `using Microsoft.AspNetCore.Http;` and `using Schemata.Push.Skeleton;` at the top of `Program.cs`. Add this temporary development-only endpoint after `builder.Build()` and before `app.Run()`:
 
 ```csharp
-using Schemata.Push.Skeleton;
-
-app.MapPost("/demo/notify/{userId}", async (
-    string userId,
-    IPushSubscriptionManager subscriptions,
-    IPushService push,
-    CancellationToken ct) => {
-    await subscriptions.AddAsync($"users/{userId}", "console", "desk-1", ct: ct);
-
-    await foreach (var result in push.SendAsync(
-                       new PushContext("Welcome, Alice", new RecipientTarget($"users/{userId}")), ct))
+if (app.Environment.EnvironmentName == "Development")
+{
+    app.MapPost("/demo/notify/{userId}", async (
+        string userId,
+        IPushSubscriptionManager subscriptions,
+        IPushService push,
+        CancellationToken ct) =>
     {
-        Console.WriteLine($"{result.Transport}: {result.Status}");
-    }
+        var owner = $"users/{userId}";
+        var subscription = await subscriptions.AddAsync(owner, "console", "desk-1", ct: ct);
+        if (subscription is null)
+        {
+            return Results.Problem("The subscription write was not applied.", statusCode: 409);
+        }
 
-    return Results.Ok();
-});
+        await foreach (var result in push.SendAsync(new PushContext("Welcome, Alice", new RecipientTarget(owner)), ct))
+        {
+            Console.WriteLine($"{result.Transport}: {result.Status}");
+        }
+
+        return Results.Ok();
+    });
+}
 ```
+
+Run the app in Development on loopback:
 
 ```shell
-dotnet run
+dotnet run --no-launch-profile -- --environment Development --urls http://localhost:5000
 ```
-
-Call the endpoint with a recipient identifier:
 
 ```shell
 curl -X POST http://localhost:5000/demo/notify/alice
 ```
 
-The console shows one delivery and its transport result:
-
-```text
-[console:desk-1] Welcome, Alice
-console: Sent
-```
+Look for the message with the address `console:desk-1` and a `Sent` transport outcome. A second call reuses the live subscription and performs a new send. The demonstration endpoint calls trusted application services directly; remove it before deploying.
 
 ## Next steps
 
-- [Insight](insight.md) — add federated read queries beside the Student resource
-- [Modular](modular.md) — package the transport in its own module
-- [Event Bus](event-bus.md) — publish a domain event that triggers a push send
+- [Push notifications](../cookbook/push-notifications.md): gate a send and defer delivery through Scheduling.
+- [Control plane](../documents/push/control-plane.md): expose authenticated subscription management to clients.
 
 ## See also
 
-- [Push Overview](../documents/push/overview.md) — `IPushService`, `IPushTransport`, targets
-- [Push Notifications](../cookbook/push-notifications.md) — a transport, an advisor, and scheduled delivery
+- [Push overview](../documents/push/overview.md)
+- [Subscriptions](../documents/push/subscriptions.md)
+- [Dispatch and Web Push delivery](../documents/push/dispatch.md)

@@ -1,140 +1,28 @@
-# Push Notifications
+# Push notifications
 
 ## What you'll build
 
-A working push setup with a custom transport. You will implement an `IPushTransport` that delivers to
-endpoints stored in the `SchemataPushSubscription` table, register it with `UsePush`, record a
-subscription through `IPushSubscriptionManager`, and broadcast a notification to a recipient. Then you
-will add a send advisor that blocks dispatches and switch to durable scheduled delivery.
-
-Push owns no transport, so the transport is yours to write. The push service fans a single
-`PushContext` out to every registered transport; each transport decides whether the target is its
-concern.
+Gate notification delivery during UTC quiet hours, then persist a send for a later attempt. Both immediate and scheduled sends go through the same gate.
 
 ## Prerequisites
 
-- The `Student` entity and CRUD setup from [guides/getting-started.md](../guides/getting-started.md).
-- A configured persistence provider for the `SchemataPushSubscription` table.
-- Familiarity with the advisor pipeline from [documents/core/advice-pipeline.md](../documents/core/advice-pipeline.md).
+- Complete the [Push guide](../guides/push.md) to register the console transport, subscription repository, and resource naming advisor.
 
-## Step 1: Implement a transport
+## Step 1: Gate dispatch with an advisor
 
-```csharp
-using System.Linq;
-using System.Threading;
-using System.Threading.Tasks;
-using Schemata.Push.Skeleton;
-
-public sealed class ConsolePushTransport : IPushTransport
-{
-    private readonly IPushSubscriptionManager _subscriptions;
-
-    public ConsolePushTransport(IPushSubscriptionManager subscriptions) { _subscriptions = subscriptions; }
-
-    public string Name => "console";
-
-    public async ValueTask<TransportResult> TrySendAsync(PushContext context, CancellationToken ct = default)
-    {
-        // This transport only handles recipient targets it has a subscription for.
-        if (context.Target is not RecipientTarget recipient)
-        {
-            return TransportResult.Skipped(Name);
-        }
-
-        var delivered = false;
-        await foreach (var subscription in _subscriptions.GetForOwnerAsync(recipient.Subject, Name, ct))
-        {
-            Console.WriteLine($"[console:{subscription.ProviderKey}] {context.Message}");
-            delivered = true;
-        }
-
-        return delivered ? TransportResult.Sent(Name) : TransportResult.Skipped(Name);
-    }
-}
-```
-
-A transport returns `Skipped` for a target it does not own rather than throwing. It identifies itself
-through `Name`, which is also the `provider` it stores subscriptions under.
-
-**Assertion:** `ConsolePushTransport` compiles and implements `IPushTransport`.
-
-## Step 2: Register push and the transport
+Create `QuietHoursPushAdvisor.cs`:
 
 ```csharp
-builder.UseSchemata(schema => {
-    schema.UsePush().AddTransport<ConsolePushTransport>();
-});
-```
-
-`AddTransport<T>()` appends the transport to the `IPushTransport` collection. `UsePush` registers
-`DefaultPushService` as `IPushService`, `DefaultPushSubscriptionManager` as
-`IPushSubscriptionManager`, and `SchemataPushSubscription` as a resource.
-
-**Assertion:** the application starts and `IEnumerable<IPushTransport>` resolves with one entry whose
-`Name` is `"console"`.
-
-## Step 3: Record a subscription
-
-```csharp
-public sealed class EnrollmentNotifier(IPushSubscriptionManager subscriptions, IPushService push)
-{
-    public async Task SubscribeAsync(string userId, string deviceKey, CancellationToken ct)
-    {
-        await subscriptions.AddAsync(
-            owner:       $"users/{userId}",
-            provider:    "console",
-            providerKey: deviceKey,
-            metadata:    null,
-            ct:          ct);
-    }
-}
-```
-
-`AddAsync` is idempotent on `(owner, provider, providerKey)`: a second call with the same triple
-returns the existing row without inserting a duplicate. The owner is a free-form canonical name, so
-`groups/{id}` or `tags/{id}` work the same way.
-
-**Assertion:** calling `SubscribeAsync("chino", "desk-1", ct)` twice leaves exactly one row in
-`SchemataPushSubscriptions`.
-
-## Step 4: Send a notification
-
-```csharp
-public static async Task NotifyAsync(
-    IPushService push,
-    string userId,
-    string body,
-    CancellationToken ct)
-{
-    var context = new PushContext(body, new RecipientTarget($"users/{userId}"));
-
-    await foreach (var result in push.SendAsync(context, ct))
-    {
-        Console.WriteLine($"{result.Transport}: {result.Status}");
-    }
-}
-```
-
-`SendAsync` runs the advisor pipeline, fans out to every transport, and yields one
-`TransportResult` per transport in completion order. The console transport sends to the subscribed
-device and reports `Sent`; a transport with no matching subscription reports `Skipped`.
-
-**Assertion:** `NotifyAsync("chino", "Welcome", ct)` prints the delivery line and a
-`console: Sent` result.
-
-## Step 5: Block a dispatch with an advisor
-
-```csharp
+using System;
 using System.Collections.Immutable;
 using System.Threading;
 using System.Threading.Tasks;
-using Microsoft.Extensions.DependencyInjection;
-using Microsoft.Extensions.DependencyInjection.Extensions;
 using Schemata.Abstractions.Advisors;
 using Schemata.Messaging.Skeleton.Advisors;
+using Schemata.Push.Foundation.Commands;
 using Schemata.Push.Skeleton;
 
-public sealed class QuietHoursPushAdvisor
+public sealed class QuietHoursPushAdvisor(TimeProvider time)
     : IRequestPipelineAdvisor<SendPushRequest, ImmutableArray<TransportResult>>
 {
     public int Order => 0;
@@ -143,86 +31,111 @@ public sealed class QuietHoursPushAdvisor
         AdviceContext ctx,
         SendPushRequest request,
         RequestHandlerContinuation<ImmutableArray<TransportResult>> next,
-        CancellationToken ct = default) {
-        return DateTime.UtcNow.Hour is >= 22 or < 7
+        CancellationToken ct = default)
+    {
+        return time.GetUtcNow().Hour is >= 22 or < 7
             ? Task.FromResult(ImmutableArray<TransportResult>.Empty)
             : next(ct);
     }
 }
-
-schema.ConfigureServices(services => {
-    services.TryAddEnumerable(ServiceDescriptor.Scoped<
-        IRequestPipelineAdvisor<SendPushRequest, ImmutableArray<TransportResult>>,
-        QuietHoursPushAdvisor>());
-});
 ```
 
-The advisor returns an empty result without calling the continuation during quiet hours, so no transport runs.
+Inside the existing `schema.ConfigureServices` callback, register the closed advisor. In `Program.cs`, import `System.Collections.Immutable`, `Microsoft.Extensions.DependencyInjection`, `Microsoft.Extensions.DependencyInjection.Extensions`, `Schemata.Messaging.Skeleton.Advisors`, `Schemata.Push.Foundation.Commands`, and `Schemata.Push.Skeleton`.
 
-**Assertion:** during 22:00–07:00 UTC, `SendAsync` produces no results and the console prints nothing.
+```csharp
+services.TryAddEnumerable(ServiceDescriptor.Scoped<
+    IRequestPipelineAdvisor<SendPushRequest, ImmutableArray<TransportResult>>,
+    QuietHoursPushAdvisor>());
+```
 
-## Step 6: Schedule a durable delivery
+Schemata Core supplies the default `TimeProvider`. Between 22:00 and 07:00 UTC the advisor returns before the transport handler runs. This implements suppression, not rescheduling.
 
-Add the scheduling bridge and enable it on the existing push builder:
+## Step 2: Enable scheduled dispatch
+
+Add the bridge packages if they are not already present:
 
 ```shell
 dotnet add package --prerelease Schemata.Scheduling.Foundation
 dotnet add package --prerelease Schemata.Push.Scheduling
 ```
 
+Import `Schemata.Scheduling.Skeleton.Entities` in `AppDbContext.cs` and `Program.cs`. For the guide's EF Core app, add these properties inside `AppDbContext`:
+
 ```csharp
-schema.UsePush()
-      .AddTransport<ConsolePushTransport>()
-      .UseScheduling();
+public DbSet<SchemataJob> Jobs => Set<SchemataJob>();
+public DbSet<SchemataJobExecution> JobExecutions => Set<SchemataJobExecution>();
 ```
 
-Inject `IScheduledPushService` to persist a send as a long-running operation:
+Register both repositories and reuse the guide's application naming advisor in `schema.ConfigureServices`:
 
 ```csharp
+services.AddRepository<SchemataJob, EfCoreRepository<AppDbContext, SchemataJob>>();
+services.AddRepository<SchemataJobExecution, EfCoreRepository<AppDbContext, SchemataJobExecution>>();
+services.TryAddEnumerable(ServiceDescriptor.Scoped<
+    IRepositoryAddAdvisor<SchemataJob>, AdviceAddResourceName<SchemataJob>>());
+services.TryAddEnumerable(ServiceDescriptor.Scoped<
+    IRepositoryAddAdvisor<SchemataJobExecution>, AdviceAddResourceName<SchemataJobExecution>>());
+```
+
+Use a fresh local database for `EnsureCreatedAsync()`, or apply a migration to the existing schema. In `Program.cs`, outside `UseSchemata` and before `builder.Build()`, install the repository execution store if the app has not already selected one:
+
+```csharp
+builder.Services.AddSchemataSchedulingRepositoryStore();
+```
+
+Inside `UseSchemata`, activate the host scheduler once. Add the Push bridge to the existing Push registration:
+
+```csharp
+schema.UseScheduling();
+schema.UsePush().AddTransport<ConsolePushTransport>().UseScheduling();
+```
+
+The two `UseScheduling()` calls have different receivers: `schema` selects the scheduler's job and execution types, and `SchemataPushBuilder` adds the push job and `IScheduledPushService`. Both extensions are in `Microsoft.AspNetCore.Builder`.
+
+## Step 3: Schedule a notification
+
+Call the scheduled facade from trusted application code after recording the recipient's subscription. This service uses the same recipient address as the guide:
+
+```csharp
+using System;
+using System.Threading;
+using System.Threading.Tasks;
+using Schemata.Abstractions.Resource;
 using Schemata.Push.Scheduling;
 using Schemata.Push.Skeleton;
-using Schemata.Abstractions.Resource;
 
-public static ValueTask<Operation> ScheduleAsync(
-    IScheduledPushService scheduledPush,
-    string userId,
-    CancellationToken ct)
+public sealed class ScheduledNotificationService(IScheduledPushService push)
 {
-    return scheduledPush.ScheduleSendAsync(
-        new PushContext("Welcome later", new RecipientTarget($"users/{userId}")),
-        DateTimeOffset.UtcNow.AddMinutes(5),
-        ct);
+    public ValueTask<Operation> NotifyAsync(string userId, CancellationToken ct)
+    {
+        var message = new PushContext("Welcome later", new RecipientTarget($"users/{userId}"));
+        return push.ScheduleSendAsync(message, DateTimeOffset.UtcNow.AddSeconds(30), ct);
+    }
 }
 ```
 
-`ScheduleSendAsync` persists a `PushDispatchJob` through the scheduler and returns an
-`operations/{operation}` envelope. The job survives a host restart and invokes `IPushService` at the
-requested time.
+Register the service with `builder.Services.AddScoped<ScheduledNotificationService>()` or use the same call from an existing application handler. The returned operation describes the saved execution; its `CanonicalName` comes from the execution row. At the due time the job deserializes the request and dispatches the send.
 
-**Assertion:** `ScheduleAsync` returns an operation whose name starts with `operations/`; the console
-prints the delivery after the scheduled time.
+## Step 4: Verify the delivery and gate
+
+Use the guide's development-only endpoint to create the `alice` subscription. To exercise deferred delivery, replace the endpoint's `IPushService` dependency with `ScheduledNotificationService notifications`, and replace its send loop and final return with:
+
+```csharp
+var operation = await notifications.NotifyAsync(userId, ct);
+return Results.Ok(operation);
+```
+
+Call the development endpoint again. Check that it returns an operation immediately with a stored `operations/...` canonical name. Outside quiet hours, look for `Welcome later` after the due time and inspect the execution output for the `console` transport's `Sent` result. During quiet hours, the execution can still succeed; the advisor's empty transport result list shows that fan-out did not run. Use the [Scheduling operation surface](../documents/scheduling/persistence.md#schematajobexecution) only if separately exposed, or inspect the repository row.
 
 ## Common pitfalls
 
-**Throwing from a transport.** A transport must return `TransportResult.Skipped(Name)` for a target it
-does not handle. A thrown exception is caught and reported as `Failed` with the message, but returning
-`Skipped` is the intended signal for "not mine".
-
-**Expecting routing from the push service.** `SendAsync` does not route; it hands the same context to
-every transport. If no transport claims the target, every result is `Skipped` and nothing is
-delivered. Routing lives in each transport's `TrySendAsync`.
-
-**Registering a transport as a singleton that depends on a scoped service.** `IPushService` and
-`IPushSubscriptionManager` are scoped. A transport that injects the manager must be scoped too;
-`AddTransport<T>()` registers it scoped for that reason.
-
-**Using `IPushService` for a deferred delivery.** `IPushService.SendAsync` dispatches immediately.
-Use `IScheduledPushService.ScheduleSendAsync` from `Schemata.Push.Scheduling` when the delivery must
-be durable or scheduled for a future time.
+- **Skipping storage configuration.** Register the scheduler's execution store, repository, and naming advisor before scheduling. The Push bridge adds the job type, not those dependencies.
+- **Expecting automatic redelivery.** Successful execution means the push job returned normally. A `Failed` transport result or an empty outcome list is not retried by the bridge.
+- **Confusing permission with dispatch policy.** An advisor on `SendPushRequest` gates delivery even for scheduled or internal sends. The separately mapped [control plane](../documents/push/control-plane.md) has its own caller permissions.
 
 ## See also
 
-- [guides/push.md](../guides/push.md) — the step-by-step introduction
-- [documents/push/dispatch.md](../documents/push/dispatch.md) — fan-out, streaming, isolation
-- [documents/push/subscriptions.md](../documents/push/subscriptions.md) — the addressing table and manager
-- [cookbook/ownership-and-row-acl.md](ownership-and-row-acl.md) — scoping subscriptions by owner
+- [Push guide](../guides/push.md)
+- [Push dispatch](../documents/push/dispatch.md)
+- [Subscriptions](../documents/push/subscriptions.md)
+- [Scheduling persistence](../documents/scheduling/persistence.md)
