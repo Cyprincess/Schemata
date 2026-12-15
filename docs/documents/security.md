@@ -57,6 +57,12 @@ A transport scheme populates the request principal. The authentication wrap advi
 
 Identity User and Role management resources and Authorization Application, Scope, and Token management resources require an explicit `MapHttp()` or `MapGrpc()` call. The IdentityCore endpoints and Authorization protocol endpoints retain their own transport paths.
 
+## Verify a stored credential
+
+`SecretVerifier` resolves the password hasher by the stored algorithm, defaulting to PBKDF2.
+For a shared secret it compares UTF-8 bytes with `CryptographicOperations.FixedTimeEquals`.
+Both paths reject blank values. See `src/Schemata.Security.Foundation/Services/SecretVerifier.cs`.
+
 ## See also
 
 - [Resource overview](resource/overview.md)
