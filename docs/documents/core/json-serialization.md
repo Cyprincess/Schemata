@@ -50,7 +50,8 @@ number loses precision in a JavaScript client. `JsonStringNumberConverter` is a
 - **Writes** via `writer.WriteStringValue(value.ToString())`, so `1234567890123456789` becomes
   `"1234567890123456789"`.
 - **Reads** from both `JsonTokenType.Number` (via `reader.GetInt64()`) and `JsonTokenType.String`
-  (via `long.TryParse`), throwing `JsonException` when a string cannot be parsed.
+  (via `long.TryParse`), throwing `JsonException` for invalid strings and unsupported token types.
+  The error identifies a non-string token by its kind.
 
 It is a singleton, `JsonStringNumberConverter.Instance`.
 
@@ -87,9 +88,7 @@ derived types:
 | `UnknownDerivedTypeHandling`           | `JsonUnknownDerivedTypeHandling.FailSerialization` |
 
 The discriminator is emitted directly as `@type`; there is no separate rename step. The resolver
-is a singleton, `PolymorphicTypeResolver.Instance`. The Core JSON configuration installs it
-before the application callback. An `ErrorInfoDetail` serialized through the base detail
-contract retains its `reason` and `@type` discriminator.
+is a singleton, `PolymorphicTypeResolver.Instance`, applied by the HTTP transport.
 
 ## SchemataJsonTraits
 
