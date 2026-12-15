@@ -118,7 +118,6 @@ identifier or name, with a client IP fallback. Lease retry metadata becomes `Ret
 | `UnauthenticatedException` | 401 | `UNAUTHENTICATED` |
 | `AbortedException` | 409 | `ABORTED` |
 | `FailedPreconditionException` | 412 | `FAILED_PRECONDITION` |
-| `TenantResolveException` | 400 | `FAILED_PRECONDITION` |
 | `QuotaExceededException` | 429 | `RESOURCE_EXHAUSTED` |
 | `NoContentException` | 204 | `OK` (success, not an error body) |
 
