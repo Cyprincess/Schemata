@@ -1,6 +1,7 @@
 using System;
 using System.Collections;
 using System.Collections.Generic;
+using System.Diagnostics.CodeAnalysis;
 using System.Globalization;
 using System.Linq;
 using System.Linq.Expressions;
@@ -18,14 +19,34 @@ namespace Schemata.Expressions.Aip;
 /// </summary>
 internal sealed class AipCompileVisitor
 {
-    private static readonly MethodInfo MemberMethod         = Method(nameof(DynamicValues.Member));
-    private static readonly MethodInfo TruthyMethod         = Method(nameof(DynamicValues.Truthy));
-    private static readonly MethodInfo EqualMethod          = Method(nameof(DynamicValues.Equal));
-    private static readonly MethodInfo NotEqualMethod       = Method(nameof(DynamicValues.NotEqual));
-    private static readonly MethodInfo LessMethod           = Method(nameof(DynamicValues.Less));
-    private static readonly MethodInfo LessOrEqualMethod    = Method(nameof(DynamicValues.LessOrEqual));
-    private static readonly MethodInfo GreaterMethod        = Method(nameof(DynamicValues.Greater));
-    private static readonly MethodInfo GreaterOrEqualMethod = Method(nameof(DynamicValues.GreaterOrEqual));
+    private static readonly MethodInfo MemberMethod         = Method(nameof(DynamicValues.Member), typeof(object), typeof(string));
+    private static readonly MethodInfo TruthyMethod         = Method(nameof(DynamicValues.Truthy), typeof(object));
+    private static readonly MethodInfo EqualMethod          = Method(nameof(DynamicValues.Equal), typeof(object), typeof(object));
+    private static readonly MethodInfo NotEqualMethod       = Method(nameof(DynamicValues.NotEqual), typeof(object), typeof(object));
+    private static readonly MethodInfo LessMethod           = Method(nameof(DynamicValues.Less), typeof(object), typeof(object));
+    private static readonly MethodInfo LessOrEqualMethod    = Method(nameof(DynamicValues.LessOrEqual), typeof(object), typeof(object));
+    private static readonly MethodInfo GreaterMethod        = Method(nameof(DynamicValues.Greater), typeof(object), typeof(object));
+    private static readonly MethodInfo GreaterOrEqualMethod = Method(nameof(DynamicValues.GreaterOrEqual), typeof(object), typeof(object));
+
+    private static readonly MethodInfo DictionaryContainsMethod =
+        typeof(IDictionary).GetMethod(nameof(IDictionary.Contains), [typeof(object)])
+        ?? throw new InvalidOperationException("Missing IDictionary.Contains(object).");
+
+    private static readonly MethodInfo StringContainsMethod =
+        typeof(string).GetMethod(nameof(string.Contains), [typeof(string)])
+        ?? throw new InvalidOperationException("Missing string.Contains(string).");
+
+    private static readonly MethodInfo ElementAtOrDefaultMethod =
+        ((Func<IEnumerable<object>, int, object?>)Enumerable.ElementAtOrDefault).Method.GetGenericMethodDefinition();
+
+    private static readonly MethodInfo AnyMethod =
+        ((Func<IEnumerable<object>, bool>)Enumerable.Any).Method.GetGenericMethodDefinition();
+
+    private static readonly MethodInfo AnyPredicateMethod =
+        ((Func<IEnumerable<object>, Func<object, bool>, bool>)Enumerable.Any).Method.GetGenericMethodDefinition();
+
+    private static readonly MethodInfo EnumerableContainsMethod =
+        ((Func<IEnumerable<object>, object, bool>)Enumerable.Contains).Method.GetGenericMethodDefinition();
 
     private readonly ExpressionCompileOptions? _options;
 
@@ -111,8 +132,6 @@ internal sealed class AipCompileVisitor
                 }
 
                 result = ToBoolean(left);
-            } else if (node.Comparator is Equal && TryGetQuotedLiteral(node.Arg, out var literal)) {
-                result = Expression.Equal(left, ConvertIfNeeded(Expression.Constant(literal, typeof(string)), left.Type));
             } else {
                 var right = Visit(node.Arg);
                 result = BuildBinary(node.Comparator, left, right);
@@ -128,16 +147,6 @@ internal sealed class AipCompileVisitor
 
         _guard = outerGuard;
         return result;
-    }
-
-    private static bool TryGetQuotedLiteral(IArg arg, out string literal) {
-        if (arg is Member { Value: Text { IsQuoted: true } text, Fields.Count: 0 }) {
-            literal = text.Value;
-            return true;
-        }
-
-        literal = string.Empty;
-        return false;
     }
 
     /// <summary>
@@ -198,8 +207,11 @@ internal sealed class AipCompileVisitor
     }
 
     private Expression VisitValue(IValue node, bool preferMember) {
+        if (node is Text { IsQuoted: false } identifier && preferMember && ResolveIdentifier(identifier.Value) is { } access) {
+            return access;
+        }
+
         return node switch {
-            Text text when preferMember && TryResolveIdentifier(text.Value, out var access) => access,
             Text text => Expression.Constant(text.Value),
             Integer integer => Expression.Constant(integer.Value),
             Number number => Expression.Constant(number.Value),
@@ -209,13 +221,13 @@ internal sealed class AipCompileVisitor
         };
     }
 
-    private bool TryResolveIdentifier(string name, out Expression expression) {
-        if (string.Equals(name, Parameter.Name, StringComparison.Ordinal)) {
-            expression = Parameter;
-            return true;
+    private Expression? ResolveIdentifier(string name) {
+        if (string.Equals(name, Parameter.Name, StringComparison.Ordinal)
+         || _options?.ContextAlias is { } alias && string.Equals(name, alias, StringComparison.Ordinal)) {
+            return Parameter;
         }
 
-        return TryAccess(Parameter, name, out expression);
+        return Common.MemberAccess.Resolve(Parameter, name);
     }
 
     private Expression Access(Expression source, IField field) {
@@ -225,8 +237,27 @@ internal sealed class AipCompileVisitor
             var _           => throw new ParseException("Unsupported AIP field.", field.Position),
         };
 
+        if (TryGetDictionaryContract(source.Type, out var dictInterface, out var keyType, out var valueType)) {
+            var keyExpression = ConvertIfNeeded(Expression.Constant(key), keyType, field.Position);
+            var tryGetMethod = dictInterface.GetMethod("TryGetValue", [keyType, valueType.MakeByRefType()])
+                            ?? throw new InvalidOperationException($"Missing TryGetValue method on '{dictInterface}'.");
+            var valueVar = Expression.Variable(valueType, "value");
+            var lookup = Expression.Block(
+                [valueVar],
+                Expression.Condition(
+                    Expression.Call(source, tryGetMethod, keyExpression, valueVar),
+                    valueVar,
+                    Expression.Default(valueType)));
+            return GuardAccess(source, lookup);
+        }
+
         if (typeof(IDictionary).IsAssignableFrom(source.Type)) {
-            return GuardAccess(source, Expression.Property(source, "Item", Expression.Constant(key)));
+            var keyExpression = Expression.Constant(key, typeof(object));
+            var lookup = Expression.Condition(
+                Expression.Call(source, DictionaryContainsMethod, keyExpression),
+                Expression.Property(source, "Item", keyExpression),
+                Expression.Default(typeof(object)));
+            return GuardAccess(source, lookup);
         }
 
         if (source.Type != typeof(string) && typeof(IEnumerable).IsAssignableFrom(source.Type)) {
@@ -234,12 +265,8 @@ internal sealed class AipCompileVisitor
                 throw new ParseException("Expected collection index.", field.Position);
             }
 
-            var elementType = source.Type.GetElementType()
-                           ?? source.Type.GenericTypeArguments.FirstOrDefault() ?? typeof(object);
-            var method = typeof(Enumerable).GetMethods(BindingFlags.Static | BindingFlags.Public)
-                                           .Single(m => m.Name == nameof(Enumerable.ElementAt)
-                                                     && m.GetParameters().Length == 2)
-                                           .MakeGenericMethod(elementType);
+            var elementType = GetElementType(source.Type);
+            var method = ElementAtOrDefaultMethod.MakeGenericMethod(elementType);
             return GuardAccess(source, Expression.Call(method, source, Expression.Constant(index)));
         }
 
@@ -250,25 +277,67 @@ internal sealed class AipCompileVisitor
         throw new ParseException($"Unknown field '{key}'.", field.Position);
     }
 
-    private static bool TryAccess(Expression source, string name, out Expression expression) {
-        var access = Common.MemberAccess.Resolve(source, name);
-        expression = access!;
-        return access is not null;
+    private static bool TryGetDictionaryContract(
+        Type                            type,
+        [NotNullWhen(true)] out Type?   contract,
+        [NotNullWhen(true)] out Type?   keyType,
+        [NotNullWhen(true)] out Type?   valueType
+    ) {
+        if (IsGenericDictionary(type)) {
+            var args = type.GetGenericArguments();
+            contract  = type;
+            keyType   = args[0];
+            valueType = args[1];
+            return true;
+        }
+
+        foreach (var candidate in type.GetInterfaces()) {
+            if (IsGenericDictionary(candidate)) {
+                var args = candidate.GetGenericArguments();
+                contract  = candidate;
+                keyType   = args[0];
+                valueType = args[1];
+                return true;
+            }
+        }
+
+        contract  = null;
+        keyType   = null;
+        valueType = null;
+        return false;
+
+        static bool IsGenericDictionary(Type candidate) {
+            if (!candidate.IsGenericType) {
+                return false;
+            }
+
+            var definition = candidate.GetGenericTypeDefinition();
+            return definition == typeof(IDictionary<,>) || definition == typeof(IReadOnlyDictionary<,>);
+        }
     }
 
-    private bool TryBuildRepeatedHas(IComparableArg comparable, IArg arg, out Expression expression) {
-        expression = null!;
+    private static bool TryAccess(Expression source, string name, [NotNullWhen(true)] out Expression? expression) {
+        expression = Common.MemberAccess.Resolve(source, name);
+        return expression is not null;
+    }
+
+    private bool TryBuildRepeatedHas(
+        IComparableArg                     comparable,
+        IArg                               arg,
+        [NotNullWhen(true)] out Expression? expression
+    ) {
         if (comparable is not Member { Fields.Count: > 0 } member || member.Fields[0] is not Text) {
+            expression = null;
             return false;
         }
 
         var source = VisitValue(member.Value, true);
         if (source.Type == typeof(string) || !typeof(IEnumerable).IsAssignableFrom(source.Type)) {
+            expression = null;
             return false;
         }
 
-        var elementType = source.Type.GetElementType()
-                       ?? source.Type.GenericTypeArguments.FirstOrDefault() ?? typeof(object);
+        var elementType = GetElementType(source.Type);
         var item = Expression.Parameter(elementType, "item");
 
         // Isolate inner-lambda guards: GuardAccess accumulations on `item` reference a
@@ -291,10 +360,7 @@ internal sealed class AipCompileVisitor
 
         _guard = outerGuard;
 
-        var method = typeof(Enumerable).GetMethods(BindingFlags.Static | BindingFlags.Public)
-                                       .Single(m => m.Name == nameof(Enumerable.Any)
-                                                 && m.GetParameters().Length == 2)
-                                       .MakeGenericMethod(elementType);
+        var method = AnyPredicateMethod.MakeGenericMethod(elementType);
         expression = GuardAccess(source, Expression.Call(method, source, Expression.Lambda(body, item)));
         return true;
     }
@@ -327,14 +393,29 @@ internal sealed class AipCompileVisitor
             return BuildEqual(left, right);
         }
 
-        return Expression.MakeBinary(op.Type!.Value, left, ConvertIfNeeded(right, left.Type));
+        if (op.Type is not { } type) {
+            throw new ParseException("Unsupported AIP comparator.", op.Position);
+        }
+
+        right = ConvertIfNeeded(right, left.Type, op.Position);
+        if (left.Type == typeof(string) && type is ExpressionType.LessThan or ExpressionType.LessThanOrEqual
+            or ExpressionType.GreaterThan or ExpressionType.GreaterThanOrEqual) {
+            var comparison = Expression.Call(typeof(string), nameof(string.Compare), null, left, right,
+                                             Expression.Constant(StringComparison.Ordinal));
+            return Expression.MakeBinary(type, comparison, Expression.Constant(0));
+        }
+
+        EnsureBinary(type, left, right, op.Position);
+        return Expression.MakeBinary(type, left, right);
     }
 
     private static Expression BuildEqual(Expression left, Expression right) {
         // AIP-160 wildcard equality only applies to string literals containing '*'.
         // Other types and quoted strings without '*' fall through to plain equality.
         if (left.Type != typeof(string) || right is not ConstantExpression { Value: string pattern }) {
-            return Expression.Equal(left, ConvertIfNeeded(right, left.Type));
+            right = ConvertIfNeeded(right, left.Type);
+            EnsureBinary(ExpressionType.Equal, left, right, default);
+            return Expression.Equal(left, right);
         }
 
         var (literal, hasWildcard, leading, trailing) = AnalyzeWildcardPattern(pattern);
@@ -351,9 +432,9 @@ internal sealed class AipCompileVisitor
         var literalExpr = Expression.Constant(literal, typeof(string));
 
         return (leading, trailing) switch {
-            (false, true) => Expression.Call(left, nameof(string.StartsWith), null, literalExpr),
-            (true, false) => Expression.Call(left, nameof(string.EndsWith), null, literalExpr),
-            (true, true)  => Expression.Call(left, nameof(string.Contains), null, literalExpr),
+            (false, true) => NonNullAnd(left, Expression.Call(left, nameof(string.StartsWith), null, literalExpr)),
+            (true, false) => NonNullAnd(left, Expression.Call(left, nameof(string.EndsWith), null, literalExpr)),
+            (true, true)  => NonNullAnd(left, Expression.Call(left, nameof(string.Contains), null, literalExpr)),
             // Unsupported pattern shape (e.g. "A*B"): fall back to literal equality after stripping
             // wildcards, producing a stable comparison result.
             var _ => Expression.Equal(left, literalExpr),
@@ -405,30 +486,69 @@ internal sealed class AipCompileVisitor
         }
 
         if (typeof(IDictionary).IsAssignableFrom(left.Type)) {
-            var method = left.Type.GetMethod("ContainsKey")
-                      ?? typeof(IDictionary).GetMethod("Contains", [typeof(object)])!;
+            var method = left.Type.GetMethod("ContainsKey") ?? DictionaryContainsMethod;
             var parameterType = method.GetParameters()[0].ParameterType;
-            return Expression.Call(left, method, ConvertIfNeeded(right, parameterType));
+            return NonNullAnd(left, Expression.Call(left, method, ConvertIfNeeded(right, parameterType)));
         }
 
         if (left.Type != typeof(string) && typeof(IEnumerable).IsAssignableFrom(left.Type)) {
-            var elementType = left.Type.GetElementType()
-                           ?? left.Type.GenericTypeArguments.FirstOrDefault() ?? typeof(object);
-            var method = typeof(Enumerable).GetMethods(BindingFlags.Static | BindingFlags.Public)
-                                           .Single(m => m.Name == nameof(Enumerable.Contains)
-                                                     && m.GetParameters().Length == 2)
-                                           .MakeGenericMethod(elementType);
-            return Expression.Call(method, left, ConvertIfNeeded(right, elementType));
+            var elementType = GetElementType(left.Type);
+            var method = EnumerableContainsMethod.MakeGenericMethod(elementType);
+            return NonNullAnd(left, Expression.Call(method, left, ConvertIfNeeded(right, elementType)));
         }
 
         if (left.Type == typeof(string)) {
-            return Expression.Call(left, nameof(string.Contains), null, ConvertIfNeeded(right, typeof(string)));
+            return NonNullAnd(left, Expression.Call(left, StringContainsMethod, ConvertIfNeeded(right, typeof(string))));
         }
 
-        return Expression.Equal(left, ConvertIfNeeded(right, left.Type));
+        return BuildEqual(left, right);
     }
 
-    private static Expression ConvertIfNeeded(Expression expression, Type type) {
+    // AIP-160 skip-as-nonmatch: a wildcard, substring, or membership test against a null operand
+    // matches nothing instead of dereferencing it.
+    private static Expression NonNullAnd(Expression operand, Expression match) {
+        return Expression.AndAlso(
+            Expression.NotEqual(operand, Expression.Constant(null, operand.Type)),
+            match);
+    }
+
+    // Resolves the element type from the IEnumerable<T> contract itself, including inherited
+    // implementations: a non-generic subclass of List<int> carries no generic argument of its own.
+    private static Type GetElementType(Type type) {
+        if (type.IsArray) {
+            return type.GetElementType()!;
+        }
+
+        if (type.IsGenericType && type.GetGenericTypeDefinition() == typeof(IEnumerable<>)) {
+            return type.GetGenericArguments()[0];
+        }
+
+        foreach (var contract in type.GetInterfaces()) {
+            if (contract.IsGenericType && contract.GetGenericTypeDefinition() == typeof(IEnumerable<>)) {
+                return contract.GetGenericArguments()[0];
+            }
+        }
+
+        return typeof(object);
+    }
+
+    private static Expression ConvertIfNeeded(Expression expression, Type type, TextPosition position = default) {
+        if (expression.Type == type) {
+            return expression;
+        }
+
+        if (expression is ConstantExpression { Value: null }) {
+            if (!type.IsValueType || Nullable.GetUnderlyingType(type) is not null) {
+                return Expression.Constant(null, type);
+            }
+
+            throw new ParseException($"AIP null cannot be converted to '{type}'.", position);
+        }
+
+        if (type.IsAssignableFrom(expression.Type)) {
+            return Expression.Convert(expression, type);
+        }
+
         if (expression is ConstantExpression { Value: string text }) {
             var target = Nullable.GetUnderlyingType(type) ?? type;
             if (target == typeof(DateTimeOffset)
@@ -444,9 +564,108 @@ internal sealed class AipCompileVisitor
             if (target == typeof(TimeSpan) && TryParseSeconds(text, out var duration)) {
                 return Expression.Constant(duration, type);
             }
+
+            object? value;
+            try {
+                value = target.IsEnum
+                    ? Enum.Parse(target, text, false)
+                    : Convert.ChangeType(text, target, CultureInfo.InvariantCulture);
+            } catch (Exception ex) when (ex is ArgumentException or InvalidCastException or FormatException or OverflowException) {
+                throw new ParseException($"AIP value '{text}' cannot be converted to '{type}'.", position);
+            }
+
+            if (value is null) {
+                throw new ParseException($"AIP value '{text}' cannot be converted to '{type}'.", position);
+            }
+
+            return Expression.Constant(value, type);
         }
 
-        return expression.Type == type ? expression : Expression.Convert(expression, type);
+        if (!CanConvert(expression.Type, type)) {
+            throw new ParseException($"AIP value of type '{expression.Type}' cannot be converted to '{type}'.", position);
+        }
+
+        return Expression.Convert(expression, type);
+    }
+
+    private static bool CanConvert(Type source, Type target) {
+        if (source.IsAssignableFrom(target) || target.IsAssignableFrom(source)) {
+            return true;
+        }
+
+        var sourceOperand = Nullable.GetUnderlyingType(source) ?? source;
+        var targetOperand = Nullable.GetUnderlyingType(target) ?? target;
+        if ((IsNumeric(sourceOperand) || sourceOperand.IsEnum)
+         && (IsNumeric(targetOperand) || targetOperand.IsEnum)) {
+            return true;
+        }
+
+        return DefinesConversion(sourceOperand, sourceOperand, targetOperand)
+            || DefinesConversion(targetOperand, sourceOperand, targetOperand);
+    }
+
+    private static bool DefinesConversion(Type declaring, Type source, Type target) {
+        foreach (var method in declaring.GetMethods(BindingFlags.Static | BindingFlags.Public)) {
+            if (method.Name is not ("op_Implicit" or "op_Explicit") || method.ReturnType != target) {
+                continue;
+            }
+
+            var parameters = method.GetParameters();
+            if (parameters.Length == 1 && parameters[0].ParameterType.IsAssignableFrom(source)) {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    private static void EnsureBinary(ExpressionType type, Expression left, Expression right, TextPosition position) {
+        var operand = Nullable.GetUnderlyingType(left.Type) ?? left.Type;
+        if (type is ExpressionType.Equal or ExpressionType.NotEqual
+         && (!left.Type.IsValueType || operand.IsPrimitive || operand.IsEnum)) {
+            return;
+        }
+
+        if (type is ExpressionType.LessThan or ExpressionType.LessThanOrEqual
+            or ExpressionType.GreaterThan or ExpressionType.GreaterThanOrEqual && IsNumeric(operand)) {
+            return;
+        }
+
+        var name = type switch {
+            ExpressionType.Equal              => "op_Equality",
+            ExpressionType.NotEqual           => "op_Inequality",
+            ExpressionType.LessThan           => "op_LessThan",
+            ExpressionType.LessThanOrEqual    => "op_LessThanOrEqual",
+            ExpressionType.GreaterThan        => "op_GreaterThan",
+            ExpressionType.GreaterThanOrEqual => "op_GreaterThanOrEqual",
+            var _                             => null,
+        };
+        if (name is not null && DefinesBinary(operand, name)) {
+            return;
+        }
+
+        throw new ParseException($"AIP comparator '{type}' cannot compare '{left.Type}' with '{right.Type}'.", position);
+    }
+
+    private static bool DefinesBinary(Type operand, string name) {
+        foreach (var method in operand.GetMethods(BindingFlags.Static | BindingFlags.Public)) {
+            if (method.Name != name || method.ReturnType != typeof(bool)) {
+                continue;
+            }
+
+            var parameters = method.GetParameters();
+            if (parameters.Length == 2 && parameters[0].ParameterType == operand && parameters[1].ParameterType == operand) {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    private static bool IsNumeric(Type type) {
+        return Type.GetTypeCode(type) is TypeCode.Char or TypeCode.SByte or TypeCode.Byte or TypeCode.Int16
+            or TypeCode.UInt16 or TypeCode.Int32 or TypeCode.UInt32 or TypeCode.Int64 or TypeCode.UInt64
+            or TypeCode.Single or TypeCode.Double or TypeCode.Decimal;
     }
 
     private static bool TryParseSeconds(string text, out TimeSpan duration) {
@@ -493,11 +712,8 @@ internal sealed class AipCompileVisitor
     // AIP-160 presence on a repeated field is satisfied only when it holds at least one element,
     // not merely when the collection reference is non-null.
     private static Expression CollectionPresence(Expression collection) {
-        var elementType = collection.Type.GetElementType()
-                       ?? collection.Type.GenericTypeArguments.FirstOrDefault() ?? typeof(object);
-        var any = typeof(Enumerable).GetMethods(BindingFlags.Static | BindingFlags.Public)
-                                    .Single(m => m.Name == nameof(Enumerable.Any) && m.GetParameters().Length == 1)
-                                    .MakeGenericMethod(elementType);
+        var elementType = GetElementType(collection.Type);
+        var any = AnyMethod.MakeGenericMethod(elementType);
         return Expression.AndAlso(
             Expression.NotEqual(collection, Expression.Constant(null, collection.Type)),
             Expression.Call(any, collection));
@@ -510,13 +726,18 @@ internal sealed class AipCompileVisitor
         return expressions.Aggregate(merge);
     }
 
-    private static MethodInfo Method(string name) {
-        return typeof(DynamicValues).GetMethod(name)!;
+    private static MethodInfo Method(string name, params Type[] parameters) {
+        return typeof(DynamicValues).GetMethod(name, parameters)
+            ?? throw new InvalidOperationException($"Missing dynamic value method '{name}'.");
     }
 
     private Expression VisitDynamic(Member node) {
         if (node.Fields.Count == 0) {
-            return DynamicConstant(node.Value);
+            if (node.Value is not Text { IsQuoted: false } field) {
+                return DynamicConstant(node.Value);
+            }
+
+            return MemberAccess(Parameter, field.Value);
         }
 
         if (node.Value is not Text head) {

@@ -1,213 +1,52 @@
-# Custom Expression Language
+# Custom language contract
 
-A custom filter language supplies an `IExpressionCompiler`, an `ExpressionLanguageDescriptor`, and a `Use*` extension over `IExpressionLanguageBuilder`. Add an `IExpressionPushdownPlanner` when the language can split filters for backend execution and local residual evaluation.
+An expression language supplies a parser and compiler under a stable DI key. Modules opt in through their own language profiles. Add a reference provider or pushdown planner when the intended consumer needs one.
 
 ## Where the code lives
 
-| Package                         | Key files                                                                                                                                |
-| ------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------- |
-| `Schemata.Expressions.Skeleton` | `IExpressionCompiler.cs`, `IExpressionTree.cs`, `ExpressionCompileOptions.cs`, `ExpressionFunction.cs`                                   |
-| `Schemata.Expressions.Skeleton` | `ExpressionLanguageProfile.cs`, `ExpressionLanguageDescriptor.cs`, `IExpressionLanguageBuilder.cs`, `FilteringMode.cs`                   |
-| `Schemata.Expressions.Skeleton` | `IExpressionPushdownPlanner.cs`, `ExpressionPushdownPlan.cs`, `ExpressionCapabilities.cs`, `ExpressionCache.cs`, `ExpressionCacheKey.cs` |
+| Concern | Source |
+| --- | --- |
+| Parse and compile | `src/Schemata.Expressions.Skeleton/IExpressionCompiler.cs`, `src/Schemata.Expressions.Skeleton/IExpressionTree.cs`, `src/Schemata.Expressions.Skeleton/ExpressionCompileOptions.cs` |
+| Builder, resolver and defaults | `src/Schemata.Expressions.Skeleton/IExpressionLanguageBuilder.cs`, `src/Schemata.Expressions.Skeleton/ExpressionLanguageResolver.cs`, `src/Schemata.Expressions.Skeleton/ExpressionLanguageDescriptor.cs` |
+| Resource filter selection | `src/Schemata.Resource.Foundation/ResourceOperationHandler.List.cs` |
+| Insight validation and execution | `src/Schemata.Insight.Foundation/Planning/PublicPlanValidator.cs`, `src/Schemata.Insight.Foundation/Planning/InsightPlanBuilder.cs`, `src/Schemata.Insight.Foundation/Execution/LocalPipelineExecutor.cs` |
+| Built-in registration pattern | `src/Schemata.Expressions.Cel/ServiceCollectionExtensions.cs`, `src/Schemata.Expressions.Cel/ExpressionLanguageBuilderExtensions.cs` |
 
-## Implement the language identity
+## Parse and compile
 
-Use one constant for the DI key, descriptor, profile entry, compiler, and planner:
+Have `Parse` return an `IExpressionTree` with the language name and the information needed to compile or analyze the full input. Treat caller input that cannot be interpreted by the language as failure rather than silently accepting an incomplete expression. Compile the tree to `Expression<Func<TContext, TResult>>` for the context and result types the consumer passes. Use `ExpressionException` for invalid syntax and unsupported operand types; Resource translates it and `ArgumentException` to an `INVALID_FILTER` field violation while parsing, planning, or compiling.
 
-```csharp
-public static class MyLanguage
-{
-    public const string Name = "my-lang";
-}
-```
+For Resource `Strict` mode, emit an expression the selected repository provider can translate. For local evaluation, consumers can turn a lambda into a delegate with `ExpressionCache.GetOrAddDelegate`. The same expression can compile differently depending on context type, result type, custom function bindings or `ContextAlias`.
 
-## Implement `IExpressionTree`
+## Register services and enable the language
 
-The AST root implements `IExpressionTree` and carries the source used for cache keying:
+| Service or profile | Required by |
+| --- | --- |
+| Keyed `IExpressionCompiler` | Consumers that parse and compile this language. |
+| Keyed `ExpressionLanguageDescriptor` | Global filtering defaults and value capability. Set `SupportsValues` to `true` only when the compiler supports value-producing contexts. |
+| `IExpressionLanguageBuilder.Languages.Enable(name)` | Module requests selecting this language, explicitly or by profile order. A DI registration alone does not enable it. |
+| Keyed `IExpressionPushdownPlanner` | Resource filters that select the language in `Residual` mode. |
+| Keyed `IExpressionReferenceProvider` | Insight public expressions, including filter, join, compute, and selection expressions. The validator rejects a language with no provider. |
 
-```csharp
-public sealed class MyTree : IExpressionTree
-{
-    public MyTree(string source) { Source = source; }
+Use matching names for the compiler, descriptor, extension services, and profile entry. Use a thread-safe implementation for a singleton. An `Add…Expressions` extension can register defaults at host level; a `Use…` extension can enable a language in a module, following the [language profile rules](overview.md#language-profiles). Order-by uses the separate unkeyed `IOrderCompiler` contract and does not follow filter-language selection.
 
-    public string Language => MyLanguage.Name;
-    public string Source { get; }
-}
-```
+## Extension points
 
-## Implement `IExpressionCompiler`
+### Reference analysis
 
-Cache parsing and compilation separately:
+`IExpressionReferenceProvider.Analyze(IExpressionTree)` returns `ExpressionReferences` with accesses and the result's `ExpressionShape`. Report accesses before lowering, including accesses in a branch or presence test that compilation might remove. `ExpressionReference.Path` begins at the source, retains typed constant indexes, and can use `ExpressionPathMarker` to represent element or key iteration. Its flags let the validator distinguish ambiguous tokens, repeated traversal, dynamic indexes and type literals. Return the structural result shape so validation can track field access through a computed alias. A predicate with direct field reads can report `ExpressionShape.Scalar`.
 
-```csharp
-public sealed class MyCompiler : IExpressionCompiler
-{
-    public string Language => MyLanguage.Name;
+### Pushdown
 
-    public IExpressionTree Parse(string source) {
-        var key = ExpressionCacheKey.Create(Language, source, null, null, null);
-        return ExpressionCache.GetOrAddTree(key, () => MyParser.Parse(source));
-    }
+Implement `IExpressionPushdownPlanner` only when you can classify backend-safe constructs for the concrete element type. If semantics depend on null handling, backend collation, numeric behavior, or provider translation that you cannot establish, leave that part in the residual. See [Pushdown and residual evaluation](pushdown.md) for the split contract and scan behavior.
 
-    public Expression<Func<TContext, TResult>> Compile<TContext, TResult>(
-        IExpressionTree tree,
-        ExpressionCompileOptions? options = null) {
-        if (tree is not MyTree node) {
-            throw new ArgumentException("Tree must be a MyTree.", nameof(tree));
-        }
+### Caching
 
-        var fingerprint = ExpressionCompileOptions.Fingerprint(options);
-        var key = ExpressionCacheKey.Create(
-            Language,
-            node.Source,
-            typeof(TContext),
-            typeof(TResult),
-            fingerprint);
-
-        return ExpressionCache.GetOrAddExpression(key, () => {
-            var visitor = new MyCompileVisitor(typeof(TContext), options);
-            var body = visitor.Visit(node);
-            if (body.Type != typeof(TResult)) {
-                body = Expression.Convert(body, typeof(TResult));
-            }
-            return Expression.Lambda<Func<TContext, TResult>>(body, visitor.Parameter);
-        });
-    }
-}
-```
-
-Include option data in the fingerprint whenever `ExpressionCompileOptions.Functions` or language-specific options change generated output.
-
-## Register services
-
-Provide one service registration extension. Register the descriptor under the language name and set `SupportsValues` according to what the compiler can return:
-
-```csharp
-public static class MyServiceCollectionExtensions
-{
-    public static IServiceCollection AddMyExpressions(
-        this IServiceCollection services,
-        Action<ExpressionLanguageOptions>? configure = null) {
-        var options = new ExpressionLanguageOptions();
-        configure?.Invoke(options);
-
-        services.AddKeyedSingleton<IExpressionCompiler, MyCompiler>(MyLanguage.Name);
-        services.AddKeyedSingleton(
-            MyLanguage.Name,
-            new ExpressionLanguageDescriptor(
-                MyLanguage.Name,
-                options.Filtering,
-                options.MaxResidualScanRows,
-                SupportsValues: true));
-
-        return services;
-    }
-}
-```
-
-Use `SupportsValues: false` for predicate-only languages. Use `SupportsValues: true` when the compiler supports scalar values for modules that evaluate conditions or computed expressions.
-
-## Add the language-builder seam
-
-Expose `Use<MyLang><T>` over `IExpressionLanguageBuilder` so Resource, Insight, Flow, or another module can enable the language in its profile:
-
-```csharp
-public static class MyExpressionLanguageBuilderExtensions
-{
-    public static T UseMyLang<T>(
-        this T builder,
-        Action<ExpressionLanguageEntry>? configure = null)
-        where T : IExpressionLanguageBuilder {
-        builder.Services.AddMyExpressions();
-        var entry = builder.Languages.Enable(MyLanguage.Name);
-        configure?.Invoke(entry);
-        return builder;
-    }
-}
-```
-
-A host can then write:
-
-```csharp
-schema.UseResource()
-      .UseMyLang(entry => {
-          entry.Filtering = FilteringMode.Residual;
-          entry.MaxResidualScanRows = 5_000;
-      })
-      .UseOrdering();
-```
-
-The first enabled language in the profile becomes the default when a request omits `language`. A request with an explicit language must name one enabled entry.
-
-## Add pushdown when the backend can translate part of the language
-
-Implement `IExpressionPushdownPlanner` when a backend can execute a safe subset:
-
-```csharp
-public sealed class MyPushdownPlanner : IExpressionPushdownPlanner
-{
-    public string Language => MyLanguage.Name;
-
-    public ExpressionPushdownPlan Plan(IExpressionTree tree, ExpressionCapabilities capabilities) {
-        if (tree is not MyTree node) {
-            throw new ArgumentException("Tree must be a MyTree.", nameof(tree));
-        }
-
-        return MyPushdown.Split(node, capabilities);
-    }
-}
-```
-
-Register it under the same language key:
-
-```csharp
-services.AddKeyedSingleton<IExpressionPushdownPlanner, MyPushdownPlanner>(MyLanguage.Name);
-```
-
-Only push constructs whose backend translation preserves the language's null, error, comparison, and function semantics. Put uncertain constructs in the residual. See [Pushdown and Residual Evaluation](pushdown.md).
-
-## Ordering
-
-Order-by is language-independent. If the module exposes AIP-132 `order_by`, enable `Schemata.Expressions.Order`:
-
-```csharp
-schema.UseResource()
-      .UseMyLang()
-      .UseOrdering();
-```
-
-Custom order syntaxes should use a separate surface. The built-in resource list handler expects the non-keyed `IOrderCompiler` contract.
-
-## Resource list integration
-
-`ResourceOperationHandler.ListAsync` resolves a `ResolvedLanguage` through `ExpressionLanguageResolver` using `SchemataResourceOptions.Expressions`. That profile is populated by the resource builder when you call `UseMyLang`, `UseAip`, or `UseCel`.
-
-The list handler then resolves `IExpressionCompiler` keyed by `ResolvedLanguage.Language`. In `FilteringMode.Residual`, it also resolves `IExpressionPushdownPlanner` keyed by the same language, applies the pushed tree to the repository query, and evaluates the residual locally through `ResidualPage`. In `Strict`, it compiles the whole tree.
-
-Order-by uses the non-keyed `IOrderCompiler`, so enable `UseOrdering()` separately.
-
-## Direct use
-
-```csharp
-var compiler = sp.GetRequiredKeyedService<IExpressionCompiler>(MyLanguage.Name);
-var tree = compiler.Parse("grade > 3");
-var filter = compiler.Compile<Student, bool>(tree);
-var students = dbContext.Students.Where(filter).ToList();
-```
-
-To evaluate a compiled expression against one object, invoke it as a delegate. `ExpressionCache.GetOrAddDelegate(filter)(student)` compiles once and reuses the cached delegate on later calls.
-
-## Caveats
-
-- Keyed compiler, descriptor, planner, and profile entry names must match exactly.
-- A singleton compiler or planner must be thread-safe; `Parse`, `Compile`, and `Plan` can run concurrently.
-- A module profile with no enabled languages causes `ExpressionLanguageResolver.Resolve` to throw `UnknownExpressionLanguageException`.
+Use distinct keys for parsed and compiled artifacts. A parse key can use the original text and language. A compiled key must distinguish structurally different trees, target types, and settings that affect the resulting expression. If you return a shared parsed tree, keep its structure immutable or document it as read-only. Cache only expressions whose compile-time bindings can be reflected in the key.
 
 ## See also
 
-- [Expressions Overview](overview.md)
-- [Pushdown and Residual Evaluation](pushdown.md)
-- [AIP Expressions](aip.md)
-- [CEL Expressions](cel.md)
-- [Custom Expression Language](../../cookbook/custom-expression-language.md)
-- [Resource Filtering](../resource/filtering.md)
+- [Custom expression language recipe](../../cookbook/custom-expression-language.md)
+- [Expressions overview](overview.md)
+- [Pushdown and residual evaluation](pushdown.md)
+- [Resource filtering](../resource/filtering.md)

@@ -1,4 +1,5 @@
 using System.Collections.Generic;
+using System.Collections.Immutable;
 using System.Linq;
 using System.Linq.Expressions;
 using Parlot;
@@ -17,23 +18,33 @@ public class Filter : LogicalBase, IArg, ISimple, IExpressionTree
     /// </summary>
     public Filter(TextPosition position, Sequence sequence, IReadOnlyCollection<Sequence>? sequences) {
         Position = position;
-        Sequences.Add(sequence);
-
+        var builder = ImmutableArray.CreateBuilder<Sequence>(1 + (sequences?.Count ?? 0));
+        builder.Add(sequence);
         if (sequences is not null) {
-            Sequences.AddRange(sequences);
+            builder.AddRange(sequences);
         }
+
+        Sequences = builder.MoveToImmutable();
+    }
+
+    private Filter(IReadOnlyList<Sequence> sequences, string source, TextPosition position) {
+        Position  = position;
+        Sequences = sequences;
+        Source    = source;
     }
 
     /// <summary>
     ///     Gets the sequences joined by this filter.
     /// </summary>
-    public List<Sequence> Sequences { get; } = [];
+    public IReadOnlyList<Sequence> Sequences { get; }
 
     /// <summary>
-    ///     The original filter source this tree was parsed from. Used as a lossless compile-cache key
-    ///     instead of <see cref="ToString" />, whose display form does not round-trip quoting/escaping.
+    ///     The original filter source this tree was parsed from. Compiler caching keys on the
+    ///     tree's structural fingerprint instead.
     /// </summary>
-    public string Source { get; set; } = string.Empty;
+    public string Source { get; init; } = string.Empty;
+
+    internal Filter WithSource(string source) => new(Sequences, source, Position);
 
     public override IEnumerable<IToken> Tokens => Sequences;
 

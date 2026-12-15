@@ -27,7 +27,7 @@ public static class ResidualPage
     /// <param name="countExact">Whether to scan the whole source for an exact matching total.</param>
     /// <param name="ct">A cancellation token.</param>
     /// <returns>The page, whether more matches follow, and the exact total when requested.</returns>
-    /// <exception cref="InvalidOperationException">The scan reaches <paramref name="cap" /> rows before the result is known.</exception>
+    /// <exception cref="ResidualScanLimitExceededException">The scan reaches <paramref name="cap" /> rows before the result is known.</exception>
     public static async Task<(List<T> Page, bool HasMore, int? Total)> ScanAsync<T>(
         IAsyncEnumerable<T> source,
         Func<T, bool>       residual,
@@ -44,8 +44,7 @@ public static class ResidualPage
 
         await foreach (var item in source.WithCancellation(ct)) {
             if (++scanned > cap) {
-                throw new InvalidOperationException(
-                    $"Residual filter scan exceeded the maximum of {cap} rows.");
+                throw new ResidualScanLimitExceededException(cap);
             }
 
             if (!residual(item)) {
@@ -68,4 +67,14 @@ public static class ResidualPage
 
         return (page, hasMore, countExact ? matched : null);
     }
+}
+
+/// <summary>
+///     Thrown when a local residual scan exceeds the configured row cap.
+/// </summary>
+public sealed class ResidualScanLimitExceededException(int cap)
+    : InvalidOperationException($"Residual filter scan exceeded the maximum of {cap} rows.")
+{
+    /// <summary>The configured scan row limit.</summary>
+    public int Cap { get; } = cap;
 }

@@ -1,4 +1,5 @@
 using System.Collections.Generic;
+using System.Collections.Immutable;
 using System.Linq;
 using System.Linq.Expressions;
 using Parlot;
@@ -16,13 +17,13 @@ public class Sequence : LogicalBase
     /// </summary>
     public Sequence(TextPosition position, IEnumerable<Factor> factors) {
         Position = position;
-        Factors.AddRange(factors);
+        Factors  = [..factors];
     }
 
     /// <summary>
     ///     Gets the factors joined by this sequence.
     /// </summary>
-    public List<Factor> Factors { get; } = [];
+    public IReadOnlyList<Factor> Factors { get; }
 
     public override IEnumerable<IToken> Tokens => Factors;
 

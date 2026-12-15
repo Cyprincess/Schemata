@@ -1,12 +1,14 @@
 using System;
 using System.Collections;
+using System.Collections.Frozen;
 using System.Collections.Generic;
+using System.Diagnostics.CodeAnalysis;
 using System.Linq;
 using System.Linq.Expressions;
 using System.Reflection;
 using System.Text.RegularExpressions;
-using Humanizer;
 using Parlot;
+using Schemata.Common;
 using Schemata.Expressions.Cel.Expressions;
 using Schemata.Expressions.Skeleton;
 
@@ -17,6 +19,53 @@ namespace Schemata.Expressions.Cel;
 /// </summary>
 internal sealed class CelCompileVisitor
 {
+    private static readonly MethodInfo ConcatMethod =
+        typeof(string).GetMethod(nameof(string.Concat), [typeof(string), typeof(string)])
+        ?? throw new InvalidOperationException("Missing string.Concat(string, string).");
+
+    private static readonly MethodInfo CompareMethod =
+        typeof(string).GetMethod(nameof(string.Compare), [typeof(string), typeof(string)])
+        ?? throw new InvalidOperationException("Missing string.Compare(string, string).");
+
+    private static readonly MethodInfo ContainsMethod =
+        typeof(string).GetMethod(nameof(string.Contains), [typeof(string)])
+        ?? throw new InvalidOperationException("Missing string.Contains(string).");
+
+    private static readonly MethodInfo StartsWithMethod =
+        typeof(string).GetMethod(nameof(string.StartsWith), [typeof(string)])
+        ?? throw new InvalidOperationException("Missing string.StartsWith(string).");
+
+    private static readonly MethodInfo EndsWithMethod =
+        typeof(string).GetMethod(nameof(string.EndsWith), [typeof(string)])
+        ?? throw new InvalidOperationException("Missing string.EndsWith(string).");
+
+    private static readonly MethodInfo StructuralEqualMethod =
+        typeof(CelValues).GetMethod(nameof(CelValues.StructuralEqual), BindingFlags.Static | BindingFlags.NonPublic,
+            [typeof(object), typeof(object)])
+        ?? throw new InvalidOperationException("Missing CEL structural equality helper.");
+
+    private static readonly MethodInfo RegexMatchMethod =
+        typeof(CelCompileVisitor).GetMethod(nameof(IsRegexMatch), BindingFlags.Static | BindingFlags.NonPublic,
+            [typeof(string), typeof(string)])
+        ?? throw new InvalidOperationException("Missing CEL regular expression helper.");
+
+    private static readonly MethodInfo StringSizeMethod =
+        typeof(CelValues).GetMethod(nameof(CelValues.StringSize), BindingFlags.Static | BindingFlags.NonPublic,
+            [typeof(string)])
+        ?? throw new InvalidOperationException("Missing CEL string size helper.");
+
+    private static readonly MethodInfo ListAddMethod =
+        typeof(List<object?>).GetMethod(nameof(List<>.Add), [typeof(object)])
+        ?? throw new InvalidOperationException("Missing List<object>.Add(object).");
+
+    private static readonly MethodInfo DictionaryAddMethod =
+        typeof(Dictionary<object, object?>).GetMethod(nameof(Dictionary<,>.Add), [typeof(object), typeof(object)])
+        ?? throw new InvalidOperationException("Missing Dictionary<object, object>.Add(object, object).");
+
+    private static readonly FrozenDictionary<(string Name, int Arity), MethodInfo> ValueMethods =
+        typeof(CelValues).GetMethods(BindingFlags.Public | BindingFlags.Static | BindingFlags.DeclaredOnly)
+                         .ToFrozenDictionary(static method => (method.Name, method.GetParameters().Length));
+
     private readonly Stack<Dictionary<string, ParameterExpression>> _scopes = new();
     private readonly CompileMode                                    _mode;
     private readonly ExpressionCompileOptions?                      _options;
@@ -69,7 +118,12 @@ internal sealed class CelCompileVisitor
                 return Expression.Constant(type, typeof(object));
             }
 
-            return Expression.Call(ValueMethod(nameof(CelValues.Identifier), 2), ToObject(Parameter), Expression.Constant(node.Name));
+            if (IsContextAlias(node.Name)) {
+                return Parameter;
+            }
+
+            return Expression.Call(ValueMethod(nameof(CelValues.Identifier), 2), ToObject(Parameter),
+                                   Expression.Constant(node.Name));
         }
 
         foreach (var scope in _scopes) {
@@ -78,7 +132,7 @@ internal sealed class CelCompileVisitor
             }
         }
 
-        if (string.Equals(node.Name, Parameter.Name, StringComparison.Ordinal)) {
+        if (string.Equals(node.Name, Parameter.Name, StringComparison.Ordinal) || IsContextAlias(node.Name)) {
             return Parameter;
         }
 
@@ -100,11 +154,15 @@ internal sealed class CelCompileVisitor
         }
 
         var operand = Visit(node.Operand);
-        return node.Operator switch {
-            "!"   => Expression.Not(ToBoolean(operand)),
-            "-"   => Expression.Negate(operand),
-            var _ => throw new ParseException($"Unsupported CEL unary operator '{node.Operator}'.", default),
-        };
+        try {
+            return node.Operator switch {
+                "!"   => Expression.Not(ToBoolean(operand)),
+                "-"   => Expression.Negate(operand),
+                var _ => throw new ParseException($"Unsupported CEL unary operator '{node.Operator}'.", default),
+            };
+        } catch (Exception e) when (e is InvalidOperationException or ArgumentException) {
+            throw new ParseException(e.Message, default);
+        }
     }
 
     private Expression BuildBinary(CelBinary node) {
@@ -133,23 +191,91 @@ internal sealed class CelCompileVisitor
         var left  = Visit(node.Left);
         var right = Visit(node.Right);
 
-        return node.Operator switch {
-            "&&"  => Expression.AndAlso(ToBoolean(left), ToBoolean(right)),
-            "||"  => Expression.OrElse(ToBoolean(left), ToBoolean(right)),
-            "+"   => Expression.Add(left, ConvertIfNeeded(right, left.Type)),
-            "-"   => Expression.Subtract(left, ConvertIfNeeded(right, left.Type)),
-            "*"   => Expression.Multiply(left, ConvertIfNeeded(right, left.Type)),
-            "/"   => Expression.Divide(left, ConvertIfNeeded(right, left.Type)),
-            "%"   => Expression.Modulo(left, ConvertIfNeeded(right, left.Type)),
-            "=="  => Expression.Equal(left, ConvertIfNeeded(right, left.Type)),
-            "!="  => Expression.NotEqual(left, ConvertIfNeeded(right, left.Type)),
-            "<"   => Expression.LessThan(left, ConvertIfNeeded(right, left.Type)),
-            "<="  => Expression.LessThanOrEqual(left, ConvertIfNeeded(right, left.Type)),
-            ">"   => Expression.GreaterThan(left, ConvertIfNeeded(right, left.Type)),
-            ">="  => Expression.GreaterThanOrEqual(left, ConvertIfNeeded(right, left.Type)),
-            "in"  => BuildContains(right, left),
-            var _ => throw new ParseException($"Unsupported CEL binary operator '{node.Operator}'.", default),
+        // Binary numeric promotion picks the common non-narrowing representation before either
+        // operand converts, so operand order cannot decide whether a wider value narrows
+        // (int + long -> long, int + uint -> long, uint + ulong -> ulong, float -> double).
+        if (TryNumericPromotion(left.Type, right.Type, out var commonType)) {
+            left  = ConvertIfNeeded(left, commonType);
+            right = ConvertIfNeeded(right, commonType);
+        }
+
+        if (IsNullConstant(left) || IsNullConstant(right)) {
+            var comparison = TryBuildNullComparison(node.Operator, left, right);
+            if (comparison is not null) {
+                return comparison;
+            }
+        }
+
+        try {
+            return node.Operator switch {
+                "&&" => Expression.AndAlso(ToBoolean(left), ToBoolean(right)),
+                "||" => Expression.OrElse(ToBoolean(left), ToBoolean(right)),
+                "+" when left.Type == typeof(string) && right.Type == typeof(string) =>
+                    Expression.Call(ConcatMethod, left, right),
+                "+" or "-" or "*" or "/" or "%" => BuildArithmetic(node.Operator, left, right),
+                "==" or "!=" => BuildEquality(node.Operator, left, right),
+                "<" or "<=" or ">" or ">=" when left.Type == typeof(string) && right.Type == typeof(string) =>
+                    BuildStringRelation(node.Operator, left, right),
+                "<" => Expression.LessThan(left, ConvertIfNeeded(right, left.Type)),
+                "<=" => Expression.LessThanOrEqual(left, ConvertIfNeeded(right, left.Type)),
+                ">" => Expression.GreaterThan(left, ConvertIfNeeded(right, left.Type)),
+                ">=" => Expression.GreaterThanOrEqual(left, ConvertIfNeeded(right, left.Type)),
+                "in" => BuildContains(right, left),
+                var _ => throw new ParseException($"Unsupported CEL binary operator '{node.Operator}'.", default),
+            };
+        } catch (Exception e) when (e is InvalidOperationException or ArgumentException) {
+            throw new ParseException(e.Message, default);
+        }
+    }
+
+    private static Expression BuildArithmetic(string op, Expression left, Expression right) {
+        right = ConvertIfNeeded(right, left.Type);
+        var integral = IsIntegral(left.Type);
+        return op switch {
+            "+" when integral => Expression.AddChecked(left, right),
+            "+"               => Expression.Add(left, right),
+            "-" when integral => Expression.SubtractChecked(left, right),
+            "-"               => Expression.Subtract(left, right),
+            "*" when integral => Expression.MultiplyChecked(left, right),
+            "*"               => Expression.Multiply(left, right),
+            "/"               => Expression.Divide(left, right),
+            "%"               => Expression.Modulo(left, right),
+            var _             => throw new ParseException($"Unsupported CEL arithmetic operator '{op}'.", default),
         };
+    }
+
+    private static Expression BuildEquality(string op, Expression left, Expression right) {
+        if (IsCollection(left.Type) && IsCollection(right.Type)) {
+            var equal = Expression.Call(StructuralEqualMethod, ToObject(left), ToObject(right));
+            return op == "!=" ? Expression.Not(equal) : equal;
+        }
+
+        right = ConvertIfNeeded(right, left.Type);
+        return op == "!=" ? Expression.NotEqual(left, right) : Expression.Equal(left, right);
+    }
+
+    private static Expression BuildStringRelation(string op, Expression left, Expression right) {
+        var comparison = Expression.Call(CompareMethod, left, right);
+        var zero = Expression.Constant(0);
+        return op switch {
+            "<"  => Expression.LessThan(comparison, zero),
+            "<=" => Expression.LessThanOrEqual(comparison, zero),
+            ">"  => Expression.GreaterThan(comparison, zero),
+            ">=" => Expression.GreaterThanOrEqual(comparison, zero),
+            var _ => throw new ParseException($"Unsupported CEL string relation '{op}'.", default),
+        };
+    }
+
+    private static bool IsIntegral(Type type) {
+        type = Nullable.GetUnderlyingType(type) ?? type;
+        return type == typeof(sbyte) || type == typeof(byte)
+            || type == typeof(short) || type == typeof(ushort)
+            || type == typeof(int) || type == typeof(uint)
+            || type == typeof(long) || type == typeof(ulong);
+    }
+
+    private static bool IsCollection(Type type) {
+        return type != typeof(string) && typeof(IEnumerable).IsAssignableFrom(type);
     }
 
     private Expression BuildCall(CelCall node) {
@@ -165,6 +291,10 @@ internal sealed class CelCompileVisitor
             if (node.Args.Count == 1 && IsConversion(node.Name)) {
                 return Expression.Call(ValueMethod(nameof(CelValues.Convert), 2), Expression.Constant(node.Name),
                                        ToObject(Visit(node.Args[0])));
+            }
+
+            if (_options?.Functions.TryGetValue(node.Name, out var valueFunction) is true) {
+                return valueFunction.Build(node.Args.Select(Visit).ToArray());
             }
 
             return Expression.Call(ValueMethod(nameof(CelValues.UnknownFunction), 1), Expression.Constant(node.Name));
@@ -197,11 +327,9 @@ internal sealed class CelCompileVisitor
         return node.Name switch {
             "contains" when node.Args.Count == 1 => BuildContains(target, Visit(node.Args[0])),
             "startsWith" when node.Args.Count == 1 =>
-                CallString(target, nameof(string.StartsWith), Visit(node.Args[0])),
-            "endsWith" when node.Args.Count == 1 => CallString(target, nameof(string.EndsWith), Visit(node.Args[0])),
-            "matches" when node.Args.Count == 1 => Expression.Call(
-                typeof(CelCompileVisitor).GetMethod(nameof(IsRegexMatch),
-                                                    BindingFlags.Static | BindingFlags.NonPublic)!,
+                CallString(target, StartsWithMethod, Visit(node.Args[0])),
+            "endsWith" when node.Args.Count == 1 => CallString(target, EndsWithMethod, Visit(node.Args[0])),
+            "matches" when node.Args.Count == 1 => Expression.Call(RegexMatchMethod,
                 ConvertIfNeeded(target, typeof(string)), ConvertIfNeeded(Visit(node.Args[0]), typeof(string))),
             "size" when node.Args.Count == 0 => BuildSize(target),
             var _ => throw new ParseException($"Unsupported CEL member function '{node.Name}'.", default),
@@ -217,18 +345,15 @@ internal sealed class CelCompileVisitor
     }
 
     private Expression BuildList(CelList node) {
-        var add = typeof(List<object?>).GetMethod(nameof(List<>.Add), [typeof(object)])!;
         return Expression.ListInit(Expression.New(typeof(List<object?>)),
                                    node.Items.Select(item => Expression.ElementInit(
-                                                         add, ConvertIfNeeded(Visit(item), typeof(object)))));
+                                                         ListAddMethod, ConvertIfNeeded(Visit(item), typeof(object)))));
     }
 
     private Expression BuildMap(CelMap node) {
-        var add = typeof(Dictionary<object, object?>).GetMethod(nameof(Dictionary<,>.Add), [typeof(object), typeof(object),
-                                                                ])!;
         return Expression.ListInit(Expression.New(typeof(Dictionary<object, object?>)),
                                    node.Entries.Select(entry => Expression.ElementInit(
-                                                           add, ConvertIfNeeded(Visit(entry.Key), typeof(object)),
+                                                           DictionaryAddMethod, ConvertIfNeeded(Visit(entry.Key), typeof(object)),
                                                            ConvertIfNeeded(Visit(entry.Value), typeof(object)))));
     }
 
@@ -288,14 +413,11 @@ internal sealed class CelCompileVisitor
 
     private static Expression BuildContains(Expression source, Expression value) {
         if (source.Type == typeof(string)) {
-            return CallString(source, nameof(string.Contains), value);
+            return CallString(source, ContainsMethod, value);
         }
 
-        if (TryGetDictionaryKeyType(source.Type, out var keyType)) {
-            var containsKey = source.Type.GetMethod("ContainsKey", [keyType]);
-            if (containsKey is not null) {
-                return Expression.Call(source, containsKey, ConvertIfNeeded(value, keyType));
-            }
+        if (TryGetDictionaryContainsKey(source.Type, out var containsKey, out var keyType)) {
+            return Expression.Call(source, containsKey, ConvertIfNeeded(value, keyType));
         }
 
         var elementType = GetElementType(source.Type);
@@ -305,7 +427,7 @@ internal sealed class CelCompileVisitor
 
     private static Expression BuildSize(Expression source) {
         if (source.Type == typeof(string)) {
-            return Expression.Property(source, nameof(string.Length));
+            return Expression.Call(StringSizeMethod, source);
         }
 
         if (source.Type.IsArray) {
@@ -320,9 +442,8 @@ internal sealed class CelCompileVisitor
         return Expression.Call(typeof(Enumerable), nameof(Enumerable.Count), [elementType], source);
     }
 
-    private static Expression CallString(Expression source, string method, Expression argument) {
-        return Expression.Call(ConvertIfNeeded(source, typeof(string)),
-                               typeof(string).GetMethod(method, [typeof(string)])!,
+    private static Expression CallString(Expression source, MethodInfo method, Expression argument) {
+        return Expression.Call(ConvertIfNeeded(source, typeof(string)), method,
                                ConvertIfNeeded(argument, typeof(string)));
     }
 
@@ -344,7 +465,7 @@ internal sealed class CelCompileVisitor
         throw new ParseException($"Type '{type}' is not enumerable.", default);
     }
 
-    private static bool TryGetDictionaryKeyType(Type type, out Type keyType) {
+    private static bool TryGetDictionaryKeyType(Type type, [NotNullWhen(true)] out Type? keyType) {
         if (type.IsGenericType) {
             var definition = type.GetGenericTypeDefinition();
             if (definition == typeof(Dictionary<,>)
@@ -367,13 +488,17 @@ internal sealed class CelCompileVisitor
             }
         }
 
-        keyType = null!;
+        keyType = null;
         return false;
     }
 
-    private static bool TryGetDictionaryContainsKey(Type type, out MethodInfo method, out Type keyType) {
-        keyType = null!;
-        method  = null!;
+    private static bool TryGetDictionaryContainsKey(
+        Type                                type,
+        [NotNullWhen(true)] out MethodInfo? method,
+        [NotNullWhen(true)] out Type?       keyType
+    ) {
+        method  = null;
+        keyType = null;
         if (!TryGetDictionaryKeyType(type, out keyType)) {
             return false;
         }
@@ -391,7 +516,11 @@ internal sealed class CelCompileVisitor
 
             var definition = item.GetGenericTypeDefinition();
             if (definition == typeof(IDictionary<,>) || definition == typeof(IReadOnlyDictionary<,>)) {
-                method = item.GetMethod("ContainsKey", [keyType])!;
+                if (item.GetMethod("ContainsKey", [keyType]) is not { } interfaceMethod) {
+                    continue;
+                }
+
+                method = interfaceMethod;
                 return true;
             }
         }
@@ -415,20 +544,66 @@ internal sealed class CelCompileVisitor
         return typeof(object);
     }
 
-    private static bool TryAccess(Expression source, string name, out Expression expression) {
-        var member = source.Type.GetMember(name.Pascalize(), BindingFlags.Instance | BindingFlags.Public).FirstOrDefault();
-        if (member is PropertyInfo property) {
-            expression = Expression.Property(source, property);
-            return true;
+    private static bool TryNumericPromotion(Type left, Type right, [NotNullWhen(true)] out Type? common) {
+        var leftValue  = Nullable.GetUnderlyingType(left) ?? left;
+        var rightValue = Nullable.GetUnderlyingType(right) ?? right;
+        if (!IsNumeric(leftValue) || !IsNumeric(rightValue)) {
+            common = null;
+            return false;
         }
 
-        if (member is FieldInfo field) {
-            expression = Expression.Field(source, field);
-            return true;
+        var promoted = BinaryNumericType(leftValue, rightValue)
+            ?? throw new ParseException($"No common numeric type for '{left}' and '{right}'.", default);
+
+        common = left != leftValue || right != rightValue
+            ? typeof(Nullable<>).MakeGenericType(promoted)
+            : promoted;
+        return true;
+    }
+
+    private static bool IsNumeric(Type type) {
+        return type == typeof(sbyte) || type == typeof(byte)
+            || type == typeof(short) || type == typeof(ushort)
+            || type == typeof(int) || type == typeof(uint)
+            || type == typeof(long) || type == typeof(ulong)
+            || type == typeof(float) || type == typeof(double);
+    }
+
+    // C# binary numeric promotion over CEL's numeric representations: floating operands widen to
+    // double, otherwise the predefined operator sets decide (uint with a signed 32-bit or smaller
+    // operand widens to long; ulong pairs only with unsigned operands; signed long has no common
+    // representation with ulong).
+    private static Type? BinaryNumericType(Type left, Type right) {
+        if (left == typeof(double) || left == typeof(float) || right == typeof(double) || right == typeof(float)) {
+            return typeof(double);
         }
 
-        expression = null!;
-        return false;
+        if (left == typeof(ulong) || right == typeof(ulong)) {
+            return IsSigned(left) || IsSigned(right) ? null : typeof(ulong);
+        }
+
+        if (left == typeof(long) || right == typeof(long)) {
+            return typeof(long);
+        }
+
+        if (left == typeof(uint) || right == typeof(uint)) {
+            return IsSigned(left) || IsSigned(right) ? typeof(long) : typeof(uint);
+        }
+
+        return typeof(int);
+    }
+
+    private static bool IsSigned(Type type) {
+        return type == typeof(sbyte) || type == typeof(short) || type == typeof(int) || type == typeof(long);
+    }
+
+    private bool IsContextAlias(string name) {
+        return _options?.ContextAlias is { } alias && string.Equals(name, alias, StringComparison.Ordinal);
+    }
+
+    private static bool TryAccess(Expression source, string name, [NotNullWhen(true)] out Expression? expression) {
+        expression = MemberAccess.Resolve(source, name);
+        return expression is not null;
     }
 
     private Expression BuildHas(CelNode node) {
@@ -457,6 +632,7 @@ internal sealed class CelCompileVisitor
             }
 
             if (!string.Equals(identifier.Name, Parameter.Name, StringComparison.Ordinal)
+             && !IsContextAlias(identifier.Name)
              && !TryAccess(Parameter, identifier.Name, out _)) {
                 throw new ParseException($"Undeclared identifier '{identifier.Name}' in has() macro.", default);
             }
@@ -475,6 +651,30 @@ internal sealed class CelCompileVisitor
 
     private static Expression ConvertIfNeeded(Expression expression, Type type) {
         return expression.Type == type ? expression : Expression.Convert(expression, type);
+    }
+
+    private static bool IsNullConstant(Expression expression) {
+        return expression is ConstantExpression { Value: null };
+    }
+
+    // Heterogeneous equality decides null comparisons by type agreement and never unwraps the
+    // null constant; ordering has no null binding at all.
+    private static Expression? TryBuildNullComparison(string op, Expression left, Expression right) {
+        switch (op) {
+            case "==" or "!=":
+                var other = IsNullConstant(left) ? right : left;
+                if (other.Type.IsValueType && Nullable.GetUnderlyingType(other.Type) is null) {
+                    // A non-nullable value operand has a different type than null, so the
+                    // comparison is decided statically.
+                    return Expression.Constant(op == "!=");
+                }
+
+                return null;
+            case "<" or "<=" or ">" or ">=":
+                throw new ParseException($"Operator '{op}' has no binding for null.", default);
+            default:
+                return null;
+        }
     }
 
     private static Expression ToBoolean(Expression expression) {
@@ -523,6 +723,14 @@ internal sealed class CelCompileVisitor
             return Expression.Constant(type, typeof(object));
         }
 
+        if (member.Target is CelIdentifier identifier && !_scopes.Any(scope => scope.ContainsKey(identifier.Name))) {
+            if (IsContextAlias(identifier.Name)) {
+                return ValueMember(Parameter, member.Member);
+            }
+
+            return Expression.Call(ValueMethod(nameof(CelValues.QualifiedMember), 3), ToObject(Parameter),
+                Expression.Constant(identifier.Name), Expression.Constant(member.Member));
+        }
         return ValueMember(Visit(member.Target), member.Member);
     }
 
@@ -619,6 +827,22 @@ internal sealed class CelCompileVisitor
             throw new ParseException($"CEL macro '{name}' requires iteration variables and expression.", default);
         }
 
+        // Macros dispatch by name and arity before shape matching: a three-argument map is a
+        // filtered map even when its predicate is a bare identifier, which shape-matching would
+        // misread as a two-variable macro signature.
+        if (name == "map" && args.Count == 3) {
+            var filterParameter = Expression.Parameter(typeof(object), first.Name);
+            _scopes.Push(new() { [first.Name] = filterParameter });
+            try {
+                var predicate = Expression.Lambda<Func<object?, object?>>(ToObject(Visit(args[1])), filterParameter);
+                var transform = Expression.Lambda<Func<object?, object?>>(ToObject(Visit(args[2])), filterParameter);
+                return Expression.Call(ValueMethod(nameof(CelValues.MapMacro), 3), ToObject(source), predicate,
+                                       transform);
+            } finally {
+                _scopes.Pop();
+            }
+        }
+
         if (args is [_, CelIdentifier second, _, ..]) {
             return BuildValueMacro2(name, source, first.Name, second.Name, args.Skip(2).ToArray());
         }
@@ -626,12 +850,6 @@ internal sealed class CelCompileVisitor
         var parameter = Expression.Parameter(typeof(object), first.Name);
         _scopes.Push(new() { [first.Name] = parameter });
         try {
-            if (name == "map" && args.Count == 3) {
-                var predicate = Expression.Lambda<Func<object?, object?>>(ToObject(Visit(args[1])), parameter);
-                var transform = Expression.Lambda<Func<object?, object?>>(ToObject(Visit(args[2])), parameter);
-                return Expression.Call(ValueMethod(nameof(CelValues.MapMacro), 3), ToObject(source), predicate, transform);
-            }
-
             if (args.Count != 2) {
                 throw new ParseException($"CEL macro '{name}' has an unsupported argument shape.", default);
             }
@@ -687,8 +905,8 @@ internal sealed class CelCompileVisitor
     }
 
     private static MethodInfo ValueMethod(string name, int parameterCount) {
-        return typeof(CelValues).GetMethods(BindingFlags.Public | BindingFlags.Static)
-                                .Single(method => method.Name == name && method.GetParameters().Length == parameterCount);
+        return ValueMethods.GetValueOrDefault((name, parameterCount))
+            ?? throw new InvalidOperationException($"Missing CEL value method '{name}' with {parameterCount} parameters.");
     }
 
     private static Expression ToObject(Expression expression) {
