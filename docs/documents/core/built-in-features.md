@@ -119,6 +119,9 @@ Tenancy registers its services at `Orders.Max`.
 | 510,300,000 | `Schemata.Report.Foundation`        | `SchemataReportSchedulingFeature<TReport, TSnapshot, TChunk, TJob, TExecution>` | `UseScheduling()` on the report builder   | Report scheduling (+300K)                                                                                                                                                                 |
 | 510,400,000 | `Schemata.Report.Actor`             | `SchemataReportActorFeature`                                    | `UseActor()` on the Report builder        | Per-report serialization (+400K) |
 | 520,000,000 | `Schemata.Modular`                  | `SchemataModulesFeature<TProvider, TRunner>`                    | `UseModular()`                            | Module discovery via `IModulesProvider`, lifecycle via `IModulesRunner`                                                                                                                   |
+| 530,000,000 | `Schemata.Quota.Foundation`         | `SchemataQuotaAccountingFeature`                                | `UseQuotaAccounting()`                    | Durable weighted accounts, reservations, settlement ledger, lazy expiry, and optional scheduler triggers                                                                                  |
+| 530,100,000 | `Schemata.Quota.Http`               | `SchemataQuotaHttpFeature`                                      | `.MapHttp()` on the quota builder         | Authenticated quota reserve, settlement, and ledger endpoints (+100K)                                                                                                                     |
+| 530,200,000 | `Schemata.Quota.Grpc`               | `SchemataQuotaGrpcFeature`                                      | `.MapGrpc()` on the quota builder         | Code-first quota reserve, settlement, and ledger service (+200K)                                                                                                                          |
 
 Extension constants live in each package's `Features/` directory. Authorization's anchor is
 `SchemataAuthorizationOrders.Feature` in `Schemata.Authorization.Foundation/Features/SchemataAuthorizationFeature.cs`.
@@ -177,6 +180,8 @@ instantiation), or `[DependsOn("type.name")]` (string, check-only):
 | `SchemataSchedulingEventFeature` | `SchemataSchedulingFeature`, `SchemataEventFeature`                                                    |
 | `SchemataHttpResourceFeature`    | `SchemataResourceFeature`, `SchemataTransportHttpFeature`                                              |
 | `SchemataGrpcResourceFeature`    | `SchemataResourceFeature`, `SchemataTransportGrpcFeature`                                              |
+| `SchemataQuotaHttpFeature`       | `SchemataQuotaAccountingFeature`, `SchemataTransportHttpFeature`                                       |
+| `SchemataQuotaGrpcFeature`       | `SchemataQuotaAccountingFeature`, `SchemataTransportGrpcFeature`                                       |
 
 ## Design rationale
 
