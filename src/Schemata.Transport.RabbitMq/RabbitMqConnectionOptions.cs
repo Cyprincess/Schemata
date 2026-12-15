@@ -20,4 +20,10 @@ public class RabbitMqConnectionOptions
 
     /// <summary>Connection-establishment timeout in milliseconds.</summary>
     public int ConnectionTimeoutMs { get; set; } = 30000;
+
+    /// <summary>AMQP heartbeat interval in seconds. Defaults to 60.</summary>
+    public int HeartbeatSeconds { get; set; } = 60;
+
+    /// <summary>Automatic network recovery retry interval in milliseconds. Defaults to 5000.</summary>
+    public int NetworkRecoveryIntervalMs { get; set; } = 5000;
 }

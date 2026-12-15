@@ -182,3 +182,11 @@ queue and correlation handling. Both packages share the one `IConnection` and th
 - [Overview](overview.md)
 - [Dispatch Pipeline](dispatch-pipeline.md)
 - [Cookbook: RabbitMQ Event Bus](../../cookbook/rabbitmq-event-bus.md)
+
+## Connection lifetime
+
+`RabbitMqConnectionProvider.GetConnectionAsync` reuses the open connection. On reconnect it
+serializes replacement with disposal and releases the stale connection before creating its
+replacement. Calls after provider disposal throw `ObjectDisposedException`.
+
+Source: `src/Schemata.Transport.RabbitMq/Runtime/RabbitMqConnectionProvider.cs`.
