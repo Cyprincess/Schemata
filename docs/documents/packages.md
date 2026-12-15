@@ -1,219 +1,108 @@
 # Packages
 
-Schemata ships three families of meta-package targets: Application, Business, and Module. Each family has base, Persisting, and Complex variants; Application also has a Modular variant. Each target `.csproj` sets MSBuild property flags, and the family `Directory.Build.props` translates those flags into `ProjectReference` entries. Target packages multi-target `net8.0;net10.0`, ship build assets, and pack `Schemata.Advice.Generator` as an analyzer.
-
-## Package layers
-
-Runtime packages follow the Skeleton / Foundation / Provider convention:
-
-- `*.Skeleton` packages contain contracts, base types, attributes, options, and persisted entities that other layers can reference without pulling in runtime registration.
-- `*.Foundation` packages contain concrete logic, default services, builders, feature registration, and owned cross-package wiring.
-- Named provider and bridge packages (`*.Redis`, `*.RabbitMq`, `*.Http`, `*.Grpc`, `*.Scheduling`, `*.Event`) contain adapters that connect a foundation to a specific transport, broker, storage backend, or neighboring runtime.
-
-This split keeps optional runtimes direct-referenceable. A provider depends on the skeleton contract it adapts; a foundation depends on its own skeleton and owns the default feature. Bridge packages join two foundations through a sub-builder, as `Schemata.Push.Scheduling` does for scheduled sends and `Schemata.Flow.Scheduling` does for timer catches.
+Choose one target package per project. **Application** hosts the ASP.NET Core pipeline. **Business** supplies contracts to a class library. **Module** supplies contracts and build assets for a library loaded by a modular host. The variant determines what the package brings into the project. The host still selects features, providers and endpoints at startup.
 
 ## Where the code lives
 
-| Folder                                  | Files                                                                                                                                                                                                          |
-| --------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `targets/Schemata.Application.Targets/` | `Schemata.Application.Targets.csproj`, `Schemata.Application.Persisting.Targets.csproj`, `Schemata.Application.Modular.Targets.csproj`, `Schemata.Application.Complex.Targets.csproj`, `Directory.Build.props` |
-| `targets/Schemata.Business.Targets/`    | `Schemata.Business.Targets.csproj`, `Schemata.Business.Persisting.Targets.csproj`, `Schemata.Business.Complex.Targets.csproj`, `Directory.Build.props`                                                         |
-| `targets/Schemata.Module.Targets/`      | `Schemata.Module.Targets.csproj`, `Schemata.Module.Persisting.Targets.csproj`, `Schemata.Module.Complex.Targets.csproj`, `Directory.Build.props`                                                               |
-
-## MSBuild flag reference
-
-Each `.csproj` sets one or more of these flags. The `Directory.Build.props` in the same folder translates each flag into a project reference or packed analyzer:
-
-| Flag                     | Package or asset added                                                                                   |
-| ------------------------ | -------------------------------------------------------------------------------------------------------- |
-| `UseDSLTargets=true`     | Packs `Schemata.Modeling.Generator.dll` and `Parlot.dll` as analyzers                                    |
-| `UseModularTargets=true` | `Schemata.Modular` and `Schemata.Application.Modular.Targets.targets` under `build/` (Application only)  |
-| `UseTenancy=true`        | `Schemata.Tenancy.Foundation` (Application only)                                                         |
-| `UseAuthorization=true`  | `Schemata.Authorization.Foundation` (Application) or `Schemata.Authorization.Skeleton` (Business/Module) |
-| `UseIdentity=true`       | `Schemata.Identity.Foundation` (Application) or `Schemata.Identity.Skeleton` (Business/Module)           |
-| `UseMapster=true`        | `Schemata.Mapping.Mapster` (Application only)                                                            |
-| `UseMapping=true`        | `Schemata.Mapping.Skeleton` (Business/Module)                                                            |
-| `UseRepository=true`     | `Schemata.Entity.Repository`                                                                             |
-| `UseResourceGrpc=true`   | `Schemata.Resource.Foundation` and `Schemata.Resource.Grpc` (Application only)                           |
-| `UseResourceHttp=true`   | `Schemata.Resource.Foundation` and `Schemata.Resource.Http` (Application only)                           |
-| `UseSecurity=true`       | `Schemata.Security.Foundation` (Application) or `Schemata.Security.Skeleton` (Business/Module)           |
-| `UseValidation=true`     | `Schemata.Validation.FluentValidation` (Application/Module)                                              |
+`Directory.Build.props` sets the target frameworks. Each family under `targets/` has a `Directory.Build.props` for base items and a `Directory.Build.targets` for project switches. Each family packs the advice generator through its props file and evaluates the repository and SKM switches in its targets file.
 
 ## Application targets
 
-Application targets reference `Schemata.Core` and include `Microsoft.AspNetCore.App`. Use them for host projects that create the ASP.NET Core application.
+| Package | Direct contents beyond the advice generator |
+| --- | --- |
+| `Schemata.Application.Targets` | `Schemata.Core` and the `Microsoft.AspNetCore.App` framework reference |
+| `Schemata.Application.Persisting.Targets` | Base contents plus `Schemata.Entity.Repository` |
+| `Schemata.Application.Modular.Targets` | Base contents plus `Schemata.Modular` and the host build target for module discovery |
+| `Schemata.Application.Complex.Targets` | Both Persisting and Modular contents, SKM, Tenancy, Authorization, Identity, Security, Mapster, Resource HTTP and gRPC, and FluentValidation |
 
-### Schemata.Application.Targets
-
-Base application target. MSBuild flags: none beyond defaults.
-
-Effective references:
-
-- `Schemata.Core`
-- `Schemata.Advice.Generator` (analyzer)
-
-### Schemata.Application.Persisting.Targets
-
-Adds the repository pattern. MSBuild flags: `UseRepository=true`.
-
-Adds over base:
-
-- `Schemata.Entity.Repository`
-
-### Schemata.Application.Modular.Targets
-
-Adds host-side module stamping. MSBuild flags: `UseModularTargets=true`.
-
-Adds over base:
-
-- `Schemata.Modular`
-
-Also packs `Schemata.Application.Modular.Targets.targets` into the package `build/` folder so the consuming host emits module attributes during build.
-
-### Schemata.Application.Complex.Targets
-
-Application Complex target. MSBuild flags: `UseDSLTargets=true`, `UseModularTargets=true`, `UseTenancy=true`, `UseAuthorization=true`, `UseIdentity=true`, `UseMapster=true`, `UseRepository=true`, `UseResourceGrpc=true`, `UseResourceHttp=true`, `UseSecurity=true`, `UseValidation=true`.
-
-Effective references, all of base plus:
-
-- `Schemata.Entity.Repository`
-- `Schemata.Modular`
-- `Schemata.Tenancy.Foundation`
-- `Schemata.Authorization.Foundation`
-- `Schemata.Identity.Foundation`
-- `Schemata.Mapping.Mapster`
-- `Schemata.Resource.Foundation`
-- `Schemata.Resource.Grpc`
-- `Schemata.Resource.Http`
-- `Schemata.Security.Foundation`
-- `Schemata.Validation.FluentValidation`
-- `Schemata.Modeling.Generator` (analyzer)
+For the exact packages behind each capability, see the [composition switches](#msbuild-flag-reference). Select a database provider separately. The [Student API](../guides/getting-started.md) shows how to assemble a host.
 
 ## Business targets
 
-Business targets reference `Schemata.Abstractions`. Use them for class libraries that define domain models, contracts, and business logic without ASP.NET Core hosting dependencies.
-
-### Schemata.Business.Targets
-
-Base business target. MSBuild flags: none beyond defaults.
-
-Effective references:
-
-- `Schemata.Abstractions`
-- `Schemata.Advice.Generator` (analyzer)
-
-### Schemata.Business.Persisting.Targets
-
-Adds the repository pattern. MSBuild flags: `UseRepository=true`.
-
-Adds over base:
-
-- `Schemata.Entity.Repository`
-
-### Schemata.Business.Complex.Targets
-
-Business Complex target. MSBuild flags: `UseDSLTargets=true`, `UseAuthorization=true`, `UseIdentity=true`, `UseMapping=true`, `UseRepository=true`, `UseSecurity=true`.
-
-Effective references, all of base plus:
-
-- `Schemata.Entity.Repository`
-- `Schemata.Authorization.Skeleton`
-- `Schemata.Identity.Skeleton`
-- `Schemata.Mapping.Skeleton`
-- `Schemata.Security.Skeleton`
-- `Schemata.Modeling.Generator` (analyzer)
+| Package | Direct contents beyond the advice generator |
+| --- | --- |
+| `Schemata.Business.Targets` | `Schemata.Abstractions` |
+| `Schemata.Business.Persisting.Targets` | Base contents plus `Schemata.Entity.Repository` |
+| `Schemata.Business.Complex.Targets` | Persisting contents plus SKM and the Authorization, Identity, Mapping and Security skeletons |
 
 ## Module targets
 
-Module targets reference `Schemata.Abstractions` and include `Microsoft.AspNetCore.App`. Use them for projects that implement `IModule` and are loaded by `Schemata.Modular` at runtime.
+| Package | Direct contents beyond the advice generator |
+| --- | --- |
+| `Schemata.Module.Targets` | `Schemata.Abstractions`, `Microsoft.AspNetCore.App` and module build assets |
+| `Schemata.Module.Persisting.Targets` | Base contents plus `Schemata.Entity.Repository` |
+| `Schemata.Module.Complex.Targets` | Persisting contents plus SKM, the Authorization, Identity, Mapping and Security skeletons, and FluentValidation |
 
-### Schemata.Module.Targets
+The module build exports its assembly name through `GetModuleProjectName` for project references and `Package.Build.props` for packaged modules. The host's `Schemata.Application.Modular.Targets.targets` collects these names and emits `ModuleAttribute` entries. See [module packaging](../cookbook/module-packaging.md) and [runtime discovery](modules.md).
 
-Base module target. MSBuild flags: none beyond defaults.
+## MSBuild flag reference
 
-Effective references:
+The ten target projects under `targets/Schemata.{Application,Business,Module}.Targets/` set these properties **when building the packages**. Setting one in a consuming application does not change an installed package. The tables above describe the shipped variants; a switch in this table need not be enabled by any variant.
 
-- `Schemata.Abstractions`
-- `Schemata.Advice.Generator` (analyzer)
+| Property | Application | Business | Module |
+| --- | --- | --- | --- |
+| `UseRepository` | `Schemata.Entity.Repository` | Same | Same |
+| `UseDSLTargets` | `Schemata.Modeling.Generator.dll` and `Parlot.dll` as analyzers | Same | Same |
+| `UseModularTargets` | `Schemata.Modular` and host build target | N/A | N/A |
+| `UseTenancy` | `Schemata.Tenancy.Foundation` | N/A | N/A |
+| `UseTenantActor` | `Schemata.Tenancy.Actor` | N/A | N/A |
+| `UseAuthorization` | `Schemata.Authorization.Foundation` | `Schemata.Authorization.Skeleton` | Same as Business |
+| `UseIdentity` | `Schemata.Identity.Foundation` | `Schemata.Identity.Skeleton` | Same as Business |
+| `UseSecurity` | `Schemata.Security.Foundation` | `Schemata.Security.Skeleton` | Same as Business |
+| `UseMapping` | N/A | `Schemata.Mapping.Skeleton` | Same as Business |
+| `UseMapster` | `Schemata.Mapping.Mapster` | N/A | N/A |
+| `UseValidation` | `Schemata.Validation.FluentValidation` | N/A | Same as Application |
+| `UseResource` | N/A | `Schemata.Resource.Skeleton` | Same as Business |
+| `UseResourceHttp` | `Schemata.Resource.Foundation` and `Schemata.Resource.Http` | N/A | N/A |
+| `UseResourceGrpc` | `Schemata.Resource.Foundation` and `Schemata.Resource.Grpc` | N/A | N/A |
+| `UseFlow` | `Schemata.Flow.Foundation` | `Schemata.Flow.Skeleton` | Same as Business |
+| `UseInsight` | `Schemata.Insight.Foundation` | `Schemata.Insight.Skeleton` | Same as Business |
+| `UsePush` | `Schemata.Push.Foundation` | `Schemata.Push.Skeleton` | Same as Business |
+| `UseReport` | `Schemata.Report.Foundation` | `Schemata.Report.Skeleton` | Same as Business |
 
-Also packs `Schemata.Module.Targets.props`, `Schemata.Module.Targets.targets`, and `Package.Build.props` into the package `build/` folder.
+## Package layers
 
-### Schemata.Module.Persisting.Targets
+The repository contains 89 package projects under `src/`, 10 under `targets/`, two generators under `generators/` and 68 test projects under `tests/`. Count tracked `.csproj` files in each directory. The build project under `eng/` is separate.
 
-Adds the repository pattern. MSBuild flags: `UseRepository=true`.
+In the inventory below, prepend `Schemata.` to each family and append the suffix after a dot. For instance, `Push` with `WebPush` is `Schemata.Push.WebPush`. Skeleton packages expose contracts; Foundation packages provide implementations and registration. Other suffixes identify providers, transports or bridges. The inventory describes available projects, not the dependency closure of a target.
 
-Adds over base:
-
-- `Schemata.Entity.Repository`
-
-### Schemata.Module.Complex.Targets
-
-Module Complex target. MSBuild flags: `UseDSLTargets=true`, `UseAuthorization=true`, `UseIdentity=true`, `UseMapping=true`, `UseRepository=true`, `UseSecurity=true`, `UseValidation=true`.
-
-Effective references, all of base plus:
-
-- `Schemata.Entity.Repository`
-- `Schemata.Authorization.Skeleton`
-- `Schemata.Identity.Skeleton`
-- `Schemata.Mapping.Skeleton`
-- `Schemata.Security.Skeleton`
-- `Schemata.Validation.FluentValidation`
-- `Schemata.Modeling.Generator` (analyzer)
-
-## Comparison matrix
-
-| Package                              | App | App.P | App.M | App.C | Biz | Biz.P | Biz.C | Mod | Mod.P | Mod.C |
-| ------------------------------------ | --- | ----- | ----- | ----- | --- | ----- | ----- | --- | ----- | ----- |
-| Schemata.Core                        | x   | x     | x     | x     |     |       |       |     |       |       |
-| Schemata.Abstractions                |     |       |       |       | x   | x     | x     | x   | x     | x     |
-| Schemata.Advice.Generator            | x   | x     | x     | x     | x   | x     | x     | x   | x     | x     |
-| Schemata.Entity.Repository           |     | x     |       | x     |     | x     | x     |     | x     | x     |
-| Schemata.Modular                     |     |       | x     | x     |     |       |       |     |       |       |
-| Schemata.Tenancy.Foundation          |     |       |       | x     |     |       |       |     |       |       |
-| Schemata.Authorization.Foundation    |     |       |       | x     |     |       |       |     |       |       |
-| Schemata.Authorization.Skeleton      |     |       |       |       |     |       | x     |     |       | x     |
-| Schemata.Identity.Foundation         |     |       |       | x     |     |       |       |     |       |       |
-| Schemata.Identity.Skeleton           |     |       |       |       |     |       | x     |     |       | x     |
-| Schemata.Mapping.Mapster             |     |       |       | x     |     |       |       |     |       |       |
-| Schemata.Mapping.Skeleton            |     |       |       |       |     |       | x     |     |       | x     |
-| Schemata.Resource.Foundation         |     |       |       | x     |     |       |       |     |       |       |
-| Schemata.Resource.Grpc               |     |       |       | x     |     |       |       |     |       |       |
-| Schemata.Resource.Http               |     |       |       | x     |     |       |       |     |       |       |
-| Schemata.Security.Foundation         |     |       |       | x     |     |       |       |     |       |       |
-| Schemata.Security.Skeleton           |     |       |       |       |     |       | x     |     |       | x     |
-| Schemata.Validation.FluentValidation |     |       |       | x     |     |       |       |     |       | x     |
-| Schemata.Modeling.Generator          |     |       |       | x     |     |       | x     |     |       | x     |
-
-**Legend:** App = Application, Biz = Business, Mod = Module, P = Persisting, M = Modular, C = Complex.
-
-## Design motivation
-
-The three-family split reflects the three project roles in a Schemata solution. Application projects host the ASP.NET Core pipeline and need `Schemata.Core` plus `Microsoft.AspNetCore.App`. Business projects define domain logic and need only `Schemata.Abstractions`. Module projects implement `IModule` and need both `Schemata.Abstractions` and `Microsoft.AspNetCore.App` for middleware and endpoint registration.
-
-Within each family, the Persisting variant adds `Schemata.Entity.Repository` for data access. The Complex variant adds the family-specific default set. Business and Module Complex variants reference `*.Skeleton` packages so those projects depend on contracts instead of runtime feature registration.
-
-## Caveats
-
-- `Schemata.Application.Complex.Targets` includes Resource HTTP/gRPC, but it does not include Flow, Scheduling, Push, or Insight foundations. Reference those packages directly in the consuming host when those runtimes are active.
-- `Schemata.Business.Complex.Targets` uses `UseMapping=true` and adds `Schemata.Mapping.Skeleton`; it does not add `Schemata.Mapping.Mapster`.
-- `UseDSLTargets=true` packs `Schemata.Modeling.Generator` and `Parlot.dll` as analyzers. Build the generators before packing targets so both files exist under `artifacts/bin/Schemata.Modeling.Generator/$(Configuration)/netstandard2.0/`.
-- Central package management (`ManagePackageVersionsCentrally=true`) is active. Do not add `Version=` attributes to `PackageReference` elements in consuming projects.
+| Family | Suffixes |
+| --- | --- |
+| Standalone packages | `Abstractions`, `Advice`, `Common`, `Core`, `Modular`, `Scim` (use `Schemata.` plus the package name) |
+| Actor | Skeleton, Foundation, Event, Scheduling |
+| Authorization | Skeleton, Foundation, Identity, Scim |
+| Caching | Skeleton, Memory, Redis |
+| Domain | Skeleton |
+| Entity | Repository, Cache, EntityFrameworkCore, Event, LinqToDB |
+| Event | Skeleton, Foundation, RabbitMq |
+| Expressions | Skeleton, Aip, Cel, Order |
+| Flow | Skeleton, Foundation, Actor, Bpmn, Event, Grpc, Http, Scheduling, StateMachine |
+| Identity | Skeleton, Foundation, Scim |
+| Insight | Skeleton, Foundation, Grpc, Http |
+| Mapping | Skeleton, Foundation, AutoMapper, Mapster |
+| Messaging | Skeleton, RabbitMq |
+| Push | Skeleton, Foundation, Actor, Grpc, Http, Scheduling, WebPush |
+| Quota | Skeleton, Foundation, Grpc, Http |
+| Report | Skeleton, Foundation, Actor, Grpc, Http |
+| Resource | Skeleton, Foundation, Grpc, Http |
+| Scheduling | Skeleton, Foundation, Event, Grpc, Http |
+| Security | Skeleton, Foundation |
+| Tenancy | Skeleton, Foundation, Actor, Caching, Messaging |
+| Transport | Grpc, Http, RabbitMq |
+| Validation | Skeleton, FluentValidation |
 
 ## Optional runtimes not in any meta-target
 
-Reference these packages directly from the host when their runtime is needed:
+Add direct references for the capabilities the host uses. Select the runtime first, then add the adapters it needs:
 
-- `Schemata.Flow.Foundation` — combine with `Schemata.Flow.Http`, `Schemata.Flow.Grpc`, `Schemata.Flow.Event`, or `Schemata.Flow.Scheduling` when the host exposes or bridges process runtime behavior.
-- `Schemata.Scheduling.Foundation` — combine with `Schemata.Scheduling.Http`, `Schemata.Scheduling.Grpc`, or `Schemata.Scheduling.Event` when jobs need transport or event surfaces.
-- `Schemata.Push.Foundation` — combine with transport implementations and the Resource runtime for subscription storage; see the [Push overview](push/overview.md).
-- `Schemata.Push.Scheduling` — combine with `Schemata.Push.Foundation` and `Schemata.Scheduling.Foundation` when deferred sends must return long-running operations; see the [Push overview](push/overview.md).
-- `Schemata.Insight.Foundation` — combine with Resource HTTP/gRPC and a repository provider when the host records insight data; see the [Insight overview](insight/overview.md).
-- `Schemata.Insight.Http` — combine with `Schemata.Insight.Foundation` and Resource HTTP to expose insight endpoints; see the [Insight overview](insight/overview.md).
-- `Schemata.Insight.Grpc` — combine with `Schemata.Insight.Foundation` and Resource gRPC to expose insight endpoints; see the [Insight overview](insight/overview.md).
-- `Schemata.Expressions.Order` — combine with Resource or repository code that accepts AIP order-by expressions.
+- [Flow](flow/overview.md) and [Scheduling](scheduling/overview.md): select an engine and add the scheduling bridge for timer catches.
+- [Insight](insight/overview.md) and [Report](report/overview.md): select query sources and snapshot storage.
+- [Push](push/overview.md): choose a delivery transport separately from the [control plane](push/control-plane.md).
+- [Quota](quota/overview.md): select the accounting runtime and the [transports](quota/transports.md) for client operations.
+- [SCIM](scim.md): choose the Identity or Authorization adapter for the resources the host provisions.
+- [Tenancy](tenancy.md): select the actor, cache and messaging adapters independently of the base tenancy feature.
 
 ## See also
 
-- [Built-in Features](core/built-in-features.md) — the feature priority table
-- [Modules](modules.md) — `IModule`, `ModuleAttribute`, `UseModular()`
-- [Getting Started](../guides/getting-started.md) — using `Schemata.Application.Complex.Targets`
+- [Transport surfaces](transport-surfaces.md) lists endpoint registrations by domain.
+- [Built-in features](core/built-in-features.md) lists dependencies and startup order.

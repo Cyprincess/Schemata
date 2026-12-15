@@ -1,174 +1,157 @@
 # Schemata
 
-A .NET application framework for building modular, extensible business applications.
+Schemata turns your .NET business logic into HTTP and gRPC APIs.
 
-[![GitHub Workflow Status](https://img.shields.io/github/actions/workflow/status/Cyprincess/Schemata/build.yml)](https://github.com/Cyprincess/Schemata/actions/workflows/build.yml)
-[![Quality Gate Status](https://sonarcloud.io/api/project_badges/measure?project=Schemata&metric=alert_status)](https://sonarcloud.io/summary/new_code?id=Schemata)
+[![Build](https://img.shields.io/github/actions/workflow/status/Cyprincess/Schemata/build.yml)](https://github.com/Cyprincess/Schemata/actions/workflows/build.yml)
+[![Quality Gate](https://sonarcloud.io/api/project_badges/measure?project=Schemata&metric=alert_status)](https://sonarcloud.io/summary/new_code?id=Schemata)
 [![Coverage](https://sonarcloud.io/api/project_badges/measure?project=Schemata&metric=coverage)](https://sonarcloud.io/summary/new_code?id=Schemata)
-[![license](https://img.shields.io/github/license/Cyprincess/Schemata.svg)](https://github.com/Cyprincess/Schemata/blob/master/LICENSE)
+[![License](https://img.shields.io/github/license/Cyprincess/Schemata.svg)](https://github.com/Cyprincess/Schemata/blob/master/LICENSE)
 ![net8.0](https://img.shields.io/badge/Net-8.0-brightgreen.svg)
 ![net10.0](https://img.shields.io/badge/Net-10.0-brightgreen.svg)
 
-## Quick Start
+Schemata is a modular framework for business applications built on ASP.NET Core. It connects the work an application does inside a request with the work that continues after the request ends: saving changes, publishing events, running jobs and resuming business processes.
+
+Consider an order service. The public API accepts an order and returns a summary. An operator can approve it, a warehouse can report shipment, and a timer can expire an unpaid order. These operations have different lifetimes and permissions. Schemata lets the application keep the approval rule in one handler, the storage rules in the repository, and the sequence of events and deadlines in a process definition.
+
+## How an application fits together
+
+- **A host selects features.** `UseSchemata` connects the framework to ASP.NET Core. The application picks its database, mapping engine, transports and security policies. A feature contributes services, middleware or endpoints during startup.
+- **A resource describes a public contract.** A stored entity, a write request, a detail view and a list summary can be separate types. A customer can see an order total without receiving internal settlement fields. Standard operations and named business actions can share the same resource identity.
+- **A handler owns an operation.** Commands change state; queries read it. HTTP and gRPC adapters can dispatch to the same handler. The handler can also run in process without constructing an HTTP request.
+- **Advisors apply policy.** Ordered advisors can inspect a request, reject it before the handler runs, or act on its result. Repository advisors apply rules at the data boundary, including when the caller is a job rather than an endpoint.
+- **A module packages a domain.** A library can contribute startup hooks to a modular host. A business library can instead share models and operations without owning any part of startup.
+
+## A query in a small host
+
+This example calculates a shipping fee in cents. The endpoint binds the order subtotal and delegates the pricing decision to a query handler. It uses the in-process dispatcher and needs neither a database nor a broker.
+
+In an empty directory with a .NET 8 or .NET 10 SDK:
 
 ```shell
 dotnet new web
-dotnet add package --prerelease Schemata.Application.Complex.Targets
+dotnet add package --prerelease Schemata.Application.Targets
+dotnet add package --prerelease Schemata.Messaging.Skeleton
 ```
+
+Replace `Program.cs`:
 
 ```csharp
-var builder = WebApplication.CreateBuilder(args)
-    .UseSchemata(schema => {
-        schema.UseLogging();
-        schema.UseRouting();
-        schema.UseControllers();
-    });
+using System.Threading;
+using System.Threading.Tasks;
+using Microsoft.AspNetCore.Builder;
+using Microsoft.Extensions.DependencyInjection;
+using Schemata.Abstractions.Advisors;
+using Schemata.Messaging.Skeleton;
+
+var builder = WebApplication.CreateBuilder(args);
+builder.UseSchemata(schema => schema.UseRouting());
+builder.Services.AddInProcessRequestDispatcher();
+builder.Services.AddScoped<IRequestHandler<ShippingQuote, int>, ShippingQuoteHandler>();
 
 var app = builder.Build();
+app.MapGet("/shipping/{subtotalCents:int:min(0)}",
+    (int subtotalCents, IRequestDispatcher dispatcher, CancellationToken ct) =>
+        dispatcher.SendAsync<ShippingQuote, int>(new ShippingQuote(subtotalCents), ct));
 app.Run();
+
+public sealed record ShippingQuote(int SubtotalCents) : IQuery<int>;
+
+public sealed class ShippingQuoteHandler : IRequestHandler<ShippingQuote, int>
+{
+    public Task<int> HandleAsync(ShippingQuote request, AdviceContext context, CancellationToken ct)
+    {
+        const int freeShippingThreshold = 5_000;
+        const int standardFee = 495;
+        return Task.FromResult(request.SubtotalCents >= freeShippingThreshold ? 0 : standardFee);
+    }
+}
 ```
 
-Add more capabilities from the [Feature Domains](#feature-domains) below.
+Run `dotnet run`. Request `/shipping/4999` and `/shipping/5000` at the host's listening address to exercise both sides of the free-shipping threshold. The route is an ASP.NET Core minimal API; the dispatcher resolves the registered handler in the request scope. The [Student API tutorial](https://github.com/Cyprincess/Schemata/blob/master/docs/guides/getting-started.md) takes the resource-based approach with a database and standard operations.
 
-## Documentation
+## Choose a package
 
-- **[Guides](docs/guides/overview.md)** — step-by-step tutorials building a complete application from scratch
-- **[Documents](docs/documents/overview.md)** — technical reference for framework internals and all subsystems
-- **[Modeling](docs/modeling/overview.md)** — SKM language reference for entity code generation
+Schemata publishes individual components and **target packages**. A target supplies a set of references and build assets for a project role. Installing a package makes its APIs available; startup code decides which features run.
 
-## Feature Domains
+| Project | Starting package | Other variants |
+| --- | --- | --- |
+| ASP.NET Core application | [Schemata.Application.Targets](https://www.nuget.org/packages/Schemata.Application.Targets) | `Persisting` adds repositories. `Modular` adds module discovery. `Complex` combines both with resource transports, mapping, validation, identity, security, tenancy and model generation. |
+| Shared business library | [Schemata.Business.Targets](https://www.nuget.org/packages/Schemata.Business.Targets) | `Persisting` adds repositories. `Complex` also supplies domain contracts and the SKM generator. |
+| Library with startup hooks | [Schemata.Module.Targets](https://www.nuget.org/packages/Schemata.Module.Targets) | `Persisting` adds repositories. `Complex` also supplies domain contracts, SKM and FluentValidation integration. |
 
-- [Authorization](https://nuget.org/packages/Schemata.Authorization.Foundation) — OAuth 2.0 / OpenID Connect server
-- [Caching](https://nuget.org/packages/Schemata.Caching.Skeleton) — distributed cache abstraction; Redis and `IDistributedCache` adapters
-- [DSL](https://nuget.org/packages/Schemata.Modeling.Generator) — `.skm` source generator
-- [Event](https://nuget.org/packages/Schemata.Event.Foundation) — in-process / RabbitMQ event bus
-- [Flow](https://nuget.org/packages/Schemata.Flow.Foundation) — BPMN process engine, HTTP/gRPC transports, event/scheduling bridges
-- [Identity](https://nuget.org/packages/Schemata.Identity.Foundation) — ASP.NET Core Identity integration
-- [Mapping](https://nuget.org/packages/Schemata.Mapping.Foundation) — unified object-mapper abstraction (AutoMapper / Mapster)
-- [Modular](https://nuget.org/packages/Schemata.Module.Complex.Targets) — module discovery and loading
-- [Repository](https://nuget.org/packages/Schemata.Entity.Repository) — EF Core / LinqToDB providers with advisor pipeline, unit of work, ownership, query caching
-- [Resource](https://nuget.org/packages/Schemata.Resource.Foundation) — AIP-compliant CRUD service over HTTP and gRPC
-- [Scheduling](https://nuget.org/packages/Schemata.Scheduling.Foundation) — persistent cron / periodic / one-time job scheduler
-- [Tenancy](https://nuget.org/packages/Schemata.Tenancy.Foundation) — multi-tenant resolution and per-tenant DI
-- [Validation](https://nuget.org/packages/Schemata.Validation.FluentValidation) — FluentValidation integration
+Choose one variant per project. A host that needs both repositories and modules can start with [Schemata.Application.Complex.Targets](https://www.nuget.org/packages/Schemata.Application.Complex.Targets). Add a storage provider separately. Applications that already have a host can reference individual components instead.
 
-Scheduling packages are intentionally not bundled into any meta target package, like `Schemata.Flow.Bpmn`. Consumers add the required scheduling package explicitly with `<PackageReference />`.
+### Reading a package name
 
-## Features
+`Schemata.<Domain>.Skeleton` generally contains the domain's contracts. `Foundation` supplies the runtime and registration. A suffix such as `Http`, `Grpc`, `RabbitMq` or `Scheduling` identifies a transport, provider or bridge. The [package inventory](https://github.com/Cyprincess/Schemata/blob/master/docs/documents/packages.md) lists the exact dependencies and exceptions.
 
-Features are modular components that can be integrated at startup.
+For scheduled notifications, `Schemata.Push.Foundation` dispatches a notification, `Schemata.Push.WebPush` delivers it to a browser subscription, and `Schemata.Push.Scheduling` connects delivery to a scheduled job. A service sending notifications immediately can leave out the scheduling bridge.
 
-Features are characterized by `Order` and `Priority`, both of which are `Int32` values. `Order` controls the sequence of `ConfigureServices` calls; `Priority` controls the sequence of `ConfigureApplication` and `ConfigureEndpoints` calls.
+## Framework components
 
-The range `[100_000_000, 900_000_000]` for `Order` and `Priority` is reserved for built-in features and Schemata extensions.
+### Data and resource APIs
 
-### Built-in Features
+| Component | What it provides |
+| --- | --- |
+| [Entity and Repository](https://www.nuget.org/packages/Schemata.Entity.Repository) | Entity traits, composable queries, mutation advisors and units of work, with Entity Framework Core and LINQ to DB providers. |
+| [Resource](https://www.nuget.org/packages/Schemata.Resource.Foundation) | Canonical names, standard operations and custom methods. HTTP and gRPC adapters bind requests and project results for their respective protocols. |
+| [Mapping](https://www.nuget.org/packages/Schemata.Mapping.Foundation) | A common mapping contract with Mapster and AutoMapper adapters, including updates to existing objects. |
+| [Validation](https://www.nuget.org/packages/Schemata.Validation.FluentValidation) | FluentValidation integration for request validation. |
+| [Expressions](https://www.nuget.org/packages/Schemata.Expressions.Skeleton) | AIP filtering, ordering and CEL implementations with separate parsing and compilation contracts. |
+| [Caching](https://www.nuget.org/packages/Schemata.Caching.Skeleton) | Memory and Redis backends with conditional writes and set operations. `Schemata.Entity.Cache` adds repository query caching. |
+| [Insight](https://www.nuget.org/packages/Schemata.Insight.Foundation) and [Report](https://www.nuget.org/packages/Schemata.Report.Foundation) | Plan queries across sources, project results and store report snapshots for later retrieval. |
 
-A built-in feature can be activated by calling the `UseXXX` method on the `SchemataBuilder` instance. These features may also have additional configuration methods.
+### Accounts, access and usage
 
-| Priority    | Feature                | Description                                                                          |
-| ----------- | ---------------------- | ------------------------------------------------------------------------------------ |
-| 100_000_000 | ForwardedHeaders       | ASP.NET Forwarded Headers Middleware                                                 |
-| 110_000_000 | DeveloperExceptionPage | ASP.NET Developer Exception Page Middleware                                          |
-| 120_000_000 | Logging                | ASP.NET Logging Middleware                                                           |
-| 130_000_000 | HttpLogging            | ASP.NET HTTP Logging Middleware                                                      |
-| 140_000_000 | W3CLogging             | ASP.NET W3C Logging Middleware                                                       |
-| 150_000_000 | Https                  | ASP.NET HTTPS & HTTPS Redirection Middlewares                                        |
-| 160_000_000 | Tenancy                | Multi-tenant isolation middleware (Order: 900_000_000)                               |
-| 170_000_000 | CookiePolicy           | ASP.NET Cookie Policy Middleware                                                     |
-| 180_000_000 | Routing                | ASP.NET Routing Middleware                                                           |
-| 185_000_000 | WellKnown              | `/.well-known/*` routes (+5M sub-feature of Routing)                                 |
-| 190_000_000 | Quota                  | ASP.NET Rate Limiter Middleware                                                      |
-| 200_000_000 | Cors                   | ASP.NET CORS Middleware                                                              |
-| 210_000_000 | Authentication         | ASP.NET Authentication & Authorization Middlewares                                   |
-| 220_000_000 | Session                | ASP.NET Session Middleware                                                           |
-| 230_000_000 | Controllers            | ASP.NET MVC Middlewares, without Views                                               |
-| 240_000_000 | JsonSerializer         | Configure System.Text.Json to use snake_case and handle JavaScript's 53-bit integers |
+| Component | What it provides |
+| --- | --- |
+| [Identity](https://www.nuget.org/packages/Schemata.Identity.Foundation) | ASP.NET Core Identity stores, user and role managers, registration, sign-in and account operations. |
+| [Security](https://www.nuget.org/packages/Schemata.Security.Foundation) | Request authentication and permission policies, instance-access decisions, secret verification and key management. |
+| [Authorization](https://www.nuget.org/packages/Schemata.Authorization.Foundation) | Configurable OAuth 2.0 and OpenID Connect server endpoints, applications, grants, tokens and sessions. |
+| [SCIM](https://www.nuget.org/packages/Schemata.Scim) | HTTP discovery and provisioning, with separate Identity and Authorization adapters for users, groups and applications. |
+| [Tenancy](https://www.nuget.org/packages/Schemata.Tenancy.Foundation) | Tenant resolution and scoped service selection, with adapters for caching, messaging and actors. |
+| [Quota](https://www.nuget.org/packages/Schemata.Quota.Foundation) | Reserve capacity, settle usage and inspect the accounting ledger independently of HTTP rate limiting. |
 
-### Extension Features
+### Messages, processes and delivery
 
-An extension feature can be activated in the same way as a built-in feature.
+| Component | What it provides |
+| --- | --- |
+| [Messaging](https://www.nuget.org/packages/Schemata.Messaging.Skeleton) | In-process command and query dispatch, scoped streams and an optional RabbitMQ adapter. |
+| [Event](https://www.nuget.org/packages/Schemata.Event.Foundation) | Publish to subscribers in process or through RabbitMQ. The Entity bridge can deliver pending domain events after commit. |
+| [Actor](https://www.nuget.org/packages/Schemata.Actor.Foundation) | Serialize work for a given actor identity and integrate actor turns with events or scheduled messages. |
+| [Flow](https://www.nuget.org/packages/Schemata.Flow.Foundation) | Define business processes in C#, persist progress and resume from correlated events or timers. |
+| [Scheduling](https://www.nuget.org/packages/Schemata.Scheduling.Foundation) | Persistent one-time, periodic and cron jobs with execution tracking. |
+| [Push](https://www.nuget.org/packages/Schemata.Push.Foundation) | Subscription management, transport fan-out, encrypted Web Push delivery and HTTP or gRPC control operations. |
 
-| Priority    | Package                            | Feature                  | Description                                                        |
-| ----------- | ---------------------------------- | ------------------------ | ------------------------------------------------------------------ |
-| 400_000_000 | Schemata.Security.Foundation       | Security                 | RBAC/ABAC security policies                                        |
-| 410_000_000 | Schemata.Transport.Http            | Transport.Http           | Shared HTTP plumbing: exception handler, JSON wire-name traits     |
-| 420_000_000 | Schemata.Transport.Grpc            | Transport.Grpc           | Shared gRPC plumbing: `AddCodeFirstGrpc`, interceptor, reflection  |
-| 430_000_000 | Schemata.Identity.Foundation       | Identity                 | ASP.NET Core Identity integration                                  |
-| 440_000_000 | Schemata.Event.Foundation          | Event                    | Pub/sub bus, type registry, publish/consume advisor pipeline       |
-| 450_000_000 | Schemata.Actor.Foundation          | Actor                    | In-process actor system                                            |
-| 450_100_000 | Schemata.Actor.Event               | Actor.Event               | Bridges published events to actor mailboxes via explicit routes    |
-| 450_200_000 | Schemata.Actor.Scheduling          | Actor.Scheduling          | Durable, restart-surviving actor reminders on top of the scheduler |
-| 460_000_000 | Schemata.Authorization.Foundation  | Authorization            | OAuth 2.0 / OpenID Connect server                                  |
-| 460_100_000 | Schemata.Authorization.Identity    | AuthorizationIdentity    | Bridge Identity claims into the authorization server             |
-| 470_000_000 | Schemata.Mapping.Foundation        | Mapping                  | Unified object mapper abstraction                                  |
-| 480_000_000 | Schemata.Scheduling.Foundation     | Scheduling               | Persistent cron / periodic / one-time job scheduler                |
-| 480_100_000 | Schemata.Scheduling.Event          | Scheduling.Event         | Lifecycle event publisher bridging the scheduler to the event bus  |
-| 480_200_000 | Schemata.Scheduling.Http           | Scheduling.Http          | HTTP resource bridge for jobs and long-running operations          |
-| 480_300_000 | Schemata.Scheduling.Grpc           | Scheduling.Grpc          | gRPC resource bridge for jobs and long-running operations          |
-| 490_000_000 | Schemata.Flow.Foundation           | Flow                     | BPMN process engine and state-machine runtime                      |
-| 490_060_000 | Schemata.Flow.Bpmn                 | Flow.Bpmn                | Full BPMN 2.0.2 engine (multi-token, subprocesses, compensation, transactions) |
-| 490_100_000 | Schemata.Flow.Http                 | Flow (`MapHttp`)     | HTTP resource bridge for process instances and transitions         |
-| 490_200_000 | Schemata.Flow.Grpc                 | Flow (`MapGrpc`)     | gRPC resource bridge for process instances and transitions         |
-| 490_300_000 | Schemata.Flow.Event                | Flow.Event               | Bridges BPMN message/signal catches to the event bus               |
-| 490_400_000 | Schemata.Flow.Scheduling           | Flow.Scheduling          | Bridges BPMN timer catches to the scheduler                        |
-| 490_600_000 | Schemata.Flow.Actor                | Flow.Actor               | Per-process serialization: routes process commands through a per-process actor |
-| 500_000_000 | Schemata.Resource.Foundation       | Resource                 | AIP-compliant resource service                              |
-| 500_100_000 | Schemata.Resource.Http             | Resource (`MapHttp`)     | HTTP/REST endpoint                                                 |
-| 500_200_000 | Schemata.Resource.Grpc             | Resource (`MapGrpc`)     | gRPC endpoint                                                      |
-| 510_000_000 | Schemata.Insight.Foundation        | Insight                  | Federated query planning and execution over resource entities     |
-| 510_100_000 | Schemata.Insight.Http              | Insight (`MapHttp`)      | HTTP/REST endpoint for federated queries                          |
-| 510_200_000 | Schemata.Insight.Grpc              | Insight (`MapGrpc`)      | gRPC endpoint for federated queries                               |
-| 520_000_000 | Schemata.Push.Foundation           | Push                     | Push notification fan-out                                         |
-| 520_400_000 | Schemata.Push.Scheduling           | Push.Scheduling          | Deferred push dispatch through the scheduler                            |
-| 520_600_000 | Schemata.Push.Actor                | Push.Actor               | Per-subscription serialization: routes subscription writes through a per-key actor |
-| 530_000_000 | Schemata.Report.Foundation         | Report                   | Report definitions, snapshots, and generation                     |
-| 530_100_000 | Schemata.Report.Http               | Report (`MapHttp`)       | HTTP resource bridge for reports and snapshots                    |
-| 530_200_000 | Schemata.Report.Grpc               | Report (`MapGrpc`)       | gRPC resource bridge for reports and snapshots                    |
-| 530_400_000 | Schemata.Report.Scheduling         | Report.Scheduling        | Periodic report generation bridge                                  |
-| 530_600_000 | Schemata.Report.Actor              | Report.Actor             | Per-report serialization: routes report generations through a per-name actor |
-| 540_000_000 | Schemata.Modular                   | Modular                  | Module discovery and loading                                       |
+### Composition and code generation
 
-## Compliance
+[Core](https://www.nuget.org/packages/Schemata.Core) orders service registration by `Order` and middleware and endpoint configuration by `Priority`. [Modular](https://www.nuget.org/packages/Schemata.Modular) discovers assemblies selected by the host build and invokes their startup hooks. The [built-in feature reference](https://github.com/Cyprincess/Schemata/blob/master/docs/documents/core/built-in-features.md) lists dependencies and ordering.
 
-Schemata targets the latest .NET Long-Term Support (LTS) version and the most recent .NET release. All runtime packages target `net8.0;net10.0`. Source generators target `netstandard2.0` so Roslyn can load them.
+[Schemata.Advice.Generator](https://www.nuget.org/packages/Schemata.Advice.Generator) generates typed advisor runners and `RunAsync` extensions. [Schemata.Modeling.Generator](https://www.nuget.org/packages/Schemata.Modeling.Generator) compiles `.skm` model declarations into C# during the build. The target packages include the advice generator; the Complex variants also include the modeling generator.
 
-| Package                     | Compliance                                                                                                                        |
-| --------------------------- | --------------------------------------------------------------------------------------------------------------------------------- |
-| Schemata.Advice.Generator   | ![netstandard2.0](https://img.shields.io/badge/netstandard-2.0-brightgreen.svg)                                                   |
-| Schemata.Modeling.Generator | ![netstandard2.0](https://img.shields.io/badge/netstandard-2.0-brightgreen.svg)                                                   |
-| All other packages | ![net8.0](https://img.shields.io/badge/Net-8.0-brightgreen.svg) ![net10.0](https://img.shields.io/badge/Net-10.0-brightgreen.svg) |
+## Architecture choices
 
-### Schemata.Authorization.Foundation
+**Standard operations or business actions?** Use an update to change editable fields. Give an action such as approving an order its own method and handler when it has distinct permissions, preconditions or side effects. The [business action recipe](https://github.com/Cyprincess/Schemata/blob/master/docs/cookbook/resource-business-action.md) connects a named action to a resource.
 
-Schemata Authorization Foundation complies with the [OpenID Connect Core 1.0](https://openid.net/specs/openid-connect-core-1_0.html) specification.
+**A job or a process?** Schedule a job to expire an unpaid order at a deadline. Use a process when the order must wait for approval or shipment and remember where to resume. [Schemata.Flow.StateMachine](https://www.nuget.org/packages/Schemata.Flow.StateMachine) handles a single active path with exclusive choices and event waits. [Schemata.Flow.Bpmn](https://www.nuget.org/packages/Schemata.Flow.Bpmn) adds parallel branches, subprocesses and compensation within its [executable subset](https://github.com/Cyprincess/Schemata/blob/master/docs/documents/flow/bpmn-engine.md#feature-matrix). Add the engine and Scheduling packages you use explicitly; the target packages do not bundle them.
 
-### Schemata.Identity.Foundation
+**Which security checks run?** Registering services gives the host implementations to use. Enable authentication and authorization on the domain builder, then supply the policies and instance-access rules appropriate to the application. Provisioning, sign-in and API access serve different callers. See [access control](https://github.com/Cyprincess/Schemata/blob/master/docs/guides/access-control.md) and [SCIM](https://github.com/Cyprincess/Schemata/blob/master/docs/documents/scim.md).
 
-Schemata Identity Foundation is compatible with ASP.NET Core Identity.
+## Protocol coverage
 
-### Schemata.Mapping.Foundation
+Schemata implements selected requirements from the [API Improvement Proposals (AIPs)](https://google.aip.dev/general). The [modeling](https://github.com/Cyprincess/Schemata/blob/master/docs/documents/resource/aip-modeling.md#requirement-matrix), [interaction](https://github.com/Cyprincess/Schemata/blob/master/docs/documents/resource/aip-interactions.md) and [business logic](https://github.com/Cyprincess/Schemata/blob/master/docs/documents/resource/aip-business-logic.md) references distinguish HTTP behavior from gRPC behavior and identify the parts an application must supply.
 
-The Schemata Mapping Foundation is compatible with various mapping libraries, including [AutoMapper](https://www.nuget.org/packages/AutoMapper/) and [Mapster](https://www.nuget.org/packages/Mapster/), among others.
+OAuth and OpenID Connect behavior depends on enabled flows, keys, stores and client policy. The [protocol matrix](https://github.com/Cyprincess/Schemata/blob/master/docs/documents/authorization.md#protocol-requirement-matrix) describes the implemented checks and gaps. The [token lifecycle](https://github.com/Cyprincess/Schemata/blob/master/docs/documents/authorization-token-lifecycle.md) explains how issuance, refresh, expiry and revocation interact.
 
-It provides a unified interface for these libraries, enabling developers to switch between them without modifying application code.
+## Documentation and development
 
-### Schemata.Resource.Foundation
+- [Guides](https://github.com/Cyprincess/Schemata/blob/master/docs/guides/overview.md) build an application one capability at a time.
+- [Cookbook](https://github.com/Cyprincess/Schemata/blob/master/docs/cookbook/overview.md) contains self-contained recipes for common integration tasks.
+- [Component reference](https://github.com/Cyprincess/Schemata/blob/master/docs/documents/overview.md) covers configuration, behavior, source locations and extension points.
+- [SKM language reference](https://github.com/Cyprincess/Schemata/blob/master/docs/modeling/overview.md) covers model declarations and generated C#.
 
-The Schemata Resource Foundation complies with the [API Improvement Proposals - General AIPs](https://google.aip.dev/general) proposals. It builds on `Schemata.Mapping.Foundation` for object mapping and no longer requires `Schemata.Security.Foundation`.
+**Using the packages:** Runtime and target packages support the latest .NET release and the preceding LTS release (currently `net10.0` and `net8.0`). Source generators target `netstandard2.0`.
 
-### Schemata.Flow.Foundation
+**Building from source:** Use the SDK specified in [global.json](https://github.com/Cyprincess/Schemata/blob/master/global.json). Initialize the CEL and BPMN submodules before running their conformance projects.
 
-The default `StateMachineEngine` in `Schemata.Flow.StateMachine` runs a subset of [BPMN 2.0.2](https://www.omg.org/spec/BPMN/2.0.2/): one start event, at least one end event, plain activities (no `SubProcess` / `CallActivity` / loop characteristics), `ExclusiveGateway`, `EventBasedGateway` (exclusive mode only), interrupting boundary events, and intermediate catch events reachable from an `EventBasedGateway`. The full BPMN AST in `Schemata.Flow.Skeleton` covers more (parallel / inclusive / complex gateways, subprocesses, multi-instance loops) and is intended for alternate engines plugged in via a keyed `IFlowRuntime`.
-
-Intermediate catch events bridge to runtime infrastructure: `Schemata.Flow.Event` correlates `Message` and `Signal` catches with the event bus, and `Schemata.Flow.Scheduling` fires `Timer` catches through the scheduler.
-
-The process graph is built with a strongly-typed C# DSL in `Schemata.Flow.Skeleton.Builders` (`ProcessBuilder`, `ActivityBehavior`, `BoundaryCatch`, `EventBranch`, `FlowBranch`, `InclusiveBranch`, `InclusiveMerge`, `ParallelFork`, `ParallelJoin`, `StartFlow`).
-
-### Schemata.Flow.Bpmn
-
-`Schemata.Flow.Bpmn` provides the full BPMN 2.0.2 engine for multi-token execution, including parallel, inclusive, and complex gateways; embedded, event, and transaction subprocesses; `CallActivity`; standard loops; sequential and parallel multi-instance loops; interrupting and non-interrupting boundary events; escalation; and compensation. See [BPMN engine](docs/documents/flow/bpmn-engine.md) for the feature matrix and runtime semantics.
-
-The BPMN MIWG conformance suite covers an executable subset of the spec. Collaboration, lane, and related multi-process interchange cases are structurally out of scope for this single-process engine.
-
-`Schemata.Flow.Bpmn` is intentionally not bundled into any meta target package. Consumers add it explicitly with `<PackageReference Include="Schemata.Flow.Bpmn" />`.
+Schemata is [MIT licensed](https://github.com/Cyprincess/Schemata/blob/master/LICENSE). Report a problem or propose a change in the [issue tracker](https://github.com/Cyprincess/Schemata/issues).
