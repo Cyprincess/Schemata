@@ -48,6 +48,12 @@ A domain can forward an envelope through `ResourceMethodForwardHandler<TEntity,T
 
 `InProcessRequestDispatcher` requires exactly one handler for each dispatched request closure. Zero handlers and multiple handlers throw `InvalidOperationException`. Register custom handlers behind `IRequestHandler<TRequest,TResponse>`.
 
+## Streams
+
+`InProcessStreamDispatcher` captures the caller and message context at dispatch. Each enumeration
+opens its own execution scope on the first move. Dispose the enumerator when stopping early.
+See [scoped streams](streams.md).
+
 ## RabbitMQ
 
 `RabbitMqRequestDispatcher` implements the same dispatcher interfaces for client-side delivery. Its consumer host invokes the resolved handler without the in-process wrap chain. Place delivery-wide policy in the receiving handler when a request can arrive through both paths.
