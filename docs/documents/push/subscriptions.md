@@ -1,124 +1,47 @@
-# Subscriptions
+# Push subscriptions
 
-`SchemataPushSubscription` is the addressing table a transport queries to resolve where to deliver a
-`RecipientTarget`. It is modeled after ASP.NET Core Identity `AspNetUserLogins`: an owner is bound to
-a transport endpoint, unique by `(owner, provider, providerKey)`. `IPushSubscriptionManager` and
-`DefaultPushSubscriptionManager` manage the rows.
+A subscription associates an owner with a transport endpoint. Transports that keep their own connection state can ignore the table.
 
-## The entity
+## Where the code lives
 
-`Schemata.Push.Skeleton.Entities.SchemataPushSubscription`:
+- `src/Schemata.Push.Skeleton/Entities/SchemataPushSubscription.cs`: table, traits, and address index.
+- `src/Schemata.Push.Foundation/DefaultPushSubscriptionManager.cs`: dispatcher-backed application facade.
+- `src/Schemata.Push.Foundation/Handlers/`: `AddPushSubscriptionHandler.cs`, `RemovePushSubscriptionHandler.cs`, `GetPushSubscriptionsHandler.cs`, and `ExistsPushSubscriptionHandler.cs`.
 
-```csharp
-[Table("SchemataPushSubscriptions")]
-[CanonicalName("pushSubscriptions/{push_subscription}")]
-[PrimaryKey(nameof(Uid))]
-[Index(nameof(Owner), nameof(Provider), nameof(ProviderKey), IsUnique = true)]
-public class SchemataPushSubscription : IIdentifier, ICanonicalName, IOwnable, IConcurrency,
-                                        IDescriptive, ISoftDelete, ITimestamp
-{
-    public virtual string? Provider    { get; set; }   // "fcm", "apns", "webhook", ...
-    public virtual string? ProviderKey { get; set; }   // device token, URL, address
-    public virtual Dictionary<string, string?>? Metadata { get; set; } // transport-specific JSON
-    // Owner, Name, CanonicalName, Uid, Timestamp, DisplayName, Description,
-    // DeleteTime, PurgeTime, CreateTime, UpdateTime from the traits
-}
-```
+## Address and persistence
 
-The resource name is `pushSubscriptions/{push_subscription}` — a top-level resource. The owner
-relationship is carried by `IOwnable.Owner` as a free-form canonical name, so the same table
-addresses users, groups, tags, or any principal. The unique index on
-`(Owner, Provider, ProviderKey)` enforces one endpoint per owner per transport.
+`SchemataPushSubscription` uses the `SchemataPushSubscriptions` table, a `Uid` primary key, and the `pushSubscriptions/{push_subscription}` canonical-name pattern. `Owner` is a string resource reference. The manager uses it as an address, not as proof of identity; its predicates compare the stored owner and provider values. `ProviderKey` is the endpoint address, and `Metadata` holds transport-specific key-value pairs.
 
-### Trait behaviour
-
-Because the entity implements the standard traits, the repository advisor pipeline activates by trait
-detection once a persistence provider is configured:
-
-| Trait          | Advisor behaviour                                                       |
-| -------------- | ----------------------------------------------------------------------- |
-| `ITimestamp`   | `CreateTime` / `UpdateTime` stamped on add and update                   |
-| `ISoftDelete`  | delete becomes a soft delete; queries exclude soft-deleted rows         |
-| `IConcurrency` | `Timestamp` drives the AIP-154 etag                                     |
-| `IOwnable`     | ownership advisors apply when the host enabled `UseOwner()` (see below) |
-
-The timestamp, soft-delete, and concurrency advisors detect their traits on the entity itself, so
-implementing the interface is the whole registration.
+Register a repository and a naming advisor for the subscription type selected by `UsePush()`. The add handler sets `Owner`, `Provider`, `ProviderKey`, and `Metadata`; the application's repository add advisor supplies `Name`. Standard [repository traits](../entity/traits.md) supply identifier and timestamp behavior, concurrency stamps, and soft-delete filtering. The built-in `(Owner, Provider, ProviderKey)` index speeds address lookup but does not enforce uniqueness.
 
 ## IPushSubscriptionManager
 
-```csharp
-public interface IPushSubscriptionManager
-{
-    IAsyncEnumerable<SchemataPushSubscription> GetForOwnerAsync(
-        string owner, string? provider = null, CancellationToken ct = default);
+| Method | Default behavior |
+| --- | --- |
+| `GetForOwnerAsync(owner, provider, ct)` | Finds rows for the exact owner; a non-null provider adds a provider filter. The query materializes the matching rows before the facade yields them. |
+| `AddAsync(owner, provider, providerKey, metadata, ct)` | In a serializable unit of work, searches the triple including soft-deleted rows. Returns a live match unchanged, restores a retained deleted match with the new metadata, or creates a row. |
+| `RemoveAsync(owner, provider, providerKey, ct)` | Looks up a visible match and asks `IResourceMutation` to delete it. A missing match is a no-op. |
+| `ExistsAsync(owner, provider, providerKey, ct)` | Checks for a visible matching triple. |
 
-    ValueTask<SchemataPushSubscription> AddAsync(
-        string owner, string provider, string providerKey,
-        Dictionary<string, string?>? metadata = null, CancellationToken ct = default);
-
-    ValueTask RemoveAsync(
-        string owner, string provider, string providerKey, CancellationToken ct = default);
-
-    ValueTask<bool> ExistsAsync(
-        string owner, string provider, string providerKey, CancellationToken ct = default);
-}
-```
-
-`DefaultPushSubscriptionManager` dispatches each call through `IRequestDispatcher`. Reads go to
-`GetPushSubscriptionsQuery` (and `ExistsPushSubscriptionQuery`); writes go to `AddPushSubscriptionRequest`
-and `RemovePushSubscriptionRequest`. The facade keeps its `IAsyncEnumerable` signature on
-`GetForOwnerAsync` and re-yields the materialized `IReadOnlyList` the query handler returns:
-
-| Method             | Behaviour                                                                                           |
-| ------------------ | --------------------------------------------------------------------------------------------------- |
-| `GetForOwnerAsync` | `GetPushSubscriptionsQuery` — `ToListAsync` over `Owner == owner && (provider == null \|\| Provider == provider)`, materialized before yield |
-| `AddAsync`         | `AddPushSubscriptionRequest` — idempotent on the triple: returns the existing row if present, otherwise creates, adds, and commits |
-| `RemoveAsync`      | `RemovePushSubscriptionRequest` — finds the matching row, soft-deletes it, and commits; a no-op when absent |
-| `ExistsAsync`      | `ExistsPushSubscriptionQuery` — `AnyAsync` over the triple                                          |
-
-Each request carries the subscription triple on the wire. `Uid` is stamped by the built-in
-`AdviceAddIdentifier` when the row is added; the manager never assigns it itself.
+`AddAsync` returns null when the repository mutation does not apply a create or restore. A blocked create leaves no row; a blocked restore leaves the retained row deleted. Repeating an add for a live row does not refresh its metadata. `RemoveAsync` returns no write outcome; use a subsequent read if you need to establish that an advisor permitted deletion.
 
 ## Ownership interaction
 
-The ownership advisors activate only when the host calls `repository.UseOwner()`. With ownership
-enabled and `SchemataPushSubscription` queried through the repository:
+The manager takes an explicit owner and is intended for trusted callers. The [control handler](control-plane.md#trust-boundary) instead derives the owner from the authenticated caller for subscription actions. Neither action authorization nor the control response projection applies to direct calls to the manager.
 
-- `AddAsync` sets `Owner` explicitly, so `AdviceAddOwner` preserves the manager's owner.
-- Queries gain an `Owner == currentPrincipalOwner` filter from `AdviceBuildQueryOwner`, on top of the
-  manager's `Owner == owner` predicate.
+If the application enables repository ownership advisors, their owner predicate can further restrict reads, including the lookup during add. Under the repository's default `OnNullOwnerPolicy.Reject`, a missing resolved owner is a permission error. Account for this when a background transport looks up endpoints without the original caller. The default manager does not bypass repository owner predicates.
 
-`UseOwner()` defaults to `OnNullOwnerPolicy.Reject`: an unauthenticated query returns empty, and an
-unowned add throws. For administrative paths that manage subscriptions across owners, either disable
-ownership for this entity, scope the call inside `SuppressQueryOwner()`, run under the matching
-principal, or register an `IOwnerResolver<SchemataPushSubscription>`.
+## Extension points
 
-## Resource exposure
+`UsePush<TPushSubscription>()` selects a derived subscription entity. Hosts can enforce the address uniqueness invariant in their schema if other writers must share it. The optional `Schemata.Push.Actor` bridge serializes default add and remove handlers with the same subscription routing key. It does not serialize dispatch, reads, or writes made directly through the repository.
 
-`SchemataPushFeature` registers `SchemataPushSubscription` as a resource. The BREAD endpoints appear
-when the host activates a resource transport (`Schemata.Resource.Http` / `Schemata.Resource.Grpc`):
+## Caveats
 
-```text
-GET    /v1/pushSubscriptions
-POST   /v1/pushSubscriptions
-GET    /v1/pushSubscriptions/{push_subscription}
-PATCH  /v1/pushSubscriptions/{push_subscription}
-DELETE /v1/pushSubscriptions/{push_subscription}
-```
-
-Delete is a soft delete (`ISoftDelete`); the list excludes soft-deleted rows by default.
-
-## Transport opt-in
-
-The subscription table is optional per transport. A transport that holds its own connection state
-(a SignalR hub) or delegates to a third-party SDK (FCM, APNS) can ignore it. A transport that needs
-durable endpoint storage (a webhook URL, a device token) queries `IPushSubscriptionManager` for the
-owner addressed by a `RecipientTarget`.
+Push activation does not publish the entity through the generic Resource transports. If the application separately registers Resource CRUD, design its request, detail, and summary models and its access policy before exposing the table. The dedicated control API omits endpoint keys and metadata in its subscription results; a separately mapped CRUD API does not inherit that projection.
 
 ## See also
 
-- [Overview](overview.md) — packages, startup, and the builder
-- [Dispatch](dispatch.md) — how a `RecipientTarget` reaches a transport
-- [Ownership](../repository/ownership.md) — the owner advisor pipeline and resolver contract
-- [Traits](../entity/traits.md) — the standard entity traits
+- [Push overview](overview.md)
+- [Dispatch](dispatch.md)
+- [Control plane](control-plane.md)
+- [Repository ownership](../repository/ownership.md)
