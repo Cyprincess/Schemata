@@ -1,311 +1,118 @@
 # Identity
 
-`Schemata.Identity.Foundation` wraps ASP.NET Core Identity in Schemata entity types and a headless
-`AuthenticateController`. The controller exposes registration, login, token refresh, profile
-management, email and phone change, password reset, account confirmation, and TOTP two-factor
-enrollment as JSON APIs — there are no HTML pages. The feature runs at priority 430,000,000 and
-depends on `SchemataAuthenticationFeature` and `SchemataTransportHttpFeature`.
+`Schemata.Identity.Foundation` registers ASP.NET Core Identity services and the Schemata `AuthenticateController<TUser>` for HTTP sign-in and account operations. `Schemata.Identity.Skeleton` supplies the entities, managers, stores and mutation owners. Use the managers for in-process administration and the [SCIM Identity adapter](scim.md#identity-users-and-groups) for external provisioning. Identity supplies neither native User/Role management routes nor an account gRPC service.
 
 ## Where the code lives
 
-| Package                        | Key files                                                                                                                                                                                                                                       |
-| ------------------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `Schemata.Identity.Skeleton`   | `Entities/SchemataUser.cs`, `Entities/SchemataRole.cs`, the join entities, `Managers/SchemataUserManager.cs`, `Stores/`, `Advisors/`, `Json/ClaimStoreJsonConverter.cs`, `Services/IMailSender.cs`, `Services/IMessageSender.cs`                |
-| `Schemata.Identity.Foundation` | `Extensions/SchemataBuilderExtensions.cs` (four `UseIdentity` overloads), `Features/SchemataIdentityFeature.cs`, `Controllers/AuthenticateController*.cs`, `Commands/`, `Queries/`, `Handlers/IdentityHandler.cs`, `Handlers/IdentityOperationHandler*.cs`, `Advisors/Advice*.cs`, `SchemataIdentityOptions.cs` |
+| Responsibility | Source |
+| --- | --- |
+| Service and capability registration | `src/Schemata.Identity.Foundation/Extensions/ServiceCollectionExtensions.cs`, `src/Schemata.Identity.Foundation/Extensions/IdentityCapabilityExtensions.cs` |
+| Controller route activation | `src/Schemata.Identity.Foundation/Runtime/IdentityControllerConvention.cs`, `src/Schemata.Identity.Foundation/Controllers/AuthenticateController.cs` and its partial files |
+| Credential verification and issuance | `src/Schemata.Identity.Foundation/SchemataSignInManager.cs`, `src/Schemata.Identity.Foundation/Handlers/IdentityOperationHandler.Sign.cs` |
+| User persistence and deletion | `src/Schemata.Identity.Skeleton/Managers/SchemataUserManager.cs`, `src/Schemata.Identity.Skeleton/Stores/SchemataUserStore.cs`, `src/Schemata.Identity.Skeleton/Mutations/UserResourceMutation.cs` |
+| Username profile and table inputs | `src/Schemata.Identity.Skeleton/Services/UsernameCaseMappedNormalizer.cs`, `eng/precis.generate.cs` |
 
-## Entity types
+## Feature registration
 
-`Schemata.Identity.Skeleton.Entities.SchemataUser` extends `IdentityUser<Guid>` and implements
-`IIdentifier`, `ICanonicalName`, `IDescriptive`, `IConcurrency`, and `ITimestamp`. The primary key
-is `Guid Uid`; the inherited `Id` is `[NotMapped]` and bridges to `Uid`:
+`UseIdentity()` activates the HTTP and authentication dependencies, the default `SchemataUser` and `SchemataRole` types and their stores. It installs login, refresh, sign-out, continuation and profile actions. The generic overloads select custom User and Role entities, optionally with all five auxiliary entity types or with custom stores over the built-in auxiliary types. User and Role types derive from the corresponding Schemata entity and have a parameterless constructor. Custom stores implement `IUserStore<TUser>` and `IRoleStore<TRole>` and need the transactional provisioning capabilities for the Schemata manager paths that use them.
 
-```csharp
-[NotMapped]
-public override Guid Id { get => Uid; set => Uid = value; }
-```
+| Optional delegate | Configuration |
+| --- | --- |
+| `identify` | `SchemataIdentityOptions`, including the login challenge URI. |
+| `configure` | ASP.NET Core `IdentityOptions`, including password, lockout and sign-in policy. |
+| `build` | The configured `IdentityBuilder`, for custom validators, token providers and related services. |
+| `bearer` | Queues the default-name `BearerTokenOptions`. This does not configure the named Identity bearer scheme; configure access and refresh lifetimes through named options for the scheme actually used. |
 
-`ConcurrencyStamp` is likewise `[NotMapped]` and projects the `Guid Timestamp` concurrency token.
-The table is `SchemataUsers`, canonical-name pattern `users/{user}`. `SchemataRole` follows the
-same shape over `IdentityRole<Guid>`: table `SchemataRoles`, pattern `roles/{role}`.
+Register a repository for every selected entity type. The feature registers the closed stores and mutation owners, not those repositories. When a custom store persists different relationships, provide corresponding `IResourceMutation<TUser>` or `IResourceMutation<TRole>` implementations for the deletion lifecycle rather than relying on the built-in relationship layout.
 
-Resource `Name` values are supplied by a consumer-registered repository create advisor. Database
-`Uid` and canonical `users/{name}` subjects are independent identities. `FindByIdAsync` accepts
-the database GUID; `GetUserAsync` resolves canonical subject claims through `FindByCanonicalNameAsync`,
-including resource names that happen to be GUID-shaped.
+## HTTP account operations
 
-These are three separate contracts with different uniqueness scopes. A canonical name is unique
-among currently active instances of its resource (AIP-122: one API, one name); a soft-deleted or
-permanently removed instance releases the name, and IDs of deleted resources are never reused
-(AIP-164). The database `Uid` is the strict internal identity and is never reassigned. OpenID
-Connect additionally requires the wire `sub` to be never reassigned within one issuer; Schemata
-currently emits the canonical name as `sub`, so a consumer who deletes and reconstructs a user
-under the same canonical name must treat the two instances as the same OIDC subject — or configure
-`subject_type = pairwise`, whose projected identifiers are derived from the (sector, subject,
-salt) tuple and persisted per application in `SchemataSubjectMappings`. Choosing a
-never-reassigned wire `sub` source remains a consumer decision under this policy; the framework
-does not tombstone or reserve names.
+The default controller and handlers use JSON for request and response bodies. Enable the host's authorization middleware with `schema.UseAuthentication(...)` when exposing protected account routes. The table's **Caller** column identifies actions carrying `[Authorize]`; host-wide fallback policies can impose additional checks. The MVC convention names the enabled capabilities explicitly: registering a handler separately does not expose an optional action.
 
-Refresh admission rejects tickets with missing or expired `ExpiresUtc` before validating the
-security stamp or rebuilding the principal. Authentication-event claims retain the original
-sign-in time and methods. User and role stores translate optimistic-concurrency failures from
-both mutation and commit boundaries to Identity concurrency errors.
+| Method and path | Capability | Caller | Behavior |
+| --- | --- | --- | --- |
+| `POST /Authenticate/Login` | Base | No action-level requirement | Verifies the selected login key and credentials and issues bearer tokens on success. |
+| `POST /Authenticate/Refresh` | Base | No action-level requirement | Accepts a refresh token in the request body and issues replacement bearer tokens on successful renewal. |
+| `POST /Authenticate/SignOut` | Base | Authenticated | Runs sign-out observers and invokes sign-out for the application and bearer schemes. |
+| `GET /Authenticate/Continue` | Base | No action-level requirement | Resolves a protected continuation to a local redirect target. |
+| `GET /Account/Profile` | Base | Authenticated | Resolves the account and returns the caller's profile claims. |
+| `POST /Authenticate/Register` | `UseRegistration()` | No action-level requirement | Creates an account; issues credentials if the operation returns a successful sign-in principal. |
+| `GET /Authenticate/Confirm` | `UseAccountConfirmation()`, `UseEmailChange()` or `UsePhoneNumberChange()` | No action-level requirement | Confirms a supplied email or phone with a code. |
+| `POST /Authenticate/Code` | `UseAccountConfirmation()` | No action-level requirement | Requests an account confirmation code. |
+| `POST /Authenticate/Forgot`, `POST /Authenticate/Reset` | `UsePasswordReset()` | No action-level requirement | Requests a password reset code or submits it with a new password. |
+| `PUT /Account/Profile/Password` | `UsePasswordChange()` | Authenticated | Changes the caller's password. |
+| `PUT /Account/Profile/Email` | `UseEmailChange()` | Authenticated | Starts an email change by sending a code. |
+| `PUT /Account/Profile/Phone` | `UsePhoneNumberChange()` | Authenticated | Starts a phone change by sending a code. |
+| `GET`, `POST`, `PATCH /Authenticate/Authenticator` | `UseTwoFactorAuthentication()` | Authenticated | Retrieves authenticator setup/state, enables the factor, or disables it, respectively. GET can generate a key and recovery codes for an account that has not enabled the factor. |
 
-`SchemataUser.AdministrativelyActive` defaults to `true`. `SetAdministrativeActiveAsync` persists
-the requested state and rotates the security stamp when the state changes. Password sign-in and
-ticket renewal reject an inactive user before issuing replacement credentials. This administrative
-state is independent of lockout: deactivation and reactivation preserve `LockoutEnd`.
+Account actions dispatch commands or queries; sign-out and continuation operate on the HTTP context directly. See [extension points](#extension-points) for request advisors and channel senders.
 
-Changing the administrative state does not synchronously revoke every existing application cookie.
-Cookie authentication rechecks the rotated security stamp on the host's configured ASP.NET Core
-Identity validation cadence. New password sign-ins and ticket renewals apply the administrative
-check at their next admission.
+### Credential issuance and renewal
 
-The supporting entities `SchemataUserClaim`, `SchemataRoleClaim`, `SchemataUserRole`,
-`SchemataUserLogin` and `SchemataUserToken` store canonical `users/{name}` and `roles/{name}`
-references in their inherited string `UserId`/`RoleId` properties. User and role `Uid` values remain
-strict internal identities; claim rows retain their own `Uid` primary keys. Register these sets in
-a regular EF Core `DbContext` using the Schemata mapping conventions, rather than the platform
-`IdentityDbContext` whose shared key constraint cannot represent this split.
+`SchemataSignInManager<TUser>` resolves the selected alias, calls `CheckPasswordSignInAsync` with lockout-on-failure, then checks whether another factor is needed. An unremembered account with two-factor enabled must supply a valid authenticator or recovery code. Without a code, the handler challenges instead of issuing credentials. If a remembered-device ticket satisfies the check, a supplied code is not verified and the authentication evidence remains password-only. Login advisors and then host sign-in observers run before final issuance. A later refusal prevents issuance but does not undo earlier effects such as recovery-code redemption.
 
-## Native management and mutation ownership
+`use_cookies: true` on successful registration or login adds an application cookie to the bearer response. It requests neither persistence nor a remembered-device grant. Login writes credentials through the selected authentication scheme; the controller does not serialize the login result as the response body.
 
-Use `SchemataUserManager<TUser>` and `SchemataRoleManager<TRole>` with the registered stores for
-native administration. The IdentityCore API
-endpoints retain registration, authentication, account, and token routes. These HTTP protocol
-surfaces do not imply a native Resource management controller or gRPC service.
+Refresh unprotects the ticket and rejects missing or elapsed expiry, an invalid security stamp or an administratively inactive user. It rebuilds the principal and carries forward authentication-event claims, rather than treating renewal as a fresh login. Host renewal observers can preserve or validate session lineage. This account API's bearer credentials are separate from the OAuth/OIDC tokens issued by [Authorization](authorization.md).
 
-Sources: `src/Schemata.Identity.Skeleton/Managers/SchemataUserManager.cs`, `SchemataRoleManager.cs`,
-`src/Schemata.Identity.Foundation/Features/SchemataIdentityFeature.cs`.
+Sign-out invokes both schemes after host observers complete. Only one observer may provide the response. In the built-in ASP.NET Core bearer scheme, sign-out does not revoke an already issued opaque bearer ticket. Do not infer token revocation from the endpoint's success status.
 
-Store and manager mutations resolve the mutation owners `IResourceMutation<TUser>` and
-`IResourceMutation<TRole>`. Deletion therefore uses the same transactional dependent
-cleanup as direct store deletion. A replacement user or role may reuse a canonical name after
-deletion without inheriting retained relationships. Direct repository writes are low-level
-operations and bypass these owner lifecycle rules.
+### Sign-in redirect
 
-## Enabling the feature
+The application cookie scheme's login-redirect event returns `401` when `LoginUri` is unset. When set, the event redirects to that URI with a `continue` query parameter containing the original `PathBase + Path + QueryString` protected by ASP.NET Core Data Protection. This behavior applies to that event, not every unauthenticated request. The host owns the sign-in UI, if any.
 
-Four overloads chain into one another; each takes the same four optional delegates:
+`GET /Authenticate/Continue?continue=<value>` unprotects the value and redirects only to a local URL. Invalid or nonlocal values produce validation errors. The endpoint does not authenticate the caller, consume the value once, or replay the original HTTP request. Authorization's interaction URI is configured separately.
 
-```csharp
-schema.UseIdentity();                                  // SchemataUser, SchemataRole, default auxiliary entities and stores
-schema.UseIdentity<MyUser, MyRole>();                  // custom user/role, default auxiliary entities and stores
-schema.UseIdentity<MyUser, MyRole, MyUserClaim, MyRoleClaim,
-    MyUserLogin, MyUserToken, MyUserRole>();           // seven custom entity types, default stores
-schema.UseIdentity<MyUser, MyRole, MyUserStore, MyRoleStore>(); // fully custom stores on the built-in auxiliary entities
-```
+## Entity identity and deletion
 
-| Parameter   | Type                               | Purpose                                                             |
-| ----------- | ---------------------------------- | ------------------------------------------------------------------- |
-| `identify` | `Action<SchemataIdentityOptions>?` | Configure the login redirect URI |
-| `configure` | `Action<IdentityOptions>?`         | Standard ASP.NET Core Identity options (password, lockout, sign-in) |
-| `build`     | `Action<IdentityBuilder>?`         | Add token providers, validators, custom stores                      |
-| `bearer`    | `Action<BearerTokenOptions>?`      | Bearer token lifetime and validation                                |
+`SchemataUser` and `SchemataRole` have a GUID primary key `Uid`. The inherited `Id` is an unmapped alias of `Uid`; `ConcurrencyStamp` is also unmapped and projects the `Timestamp` concurrency token. The app supplies a short `Name` in a repository add advisor; the repository derives `users/{user}` or `roles/{role}`. These canonical names are independent of username, display name and `Uid`.
 
-Type constraints: `TUser : SchemataUser, new()`, `TRole : SchemataRole, new()`, each auxiliary
-entity parameter constrained to its `SchemataUserClaim`/`SchemataRoleClaim`/`SchemataUserLogin`/
-`SchemataUserToken`/`SchemataUserRole` base with `new()`, `TUserStore : class, IUserStore<TUser>`,
-`TRoleStore : class, IRoleStore<TRole>`. The default stores close over every selected entity type:
-`SchemataUserStore<TUser, TRole, TUserClaim, TUserRole, TUserLogin, TUserToken, TRoleClaim>` and
-`SchemataRoleStore<TRole, TRoleClaim, TUserRole>`. A custom store that persists its own relation
-entities registers `IResourceMutation<TUser>` and `IResourceMutation<TRole>` explicitly; that
-registration owns the delete cascade.
+`FindByIdAsync` accepts the persistence GUID. `GetUserAsync` resolves the principal's canonical subject through `FindByCanonicalNameAsync`, including when the last canonical-name segment resembles a GUID. User claims, logins, tokens and role links store canonical `users/{name}` references; role claims and links store canonical `roles/{name}` references. Use a regular EF Core `DbContext` with the Schemata mappings for these separate key shapes.
 
-## What the feature registers
+The built-in `IResourceMutation<TUser>` and `IResourceMutation<TRole>` implementations stage entity removal and dependent cleanup together. User deletion removes associated user claims, logins, user tokens and role links. Role deletion removes role claims and role links. A blocked dependent removal fails the mutation rather than leaving the deleted identity's built-in relationships behind. If the primary removal returns `NoWrite`, the mutation skips cleanup and the built-in store can still return success. Direct repository writes bypass these lifecycle owners. The built-in entity types do not implement soft delete.
 
-`SchemataIdentityFeature<TUser, TRole, TUserClaim, TRoleClaim, TUserLogin, TUserToken, TUserRole,
-TUserStore, TRoleStore>` (`Priority = Orders.Extension + 30_000_000 = 430_000_000`) does the
-following in `ConfigureServices`:
+### Subject reuse in an OIDC deployment
 
-- Adds `ClaimStoreJsonConverter` to all three JSON option surfaces: `JsonSerializerOptions`,
-  `Microsoft.AspNetCore.Http.Json.JsonOptions`, and `Microsoft.AspNetCore.Mvc.JsonOptions`.
-- Calls `AddSchemataApplicationPart<...>()`, then registers `AuthenticateController<TUser>` through
-  an `IdentityControllerFeatureProvider` so MVC discovers the controller without exposing the whole
-  Schemata assembly as an `ApplicationPart`.
-- Supplies default dispatcher aliases when none is already registered, registers the scoped
-  `IdentityHandler<TUser>` facade, and closes login, refresh, and profile request handlers for
-  `TUser`. `SchemataSignInManager<TUser>` owns login verification and issuance; the operation
-  handler owns the remaining Identity operations. Email and SMS delivery are optional
-  capabilities: `IMailSender<TUser>` / `IMessageSender<TUser>` resolve only on the operation
-  path that needs the channel, so a host without a registered sender fails that operation at
-  its use instead of reporting a fabricated delivery.
-- Registers `IUserStore<TUser>` and `IRoleStore<TRole>` with the supplied store types.
-- Registers the PRECIS username normalizer, uppercase `IEmailNormalizer`, E.164 `IPhoneNumberNormalizer`, the Disabled `IUserAliasResolver`, and the open-generic `IIdentityAliasUniquenessAdvisor<TUser>` pipeline.
-- Overrides `IdentityOptions.ClaimsIdentity` to OIDC-standard claim types: `UserIdClaimType =
-"sub"`, `UserNameClaimType = "preferred_username"`, `EmailClaimType = "email"`, `RoleClaimType =
-"role"`, `SecurityStampClaimType = "security_stamp"`.
-- Builds the Identity stack: `AddIdentityApiEndpoints<TUser>(configure).AddRoles<TRole>()
-.AddUserManager<SchemataUserManager<TUser>>()
-.AddSignInManager<SchemataSignInManager<TUser>>()
-.AddClaimsPrincipalFactory<SchemataUserClaimsPrincipalFactory<TUser, TRole>>()`, then applies the
-  `build` delegate to the result. The factory issues `IdentityClaims.Subject` as the user's canonical name
-  (`users/{name}`).
+The Identity principal factory puts the canonical user name in `sub`. When the authorization server emits a public OpenID Connect ID-token subject from that principal, the wire value inherits the same name. [OpenID Connect Core §§5.7 and 8](https://openid.net/specs/openid-connect-core-1_0.html#ClaimStability) requires `sub` never to be reassigned within an issuer. **Application responsibility (OIDC HTTP):** reserve canonical names for past subjects, or otherwise arrange a non-reassignable subject policy, if distinct users can replace deleted accounts. Identity does not tombstone names. Pairwise projection uses the canonical subject as an input and does not make name reuse safe. **Not applicable (gRPC):** Identity has no OIDC token gRPC surface.
 
-## AuthenticateController
+### Administrative state and existing credentials
 
-The class is routed at `[Route("~/Authenticate")]`. Most actions sit under that prefix; the
-profile-management actions use absolute `~/Account/...` routes. Sign-in actions are anonymous;
-account actions carry `[Authorize]`.
+`AdministrativelyActive` defaults to `true`. `SetAdministrativeActiveAsync` persists a change and rotates the security stamp on a store that supports stamps. Activation and deactivation leave temporary lockout (`LockoutEnd`) unchanged. The default password login and bearer refresh paths check the flag before issuing credentials. SCIM User `active` maps to this state.
 
-| Method  | Route                          | Action          | Purpose                               |
-| ------- | ------------------------------ | --------------- | ------------------------------------- |
-| `POST`  | `~/Authenticate/Register`      | `Register`      | Create an account and sign in         |
-| `POST`  | `~/Authenticate/Login`         | `Login`         | Password login; issues a bearer token |
-| `POST`  | `~/Authenticate/Refresh`       | `Refresh`       | Exchange a refresh token              |
-| `POST`  | `~/Authenticate/SignOut`       | `SignOut`       | Clear cookie and bearer sessions      |
-| `GET`   | `~/Authenticate/Continue`      | `Continue`      | Resume the request that triggered a sign-in redirect |
-| `GET`   | `~/Authenticate/Confirm`       | `Confirm`       | Confirm email or phone from a code    |
-| `POST`  | `~/Authenticate/Code`          | `Code`          | Send an account-confirmation code     |
-| `POST`  | `~/Authenticate/Forgot`        | `Forgot`        | Send a password-reset code            |
-| `POST`  | `~/Authenticate/Reset`         | `Reset`         | Reset the password with a code        |
-| `GET`   | `~/Authenticate/Authenticator` | `Authenticator` | Return 2FA enrollment state           |
-| `POST`  | `~/Authenticate/Enroll`        | `Enroll`        | Enable authenticator (TOTP) sign-in   |
-| `PATCH` | `~/Authenticate/Downgrade`     | `Downgrade`     | Disable authenticator sign-in         |
-| `GET`   | `~/Account/Profile`            | `Profile`       | Return the caller's profile claims    |
-| `PUT`   | `~/Account/Profile/Email`      | `Email`         | Start an email-address change         |
-| `PUT`   | `~/Account/Profile/Phone`      | `Phone`         | Start a phone-number change           |
-| `PUT`   | `~/Account/Profile/Password`   | `Password`      | Change the password                   |
+Existing credentials have different lifetimes. The built-in application cookie checks the rotated stamp on its configured validation cadence. The built-in bearer handler admits a previously issued access ticket based on its protection and expiry, not this flag on each request. Applications requiring immediate invalidation must add a suitable session or request-time check; changing the administrative flag alone is not synchronous revocation.
 
-The 14 account-operation actions dispatch their command or query directly; `SignOut` and `Continue`
-retain their HTTP-specific handling. `IdentityHandler<TUser>` exposes dispatcher-backed operations.
-Login consumes the current HTTP authentication context and returns `IdentityResult<Unit>` after
-writing credentials; its controller returns an empty result. Other operations retain their existing
-payloads. HTTP request bodies remain the `*Request` models in
-`Schemata.Identity.Skeleton.Models`; with snake_case serialization, registration and login accept
-`username`, `email_address`, `phone_number`, `phone_region`, `username_type`, and `password`.
-Registration also accepts optional `use_cookies`; login accepts the two-factor, ACR, and cookie fields.
+## Username normalization
 
-Login uses ASP.NET Core's `PasswordSignInAsync` and, when required, its authenticator or recovery-code
-sign-in operation. The platform owns lockout, pending two-factor identity, remembered-device checks,
-and recovery-code consumption. Login advisors run after verification, then host observers run before
-final credentials are written. A failed advisor or observer prevents final sign-in; earlier platform
-effects, including recovery-code consumption, remain committed.
+`UsernameCaseMappedNormalizer` is the default `ILookupNormalizer`. It preserves the input in `UserName` and produces the comparison key for `NormalizedUserName`. Call the manager's `NormalizeName` for the key; call `FindByNameAsync` with raw input. The default lookup treats invalid normalization input as no match. The SCIM User handler prepares `userName` filters with the manager; contains, starts-with and ends-with literals use width/case/NFC preparation without requiring the fragment to be a valid complete username.
 
-`use_cookies` adds an application session cookie to the bearer response. It requests neither a
-persistent cookie nor a remembered-device grant. Authentication evidence reflects the factor actually
-verified, including password-only evidence when an existing remembered device bypasses a supplied code.
+The default normalizer validates UTF-16, maps width, lowercases, applies runtime NFC, and validates PRECIS IdentifierClass, contextual characters and the Bidi Rule per userpart. Its mapping and property tables use IANA and Unicode 6.3 data. It repeats normalization up to four passes to obtain a stable key. The implementation requires exactly one ASCII space between parts and rejects leading or trailing spaces. [RFC 8265 §3.1](https://www.rfc-editor.org/rfc/rfc8265#section-3.1) permits one or more separators between userparts, so this acceptance profile is stricter. [RFC 8265 §3.3](https://www.rfc-editor.org/rfc/rfc8265#section-3.3), [RFC 8264 §7](https://www.rfc-editor.org/rfc/rfc8264#section-7) and [RFC 5893 §2](https://www.rfc-editor.org/rfc/rfc5893#section-2) describe case-mapped enforcement, repeated preparation and the Bidi Rule. Username profile coverage is **Partial** on Identity and SCIM HTTP and **Not applicable** on gRPC here. The database provider's comparison and collation also affect key lookups; the normalizer alone does not set a database collation.
 
+The manager uses separate `IEmailNormalizer` and `IPhoneNumberNormalizer` services. By default, the email comparison key is uppercased and a complete phone input starts with `+` and a nonzero digit and contains at most 15 digits. Persistence strips the plus sign. The default phone normalizer expects a leading plus sign on each invocation, including on later manager updates, so an unchanged digit-only value read from storage can fail revalidation. A replacement normalizer must account for both incoming and persisted representations if the app needs to support such updates.
 
-## Username aliases and normalization
+## Alias selection and write ownership
 
-`UseUserNameAliases(UserNameAliasMode mode)` replaces the registered `IUserAliasResolver`. The default resolver uses `Disabled` mode.
+`UseUserNameAliases(UserNameAliasMode mode)` selects how registration and login choose a key:
 
-| Mode | Registration and login key selection |
-| ---- | ------------------------------------ |
-| `Disabled` | `username` is required. Registration retains email and phone as contacts; login rejects alternate key fields and `username_type`. |
-| `Enabled` | A supplied `username` wins. Without it, exactly one of `email_address` or `phone_number` is required. |
-| `Explicit` | `username_type` selects `user-name`, `email`, or `phone-number`; the selected value is required and other contact values may coexist. |
+| Mode | Key selection |
+| --- | --- |
+| `Disabled` (default) | Requires `username`. Registration accepts contact email and phone; login rejects alternate key fields. |
+| `Enabled` | Prefers a supplied `username`. Otherwise requires exactly one contact key, `email_address` or `phone_number`. |
+| `Explicit` | Uses `username_type`: `user-name`, `email` or `phone-number`. The selected field is required; other contact fields may coexist. |
 
-Registration assigns the selected value to `UserName`. `username_type` is rejected outside `Explicit`, and automatic email-plus-phone input is rejected as ambiguous. A complete E.164 phone and the split `phone_region` plus national `phone_number` form are also ambiguous. Split input is concatenated before manager invocation. The built-in `E164PhoneNumberNormalizer` accepts only a leading plus sign, a nonzero initial digit, and up to 15 total digits, then returns digits without the plus sign. Registration uses those digits for a phone-alias username.
+Registration assigns the selected key to `UserName`; for a phone alias it uses the canonical digits. Registration and login accept a complete phone number or a `phone_region` calling code plus a national `phone_number`. Supplying both a leading-plus number and a region is invalid. `username_type` is rejected outside Explicit mode. Request validation uses `IValidationAdvisor<TRequest>` with `Operations.Create` on registration and `Operations.Authenticate` on login before alias selection. Under the default stores zero or multiple lookup matches fail login in the same way, and any selected key still goes through credential and account admission checks.
 
-Create, update, registration, phone confirmation, and resource writes pass through `SchemataUserManager<TUser>`. After entity advisors run, the manager computes `NormalizedUserName` through `ILookupNormalizer`, `NormalizedEmail` through `IEmailNormalizer`, and canonical `PhoneNumber` through `IPhoneNumberNormalizer`. These services are independent and replaceable through DI. Raw `FindByNameAsync`, `FindByEmailAsync`, and `FindByPhoneAsync` normalize at the same manager boundary; stores select the supplied comparison key without another normalization pass.
+For user creates and updates, the manager runs its user validators, normalizes `UserName`, `Email` and `PhoneNumber`, then runs `IIdentityAliasUniquenessAdvisor<TUser>` before staging. The built-in advisor checks the final comparison keys in the caller's transaction and excludes the user's own UID on update. Invalid contact phone input at normalization produces the `INVALID_PHONE_NUMBER` violation on `phone_number`. Domains can customize key selection, normalization and alias uniqueness through DI.
 
-`IIdentityAliasUniquenessAdvisor<TUser>` implementations run in ascending `Order` after final normalization and before store staging. The manager passes the explicit `IUnitOfWork` and begins a serializable transaction when the caller does not supply one. `AdviceAliasUniqueness<TUser>` joins the user repository to that transaction, checks `NormalizedUserName`, `NormalizedEmail`, and canonical `PhoneNumber`, and excludes the current UID on update. Manager-owned writes commit once. A store without `IUserProvisioningStore<TUser>` fails before staging. Invalid contact phone input produces an `INVALID_PHONE_NUMBER` field violation for `phone_number` before staging.
-
-Login resolves only the key, then uses the existing password, `PreSignInCheck`, `CanSignInAsync`, administrative-active, lockout, and two-factor pipeline. Zero or multiple matches produce the same invalid-credential failure. Confirmation flags and `RequireConfirmedAccount`, `RequireConfirmedEmail`, and `RequireConfirmedPhoneNumber` retain their platform meanings. Registration leaves contact confirmation unset and uses the existing channel senders for required codes.
-
-`RegisterRequest` validation uses `Operations.Create`; `LoginRequest` validation uses `Operations.Authenticate`. Both run through `Validation.Skeleton.ValidationHelper` and `IValidationAdvisor<TRequest>` before alias resolution. `Schemata.Identity.Foundation` references `Schemata.Validation.Skeleton` directly and has no FluentValidation dependency.
-
-## Request advisors
-
-Every identity operation runs `IIdentityRequestAdvisor<TRequest,TResponse>`, whose `AdviseAsync` receives the
-request `T`, the `IdentityOperation` enum value, and the caller's `ClaimsPrincipal`. The feature
-registers these built-ins:
-
-| Advisor                                  | Request                | Validates                                                                                    |
-| ---------------------------------------- | ---------------------- | -------------------------------------------------------------------------------------------- |
-| `AdviceRequestConfirmValidation`         | `ConfirmRequest`       | A code plus at least one of email/phone is present                                           |
-| `AdviceRequestEmailValidation<TUser>`    | `ProfileRequest`       | New email differs from current (on `ChangeEmail`)                                            |
-| `AdviceRequestPhoneValidation<TUser>`    | `ProfileRequest`       | New phone differs from current                                                               |
-| `AdviceRequestPasswordValidation<TUser>` | `ProfileRequest`       | Old/new password fields are coherent                                                         |
-| `AdviceRequestEnrollValidation<TUser>`   | `AuthenticatorRequest` | A valid 2FA code is supplied for enrollment                                                  |
-| `AdviceRequestDowngradeValidation`       | `AuthenticatorRequest` | A valid 2FA code is supplied for downgrade                                                   |
-
-Validation advisors run at 110,000,000. Operation-specific advisor interfaces — `IIdentityRegisterAdvisor<TUser>`,
-`IIdentityLoginAdvisor`, `IIdentityRefreshAdvisor`, `IIdentityProfileChangeAdvisor`,
-`IIdentityTwoFactorAdvisor`, `IIdentityRecoveryAdvisor`, `IIdentityProfileResponseAdvisor<TUser>` — let
-you hook a single phase without filtering on the operation enum.
-
-## SchemataUserManager
-
-`Schemata.Identity.Skeleton.Managers.SchemataUserManager<TUser>` extends `UserManager<TUser>` with
-four lookups that the Schemata stores back:
-
-- `GetDisplayNameAsync(TUser)`
-- `GetUserPrincipalNameAsync(TUser)`
-- `FindByCanonicalNameAsync(string canonicalName)`
-- `FindByPhoneAsync(string phone)`
-
-These rely on the custom store interfaces `IUserDisplayNameStore<TUser>`,
-`IUserPrincipalNameStore<TUser>`, `IUserCanonicalNameStore<TUser>`, and `IUserPhoneStore<TUser>`,
-all implemented by `SchemataUserStore`.
-
-## Sign-in redirect
-
-A browser reaching an `[Authorize]` endpoint without a cookie session triggers the application
-cookie's login challenge. Schemata replaces the stock handling:
-
-- `LoginUri` unset — the response is `401`, so an API host never redirects.
-- `LoginUri` set — the response is `302` to `{LoginUri}?continue={payload}`. The payload is the
-  original request's `PathBase + Path + QueryString`, protected by ASP.NET Data Protection under the
-  purpose `Schemata.Identity.Continue`, so the browser and the login page see an opaque, tamper-
-  evident blob.
-
-After authenticating, the login page sends the browser to `GET ~/Authenticate/Continue?continue=…`.
-That action unprotects the payload under the same purpose and redirects to the decoded target. Two
-checks guard it: a payload that fails to unprotect raises `CryptographicException`, and a decoded
-target that fails `Url.IsLocalUrl` is refused. Either path throws a `ValidationException` naming the
-`continue` field, which keeps a forged or replayed payload from turning the endpoint into an open
-redirect.
-
-The redirect and its resume endpoint belong to Identity alone; they run with the Authorization
-package absent. The authorization server's consent/login page is a separate setting,
-`SchemataAuthorizationOptions.InteractionUri` — see [Authorization](authorization.md).
-
-## Identity capabilities
-
-`UseIdentity()` installs login, refresh, profile, and the host Identity system. Optional operations
-are installed on its returned builder through `UseRegistration()`, `UseAccountConfirmation()`,
-`UsePasswordReset()`, `UsePasswordChange()`, `UseEmailChange()`, `UsePhoneNumberChange()`, and
-`UseTwoFactorAuthentication()`. Each registers its actual request handlers. `UseUserNameAliases(mode)`
-selects the registration and login alias resolver. MVC omits actions whose handlers are absent; a selected handler with broken dependencies fails at use.
-
-`SchemataIdentityOptions.LoginUri` configures the [sign-in redirect](#sign-in-redirect).
+The transactional manager overloads stage through `IUserProvisioningStore<TUser>` or `IRoleProvisioningStore<TRole>` as appropriate. Passing an outer `IUnitOfWork` leaves its commit to the caller. Otherwise the built-in stores open a serializable transaction and the transactional manager path commits once on success. Both built-in stores translate update/delete staging concurrency failures into Identity errors. Their own update/delete commit paths translate concurrency failures there too; code that owns the outer commit handles its own commit-time failure.
 
 ## Extension points
 
-| Interface                    | Purpose                                                                |
-| ---------------------------- | ---------------------------------------------------------------------- |
-| `IIdentityRequestAdvisor<TRequest,TResponse>` | Gate or transform any request before the handler runs; a handled advisor writes `IdentityOperationExecution<TResponse>.Response`. |
-| `IMailSender<TUser>`         | Register an application implementation for confirmation and reset emails. |
-| `IMessageSender<TUser>`      | Register an application implementation for SMS confirmation/reset codes. |
-| `IUserAliasResolver`         | Replace registration and login key selection through `UseUserNameAliases`. |
-| `IEmailNormalizer` / `IPhoneNumberNormalizer` | Replace the final manager-owned contact normalization. |
-| `IIdentityAliasUniquenessAdvisor<TUser>` | Add ordered final-alias checks inside the manager's write transaction. |
-| `SchemataUserManager<TUser>` | Subclass for domain-specific user operations.                          |
+Request advisors receive the request and `IdentityOperationExecution<TResponse>` carrying the operation and principal. A handled advisor supplies the response on that execution object. Operation-specific advisor stages can inspect or customize registration, login, renewal, profile, recovery and two-factor handling.
 
-The selected send operation resolves its sender with `GetRequiredService`; a missing registration
-throws when that operation uses the channel.
-
-## Design rationale
-
-Registering the controller through `IdentityControllerFeatureProvider` keeps it opt-in: a project
-that references the package but never calls `UseIdentity()` does not expose the endpoints. The
-three-overload chain lets you swap user, role, and store types incrementally without re-stating the
-delegates. Pinning the claim types to OIDC names (`sub`, `preferred_username`, `email`, `role`)
-means the principal issued here is already the one the authorization server consumes.
-
-## Caveats
-
-- The primary key is `Guid Uid`, not `long Id`. The `Id` and `ConcurrencyStamp` overrides are
-  `[NotMapped]`; do not add separate columns for them.
-- The profile endpoints live under `~/Account/...`, not `~/Authenticate/...`. Authorize them
-  through the bearer scheme the same way as any protected route.
-- `ClaimStoreJsonConverter` is added to all three JSON surfaces. Replacing
-  `JsonSerializerOptions.Converters` wholesale after `UseIdentity` drops it.
+Email and SMS paths resolve an application `IMailSender<TUser>` or `IMessageSender<TUser>` when the channel is needed. Activating a capability does not configure delivery; the operation fails at that point if the sender is missing.
 
 ## See also
 
-- [Identity guide](../guides/identity.md) — registration, login, and refresh on the Student app
-- [Authorization](authorization.md) — the OIDC server that consumes Identity subjects
-- [Security](security.md) — access providers and row-level filtering
+- [Identity guide](../guides/identity.md) walks through registration, login and refresh.
+- [SCIM provisioning](scim.md#identity-users-and-groups) covers directory-managed users and groups.
+- [Authorization](authorization.md) covers OAuth and OpenID Connect tokens.

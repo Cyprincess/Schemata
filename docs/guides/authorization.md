@@ -1,134 +1,81 @@
 # Authorization
 
-Stand up an OAuth 2.0 / OpenID Connect authorization server on the Student app and obtain an access
-token through the client-credentials flow. This guide builds on [Identity](identity.md).
+Add an OAuth 2.0 authorization server to the Student app from [Getting Started](getting-started.md).
+Use the client-credentials grant to obtain an access token and call the Student resource.
 
-Examples are source-traced integration fragments, not a compiled or executed sample. Keep the
-prerequisite web project's implicit `System`, threading, task, ASP.NET Core, and DI imports.
-JSON responses below are illustrative, not captured run output.
+## Add the packages
 
-## Add the package
+`Schemata.Application.Complex.Targets` includes Authorization Foundation. If you compose packages
+individually, add `Schemata.Authorization.Foundation` and the cache provider you use. The
+example uses `Schemata.Caching.Memory` for local development.
 
-`Schemata.Application.Complex.Targets` already includes `Schemata.Authorization.Foundation`. The
-Identity bridge, selected with `.UseIdentity<SchemataUser>()` on the authorization builder, lives in a
-separate package:
+## Enable the token endpoint
 
-```shell
-dotnet add package --prerelease Schemata.Authorization.Identity
-```
-
-When composing manually, also add `Schemata.Authorization.Foundation` itself. Application provisioning through
-## Enable the server
-
-Add `UseSecurity()` and `UseAuthorization()` inside the `UseSchemata` block and chain the flows
-you need. The issuer identifies the server; its signing keys are security rows seeded below.
+Add these calls inside the existing `UseSchemata` block in `Program.cs`:
 
 ```csharp
-using Schemata.Identity.Skeleton.Entities;
+using Microsoft.AspNetCore.Builder;
+using Microsoft.Extensions.DependencyInjection;
+using Schemata.Authorization.Skeleton;
 
-schema.UseIdentity();
-
-schema.UseSecurity();           // security rows, secret verification, token stores
-
-schema.UseAuthorization(o => {
-          o.Issuer = "https://auth.example.com";
-      })
-      .UseClientCredentialsFlow()
-      .UseAuthorizationCodeFlow()
-      .UseRefreshTokenFlow()
-      .UseIdentity<SchemataUser>();
+schema.Services.AddMemoryCacheProvider();
+schema.UseSecurity();
+schema.UseAuthorization(options => {
+    options.Issuer = "https://localhost:5001";
+    options.AccessTokenFormat = AuthorizationConstants.TokenFormats.Jwt;
+}).UseClientCredentialsFlow();
 ```
 
-`UseAuthorization()` returns a `SchemataAuthorizationBuilder`. Each method below adds one flow:
+Install one security feature. Authorization reads the security and token types during service
+configuration, so the two builder calls can appear in either order. This example chooses a signed
+JWT so the server needs only a signing key; the default `Jwe` format also needs an encryption key.
+Keep the issuer identical to the HTTPS base URL the client uses. A client-credentials-only setup
+serves OAuth metadata at `/.well-known/oauth-authorization-server`. OIDC discovery is mapped when
+the authorize endpoint is installed.
 
-Use `IApplicationManager<TApp>`, `IScopeManager<TScope>`, and `ITokenStore<TToken>` for native administration. Use dynamic client registration for OAuth clients. The registration endpoints use HTTP rather than the native Resource transports.
+## Register storage and protect the Student endpoint
 
-| Method                       | Grant / endpoint                                                         |
-| ---------------------------- | ------------------------------------------------------------------------ |
-| `UseAuthorizationCodeFlow()`              | `authorization_code` with PKCE — `/Connect/Authorize` + `/Connect/Token` |
-| `UseClientCredentialsFlow()` | `client_credentials` — `/Connect/Token`                                  |
-| `UseResourceOwnerPasswordFlow()` | historical `password` grant — `/Connect/Token`                      |
-| `UseRefreshTokenFlow()`      | `refresh_token` — `/Connect/Token`                                       |
-| `UseDeviceFlow()`            | device code — `/Connect/Device`                                          |
-| `UseIntrospection()`         | `/Connect/Introspect`                                                    |
-| `UseRevocation()`            | `/Connect/Revoke`                                                        |
-| `UseUserInfo()`              | `/Connect/Profile`                                                       |
-| `UseEndSession()`            | `/Connect/EndSession`                                                    |
-| `UsePairwiseSubjects()`      | pairwise subject identifiers — OIDC Core §8                              |
-
-`Issuer` is required; the host throws `InvalidOperationException` when it is missing. Token
-issuance loads the signing rows under the issuer and throws `InvalidOperationException` when
-none is valid, so seed one below. The `.UseIdentity<SchemataUser>()` call on the authorization builder
-is what wires user claims (`sub`, `email`, `role`, …) into issued tokens.
-
-### Historical password compatibility
-
-`UseResourceOwnerPasswordFlow()` enables the RFC 6749 §4.3 `password` grant and advertises it in
-discovery. Without that registration, the token endpoint returns `unsupported_grant_type` and
-discovery omits the grant. Each client must list `password` in `GrantTypes` and retain the token
-endpoint permission and scopes needed by the request.
-
-[RFC 9700 §2.4](https://www.rfc-editor.org/rfc/rfc9700.html#section-2.4) says this grant MUST NOT be
-used because the client handles the resource owner's password, expanding credential exposure and
-excluding interactive multi-factor authentication. This feature is an explicit historical
-compatibility exception, not RFC 9700 Best Current Practice compliant behavior. Keep it disabled
-outside a bounded migration requirement.
-
-The authorization Identity bridge registers `IResourceOwnerPasswordValidator`. It applies Identity
-password verification, lockout, administrative admission, and two-factor rejection, then uses the
-canonical claims factory. A host without that bridge must register its own validator. A missing
-validator, rejected credentials, or a principal without `sub` returns `invalid_grant`.
-
-The grant issues an access token and can issue a refresh token for `offline_access`; it does not
-issue an ID token or a host authentication cookie. The handler passes the password only to the
-validator and does not place it in sign-in properties or persisted resource names. Consumers must
-also prevent credential logging in their validators and advisors.
-
-## Update the DbContext
-
-Add the authorization and security tables alongside the Identity tables:
+Add the entity sets to the existing `AppDbContext` and their repositories to the existing
+`schema.ConfigureServices` callback. Reuse its EF Core connection and `AppDbContext` factory.
 
 ```csharp
 using Microsoft.EntityFrameworkCore;
-using Schemata.Identity.Skeleton.Entities;
 using Schemata.Authorization.Skeleton.Entities;
 using Schemata.Security.Skeleton.Entities;
-using Schemata.Scim.Entities;
 
-public class AppDbContext(DbContextOptions<AppDbContext> options)
-    : DbContext(options)
-{
-    public DbSet<Student>               Students       => Set<Student>();
-    public DbSet<SchemataUser> Users => Set<SchemataUser>();
-    public DbSet<SchemataRole> Roles => Set<SchemataRole>();
-    public DbSet<SchemataUserClaim> UserClaims => Set<SchemataUserClaim>();
-    public DbSet<SchemataRoleClaim> RoleClaims => Set<SchemataRoleClaim>();
-    public DbSet<SchemataUserRole> UserRoles => Set<SchemataUserRole>();
-    public DbSet<SchemataUserLogin> UserLogins => Set<SchemataUserLogin>();
-    public DbSet<SchemataUserToken> UserTokens => Set<SchemataUserToken>();
-    public DbSet<SchemataApplication>   Applications   => Set<SchemataApplication>();
-    public DbSet<SchemataAuthorization> Authorizations => Set<SchemataAuthorization>();
-    public DbSet<SchemataScope>         Scopes         => Set<SchemataScope>();
-    public DbSet<SchemataSecurity>      Securities     => Set<SchemataSecurity>();
-    public DbSet<SchemataToken>         Tokens         => Set<SchemataToken>();
-    public DbSet<ScimProvisioningBinding> ProvisioningBindings => Set<ScimProvisioningBinding>();
-}
+// Inside AppDbContext:
+public DbSet<SchemataApplication> Applications => Set<SchemataApplication>();
+public DbSet<SchemataAuthorization> Authorizations => Set<SchemataAuthorization>();
+public DbSet<SchemataScope> Scopes => Set<SchemataScope>();
+public DbSet<SchemataSecurity> Securities => Set<SchemataSecurity>();
+public DbSet<SchemataToken> Tokens => Set<SchemataToken>();
 ```
 
-Each entity carries `[PrimaryKey(nameof(Uid))]` and its own `[Table]`, so no extra mapping is
-needed.
+```csharp
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.DependencyInjection.Extensions;
+using Schemata.Authorization.Skeleton.Entities;
+using Schemata.Entity.EntityFrameworkCore;
+using Schemata.Entity.Repository.Advisors;
+using Schemata.Security.Skeleton.Entities;
 
-When you register repositories manually, register one for `SchemataSecurity` too;
-`SecurityStore<TSecurity>` reads through `IRepository<TSecurity>`.
+// Inside schema.ConfigureServices(services => { ... }):
+services.AddRepository<SchemataApplication, EfCoreRepository<AppDbContext, SchemataApplication>>();
+services.AddRepository<SchemataAuthorization, EfCoreRepository<AppDbContext, SchemataAuthorization>>();
+services.AddRepository<SchemataScope, EfCoreRepository<AppDbContext, SchemataScope>>();
+services.AddRepository<SchemataSecurity, EfCoreRepository<AppDbContext, SchemataSecurity>>();
+services.AddRepository<SchemataToken, EfCoreRepository<AppDbContext, SchemataToken>>();
+services.TryAddEnumerable(
+    ServiceDescriptor.Scoped<IRepositoryAddAdvisor<SchemataToken>, AdviceAddResourceName<SchemataToken>>());
+```
 
-## Name the framework-owned rows
-
-The framework never generates a resource `Name`; every row created through the repository
-pipeline gets one from your code. Seeded rows take an explicit `Name` (shown in the seed below);
-the token and authorization rows the server creates during a flow need a repository add advisor,
-registered ahead of canonical-name derivation:
+`AdviceAddResourceName<TEntity>` below supplies the name of rows created during issuance. Seed rows
+carry explicit names. The canonical-name advisor derives the full resource name after this advisor.
 
 ```csharp
+using System;
+using System.Threading;
+using System.Threading.Tasks;
 using Schemata.Abstractions.Advisors;
 using Schemata.Abstractions.Entities;
 using Schemata.Entity.Repository;
@@ -140,11 +87,8 @@ public sealed class AdviceAddResourceName<TEntity> : IRepositoryAddAdvisor<TEnti
     public int Order => 0;
 
     public Task<AdviseResult> AdviseAsync(
-        AdviceContext        ctx,
-        IRepository<TEntity> repository,
-        TEntity              entity,
-        MutationOptions      options,
-        CancellationToken    ct = default)
+        AdviceContext context, IRepository<TEntity> repository, TEntity entity,
+        MutationOptions options, CancellationToken ct = default)
     {
         if (entity is ICanonicalName named && string.IsNullOrWhiteSpace(named.Name))
             named.Name = $"resource-{Guid.NewGuid():n}";
@@ -154,186 +98,124 @@ public sealed class AdviceAddResourceName<TEntity> : IRepositoryAddAdvisor<TEnti
 }
 ```
 
+Add authentication to the existing Student registration. This checks the caller's access token;
+attach your own authorization policy before deploying it.
+
 ```csharp
-schema.ConfigureServices(services => {
-    services.TryAddEnumerable(
-        ServiceDescriptor.Scoped<IRepositoryAddAdvisor<SchemataToken>, AdviceAddResourceName<SchemataToken>>());
-    services.TryAddEnumerable(
-        ServiceDescriptor.Scoped<IRepositoryAddAdvisor<SchemataAuthorization>, AdviceAddResourceName<SchemataAuthorization>>());
-});
+using Microsoft.AspNetCore.Builder;
+using Schemata.Authorization.Foundation.Authentication;
+
+schema.UseResource()
+      .MapHttp()
+      .Use<Student>()
+      .WithAuthentication(SchemataAuthorizationSchemes.Bearer);
 ```
 
-`Order = 0` runs before the built-in identifier advisor at 90,000,000 and canonical-name derivation
-at 120,000,000, so the latter sees the assigned `Name`. Missing it surfaces
-as a missing-`Name` failure on the first issued token. [Getting Started](getting-started.md) walks
-the same pattern for your own entities.
+Apply the expanded schema before running the seed. If the development database was created with
+only the `Student` set, use a fresh database or apply an EF Core migration; `EnsureCreatedAsync()`
+does not add tables to that existing database.
 
-## Register a client
+## Seed an issuer key and a confidential client
 
-Seed a confidential client at startup through `IApplicationManager<SchemataApplication>`. Grant and
-scope admission read the typed `GrantTypes`, `ResponseTypes`, and `Scope` fields; `Permissions` is
-administrator-only and holds endpoint entries with the `e:` prefix:
+Run this inside the existing startup service scope, after creating or migrating the schema and
+before `app.Run()`. The sample secret is for local development only.
 
 ```csharp
 using System.Security.Cryptography;
-using Schemata.Authorization.Foundation.Services;   // SecurityParents
+using Microsoft.Extensions.DependencyInjection;
+using Schemata.Authorization.Foundation.Services;
+using Schemata.Authorization.Skeleton;
+using Schemata.Authorization.Skeleton.Entities;
 using Schemata.Authorization.Skeleton.Managers;
 using Schemata.Security.Skeleton;
 using Schemata.Security.Skeleton.Entities;
 using Schemata.Security.Skeleton.Services;
 
-var manager = scope.ServiceProvider
-    .GetRequiredService<IApplicationManager<SchemataApplication>>();
-var securities = scope.ServiceProvider
-    .GetRequiredService<ISecurityStore<SchemataSecurity>>();
-var verifier = scope.ServiceProvider
-    .GetRequiredService<ISecretVerifier>();
+const string issuer = "https://localhost:5001";
+var services = scope.ServiceProvider;
+var applications = services.GetRequiredService<IApplicationManager<SchemataApplication>>();
+var securities = services.GetRequiredService<ISecurityStore<SchemataSecurity>>();
+var verifier = services.GetRequiredService<ISecretVerifier>();
 
-// The server signs every token with its newest valid signing row under the issuer.
 var hasSigningKey = false;
 await foreach (var _ in securities.ListByParentAsync(
-                   "https://auth.example.com", SecurityConstants.Kinds.PrivateKey,
-                   SecurityConstants.Usages.Signing, SecurityConstants.Statuses.Valid)) {
+                   issuer, SecurityConstants.Kinds.PrivateKey,
+                   SecurityConstants.Usages.Signing, SecurityConstants.Statuses.Valid))
+{
     hasSigningKey = true;
     break;
 }
 
-if (!hasSigningKey) {
+if (!hasSigningKey)
+{
     using var rsa = RSA.Create(2048);
     await securities.CreateAsync(new SchemataSecurity {
-        Parent    = "https://auth.example.com",   // SecurityParents.Issuer(o.Issuer)
-        Name      = "issuer-signing",
-        Kind      = SecurityConstants.Kinds.PrivateKey,
-        Usage     = SecurityConstants.Usages.Signing,
-        Algorithm = "RS256",                      // SigningAlgorithms.RsaSha256
-        Kid       = "student-signing-1",
-        Value     = rsa.ExportPkcs8PrivateKeyPem(),
-        Status    = SecurityConstants.Statuses.Valid,
-    }, default);
+        Parent = issuer,
+        Name = "issuer-signing",
+        Kind = SecurityConstants.Kinds.PrivateKey,
+        Usage = SecurityConstants.Usages.Signing,
+        Algorithm = SecurityConstants.Algorithms.Rsa,
+        Kid = "student-signing-1",
+        Value = rsa.ExportPkcs8PrivateKeyPem(),
+        Status = SecurityConstants.Statuses.Valid,
+    });
 }
 
-if (await manager.FindByClientIdAsync("student-app", default) is null)
+if (await applications.FindByClientIdAsync("student-app") is null)
 {
-    var app = new SchemataApplication {
-        Name          = "student-app",
-        ClientId      = "student-app",
-        ClientName    = "Student App",
-        GrantTypes    = ["client_credentials", "authorization_code", "refresh_token"],
-        ResponseTypes = ["code"],
-        Scope         = "openid profile",
-        RedirectUris  = ["http://localhost:5001/callback"],
-        Permissions   = ["e:/Connect/Token"],
+    var client = new SchemataApplication {
+        Name = "student-app",
+        ClientId = "student-app",
+        ClientName = "Student App",
+        TokenEndpointAuthMethod = AuthorizationConstants.ClientAuthMethods.ClientSecretBasic,
+        GrantTypes = [AuthorizationConstants.GrantTypes.ClientCredentials],
+        Permissions = ["e:/Connect/Token"],
     };
-    await manager.CreateAsync(app, default);
+    await applications.CreateAsync(client);
 
-    // The client authenticates with its newest valid password row; only the PBKDF2 hash is stored.
     await securities.CreateAsync(new SchemataSecurity {
-        Parent    = SecurityParents.Application(app),
-        Name      = app.ClientId,
-        Kind      = SecurityConstants.Kinds.Password,
-        Usage     = SecurityConstants.Usages.Authentication,
+        Parent = SecurityParents.Application(client),
+        Name = "student-client-password",
+        Key = "student-app",
+        Kind = SecurityConstants.Kinds.Password,
+        Usage = SecurityConstants.Usages.Authentication,
         Algorithm = SecurityConstants.Algorithms.Pbkdf2,
-        Value     = await verifier.HashAsync("secret"),
-        Status    = SecurityConstants.Statuses.Valid,
-    }, default);
+        Value = await verifier.HashAsync("development-only-secret"),
+        Status = SecurityConstants.Statuses.Valid,
+    });
 }
 ```
 
-Manager methods take a `CancellationToken`; pass `default` when seeding.
-
-`SchemataApplication.Name` is the application's resource name, independent of `ClientId`; the
-canonical record `applications/student-app` is persisted in the `Application` field of issued
-tokens. The access-token audience follows the request instead: adopted resource indicators become
-`aud` values verbatim, and without them the claim falls back to `DefaultResource ?? Issuer`. The
-ID token audience is the `client_id`, and bearer validation accepts a token whose `aud` names a
-configured `ResourceAudiences` entry, the default resource, or the issuer.
-
-## Require step-up authentication
-
-Register `IResourceAuthenticationRequirementProvider` to select authentication strength and
-recentness from the validated principal, client, resource, and existing request parameters. This
-provider returns a multifactor requirement with a five-minute authentication-age bound:
-
-```csharp
-using System;
-using System.Threading;
-using System.Threading.Tasks;
-using Microsoft.Extensions.DependencyInjection;
-using Schemata.Authorization.Skeleton.Services;
-
-public sealed class ApiAuthenticationRequirements : IResourceAuthenticationRequirementProvider
-{
-    public Task<ResourceAuthenticationRequirement?> EvaluateAsync(
-        ResourceAuthenticationRequirementContext context,
-        CancellationToken ct = default)
-    {
-        if (context.Resource != "https://api.example.com")
-            return Task.FromResult<ResourceAuthenticationRequirement?>(null);
-
-        return Task.FromResult<ResourceAuthenticationRequirement?>(
-            new(["urn:example:mfa"], TimeSpan.FromSeconds(300)));
-    }
-}
-
-schema.Services.AddScoped<IResourceAuthenticationRequirementProvider, ApiAuthenticationRequirements>();
-```
-
-At a protected resource, an access token whose `acr` or `auth_time` does not satisfy the returned
-requirement receives a `401` challenge. Bearer and DPoP challenges carry
-`error="insufficient_user_authentication"`, plus `acr_values="urn:example:mfa"` and
-`max_age="300"`. The client sends those values to `/Connect/Authorize` as `acr_values` and
-`max_age`, then completes interactive authentication with evidence that meets them.
-
-Add `.UseClaimsParameter()` to the authorization-code flow so its authorize advisor merges the
-provider's requirements into the login interaction. A request that cannot meet them silently
-returns `unmet_authentication_requirements`; an interactive approval is checked again before a
-code is issued. A null requirement preserves ordinary `acr_values` behavior, including an
-unsatisfied voluntary request.
-
-The login pipeline owns the authentication event and supplies `acr`, `amr`, and `auth_time` through
-`IAuthenticationContextProvider`. Code exchange projects that event into the grant and tokens.
-Refresh keeps the original `auth_time`; it never records token renewal as fresh user authentication.
+`ClientId` identifies the protocol client. Its separate `Name` becomes the leaf of the canonical
+application reference used by the credential and token rows. The key row uses the storage
+algorithm `rsa`, which Authorization maps to the JOSE signing algorithm `RS256`. See
+[Security key rotation](../documents/security.md#key-rotation) for operating issuer keys.
 
 ## Verify
 
-```shell
-dotnet run
+Start the app on `https://localhost:5001` with a development certificate trusted by your HTTP
+client. Send one client authentication method: the registered HTTP Basic credential.
+
+```bash
+curl --user student-app:development-only-secret \
+     --data-urlencode 'grant_type=client_credentials' \
+     https://localhost:5001/Connect/Token
 ```
 
-Client-credentials flow (no user involved):
+Use the returned `access_token` as a Bearer token. This grant returns neither an ID token nor a
+refresh token. The access-token audience defaults to the issuer in this configuration.
 
-```shell
-curl -X POST http://localhost:5000/Connect/Token \
-     -d "grant_type=client_credentials" \
-     -d "client_id=student-app" \
-     -d "client_secret=secret"
+```bash
+curl --header 'Authorization: Bearer <access_token>' https://localhost:5001/v1/students
 ```
-
-```json
-{
-  "access_token": "eyJhbG...",
-  "token_type": "Bearer",
-  "expires_in": 3600
-}
-```
-
-Call a protected endpoint with the token:
-
-```shell
-curl http://localhost:5000/v1/students \
-     -H "Authorization: Bearer <access_token>"
-```
-
-The discovery document is at `GET /.well-known/openid-configuration`; the authorization-code + PKCE
-flow is walked end to end in the [OIDC Server cookbook](../cookbook/oidc-server.md).
 
 ## Next steps
 
-- [gRPC Transport](grpc-transport.md) — same bearer tokens authenticate gRPC calls
-- [Multi-Tenancy](multi-tenancy.md) — partition issued tokens per tenant
-- [Flow](flow.md) — protect BPMN process endpoints with the same server
+- [Set up an OIDC server](../cookbook/oidc-server.md) for user sign-in and authorization code with PKCE.
+- [Configure the gRPC transport](grpc-transport.md) to protect separately registered gRPC resources.
 
 ## See also
 
-- [Authorization](../documents/authorization.md) — server internals, flows, advisor families
-- [OIDC Server cookbook](../cookbook/oidc-server.md) — the full code + PKCE walkthrough
+- [Authorization reference](../documents/authorization.md) for endpoint activation, step-up
+  authentication and historical grants.
+- [SCIM Applications](../documents/scim.md#authorization-applications) for external provisioning.

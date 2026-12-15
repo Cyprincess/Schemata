@@ -1,92 +1,39 @@
-# Identity
+# Add Identity to the Student app
 
-Add user management to the Student CRUD app using ASP.NET Core Identity. By the end you'll have registration, login, and token refresh endpoints backed by `SchemataUser` and `SchemataRole`. This guide builds on [Getting Started](getting-started.md).
-
-Schemata provides headless JSON APIs — it does not include login or registration pages.
-
-Examples are source-traced fragments for the prerequisite web project, not an executed sample.
-Retain its implicit `System`, threading, task, ASP.NET Core, and DI imports.
+Add registration, login and token refresh to the app from [Getting Started](getting-started.md). Keep that app's web project settings and its Schemata JSON configuration. Add the following imports at the top of the indicated files and place the builder calls inside the existing `UseSchemata` callback.
 
 ## Add the package
 
-`Schemata.Application.Complex.Targets` already includes `Schemata.Identity.Foundation`. If you are composing packages manually:
+`Schemata.Application.Complex.Targets` includes `Schemata.Identity.Foundation`. If you compose the app without that targets package, add the Identity package explicitly:
 
 ```shell
 dotnet add package --prerelease Schemata.Identity.Foundation
 ```
 
-## Enable identity
+## Enable sign-in and registration
 
-Add `UseIdentity()` inside the `UseSchemata` block in `Program.cs`:
-
-```csharp
-schema.UseIdentity().UseRegistration().UseAccountConfirmation().UsePasswordReset();
-```
-
-`UseIdentity()` registers ASP.NET Core Identity with bearer-token authentication using `SchemataUser` and `SchemataRole` as the default types. The authentication and HTTP transport features it depends on are pulled in automatically.
-
-Use `SchemataUserManager<TUser>` and the registered Identity stores for native user and role administration.
-
-All four parameters are optional:
+In `Program.cs`, enable Identity with the default User and Role types and turn on registration. Add the host authentication and authorization middleware for protected account routes:
 
 ```csharp
-schema.UseIdentity(
-    identify:  opts => { opts.LoginUri = "/login"; },
-    configure: opts => { opts.Password.RequiredLength = 8; },
-    build:     ib   => { /* IdentityBuilder customizations */ },
-    bearer:    opts => { opts.BearerTokenExpiration = TimeSpan.FromHours(1); }
-).UseRegistration().UseAccountConfirmation().UsePasswordReset()
- .UsePasswordChange().UseEmailChange().UsePhoneNumberChange().UseTwoFactorAuthentication();
+using Microsoft.AspNetCore.Authentication;
+using Microsoft.AspNetCore.Builder;
+
+// Inside UseSchemata(schema => { ... }):
+schema.UseAuthentication((AuthenticationBuilder _) => { });
+var identity = schema.UseIdentity().UseRegistration();
 ```
 
-| Parameter   | Type                              | Purpose                                                        |
-| ----------- | --------------------------------- | -------------------------------------------------------------- |
-| `identify` | `Action<SchemataIdentityOptions>` | Set the login redirect URI; operation installation uses the returned builder |
-| `configure` | `Action<IdentityOptions>`         | Password policy, lockout, sign-in requirements                 |
-| `build`     | `Action<IdentityBuilder>`         | Add token providers or custom stores                           |
-| `bearer`    | `Action<BearerTokenOptions>`      | Token expiration, refresh behavior                             |
+Login, refresh and profile are part of `UseIdentity()`. Registration is opt-in. Enable account confirmation, password recovery, contact changes and authenticator setup as needed through the [Identity capabilities](../documents/identity.md#http-account-operations). Register a mail or SMS sender before enabling an operation you expect to send confirmation or recovery codes.
 
-To use custom user or role types, use the generic overloads:
+## Add Identity storage
 
-```csharp
-schema.UseIdentity<CustomUser, SchemataRole>();
-// custom user, role, and the five auxiliary entity types, default stores
-schema.UseIdentity<CustomUser, CustomRole, CustomUserClaim, CustomRoleClaim,
-    CustomUserLogin, CustomUserToken, CustomUserRole>();
-// custom stores on the built-in auxiliary entities
-schema.UseIdentity<CustomUser, CustomRole, CustomUserStore, CustomRoleStore>();
-```
-
-Type constraints: `TUser : SchemataUser, new()`, `TRole : SchemataRole, new()`, each auxiliary type
-derives from its built-in `Schemata*` base with `new()`, and each store implements
-`IUserStore<TUser>`/`IRoleStore<TRole>`. A custom store that persists its own relation entities
-registers `IResourceMutation<TUser>` and `IResourceMutation<TRole>` explicitly; that registration
-owns the delete cascade.
-
-## Browser sign-in redirects
-
-A browser that hits an `[Authorize]` endpoint without a cookie session gets HTTP 401 by default.
-Set `LoginUri` to redirect it to your sign-in page instead:
-
-```csharp
-schema.UseIdentity(identify: opts => opts.LoginUri = "/login");
-```
-
-The framework appends a `continue` parameter holding the original local path, protected by ASP.NET
-Data Protection. After your sign-in page authenticates the user, send the browser to
-`GET ~/Authenticate/Continue?continue=<value>`; that endpoint unprotects the value, checks it is a
-local URL, and redirects back to where the user started.
-
-## Update the DbContext
-
-Use a regular EF Core `DbContext` with the Schemata identity entity sets:
+Extend the `AppDbContext` from the previous guide with the default Identity entities:
 
 ```csharp
 using Microsoft.EntityFrameworkCore;
 using Schemata.Identity.Skeleton.Entities;
 
-public class AppDbContext(DbContextOptions<AppDbContext> options)
-    : DbContext(options)
+public class AppDbContext(DbContextOptions<AppDbContext> options) : DbContext(options)
 {
     public DbSet<Student> Students => Set<Student>();
     public DbSet<SchemataUser> Users => Set<SchemataUser>();
@@ -99,97 +46,139 @@ public class AppDbContext(DbContextOptions<AppDbContext> options)
 }
 ```
 
-The entities declare their primary keys. Users and roles keep `Guid Uid` system identities; relationship `UserId` and `RoleId` columns store canonical resource names. ASP.NET Core's generic `IdentityDbContext` requires one shared key type for principals and relationships and is not the model used by Schemata's repository stores.
+A regular `DbContext` keeps the User and Role GUID primary keys separate from the canonical-name references in the relationship tables. The Identity feature registers the stores; you supply their repositories. Before testing with the expanded model, switch the tutorial's SQLite connection string to a new database file. `EnsureCreatedAsync()` creates the schema for an empty database, not a migration for an existing one.
 
-## Register the identity repositories
+## Supply resource names and repositories
 
-`UseIdentity()` registers the user and role stores and their mutation owners, but it does not
-register the repositories they resolve. `SchemataUserStore` takes `IRepository<SchemataUserClaim>`,
-`IRepository<SchemataUserRole>`, `IRepository<SchemataUserLogin>`, and `IRepository<SchemataUserToken>`
-directly, the user mutation owner resolves `IRepository<SchemataUser>`, and the role store resolves
-`IRepository<SchemataRole>`, `IRepository<SchemataRoleClaim>`, and `IRepository<SchemataUserRole>`.
-Register one repository per entity set from [Getting Started](getting-started.md):
+Give User and Role resources an application-owned naming policy. The advisor below supplies the short `Name`; the existing repository advisor then derives the canonical name. This example uses a generated suffix so the durable name does not depend on the username or display name.
+
+Create `AdviceAddIdentityName.cs`:
 
 ```csharp
+using System;
+using System.Threading;
+using System.Threading.Tasks;
+using Schemata.Abstractions.Advisors;
+using Schemata.Abstractions.Entities;
+using Schemata.Entity.Repository;
+using Schemata.Entity.Repository.Advisors;
+
+public sealed class AdviceAddIdentityName<TEntity> : IRepositoryAddAdvisor<TEntity>
+    where TEntity : class, ICanonicalName
+{
+    public int Order => 0;
+
+    public Task<AdviseResult> AdviseAsync(
+        AdviceContext context,
+        IRepository<TEntity> repository,
+        TEntity entity,
+        MutationOptions options,
+        CancellationToken ct)
+    {
+        entity.Name ??= $"account-{Guid.NewGuid():N}";
+        return Task.FromResult(AdviseResult.Continue);
+    }
+}
+```
+
+In `Program.cs`, add the following to the service configuration. Keep the existing Student repository and the `UseEntityFrameworkCore<AppDbContext>()` call that configures SQLite:
+
+```csharp
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.DependencyInjection.Extensions;
 using Schemata.Entity.EntityFrameworkCore;
+using Schemata.Entity.Repository.Advisors;
 using Schemata.Identity.Skeleton.Entities;
 
+// Inside UseSchemata(schema => { ... }):
 schema.ConfigureServices(services => {
-    services.AddRepository<SchemataUser,          EfCoreRepository<AppDbContext, SchemataUser>>();
-    services.AddRepository<SchemataRole,          EfCoreRepository<AppDbContext, SchemataRole>>();
-    services.AddRepository<SchemataUserClaim,     EfCoreRepository<AppDbContext, SchemataUserClaim>>();
-    services.AddRepository<SchemataRoleClaim,     EfCoreRepository<AppDbContext, SchemataRoleClaim>>();
-    services.AddRepository<SchemataUserRole,      EfCoreRepository<AppDbContext, SchemataUserRole>>();
-    services.AddRepository<SchemataUserLogin,     EfCoreRepository<AppDbContext, SchemataUserLogin>>();
-    services.AddRepository<SchemataUserToken,     EfCoreRepository<AppDbContext, SchemataUserToken>>();
+    services.AddRepository<SchemataUser, EfCoreRepository<AppDbContext, SchemataUser>>();
+    services.AddRepository<SchemataRole, EfCoreRepository<AppDbContext, SchemataRole>>();
+    services.AddRepository<SchemataUserClaim, EfCoreRepository<AppDbContext, SchemataUserClaim>>();
+    services.AddRepository<SchemataRoleClaim, EfCoreRepository<AppDbContext, SchemataRoleClaim>>();
+    services.AddRepository<SchemataUserRole, EfCoreRepository<AppDbContext, SchemataUserRole>>();
+    services.AddRepository<SchemataUserLogin, EfCoreRepository<AppDbContext, SchemataUserLogin>>();
+    services.AddRepository<SchemataUserToken, EfCoreRepository<AppDbContext, SchemataUserToken>>();
+
+    services.TryAddEnumerable(ServiceDescriptor.Scoped<
+        IRepositoryAddAdvisor<SchemataUser>, AdviceAddIdentityName<SchemataUser>>());
+    services.TryAddEnumerable(ServiceDescriptor.Scoped<
+        IRepositoryAddAdvisor<SchemataRole>, AdviceAddIdentityName<SchemataRole>>());
 });
 ```
 
-`SchemataUser` and `SchemataRole` are resources: their `Name` values come from a consumer-registered
-repository create advisor, as with any other resource. User create and update begin a serializable
-transaction before checking the final `NormalizedUserName`, `NormalizedEmail`, and canonical
-`PhoneNumber`; updates exclude the current UID. Invalid contact phone input returns an
-`INVALID_PHONE_NUMBER` field violation before staging. The mutation joins that transaction and commits once. Providers without the
-requested transaction capability fail before the write.
+## Optional: let users sign in with a contact key
 
-The database created by [Getting Started](getting-started.md) through `EnsureCreatedAsync()` holds
-only the `Student` set, and adding entity sets to `AppDbContext` does not change an existing
-database. Schemata ships no migration tool. For development, delete `app.db` and let
-`EnsureCreatedAsync()` recreate the full model, or adopt EF Core migrations for the whole model;
-in production the schema is yours to evolve.
-
-## Use email and phone aliases
-
-`UserNameAliasMode.Disabled` is the default: registration and login select `username`, while registration can still carry email and phone contact values. Login rejects alternate key fields and `username_type`. Select another mode on the Identity builder:
+To allow a username, email or phone key, select Enabled alias mode on the builder before running the app:
 
 ```csharp
-schema.UseIdentity().UseUserNameAliases(UserNameAliasMode.Enabled);
+using Schemata.Identity.Skeleton.Services;
+
+// After the UseIdentity call, inside the same UseSchemata callback:
+identity.UseUserNameAliases(UserNameAliasMode.Enabled);
 ```
 
-`Enabled` prefers `username`. Without it, registration and login require exactly one of `email_address` or `phone_number`. `Explicit` requires `username_type` with value `user-name`, `email`, or `phone-number`; the selected field supplies the key and the other contact fields may remain present. Registration assigns the selected value to `UserName`.
+With a username present it wins. Without one, supply exactly one of `email_address` and `phone_number`. For phone input, use `+14155550123` or split it into `phone_region: "+1"` and `phone_number: "4155550123"`. The alias selects a lookup key; it does not change confirmation, password, lockout or two-factor checks. See [alias selection and write ownership](../documents/identity.md#alias-selection-and-write-ownership) for Explicit mode and [username normalization](../documents/identity.md#username-normalization) for accepted username forms and phone normalization limits.
 
-A phone can be a complete value such as `+14155550123`, or `phone_region` (`+1`) plus a national `phone_number` (`4155550123`). The split fields are assembled before the manager call. Supplying both forms is ambiguous. `E164PhoneNumberNormalizer` accepts a leading `+`, a nonzero first digit, then digits only, up to 15 digits; persistence uses the digits without `+`. A phone alias also assigns those canonical digits to `UserName`.
+## Optional: provision identities from a directory
 
-`SchemataUserManager` normalizes the final entity after registration advisors modify it. `ILookupNormalizer` handles only `UserName`, `IEmailNormalizer` handles only `Email`/`NormalizedEmail`, and `IPhoneNumberNormalizer` handles only `PhoneNumber`. Replace either contact normalizer through DI when the application needs different behavior. Raw `FindByNameAsync`, `FindByEmailAsync`, and `FindByPhoneAsync` calls normalize inside the manager.
+Install `Schemata.Identity.Scim` and enable its User and Group adapter on the same Identity builder:
 
-Registration validates `RegisterRequest` with `Operations.Create`, and login validates `LoginRequest` with `Operations.Authenticate`, through `IValidationAdvisor<TRequest>` before alias resolution. Alias selection changes only the lookup key. Password checks, administrative admission, lockout, two-factor, and the `RequireConfirmed*` options keep their existing meanings. Registration leaves email and phone confirmation flags unset and uses the configured senders when confirmation codes are required.
+```shell
+dotnet add package --prerelease Schemata.Identity.Scim
+```
+
+```csharp
+using Microsoft.AspNetCore.Builder;
+
+// After the UseIdentity call, inside the same UseSchemata callback:
+identity.UseScim(scim => scim.WithAuthentication().WithAuthorization());
+```
+
+Before exposing the SCIM endpoints, configure a provisioning authentication scheme, a write policy and an `IScimProvisioningDomainProvider` for your directory. Add the `ScimProvisioningBinding` entity and repository alongside Identity's existing storage in `AppDbContext`. `UseScim()` is separate from `/Authenticate/Register`: SCIM administrator operations neither accept a User password nor issue sign-in credentials. Follow the [SCIM provisioning setup and scenarios](../documents/scim.md) to wire these host dependencies and reconcile users and memberships.
 
 ## Verify
+
+Start the app and use the HTTP address printed on startup. The commands below use `http://localhost:5000`; change the address if your launch profile uses a different port.
 
 ```shell
 dotnet run
 ```
 
-The following endpoints are now available:
-
-| Method | Path                     | Description                                 |
-| ------ | ------------------------ | ------------------------------------------- |
-| `POST` | `/Authenticate/Register` | Register a new user                         |
-| `POST` | `/Authenticate/Login`    | Sign in, receive bearer token               |
-| `POST` | `/Authenticate/Refresh`  | Exchange refresh token for new bearer token |
+In a separate shell, register a local test account, then sign in with the same `username` and password:
 
 ```shell
-# Register (snake_case bodies via UseJsonSerializer)
-curl -X POST http://localhost:5000/Authenticate/Register \
-     -H "Content-Type: application/json" \
-     -d '{"username":"alice","email_address":"alice@example.com","password":"P@ssw0rd!"}'
+curl -fS http://localhost:5000/Authenticate/Register \
+     -H 'Content-Type: application/json' \
+     -d '{"username":"alice","email_address":"alice@example.com","password":"Valid-Pass123!"}'
 
-# Login (the default Disabled mode uses username)
-curl -X POST http://localhost:5000/Authenticate/Login \
-     -H "Content-Type: application/json" \
-     -d '{"username":"alice","password":"P@ssw0rd!"}'
-
-# Call a protected endpoint with the access token
-curl http://localhost:5000/v1/students \
-     -H "Authorization: Bearer <access_token>"
+curl -fS http://localhost:5000/Authenticate/Login \
+     -H 'Content-Type: application/json' \
+     -d '{"username":"alice","password":"Valid-Pass123!"}'
 ```
+
+With default sign-in options, registration can also issue a token pair. Use `access_token` and `refresh_token` from the login response in the next requests. Replace the two example shell values with the actual tokens. `/Account/Profile` is protected by Identity, whether or not you have enabled authorization on Student routes.
+
+```shell
+ACCESS_TOKEN='paste-access-token-here'
+REFRESH_TOKEN='paste-refresh-token-here'
+
+curl -fS http://localhost:5000/Account/Profile \
+     -H "Authorization: Bearer $ACCESS_TOKEN"
+
+curl -fS http://localhost:5000/Authenticate/Refresh \
+     -H 'Content-Type: application/json' \
+     -d "{\"refresh_token\":\"$REFRESH_TOKEN\"}"
+```
+
+A successful refresh returns another bearer token pair. Treat both tokens as credentials. The Identity bearer API is separate from the OAuth and OpenID Connect server.
 
 ## Next steps
 
-- [Access Control](access-control.md) — gate operations behind permission claims on the new users
-- [Authorization](authorization.md) — issue OAuth 2.0 / OpenID Connect tokens for the same users
-- [Multi-Tenancy](multi-tenancy.md) — scope users to a tenant
+- [Access Control](access-control.md) adds permission checks to application operations.
+- [Authorization](authorization.md) adds an OAuth and OpenID Connect server.
 
 ## See also
 
-- [Identity](../documents/identity.md) — `SchemataUser`, `SchemataRole`, store architecture
+- [Identity reference](../documents/identity.md) describes store behavior, account lifecycle and endpoint capabilities.
+- [SCIM surface matrix](../documents/scim-surface-matrix.md) lists the directory provisioning routes and their supported operations.

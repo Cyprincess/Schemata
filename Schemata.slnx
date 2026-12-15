@@ -20,6 +20,7 @@
     <Project Path="src/Schemata.Advice/Schemata.Advice.csproj" />
     <Project Path="src/Schemata.Authorization.Foundation/Schemata.Authorization.Foundation.csproj" />
     <Project Path="src/Schemata.Authorization.Identity/Schemata.Authorization.Identity.csproj" />
+    <Project Path="src/Schemata.Authorization.Scim/Schemata.Authorization.Scim.csproj" />
     <Project Path="src/Schemata.Authorization.Skeleton/Schemata.Authorization.Skeleton.csproj" />
     <Project Path="src/Schemata.Caching.Memory/Schemata.Caching.Memory.csproj" />
     <Project Path="src/Schemata.Caching.Redis/Schemata.Caching.Redis.csproj" />
@@ -49,6 +50,7 @@
     <Project Path="src/Schemata.Flow.Skeleton/Schemata.Flow.Skeleton.csproj" />
     <Project Path="src/Schemata.Flow.StateMachine/Schemata.Flow.StateMachine.csproj" />
     <Project Path="src/Schemata.Identity.Foundation/Schemata.Identity.Foundation.csproj" />
+    <Project Path="src/Schemata.Identity.Scim/Schemata.Identity.Scim.csproj" />
     <Project Path="src/Schemata.Identity.Skeleton/Schemata.Identity.Skeleton.csproj" />
     <Project Path="src/Schemata.Insight.Foundation/Schemata.Insight.Foundation.csproj" />
     <Project Path="src/Schemata.Insight.Grpc/Schemata.Insight.Grpc.csproj" />
@@ -86,6 +88,7 @@
     <Project Path="src/Schemata.Scheduling.Grpc/Schemata.Scheduling.Grpc.csproj" />
     <Project Path="src/Schemata.Scheduling.Http/Schemata.Scheduling.Http.csproj" />
     <Project Path="src/Schemata.Scheduling.Skeleton/Schemata.Scheduling.Skeleton.csproj" />
+    <Project Path="src/Schemata.Scim/Schemata.Scim.csproj" />
     <Project Path="src/Schemata.Security.Foundation/Schemata.Security.Foundation.csproj" />
     <Project Path="src/Schemata.Security.Skeleton/Schemata.Security.Skeleton.csproj" />
     <Project Path="src/Schemata.Tenancy.Foundation/Schemata.Tenancy.Foundation.csproj" />
@@ -118,6 +121,7 @@
     <Project Path="tests/Schemata.Actor.Scheduling.Tests/Schemata.Actor.Scheduling.Tests.csproj" />
     <Project Path="tests/Schemata.Advice.Generator.Tests/Schemata.Advice.Generator.Tests.csproj" />
     <Project Path="tests/Schemata.Authorization.Integration.Tests/Schemata.Authorization.Integration.Tests.csproj" />
+    <Project Path="tests/Schemata.Authorization.Scim.Integration.Tests/Schemata.Authorization.Scim.Integration.Tests.csproj" />
     <Project Path="tests/Schemata.Authorization.Tests/Schemata.Authorization.Tests.csproj" />
     <Project Path="tests/Schemata.Caching.Memory.Integration.Tests/Schemata.Caching.Memory.Integration.Tests.csproj" />
     <Project Path="tests/Schemata.Caching.Redis.Tests/Schemata.Caching.Redis.Tests.csproj" />
@@ -139,6 +143,7 @@
     <Project Path="tests/Schemata.Flow.Actor.Tests/Schemata.Flow.Actor.Tests.csproj" />
     <Project Path="tests/Schemata.Flow.Bpmn.Conformance.Tests/Schemata.Flow.Bpmn.Conformance.Tests.csproj" />
     <Project Path="tests/Schemata.Identity.Integration.Tests/Schemata.Identity.Integration.Tests.csproj" />
+    <Project Path="tests/Schemata.Identity.Scim.Integration.Tests/Schemata.Identity.Scim.Integration.Tests.csproj" />
     <Project Path="tests/Schemata.Flow.Bpmn.Tests/Schemata.Flow.Bpmn.Tests.csproj" />
     <Project Path="tests/Schemata.Flow.Integration.Tests/Schemata.Flow.Integration.Tests.csproj" />
     <Project Path="tests/Schemata.Flow.Tests/Schemata.Flow.Tests.csproj" />
@@ -169,6 +174,7 @@
     <Project Path="tests/Schemata.Resource.Tests/Schemata.Resource.Tests.csproj" />
     <Project Path="tests/Schemata.Scheduling.Integration.Tests/Schemata.Scheduling.Integration.Tests.csproj" />
     <Project Path="tests/Schemata.Scheduling.Tests/Schemata.Scheduling.Tests.csproj" />
+    <Project Path="tests/Schemata.Scim.Tests/Schemata.Scim.Tests.csproj" />
     <Project Path="tests/Schemata.Modular.Tests/Schemata.Modular.Tests.csproj" />
     <Project Path="tests/Schemata.Security.Tests/Schemata.Security.Tests.csproj" />
     <Project Path="tests/Schemata.Tenancy.Caching.Integration.Tests/Schemata.Tenancy.Caching.Integration.Tests.csproj" />
