@@ -1,107 +1,79 @@
-Push control-plane contracts over HTTP and gRPC: endpoints are explicit and authenticated; verbs require conventional policies.
+# Push control plane
+
+The Push control APIs manage caller-owned subscription addresses and request immediate delivery. HTTP and gRPC adapt to the same dispatch requests; neither operates as a browser push service.
+
+## Where the code lives
+
+- `src/Schemata.Push.Http/Controllers/PushController.cs` and `Features/SchemataPushHttpFeature.cs`: HTTP routes and optional endpoint authentication.
+- `src/Schemata.Push.Grpc/PushControlGrpcService.cs`, `PushControlMethodProvider.cs`, `PushGrpcModel.cs`, and `SendPushOptionsSurrogate.cs`: mapped unary methods, marshalling, and duration conversion.
+- `src/Schemata.Push.Foundation/Handlers/PushControlHandler.cs`, `PushAuthorizationRegistration.cs`, and `Linking/PushLinkContributor.cs`: shared commands, optional security advisors, and list links.
+- `src/Schemata.Push.Skeleton/DefaultPushOwnerResolver.cs` and `Models/PushSubscriptionModels.cs`: owner resolution and subscription projections.
 
 ## Endpoints
 
-| Method & path | Policy | Behavior |
-|---|---|---|
-| `POST /v1/push/subscriptions` | `push.subscriptions.create` | Creates the calling owner's subscription; identical `(owner, provider, providerKey)` returns the existing row. Applied writes and existing rows return 201 + `PushSubscriptionInfo`; a create or undelete prevented by a repository advisor returns 204 with an empty body. |
-| `GET /v1/push/subscriptions?provider=` | `push.subscriptions.get` | Lists only the calling owner's subscriptions. |
-| `DELETE /v1/push/subscriptions` | `push.subscriptions.delete` | Deletes the calling owner's `(provider, providerKey)` address; 204 regardless of prior existence. |
-| `POST /v1/push/subscriptions:send` | `push.send` | Operator capability: fans one dispatch through every registered `IPushTransport` and returns each outcome, including partial failures. |
+On the Push builder, activate `MapHttp()` or `UseGrpc()` from the corresponding adapter package. The gRPC interface is `schemata.push.v1.PushControl`. When gRPC reflection is enabled, the mapped methods are described from the same `PushGrpcModel` used by the server marshallers.
 
-In a Schemata host, enable the controller with `schema.UsePush().MapHttp()` inside
-`builder.UseSchemata(...)`. Configure authentication and the four policies through
-`schema.UseAuthentication(...)`. The feature installs the shared HTTP transport and explicitly
-registers the controller application part.
+| Action | HTTP | gRPC | Default permission |
+| --- | --- | --- | --- |
+| Create | `POST /v1/push/subscriptions` | `Create` | `push.subscriptions.create` |
+| List | `GET /v1/push/subscriptions?provider=` | `List` | `push.subscriptions.get` |
+| Delete | `DELETE /v1/push/subscriptions` | `Delete` | `push.subscriptions.delete` |
+| Send | `POST /v1/push/subscriptions:send` | `Send` | `push.send` |
 
-A plain MVC host calls `services.AddSchemataPush(); services.AddSchemataPushHttp();`, configures
-authentication and the same policies, installs `app.UseSchemataExceptionHandler()`,
-`app.UseAuthentication()`, and `app.UseAuthorization()`, then calls `app.MapControllers()`.
-Both entry points use the same registration function. Repeated registration and registration
-before or after Schemata preserve the controller. HTTP property and dictionary names retain
-Schemata's snake_case convention; enums use kebab-case strings.
-`AddSchemataPush()` installs `AddAuthorizationCore()` for the shared handler's policy evaluation.
-Hosts still define the four action policies; installing Push grants no control-plane permission.
+In a host that maps services directly, `AddSchemataPushHttp()` adds MVC configuration and the controller application part; map controllers and install `UseSchemataExceptionHandler()` for structured HTTP exceptions. `AddSchemataPushGrpc()` adds gRPC service registration and shared interceptors; `MapSchemataPushGrpc()` maps the service. Install the Push runtime and secure these mappings separately.
 
-## Ownership and secrets
+## Trust boundary
 
-The shared `PushControlHandler` authorizes Create/List/Delete/Send through
-`IAuthorizationService.AuthorizeAsync(principal, policyName)` and the names in `PushPolicies`.
-Subscription actions then resolve the owner from the trusted principal through `IPushOwnerResolver`
-(default: the first authenticated identity's `sub`, then name-identifier claim). Required provider
-and provider-key fields are checked after authorization and owner resolution.
+Mapping alone adds neither dispatcher authentication nor permission enforcement. Configure a host authentication handler with `schema.UseAuthentication(...)` and the matcher with `schema.UseSecurity(...)` from `Schemata.Security.Foundation`. On the Push builder, call `WithAuthentication().WithAuthorization()` to activate both dispatcher checks. An explicit `WithAuthentication("SchemeName")` also attaches the selected scheme and an authenticated-user requirement at the mapped HTTP or gRPC surface. Without a scheme argument, the dispatcher advisor checks the principal already supplied by the host. The permission names above are matcher inputs, not required ASP.NET Core named policies.
 
-Local management calls dispatch the same control requests from `Schemata.Push.Skeleton.Control`.
-Transports attach their authenticated principal; the principal is excluded from JSON serialization.
-Request bodies carry no owner. List filters by the resolved owner, and Delete uses that owner plus
-the supplied provider/address. Replace `IPushOwnerResolver` to map application identities onto
-canonical owner names.
+Both adapters pass the host principal to the shared control request. Subscription operations derive the owner from `IPushOwnerResolver`, never from request data. The default visits authenticated identities in order. For each identity it uses `sub` if present, otherwise the name identifier, and skips blank results. If none resolves, the handler rejects the request. Send does not resolve an owner. Treat `push.send` as an operator capability: it allows caller-chosen targets, including broadcast.
 
-`provider_key` (device token, URL, address) and `metadata` are input-only. The shared
-`PushSubscriptionInfo` result contains uid, canonical name, provider, and create/update times.
+In-process management callers can dispatch the same control requests with a trusted `Principal` (excluded from JSON). Direct calls to the [delivery and subscription facades](overview.md) bypass the control checks.
+
+## Subscription results
+
+Create and Delete take the provider and provider key; Create also accepts a metadata map. Delete takes its address in the HTTP request body or the gRPC command. List materializes the resolved owner's subscriptions and optionally filters by provider. The default HTTP serializer uses snake_case property and dictionary names and kebab-case enum strings. The gRPC model uses its own protobuf field names and enum values.
+
+- Create returns HTTP `201` or a populated gRPC view for an existing live subscription or an applied create or restore. If a repository mutation returns no write, HTTP returns `204` and gRPC returns an empty `PushSubscriptionView`.
+- Delete returns HTTP `204` or an empty gRPC response. A missing row is not an error; the response does not establish that an advisor permitted removal.
+- The nonempty Create view and List entries contain `uid`, canonical name, provider, and create/update times. They omit endpoint addresses and metadata, and the gRPC request map contains string values rather than nullable entries.
+
+The List link contributor uses only provider names. With links configured, an unfiltered response can offer provider-filtered alternatives; a filtered response can offer the all-providers alternative.
 
 ## Send
 
-The shared send request carries `message` as any JSON value, a `target` (`kind`: `channel`,
-`recipient`, `topic`, `broadcast`, `custom`), nullable `options`, and transport `metadata`.
-An absent target becomes broadcast. Unknown kinds and empty fields of the selected target are
-rejected before fan-out. An absent message is rejected; explicit JSON null is preserved.
-Objects retain their nesting, so `data.title` cannot overwrite a top-level `title`.
+| Input or result | HTTP | gRPC |
+| --- | --- | --- |
+| Message | `message` accepts any JSON value. An omitted member is invalid; explicit JSON `null` is a payload. | `MessageJson` is JSON text. The service parses and clones the root; malformed text produces `INVALID_ARGUMENT` before dispatch. Omit the field to represent a missing message; send the text `null` for a null payload. |
+| Target | `target.kind` is `recipient`, `channel`, `topic`, `broadcast`, or `custom`. | `TargetKind` selects the shape, with the data in the command's target fields. `Unspecified` means absent; unknown numeric discriminators are invalid. |
+| Options | `options` can specify `priority`, `time_to_live`, `collapse_key`, and `dedup_id`. TTL uses a JSON `TimeSpan` string. | `Options` is an optional message with nullable `Priority` and a `google.protobuf.Duration`-shaped TTL. |
+| Response | HTTP `200` with `results`. | A unary `SendPushResult` with `Outcomes`. |
 
-Missing options or priority use `Normal`; an explicit `Low` remains `Low`. Lifetime is a nullable
-`TimeSpan`, preserving signed and fractional values. Each request dispatches one `SendPushRequest`.
-Its result contains every transport outcome in completion order, including failures and skips;
-a failed transport leaves the other outcomes visible.
+An absent target becomes broadcast. A selected `recipient`, `channel`, `topic`, or `custom` target requires `subject`, `channel`, `topic`, or `custom_kind`, respectively. Unknown kinds and blank selected fields are invalid. Omitted options or priority use `Normal`; explicit `Low` stays `Low`. The handler preserves nested JSON and forwards metadata. A request-level success carries per-transport outcomes, including failures and skips, rather than an all-or-nothing delivery guarantee.
 
-## gRPC surface
+HTTP accepts a TTL string like `"00:00:30"`. The gRPC TTL conversion accepts the full signed .NET `TimeSpan` range at 100 ns precision. It rejects sub-tick values, nanoseconds outside ±999,999,999, conflicting signs, and overflow. Repeated duration submessages merge raw fields before final validation: subsequent scalar values replace preceding ones, including explicit zero. Clients using [`google.protobuf.Duration`](https://github.com/protocolbuffers/protobuf/blob/main/src/google/protobuf/duration.proto) validators should stay within its narrower ±10,000-year range and use tick-aligned values. See [protobuf embedded-message merging](https://protobuf.dev/programming-guides/encoding/#last-one-wins).
 
-`Schemata.Push.Grpc` exposes `schemata.push.v1.PushControl` (`IPushControlService`):
-`Create`, `List`, `Delete`, and `Send` adapt to the shared control requests and dispatch through
-`IRequestDispatcher`. Create returns the populated `PushSubscriptionView` for an existing live row or
-an applied write. A create or undelete prevented by a repository advisor returns the standard empty
-`PushSubscriptionView`: empty uid, canonical name, and provider, with null timestamps. The service
-takes its principal from the gRPC server's HTTP context.
-Register with `services.AddSchemataPushGrpc()` and `app.MapSchemataPushGrpc()`; responses use
-the shared `PushGrpcModel`, with credential-free `PushSubscriptionView` and per-transport outcomes.
+## Extension points
 
-`AddSchemataPushGrpc()` installs the shared gRPC transport and registers
-`PushGrpcServiceDescriptorContributor`. Reflection describes the actual Create/List/Delete/Send
-method definitions from `PushGrpcModel`, including JSON text, priority presence, and the
-`google.protobuf.Duration` field. The same model backs server marshallers and descriptor generation.
-Repeated transport installation retains one exception interceptor; proto-first services retain
-their generated descriptor discovery.
+Replace `IPushOwnerResolver` to translate identity claims to the owner addresses used by your transports. Opt-in permission advisors support application access providers, permission resolution, and claim matching; see [Security](../security.md). Apply provider-specific eligibility rules before accepting endpoint data or use [dispatch advisors](dispatch.md#extension-points) to gate delivery itself.
 
-`SendPushCommand.MessageJson` carries JSON text. Missing text is rejected by the shared handler;
-malformed JSON receives structured `INVALID_ARGUMENT` during binding. The parsed value is cloned
-before its `JsonDocument` is disposed. `TargetKind.Unspecified` means an absent target; unknown
-numeric discriminators reach the shared handler as invalid kinds. Selected target fields are
-validated there. `Options` is a nullable `SendPushOptions` message with nullable `Priority`.
+## Standards and caveats
 
-`Options.TimeToLive` remains `TimeSpan?`. The Level300 schema uses `google.protobuf.Duration`
-field shape (signed int64 seconds and signed int32 nanos). The options serializer preserves
-every `TimeSpan` tick, including MinValue, MaxValue, zero, negative, and fractional values.
-It rejects nanos outside ±999,999,999, conflicting seconds/nanos signs, sub-100ns precision,
-and values outside the `TimeSpan` range before delivery. This range is wider than the standard
-Google Duration ±10,000-year range; this contract specifies the full CLR `TimeSpan` range,
-so clients using stricter well-known-type validators need to limit their values accordingly.
-The custom serializer reads original fields because protobuf-net's built-in duration conversion
-can truncate sub-tick nanos. HTTP uses the standard JSON `TimeSpan` string representation.
-Repeated protobuf Duration submessages merge their raw fields before tick validation. Later
-encoded scalar fields replace earlier values, including explicit zero; absent fields preserve
-their preceding values. Repeated options messages preserve this same Duration state until binding
-finishes. See the protobuf [embedded-message merge rules](https://protobuf.dev/programming-guides/encoding/#last-one-wins).
+| Requirement | HTTP | gRPC |
+| --- | --- | --- |
+| [AIP-127](https://google.aip.dev/127): publish an annotated HTTP binding for each RPC and use its JSON representation | **Not implemented:** independent MVC routes and JSON models; Delete binds a body, which the AIP forbids for transcoded DELETE. | **Not implemented:** the mapped descriptor does not declare `google.api.http` bindings. |
+| [AIP-136](https://google.aip.dev/136): custom side-effecting method convention | **Partial:** Send is `POST` with the matching `:send` suffix, but has no annotated body binding. | **Partial:** the method has no `Async` suffix, but uses `Send` rather than a verb plus noun and does not use the recommended request/response message names. |
+| [AIP-211](https://google.aip.dev/211): authorize before request validation | **Partial:** enabled dispatcher checks precede handler validation and reads; MVC binding may reject input first. | **Partial:** enabled checks precede handler validation and reads; deserialization and Send JSON or duration rejection can occur first. |
+| [AIP-147](https://google.aip.dev/147): omit stored endpoint credentials from subscription responses | **Enforced:** Create/List project a credential-free view. | **Enforced:** Create/List project a credential-free view. |
+| AIP-147: indicate presence of optional sensitive data without revealing it | **Not implemented:** the view has no presence flag or obfuscated value for optional metadata. | **Not implemented:** the view has neither field. |
+| [AIP-158](https://google.aip.dev/158): paginate collections | **Not implemented:** List takes only a provider filter. | **Not implemented:** List has no page size or continuation token. |
+| [AIP-164](https://google.aip.dev/164): soft delete and recovery | **Partial:** the default repository hides removed rows from List; Delete returns no resource, the view lacks delete/purge times, and a matching Create restores the row instead of a named Undelete method. A missing address is accepted. | **Partial:** List also omits removed rows; Delete returns an empty message, the view lacks delete/purge times, and Create is the only restore path. A missing address is accepted. |
+| [AIP-142](https://google.aip.dev/142): common duration type for TTL | **Partial:** `TimeSpan` JSON is not the protobuf Duration JSON representation. | **Partial:** the advertised Duration field has a wider range and coarser precision than the protobuf standard. |
+| [AIP-193](https://google.aip.dev/193): structured errors | **Partial:** exceptions mapped by the shared middleware get the structured error body; host authentication and MVC failures can take other paths. Send outcomes are application result entries, not per-transport `google.rpc.Status` values. | **Partial:** the shared interceptor maps application exceptions to canonical status with details; early server failures can bypass it. Send outcomes are application result entries, not per-transport status messages. |
 
-Sources for duration conversion: protobuf-net 3.2.56
-[`WellKnownTypes/Duration.cs`](https://github.com/protobuf-net/protobuf-net/blob/3.2.56/src/protobuf-net.Core/WellKnownTypes/Duration.cs)
-and `src/Schemata.Push.Grpc/PushOptionsSerializer.cs`.
-The standard Duration field limits are specified in
-[`google/protobuf/duration.proto`](https://github.com/protocolbuffers/protobuf/blob/main/src/google/protobuf/duration.proto).
+## See also
 
-Sources: `src/Schemata.Push.Http/Controllers/PushController.cs`,
-`src/Schemata.Push.Http/Extensions/PushHttpServiceCollectionExtensions.cs`,
-`src/Schemata.Push.Grpc/PushControlGrpcService.cs`,
-`src/Schemata.Push.Grpc/Extensions/PushGrpcServiceCollectionExtensions.cs`,
-`src/Schemata.Push.Skeleton/Models/PushSubscriptionModels.cs`,
-`src/Schemata.Push.Skeleton/IPushOwnerResolver.cs`,
-`tests/Schemata.Push.Http.Integration.Tests/PushControlShould.cs`,
-`tests/Schemata.Push.Grpc.Integration.Tests/PushControlGrpcShould.cs`.
+- [Push overview](overview.md)
+- [Subscriptions](subscriptions.md)
+- [Dispatch and Web Push delivery](dispatch.md)
+- [Transport surfaces](../transport-surfaces.md)

@@ -39,12 +39,12 @@ jobs:
           path: |
             .dotnet
             .packages
-          key: ${{ runner.os }}-packages
+          key: ${{ runner.os }}-packages-${{ hashFiles('global.json', 'Directory.Packages.props', 'eng/Versions.props') }}
 
       - name: Setup .NET
         uses: actions/setup-dotnet@v5
         with:
-          dotnet-version: 10.0.x
+          global-json-file: global.json
 
       - name: Install docfx
         run: dotnet tool install -g docfx

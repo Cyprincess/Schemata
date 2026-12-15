@@ -22,11 +22,11 @@ using Schemata.Report.Foundation.Commands;
 using Schemata.Report.Foundation.Queries;
 using Schemata.Report.Grpc;
 using ProtoBuf.Grpc.Client;
-using ProtoBuf.Grpc.Configuration;
 using Schemata.Report.Integration.Tests.Fixtures;
 using Schemata.Report.Skeleton.Entities;
 using Schemata.Scheduling.Skeleton.Entities;
 using Schemata.Resource.Grpc;
+using Schemata.Resource.Grpc.Integration.Tests.Fixtures;
 using Schemata.Resource.Grpc.Runtime;
 using Schemata.Transport.Grpc;
 using Schemata.Transport.Grpc.Proto;
@@ -47,7 +47,7 @@ public sealed class ReportConflictTransportShould
     public async Task Grpc_Snapshot_Reads_Reject_Conflict_Before_Persistence(bool list) {
         using var factory = ConflictHost();
         using var channel = factory.CreateGrpcChannel();
-        var clientFactory = ClientFactory.Create(factory.Services.GetRequiredService<BinderConfiguration>());
+        var clientFactory = ResourceTestClients.Create(factory.Services);
         var client = channel.CreateGrpcService<IResourceService<SchemataReportSnapshot, SchemataReportSnapshot, SchemataReportSnapshot, SchemataReportSnapshot>>(clientFactory);
 
         var error = await Assert.ThrowsAsync<RpcException>(async () => {
@@ -148,7 +148,7 @@ public sealed class ReportConflictTransportShould
     public async Task Grpc_Report_Crud_Rejects_Conflict_Before_Persistence(string operation) {
         using var factory = ConflictHost();
         using var channel = factory.CreateGrpcChannel();
-        var clientFactory = ClientFactory.Create(factory.Services.GetRequiredService<BinderConfiguration>());
+        var clientFactory = ResourceTestClients.Create(factory.Services);
         var client = channel.CreateGrpcService<IResourceService<SchemataReport, SchemataReport, SchemataReport, SchemataReport>>(clientFactory);
 
         var error = await Assert.ThrowsAsync<RpcException>(async () => {

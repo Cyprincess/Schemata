@@ -1,4 +1,5 @@
 using Grpc.AspNetCore.Server.Model;
+using Schemata.Transport.Grpc;
 
 namespace Schemata.Push.Grpc;
 
@@ -10,24 +11,16 @@ internal sealed class PushControlMethodProvider(PushGrpcModel model) : IServiceM
     #region IServiceMethodProvider<PushControlGrpcService> Members
 
     public void OnServiceMethodDiscovery(ServiceMethodProviderContext<PushControlGrpcService> context) {
-        context.AddUnaryMethod(
-            model.Create,
-            [],
+        context.AddSchemataUnaryMethod(model.Model, model.Create, [],
             static (service, request, call) => service.CreateAsync(request, new(service, call)).AsTask());
 
-        context.AddUnaryMethod(
-            model.List,
-            [],
+        context.AddSchemataUnaryMethod(model.Model, model.List, [],
             static (service, request, call) => service.ListAsync(request, new(service, call)).AsTask());
 
-        context.AddUnaryMethod(
-            model.Delete,
-            [],
+        context.AddSchemataUnaryMethod(model.Model, model.Delete, [],
             static (service, request, call) => service.DeleteAsync(request, new(service, call)).AsTask());
 
-        context.AddUnaryMethod(
-            model.Send,
-            [],
+        context.AddSchemataUnaryMethod(model.Model, model.Send, [],
             static (service, request, call) => service.SendAsync(request, new(service, call)).AsTask());
     }
 

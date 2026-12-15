@@ -1,7 +1,6 @@
 using Grpc.AspNetCore.Server.Model;
 using Microsoft.Extensions.DependencyInjection.Extensions;
 using Schemata.Quota.Grpc;
-using Schemata.Transport.Grpc;
 
 namespace Microsoft.Extensions.DependencyInjection;
 
@@ -12,7 +11,6 @@ public static class QuotaGrpcServiceCollectionExtensions
         services.TryAddScoped<QuotaGrpcService>();
         services.TryAddSingleton<QuotaGrpcModel>();
         services.TryAddEnumerable(ServiceDescriptor.Singleton<IServiceMethodProvider<QuotaGrpcService>, QuotaGrpcMethodProvider>());
-        services.TryAddEnumerable(ServiceDescriptor.Singleton<IGrpcServiceDescriptorContributor, QuotaGrpcServiceDescriptorContributor>());
         return services;
     }
 }

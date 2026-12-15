@@ -1,10 +1,6 @@
 <Project Sdk="Microsoft.NET.Sdk">
 
   <PropertyGroup>
-    <TargetFrameworks>net8.0;net10.0</TargetFrameworks>
-  </PropertyGroup>
-
-  <PropertyGroup>
     <Authors>Chino Chang</Authors>
     <Description>Schemata Application Framework - Resource Service for gRPC</Description>
     <PackageTags>application;business;framework;resource;grpc</PackageTags>
@@ -13,7 +9,7 @@
   <ItemGroup>
     <PackageReference Include="Grpc.AspNetCore.Server" />
     <PackageReference Include="protobuf-net" />
-    <PackageReference Include="protobuf-net.Reflection" Aliases="ProtoReflection" />
+    <PackageReference Include="protobuf-net.Grpc" />
   </ItemGroup>
 
   <ItemGroup>

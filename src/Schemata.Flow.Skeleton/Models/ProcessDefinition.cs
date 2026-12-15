@@ -16,32 +16,22 @@ namespace Schemata.Flow.Skeleton.Models;
 ///     null-valued ones via reflection.
 /// </summary>
 /// <remarks>
-///     Magic-property discovery is adapted from Automatonymous: auto-properties of known types
-///     (<see cref="Activity" />, <see cref="StartEvent" />, <see cref="EndEvent" />, <see cref="FlowEvent" />,
-///     <see cref="Message" />, <see cref="Message{TPayload}" />, <see cref="Signal" />,
-///     <see cref="Signal{TPayload}" />, <see cref="ErrorDefinition" />,
-///     <see cref="EscalationDefinition" />) are instantiated (when null) and registered on the
-///     definition collections by the base constructor. An element's name is always its property
-///     name, which makes it deterministic across definition rebuilds — property names define the
-///     persisted element identity. Labels populate <see cref="IDescriptive" /> members through a
-///     separate channel: <c>[DisplayName]</c>, <c>[Description]</c> and repeatable
-///     <c>[Localized]</c> declarations land on the element, and the same declarations on the
-///     definition class label the process itself.
-///     Pre-initialized properties keep their explicit name and are registered when absent;
-///     a pre-initialized element that belongs inside a sub-process scope must be placed into
-///     that scope's children before the base constructor runs, or not be exposed as a
-///     magic property at all.
 ///     <para>
-///         The <see cref="AllElements" />, <see cref="AllFlows" />, <see cref="ByName" />,
-///         <see cref="OutgoingBySource" />, and <see cref="IncomingByTarget" /> properties
-///         rebuild graph views from the frozen graph collections on each access.
+///         The base constructor inspects public instance properties on the derived definition.
+///         It registers existing activities, events, messages, signals, errors, and escalations.
+///         For a writable property of a supported concrete type, it creates and assigns an instance
+///         if the property is <see langword="null" />.
 ///     </para>
 ///     <para>
-///         Once the owning process registry finishes compiling and registering a definition, it
-///         calls <see cref="FlowGraphNode.Freeze" />; subsequent attempts to mutate executable
-///         graph state — element names, edges, conditions, source declarations, event-definition
-///         payload types, etc. — throw <see cref="InvalidOperationException" />. Display labels
-///         stay mutable so tooling can rename presentation strings without un-freezing the graph.
+///         The property name supplies the graph name unless the instance already has one.
+///         Display names and descriptions can change without affecting graph identity.
+///         Elements already owned by a subprocess stay in that subprocess.
+///     </para>
+///     <para>
+///         Finish wiring the graph before registration. <see cref="AllElements" /> and
+///         <see cref="AllFlows" /> return fresh snapshots that include nested subprocesses.
+///         The process registry calls <see cref="FlowGraphNode.Freeze" /> before publishing
+///         the definition, preventing further changes to the executable graph.
 ///     </para>
 /// </remarks>
 public class ProcessDefinition : FlowGraphNode, IDescriptive

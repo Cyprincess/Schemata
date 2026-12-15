@@ -5,7 +5,6 @@ using Grpc.Core;
 using Grpc.Net.Client;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.Extensions.DependencyInjection;
-using ProtoBuf.Grpc.Configuration;
 using ProtoBuf.Grpc.Client;
 using Schemata.Core.Building;
 using Schemata.Resource.Grpc.Integration.Tests.Fixtures;
@@ -81,7 +80,7 @@ public class ResourceGrpcIdempotencyShould
                 options.IdempotencyRetention = TimeSpan.FromMilliseconds(500))));
         using var http = factory.CreateClient(new() { BaseAddress = new("http://localhost") });
         using var channel = GrpcChannel.ForAddress(http.BaseAddress!, new() { HttpClient = http });
-        var clientFactory = ClientFactory.Create(factory.Services.GetRequiredService<BinderConfiguration>());
+        var clientFactory = ResourceTestClients.Create(factory.Services);
         var client = channel.CreateGrpcService<IResourceService<IdempotentOrder, IdempotentOrderRequest, IdempotentOrder, IdempotentOrder>>(clientFactory);
 
         var requestId = Guid.NewGuid().ToString();

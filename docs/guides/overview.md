@@ -1,6 +1,6 @@
 # Guides
 
-Start with a .NET 8 or .NET 10 SDK and [build the Student HTTP API](getting-started.md). Follow one path at a time. Each guide starts from a working example and ends with a way to check the result.
+Start with a .NET 10 or .NET 11 SDK and [build the Student HTTP API](getting-started.md). Follow one path at a time. Each guide starts from a working example and ends with a way to check the result.
 
 ## Build a resource API
 

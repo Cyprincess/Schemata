@@ -1,6 +1,4 @@
 using System;
-using System.Collections.Generic;
-using Schemata.Transport.Grpc.Proto;
 using Grpc.Core;
 using ProtoBuf;
 using ProtoBuf.Meta;
@@ -9,9 +7,7 @@ using Schemata.Transport.Grpc;
 namespace Schemata.Push.Grpc;
 
 /// <summary>
-///     The shared protobuf runtime model for the Push control-plane contract types. The model is
-///     built once per host at <see cref="CompatibilityLevel.Level300" /> so the gRPC marshallers and
-///     code-first clients serialize identical bytes.
+///     The host's protobuf model for Push control-plane marshalling and server reflection.
 /// </summary>
 public sealed class PushGrpcModel
 {
@@ -44,15 +40,12 @@ public sealed class PushGrpcModel
         List = Unary<ListPushSubscriptionsQuery, ListPushSubscriptionsResult>("List");
         Delete = Unary<DeletePushSubscriptionCommand, DeletePushSubscriptionResult>("Delete");
         Send = Unary<SendPushCommand, SendPushResult>("Send");
-        Methods = [GrpcMethodSchema.From(Create), GrpcMethodSchema.From(List), GrpcMethodSchema.From(Delete), GrpcMethodSchema.From(Send)];
     }
 
     public Method<CreatePushSubscriptionCommand, PushSubscriptionView> Create { get; }
     public Method<ListPushSubscriptionsQuery, ListPushSubscriptionsResult> List { get; }
     public Method<DeletePushSubscriptionCommand, DeletePushSubscriptionResult> Delete { get; }
     public Method<SendPushCommand, SendPushResult> Send { get; }
-
-    public IReadOnlyList<GrpcMethodSchema> Methods { get; }
 
     private Method<TRequest, TResponse> Unary<TRequest, TResponse>(string name) =>
         new(MethodType.Unary, ServiceName, name, Marshaller<TRequest>(), Marshaller<TResponse>());

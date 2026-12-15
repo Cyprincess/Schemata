@@ -10,7 +10,6 @@ using Schemata.Core;
 using Schemata.Core.Features;
 using Schemata.Insight.Foundation.Features;
 using Schemata.Insight.Foundation;
-using Schemata.Transport.Grpc;
 using Schemata.Transport.Grpc.Features;
 using Schemata.Transport.Grpc.Linking;
 
@@ -40,7 +39,6 @@ public sealed class SchemataInsightGrpcFeature : FeatureBase
         services.TryAddScoped<InsightGrpcService>();
         services.TryAddEnumerable(ServiceDescriptor.Singleton<IGrpcLinkTargetResolver, InsightLinkTargetResolver>());
         services.TryAddEnumerable(ServiceDescriptor.Singleton<IServiceMethodProvider<InsightGrpcService>, InsightServiceMethodProvider>());
-        services.TryAddEnumerable(ServiceDescriptor.Singleton<IGrpcServiceDescriptorContributor, InsightGrpcServiceDescriptorContributor>());
     }
 
     public override void ConfigureEndpoints(

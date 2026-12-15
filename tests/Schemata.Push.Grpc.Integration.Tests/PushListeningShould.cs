@@ -15,8 +15,6 @@ using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Infrastructure;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
-using ProtoBuf.Grpc.Client;
-using ProtoBuf.Grpc.Configuration;
 using Schemata.Abstractions.Resource;
 using Schemata.Core.Building;
 using Schemata.Entity.EntityFrameworkCore;
@@ -103,13 +101,18 @@ public sealed class PushListeningShould
             grpcHttp.DefaultRequestHeaders.Add("X-Permissions", string.Join(",", PushPolicies.List, PushPolicies.Send));
             using var channel = GrpcChannel.ForAddress(grpcAddress, new() { HttpClient = grpcHttp });
             var model = app.Services.GetRequiredService<PushGrpcModel>();
-            var grpc = channel.CreateGrpcService<IPushControlService>(ClientFactory.Create(BinderConfiguration.Create([ProtoBufMarshallerFactory.Create(model.Model)])));
-            Assert.Equal("fcm", Assert.Single((await grpc.ListAsync(new())).Subscriptions).Provider);
+            var invoker = channel.CreateCallInvoker();
+            using var list = invoker.AsyncUnaryCall(model.List, null, new(), new ListPushSubscriptionsQuery());
+            Assert.Equal("fcm", Assert.Single((await list.ResponseAsync).Subscriptions).Provider);
             const string payload = "{\"title\":\"outer\",\"data\":{\"title\":\"inner\",\"items\":[1,2.5,null]}}";
             const string target = "\"target\":{\"kind\":\"topic\",\"topic\":\"news\"}";
             var sent = await http.PostAsync("/v1/push/subscriptions:send", Json("{\"message\":" + payload + "," + target + ",\"options\":{\"priority\":\"low\",\"time_to_live\":\"-00:00:01.2345678\"}}"));
             sent.EnsureSuccessStatusCode();
-            var result = await grpc.SendAsync(new() { MessageJson = payload, TargetKind = PushTargetKind.Topic, Topic = "news", Options = new() { Priority = PushPriority.Low, TimeToLive = TimeSpan.FromTicks(-12345678) } });
+            using var send = invoker.AsyncUnaryCall(model.Send, null, new(), new SendPushCommand {
+                MessageJson = payload, TargetKind = PushTargetKind.Topic, Topic = "news",
+                Options = new() { Priority = PushPriority.Low, TimeToLive = TimeSpan.FromTicks(-12345678) },
+            });
+            var result = await send.ResponseAsync;
             var inputs = receiver.Deliveries.ToArray();
             Assert.Equal(2, inputs.Length);
             foreach (var input in inputs) {

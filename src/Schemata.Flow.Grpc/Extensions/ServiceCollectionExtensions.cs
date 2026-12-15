@@ -7,7 +7,6 @@ using Schemata.Flow.Grpc;
 using Schemata.Flow.Grpc.Services;
 using Schemata.Flow.Skeleton.Entities;
 using Schemata.Core.Building;
-using Schemata.Transport.Grpc;
 using Schemata.Flow.Grpc.Linking;
 using Schemata.Transport.Grpc.Linking;
 
@@ -21,8 +20,7 @@ public static class ServiceCollectionExtensions
 {
     /// <summary>
     ///     Declares process, token and transition as gRPC resources with the Flow method set for the
-    ///     host-selected entity types, and registers the process-definition service plus its proto
-    ///     contributor.
+    ///     host-selected entity types, and registers the process-definition service.
     /// </summary>
     /// <typeparam name="TProcess">The persisted process entity type registered by the host.</typeparam>
     /// <typeparam name="TToken">The persisted token entity type registered by the host.</typeparam>
@@ -59,9 +57,6 @@ public static class ServiceCollectionExtensions
         services.TryAddScoped<ProcessDefinitionService>();
         services.TryAddEnumerable(ServiceDescriptor.Singleton<IGrpcLinkTargetResolver, FlowGrpcLinkTargetResolver>());
         services.TryAddEnumerable(ServiceDescriptor.Singleton<IServiceMethodProvider<ProcessDefinitionService>, FlowServiceMethodProvider>());
-        services.TryAddEnumerable(ServiceDescriptor.Singleton<IGrpcServiceDescriptorContributor, FlowGrpcServiceDescriptorContributor>());
-
-        services.TryAddEnumerable(ServiceDescriptor.Singleton<IProtoTypeContributor, FlowProtoTypeContributor<TProcess, TToken, TTransition>>());
 
         return services;
     }

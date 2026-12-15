@@ -34,8 +34,8 @@ public static class CelParser
         var bang              = Parsers.Terms.Char('!');
         var singleQuote       = Parsers.Terms.Char('\'');
         var doubleQuote       = Parsers.Terms.Char('"');
-        var singleTripleQuote = Parsers.Terms.Text("'''");
-        var doubleTripleQuote = Parsers.Terms.Text("\"\"\"");
+        var singleTripleQuote = Parsers.Literals.Text("'''");
+        var doubleTripleQuote = Parsers.Literals.Text("\"\"\"");
 
         var identifier = Parsers.Terms.Pattern(c => Character.IsIdentifierPart(c) || c > 127)
                                 .Then((_, s) => s.Span.ToString());
@@ -45,8 +45,8 @@ public static class CelParser
         var @null     = WithWordBoundary(Parsers.Terms.Text("null", true)).Then<CelNode>(_ => new CelConstant(null));
         var hexDigits = Parsers.Terms.Pattern(IsHexDigit);
         var digits    = Parsers.Terms.Pattern(char.IsDigit);
-        var sign      = Parsers.ZeroOrOne(Parsers.Terms.Char('+').Or(Parsers.Terms.Char('-')));
-        var exponent  = Parsers.Terms.Char('e').Or(Parsers.Terms.Char('E')).And(sign).And(digits);
+        var sign      = Parsers.Terms.Char('+').Or(Parsers.Terms.Char('-')).Optional();
+        var exponent  = Parsers.Terms.Char('e').Or(Parsers.Terms.Char('E')).AndSkip(sign).And(digits);
         var hexUint = Parsers.Terms.Text("0x", true)
                              .SkipAnd(hexDigits)
                              .And(Parsers.Terms.Text("u", true))
@@ -60,11 +60,11 @@ public static class CelParser
         var hexInt = Parsers.Terms.Text("0x", true)
                             .SkipAnd(hexDigits)
                             .Then<CelNode>((ctx, n) => new CelConstant(ParseIntHex(ctx, n.Span.ToString())));
+        var optionalExponent = exponent.Optional();
         var decimalWithDot
-            = Parsers.Capture(
-                sign.And(digits).And(Parsers.Terms.Char('.')).And(digits).And(Parsers.ZeroOrOne(exponent)));
+            = Parsers.Capture(sign.And(digits).And(Parsers.Terms.Char('.')).And(digits).AndSkip(optionalExponent));
         var decimalLeadingDot
-            = Parsers.Capture(sign.And(Parsers.Terms.Char('.')).And(digits).And(Parsers.ZeroOrOne(exponent)));
+            = Parsers.Capture(sign.And(Parsers.Terms.Char('.')).And(digits).AndSkip(optionalExponent));
         var decimalWithExponent = Parsers.Capture(sign.And(digits).And(exponent));
         var @double = decimalWithDot.Or(decimalLeadingDot).Or(decimalWithExponent)
                                      .Then<CelNode>((_, s) => new CelConstant(
@@ -75,12 +75,10 @@ public static class CelParser
         var singleQuoted  = Parsers.Between(singleQuote, QuotedContent('\''), singleQuote);
         var doubleQuoted  = Parsers.Between(doubleQuote, QuotedContent('"'), doubleQuote);
         var quotedLiteral = singleQuoted.Or(doubleQuoted);
-        var singleTripleQuoted = Parsers.Between(singleTripleQuote,
-                                                 Parsers.AnyCharBefore(singleTripleQuote, true, true),
-                                                 singleTripleQuote);
-        var doubleTripleQuoted = Parsers.Between(doubleTripleQuote,
-                                                 Parsers.AnyCharBefore(doubleTripleQuote, true, true),
-                                                 doubleTripleQuote);
+        var singleTripleQuoted = Parsers.SkipWhiteSpace(singleTripleQuote)
+           .SkipAnd(Parsers.AnyCharBefore(singleTripleQuote, canBeEmpty: true, failOnEof: true, consumeDelimiter: true));
+        var doubleTripleQuoted = Parsers.SkipWhiteSpace(doubleTripleQuote)
+           .SkipAnd(Parsers.AnyCharBefore(doubleTripleQuote, canBeEmpty: true, failOnEof: true, consumeDelimiter: true));
         var tripleQuotedLiteral = singleTripleQuoted.Or(doubleTripleQuoted);
 
         var normalString = quotedLiteral.Then<CelNode>((ctx, s) => new CelConstant(DecodeString(ctx, s)));
@@ -99,19 +97,17 @@ public static class CelParser
                  .SkipAnd(Parsers.Between(lparen, expression, rparen))
                  .Then<CelNode>(arg => new CelCall("has", [arg]));
 
-        var arguments = Parsers.Between(lparen, Parsers.ZeroOrOne(Parsers.Separated(comma, expression)), rparen)
-                               .Then(args => args ?? []);
+        var arguments = Parsers.Between(lparen, Parsers.Separated(comma, expression, min: 0), rparen);
 
         var call = identifier.And(arguments).Then<CelNode>(c => new CelCall(c.Item1, c.Item2));
 
-        var list = Parsers.Between(lbracket, Parsers.ZeroOrOne(Parsers.Separated(comma, expression)), rbracket)
-                          .Then<CelNode>(items => new CelList(items ?? []));
+        var list = Parsers.Between(lbracket, Parsers.Separated(comma, expression, min: 0), rbracket)
+                          .Then<CelNode>(items => new CelList(items));
 
         var mapEntry = expression.And(colon.SkipAnd(expression))
                                  .Then(e => new KeyValuePair<CelNode, CelNode>(e.Item1, e.Item2));
-        var map = Parsers.Between(lbrace, Parsers.ZeroOrOne(Parsers.Separated(comma, mapEntry)), rbrace)
-                         .Then<CelNode>(entries => new CelMap(
-                                            entries ?? []));
+        var map = Parsers.Between(lbrace, Parsers.Separated(comma, mapEntry, min: 0), rbrace)
+                         .Then<CelNode>(entries => new CelMap(entries));
 
         var identifierNode = identifier.Then<CelNode>(name => new CelIdentifier(name));
         var composite      = Parsers.Between(lparen, expression, rparen);
@@ -125,7 +121,7 @@ public static class CelParser
                       .Or(map)
                       .Or(identifierNode)
                       .Or(composite);
-        var memberSuffix = dot.SkipAnd(identifier.And(Parsers.ZeroOrOne(arguments)))
+        var memberSuffix = dot.SkipAnd(identifier.And(arguments.Optional()))
                               .Then<object>(s => s);
         var indexSuffix = Parsers.Between(lbracket, expression, rbracket)
                                  .Then<object>(i => i);
@@ -155,25 +151,25 @@ public static class CelParser
                                         .Or(Parsers.Terms.Text(">="))
                                         .Or(Parsers.Terms.Text("<"))
                                         .Or(Parsers.Terms.Text(">"))
-                                        .Or(WithWordBoundary(Parsers.Terms.Text("in", true)));
+                                        .Or(WithWordBoundary(Parsers.Terms.Text("in", true, returnMatchedText: true)));
 
-        var comparison = additive.And(Parsers.ZeroOrOne(comparisonOperator.And(additive)))
-                                 .Then<CelNode>(c => c.Item2.Item2 is null
-                                                    ? c.Item1
-                                                    : new CelBinary(c.Item2.Item1, c.Item1, c.Item2.Item2));
+        var comparison = additive.And(comparisonOperator.And(additive).Optional())
+                                 .Then<CelNode>(c => c.Item2.TryGetValue(out var comparison)
+                                                    ? new CelBinary(comparison.Item1, c.Item1, comparison.Item2)
+                                                    : c.Item1);
 
         var and = comparison.LeftAssociative((Parsers.Terms.Text("&&"),
                                               (left, right) => new CelBinary("&&", left, right)));
 
         var or = and.LeftAssociative((Parsers.Terms.Text("||"), (left, right) => new CelBinary("||", left, right)));
 
-        var conditional = or.And(Parsers.ZeroOrOne(question.SkipAnd(expression).And(colon.SkipAnd(expression))))
-                            .Then<CelNode>(c => c.Item2.Item2 is null
-                                               ? c.Item1
-                                               : new CelConditional(c.Item1, c.Item2.Item1, c.Item2.Item2));
+        var conditional = or.And(question.SkipAnd(expression).And(colon.SkipAnd(expression)).Optional())
+                            .Then<CelNode>(c => c.Item2.TryGetValue(out var branches)
+                                               ? new CelConditional(c.Item1, branches.Item1, branches.Item2)
+                                               : c.Item1);
 
         expression.Parser = conditional;
-        Expression        = expression.Compile();
+        Expression        = expression;
     }
 
     private static Parser<string> WithWordBoundary(Parser<string> parser) {
@@ -189,9 +185,9 @@ public static class CelParser
             var suffix = suffixes[i];
             node = suffix switch {
                 CelNode index => new CelIndex(node, index),
-                ValueTuple<string, IReadOnlyList<CelNode>> member => member.Item2 is null
-                    ? new CelMember(node, member.Item1)
-                    : new CelMemberCall(node, member.Item1, member.Item2),
+                ValueTuple<string, Option<IReadOnlyList<CelNode>>> member => member.Item2.TryGetValue(out var args)
+                    ? new CelMemberCall(node, member.Item1, args)
+                    : new CelMember(node, member.Item1),
                 var _ => node,
             };
         }

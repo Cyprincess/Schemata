@@ -1,120 +1,66 @@
 # gRPC Transport
 
-Expose the `Student` resource over gRPC alongside its HTTP endpoints, using code-first protobuf-net serialization.
-This is a transport branch: it follows [Authorization](authorization.md) in the full sequence, but it
-only requires the HTTP Student resource from [Getting Started](getting-started.md).
-
-Examples are source-traced fragments, not an executed client/server sample. Retain the prerequisite
-web project's implicit `System`, ASP.NET Core, and DI imports. The client requires the shared DTO
-types and their namespaces from the Object Mapping guide.
+Expose the Student resource over gRPC alongside the HTTP endpoint from [Getting Started](getting-started.md). If you followed [Authorization](authorization.md), retain its security configuration. Install [grpcurl](https://github.com/fullstorydev/grpcurl#installation) to discover and call the service.
 
 ## Add the package
 
-`Schemata.Application.Complex.Targets` already includes `Schemata.Resource.Grpc`. Composing packages by hand:
+`Schemata.Application.Complex.Targets` includes `Schemata.Resource.Grpc`. If composing packages by hand, add the adapter:
 
 ```shell
 dotnet add package --prerelease Schemata.Resource.Grpc
 ```
 
-## Enable gRPC transport
+## Enable gRPC
 
-`MapGrpc()` is an extension on `SchemataResourceBuilder` that activates the gRPC transport and returns the
-same builder. Replace the final HTTP-only resource registration with the merged transport registration:
+Inside the existing `UseSchemata` callback, add `MapGrpc()` alongside `MapHttp()` before registering the resource. Keep any options already configured on that builder:
 
 ```csharp
+using Microsoft.AspNetCore.Builder;
+
+// Inside the existing UseSchemata callback:
 schema.UseResource()
       .MapHttp()
       .MapGrpc()
       .Use<Student, StudentRequest, StudentDetail, StudentSummary>();
 ```
 
-Keep options already enabled by earlier guides ahead of `MapHttp()` — for example, `UseAip()`,
-`UseOrdering()`, and, if you completed Access Control, `WithAuthorization()`. If you skipped Object
-Mapping, use the established shorthand instead:
+This registration uses the four canonical-name types from [Object Mapping](object-mapping.md). On the single-type Getting Started branch, keep `.Use<Student>()` as the last call. If you previously supplied an explicit endpoint selector on `Use`, remove the HTTP-only restriction or select both transports.
 
-```csharp
-schema.UseResource()
-      .MapHttp()
-      .MapGrpc()
-      .Use<Student>();
-```
+## Add a local HTTP/2 listener
 
-All four types must implement `ICanonicalName`. The first registration is the continuation of the
-full guide chain; the second is the Getting Started branch.
+Merge these endpoints into `appsettings.Development.json` to keep the HTTP tutorial endpoint and add a separate plaintext HTTP/2 endpoint for gRPC:
 
-## Add protobuf-net attributes
-
-Code-first gRPC needs protobuf-net field numbers on the serialized types. Add `[ProtoContract]` and
-`[ProtoMember]` to `Student`:
-
-```csharp
-using System.ComponentModel.DataAnnotations;
-using Microsoft.EntityFrameworkCore;
-using ProtoBuf;
-using Schemata.Abstractions.Entities;
-
-[ProtoContract]
-[PrimaryKey(nameof(Uid))]
-[CanonicalName("students/{student}")]
-public class Student : IIdentifier, ICanonicalName, ITimestamp, ISoftDelete, IConcurrency
+```json
 {
-    [ProtoMember(1)] public Guid      Uid           { get; set; }
-    [ProtoMember(2)] public string?   Name          { get; set; }
-    [ProtoMember(3)] public string?   CanonicalName { get; set; }
-    [ProtoMember(4)] public string?   FullName      { get; set; }
-    [ProtoMember(5)] public int       Age           { get; set; }
-    [ProtoMember(6)] public DateTime? CreateTime    { get; set; }
-    [ProtoMember(7)] public DateTime? UpdateTime    { get; set; }
-    [ProtoMember(8)] public DateTime? DeleteTime    { get; set; }
-    [ProtoMember(9)] public DateTime? PurgeTime     { get; set; }
-    [ProtoMember(10)]
-    [ConcurrencyCheck]
-    public Guid Timestamp { get; set; }
+  "Kestrel": {
+    "Endpoints": {
+      "Http": { "Url": "http://localhost:5000", "Protocols": "Http1" },
+      "Grpc": { "Url": "http://localhost:5002", "Protocols": "Http2" }
+    }
+  }
 }
 ```
 
-## How it works
-
-The gRPC transport synthesizes a service per resource and delegates to the same operation handlers as HTTP, so
-authorization, validation, timestamps, and soft-delete apply identically across both transports. The service is
-named `StudentService` and its RPCs are `ListStudents`, `GetStudent`, `CreateStudent`, `UpdateStudent`, and
-`DeleteStudent`. Field names match the HTTP JSON, and gRPC reflection is enabled once any gRPC resource is
-registered. Service synthesis and wire naming are covered in
-[gRPC Transport](../documents/resource/grpc-transport.md).
+Start the app with `dotnet run` in the Development environment. Use TLS for a deployed endpoint and omit `-plaintext` when calling it.
 
 ## Verify
 
-```shell
-dotnet run
-```
+The generated resource RPCs run the same handlers as HTTP. Discover the service's name and message fields through reflection, then invoke its List method:
 
 ```shell
-# Discover services
-grpcurl -plaintext localhost:5000 list
-
-# List students
-grpcurl -plaintext -d '{}' localhost:5000 StudentService/ListStudents
+grpcurl -plaintext localhost:5002 list
+grpcurl -plaintext localhost:5002 describe StudentService
+grpcurl -plaintext -d '{}' localhost:5002 StudentService/ListStudents
 ```
 
-From a .NET client:
-
-```csharp
-using Grpc.Net.Client;
-using ProtoBuf.Grpc.Client;
-using Schemata.Abstractions.Resource;
-using Schemata.Resource.Grpc;
-
-var channel = GrpcChannel.ForAddress("http://localhost:5000");
-var client  = channel.CreateGrpcService<IResourceService<Student, StudentRequest, StudentDetail, StudentSummary>>();
-var result  = await client.ListAsync(new ListRequest());
-```
+`StudentService` is unqualified for the guide's global-namespace `Student`. If you assigned a namespace or resource package, use the qualified name from `list`. Instance RPC requests use the full canonical `name`, not the final path segment. To call `GetStudent`, send `name` from a listed item in the JSON request passed to `grpcurl`; it encodes that input using the reflected protobuf message rather than sending HTTP JSON to the Resource controller.
 
 ## Next steps
 
-- [Multi-Tenancy](multi-tenancy.md) — tenant resolvers cover both HTTP and gRPC requests
-- [Authorization](authorization.md) — issue bearer tokens that authenticate both transports
-- [Event Bus](event-bus.md) — publish domain events from either transport
+- [Access control](access-control.md) applies permissions to the operations behind both transports.
+- [Event bus](event-bus.md) shows how to publish events from a handler.
 
 ## See also
 
-- [gRPC Transport](../documents/resource/grpc-transport.md) — service synthesis, naming, and error mapping
+- [gRPC transport reference](../documents/resource/grpc-transport.md) for RPCs, descriptors and status trailers.
+- [Security](../documents/security.md) for authorization metadata and pipeline behavior.

@@ -11,10 +11,9 @@ using Schemata.Messaging.Skeleton;
 namespace Schemata.Flow.Grpc.Services;
 
 /// <summary>Lists registry-backed Flow process definitions for gRPC clients.</summary>
-public sealed class ProcessDefinitionService(IQueryDispatcher dispatcher) : IProcessDefinitionService
+public sealed class ProcessDefinitionService(IQueryDispatcher dispatcher)
 {
-    #region IProcessDefinitionService Members
-
+    /// <summary>Lists registered process definitions matching the requested name and version.</summary>
     public async ValueTask<ListResultBase<ProcessDefinitionInfo, ProcessDefinitionInfo>> ListProcessDefinitionsAsync(
         ListProcessDefinitionsRequest request,
         CallContext context = default
@@ -23,6 +22,4 @@ public sealed class ProcessDefinitionService(IQueryDispatcher dispatcher) : IPro
             new(request.DefinitionName, request.DefinitionVersion), context.CancellationToken);
         return new() { Entities = results.ToList() };
     }
-
-    #endregion
 }

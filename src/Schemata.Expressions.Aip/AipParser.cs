@@ -126,19 +126,22 @@ public static class AipParser
 
         var args = arg.And(Parsers.ZeroOrMany(comma.SkipAnd(arg))).Then(a => a.Item2.Prepend(a.Item1).ToArray());
 
-        var function = path.And(Parsers.Between(lparen, Parsers.ZeroOrOne(args), rparen))
-                           .Then((c, f) => new Function(c.Scanner.Cursor.Position, f.Item1, f.Item2));
+        var function = path.And(Parsers.Between(lparen, args.Optional(), rparen))
+                           .Then((c, f) => new Function(c.Scanner.Cursor.Position, f.Item1, f.Item2.OrDefault()));
 
         comparable.Parser = function.Then<IComparableArg>(c => c).Or(member.Then<IComparableArg>(c => c));
 
-        var restriction = comparable.And(Parsers.ZeroOrOne(comparator.And(arg)))
-                                    .Then((c, r) => new Restriction(c.Scanner.Cursor.Position, r.Item1, r.Item2));
+        var restriction = comparable.And(comparator.And(arg).Optional())
+                                    .Then((c, r) => new Restriction(
+                                              c.Scanner.Cursor.Position,
+                                              r.Item1,
+                                              r.Item2.TryGetValue(out var comparison) ? comparison : null));
 
         var simple = restriction.Then<ISimple>(s => s).Or(composite.Then<ISimple>(s => s));
 
-        var term = Parsers.ZeroOrOne(not.Or(minus.Then<string>(_ => "-")))
-                          .And(simple)
-                          .Then((c, t) => new Term(c.Scanner.Cursor.Position, t.Item1, t.Item2));
+        var term = not.Or(minus.Then<string>(_ => "-")).Optional()
+                      .And(simple)
+                      .Then((c, t) => new Term(c.Scanner.Cursor.Position, t.Item1.OrDefault(), t.Item2));
 
         var factor = term.And(Parsers.ZeroOrMany(or.SkipAnd(term)))
                          .Then((c, f) => new Factor(c.Scanner.Cursor.Position, f.Item1, f.Item2));
@@ -148,7 +151,7 @@ public static class AipParser
         filter.Parser = sequence.And(Parsers.ZeroOrMany(and.SkipAnd(sequence)))
                                 .Then((c, f) => new Filter(c.Scanner.Cursor.Position, f.Item1, f.Item2));
 
-        Filter = filter.Compile();
+        Filter = filter;
     }
 
     private static Parser<string> WithWordBoundary(Parser<string> parser) {

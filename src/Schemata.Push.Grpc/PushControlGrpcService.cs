@@ -17,8 +17,7 @@ using Schemata.Push.Skeleton.Models;
 
 namespace Schemata.Push.Grpc;
 
-public sealed class PushControlGrpcService(IRequestDispatcher dispatcher) : IPushControlService
-
+public sealed class PushControlGrpcService(IRequestDispatcher dispatcher)
 {
     public async ValueTask<PushSubscriptionView> CreateAsync(CreatePushSubscriptionCommand request, CallContext context = default) {
         var result = await dispatcher.SendAsync<CreatePushControlRequest, PushSubscriptionInfo?>(

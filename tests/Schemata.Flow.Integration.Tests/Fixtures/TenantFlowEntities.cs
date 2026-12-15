@@ -1,7 +1,6 @@
 using System;
 using System.ComponentModel.DataAnnotations.Schema;
 using System.Text.Json.Serialization;
-using ProtoBuf;
 using Schemata.Abstractions.Entities;
 using Schemata.Flow.Skeleton.Entities;
 
@@ -13,7 +12,7 @@ namespace Schemata.Flow.Integration.Tests.Fixtures;
 [Index(nameof(TenantUid), nameof(DefinitionName), nameof(IdempotencyKey), Filter = "TenantUid IS NOT NULL")]
 public sealed class TenantProcess : SchemataProcess, ITenant
 {
-    [JsonIgnore, ProtoIgnore]
+    [JsonIgnore]
     public Guid? TenantUid { get; set; }
 }
 
@@ -21,7 +20,7 @@ public sealed class TenantProcess : SchemataProcess, ITenant
 [CanonicalName("processes/{process}/tokens/{token}")]
 public sealed class TenantProcessToken : SchemataProcessToken, ITenant
 {
-    [JsonIgnore, ProtoIgnore]
+    [JsonIgnore]
     public Guid? TenantUid { get; set; }
 }
 
@@ -29,7 +28,7 @@ public sealed class TenantProcessToken : SchemataProcessToken, ITenant
 [CanonicalName("processes/{process}/transitions/{transition}")]
 public sealed class TenantProcessTransition : SchemataProcessTransition, ITenant
 {
-    [JsonIgnore, ProtoIgnore]
+    [JsonIgnore]
     public Guid? TenantUid { get; set; }
 }
 
@@ -37,7 +36,7 @@ public sealed class TenantProcessTransition : SchemataProcessTransition, ITenant
 [CanonicalName("process-compensations/{process_compensation}")]
 public sealed class TenantProcessCompensation : SchemataProcessCompensation, ITenant
 {
-    [JsonIgnore, ProtoIgnore]
+    [JsonIgnore]
     public Guid? TenantUid { get; set; }
 }
 
@@ -45,7 +44,7 @@ public sealed class TenantProcessCompensation : SchemataProcessCompensation, ITe
 [Index(nameof(TenantUid), nameof(Subject), nameof(Process))]
 public sealed class TenantProcessParticipant : SchemataProcessParticipant, ITenant
 {
-    [JsonIgnore, ProtoIgnore]
+    [JsonIgnore]
     public Guid? TenantUid { get; set; }
 }
 
@@ -56,7 +55,7 @@ public sealed class TenantProcessParticipant : SchemataProcessParticipant, ITena
 [Index(nameof(TenantUid), nameof(Process), nameof(Name), Filter = "TenantUid IS NOT NULL AND Token IS NULL")]
 public sealed class TenantProcessSource : SchemataProcessSource, ITenant
 {
-    [JsonIgnore, ProtoIgnore]
+    [JsonIgnore]
     public Guid? TenantUid { get; set; }
 }
 
@@ -65,6 +64,6 @@ public sealed class TenantProcessSource : SchemataProcessSource, ITenant
 [Index(nameof(TenantUid), nameof(RequestId), Filter = "TenantUid IS NOT NULL")]
 public sealed class TenantFlowEffectIntent : SchemataFlowEffectIntent, ITenant
 {
-    [JsonIgnore, ProtoIgnore]
+    [JsonIgnore]
     public Guid? TenantUid { get; set; }
 }

@@ -14,8 +14,6 @@ using Microsoft.EntityFrameworkCore.Infrastructure;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
-using ProtoBuf.Grpc.Client;
-using ProtoBuf.Grpc.Configuration;
 using Schemata.Abstractions.Resource;
 using Schemata.Core;
 using Schemata.Core.Building;
@@ -104,14 +102,12 @@ public sealed class PushGrpcFeatureShould
             http.DefaultRequestHeaders.Add("X-Owner", "users/operator");
             http.DefaultRequestHeaders.Add("X-Permissions", PushPolicies.Send);
             using var channel = GrpcChannel.ForAddress(grpcAddress, new() { HttpClient = http });
-            var model  = app.Services.GetRequiredService<PushGrpcModel>();
-            var client = channel.CreateGrpcService<IPushControlService>(
-                ClientFactory.Create(BinderConfiguration.Create([ProtoBufMarshallerFactory.Create(model.Model)])));
-
-            var result = await client.SendAsync(new() {
+            var model = app.Services.GetRequiredService<PushGrpcModel>();
+            using var call = channel.CreateCallInvoker().AsyncUnaryCall(model.Send, null, new(), new SendPushCommand {
                 MessageJson = "{\"title\":\"hi\"}",
                 TargetKind  = PushTargetKind.Broadcast,
             });
+            var result = await call.ResponseAsync;
 
             var ok = Assert.Single(result.Outcomes, o => o.Transport == "ok");
             Assert.Equal(TransportStatus.Sent, ok.Status);

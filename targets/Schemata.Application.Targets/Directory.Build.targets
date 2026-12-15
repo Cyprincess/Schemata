@@ -1,29 +1,12 @@
 <Project>
 
-  <Import Project="$(MSBuildThisFileDirectory)..\..\Directory.Build.targets" />
-
-  <!--
-    Single composition owner for variant-dependent items (Use* composition switches);
-    variant-independent defaults stay in Directory.Build.props. Item conditions here see
-    the final property table regardless of import position. Item removals in this file
-    (None Remove) run after the SDK default item globs because item groups evaluate in
-    document order.
-  -->
-
-  <ItemGroup Condition=" '$(UseDSLTargets)' == 'true' ">
-    <None Include="..\..\artifacts\bin\Schemata.Modeling.Generator\$(Configuration)\netstandard2.0\Parlot.dll" Pack="true" PackagePath="analyzers/dotnet/cs" Visible="false" />
-    <None Include="..\..\artifacts\bin\Schemata.Modeling.Generator\$(Configuration)\netstandard2.0\Schemata.Modeling.Generator.dll" Pack="true" PackagePath="analyzers/dotnet/cs" Visible="false" />
-    <ProjectReference Include="..\..\generators\Schemata.Modeling.Generator\Schemata.Modeling.Generator.csproj" OutputItemType="Analyzer" ReferenceOutputAssembly="false" />
-  </ItemGroup>
+  <Import Project="$(MSBuildThisFileDirectory)..\Directory.Build.targets" />
 
   <ItemGroup Condition=" '$(UseModularTargets)' == 'true' ">
     <ProjectReference Include="..\..\src\Schemata.Modular\Schemata.Modular.csproj" />
     <None Include="$(MSBuildThisFileDirectory)Schemata.Application.Modular.Targets.targets" Pack="true">
       <PackagePath>build\$(AssemblyName).targets</PackagePath>
     </None>
-  </ItemGroup>
-  <ItemGroup Condition=" '$(UseModularTargets)' == '' ">
-    <None Remove="Schemata.Application.Modular.Targets.targets" />
   </ItemGroup>
 
   <ItemGroup Condition=" '$(UseTenancy)' == 'true' ">
@@ -46,17 +29,15 @@
     <ProjectReference Include="..\..\src\Schemata.Mapping.Mapster\Schemata.Mapping.Mapster.csproj" />
   </ItemGroup>
 
-  <ItemGroup Condition=" '$(UseRepository)' == 'true' ">
-    <ProjectReference Include="..\..\src\Schemata.Entity.Repository\Schemata.Entity.Repository.csproj" />
+  <ItemGroup Condition=" '$(UseResourceGrpc)' == 'true' or '$(UseResourceHttp)' == 'true' ">
+    <ProjectReference Include="..\..\src\Schemata.Resource.Foundation\Schemata.Resource.Foundation.csproj" />
   </ItemGroup>
 
   <ItemGroup Condition=" '$(UseResourceGrpc)' == 'true' ">
-    <ProjectReference Include="..\..\src\Schemata.Resource.Foundation\Schemata.Resource.Foundation.csproj" />
     <ProjectReference Include="..\..\src\Schemata.Resource.Grpc\Schemata.Resource.Grpc.csproj" />
   </ItemGroup>
 
   <ItemGroup Condition=" '$(UseResourceHttp)' == 'true' ">
-    <ProjectReference Include="..\..\src\Schemata.Resource.Foundation\Schemata.Resource.Foundation.csproj" />
     <ProjectReference Include="..\..\src\Schemata.Resource.Http\Schemata.Resource.Http.csproj" />
   </ItemGroup>
 

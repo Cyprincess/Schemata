@@ -3,7 +3,6 @@ using System.Reflection;
 using Grpc.Net.Client;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Mvc.Testing;
-using Microsoft.Extensions.DependencyInjection;
 using ProtoBuf.Grpc.Configuration;
 
 namespace Schemata.Resource.Grpc.Integration.Tests.Fixtures;
@@ -21,8 +20,6 @@ public class WebAppFactory : WebApplicationFactory<Program>
     }
 
     public (GrpcChannel Channel, ClientFactory Client) CreateGrpcChannelWithClient() {
-        var channel = CreateGrpcChannel();
-        var binder  = Services.GetRequiredService<BinderConfiguration>();
-        return (channel, ClientFactory.Create(binder));
+        return (CreateGrpcChannel(), ResourceTestClients.Create(Services));
     }
 }

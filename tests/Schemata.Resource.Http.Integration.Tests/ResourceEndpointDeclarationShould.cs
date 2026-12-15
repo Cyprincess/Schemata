@@ -11,10 +11,9 @@ using Grpc.Net.Client;
 using Grpc.Reflection.V1Alpha;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Mvc.Testing;
-using Microsoft.Extensions.DependencyInjection;
 using ProtoBuf.Grpc.Client;
-using ProtoBuf.Grpc.Configuration;
 using Schemata.Resource.Grpc;
+using Schemata.Resource.Grpc.Integration.Tests.Fixtures;
 using Schemata.Resource.Http.Integration.Tests.Fixtures;
 using Xunit;
 
@@ -70,7 +69,7 @@ public class ResourceEndpointDeclarationShould : IClassFixture<WebAppFactory>
         using var http = factory.CreateClient(new() { BaseAddress = new("http://localhost") });
         using var channel = GrpcChannel.ForAddress(http.BaseAddress!, new() { HttpClient = http });
         var client = channel.CreateGrpcService<IResourceService<GrpcNote, GrpcNote, GrpcNote, GrpcNote>>(
-            ClientFactory.Create(factory.Services.GetRequiredService<BinderConfiguration>()));
+            ResourceTestClients.Create(factory.Services));
 
         var created = await client.CreateAsync(new() { Label = "gRPC declaration" });
         Assert.StartsWith("grpcNotes/consumer-", created!.CanonicalName);
@@ -104,7 +103,7 @@ public class ResourceEndpointDeclarationShould : IClassFixture<WebAppFactory>
         using var http = factory.CreateClient(new() { BaseAddress = new("http://localhost") });
         using var channel = GrpcChannel.ForAddress(http.BaseAddress!, new() { HttpClient = http });
         var client = channel.CreateGrpcService<IResourceService<HttpNote, HttpNote, HttpNote, HttpNote>>(
-            ClientFactory.Create(factory.Services.GetRequiredService<BinderConfiguration>()));
+            ResourceTestClients.Create(factory.Services));
 
         using var created = await http.PostAsJsonAsync("/v1/httpNotes", new { label = "Explicit unrestricted" });
         Assert.Equal(HttpStatusCode.Created, created.StatusCode);

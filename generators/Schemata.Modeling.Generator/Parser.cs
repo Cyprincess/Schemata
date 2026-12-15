@@ -90,16 +90,16 @@ internal static partial class Parser
         // ── String literals ─────────────────────────────────────────
 
         // Triple-single-quoted: '''...'''
-        var tripleSingleQuote = Terms.Text("'''");
-        var tripleSingleString = tripleSingleQuote
-                                .SkipAnd(AnyCharBefore(tripleSingleQuote, true, consumeDelimiter: true))
-                                .Then<IExpression>(span => new Literal(span.ToString()));
+        var tripleSingleQuote = Literals.Text("'''");
+        var tripleSingleContent = SkipWhiteSpace(tripleSingleQuote)
+           .SkipAnd(AnyCharBefore(tripleSingleQuote, true, consumeDelimiter: true));
+        var tripleSingleString = tripleSingleContent.Then<IExpression>(span => new Literal(span.ToString()));
 
         // Triple-double-quoted: """..."""
-        var tripleDoubleQuote = Terms.Text("\"\"\"");
-        var tripleDoubleString = tripleDoubleQuote
-                                .SkipAnd(AnyCharBefore(tripleDoubleQuote, true, consumeDelimiter: true))
-                                .Then<IExpression>(span => new Literal(span.ToString()));
+        var tripleDoubleQuote = Literals.Text("\"\"\"");
+        var tripleDoubleContent = SkipWhiteSpace(tripleDoubleQuote)
+           .SkipAnd(AnyCharBefore(tripleDoubleQuote, true, consumeDelimiter: true));
+        var tripleDoubleString = tripleDoubleContent.Then<IExpression>(span => new Literal(span.ToString()));
 
         // Standard single or double quoted
         var quoted = Terms.String().Then<IExpression>(span => new Literal(span.ToString()));
@@ -134,14 +134,14 @@ internal static partial class Parser
         var expression = Deferred<IExpression>();
 
         // Function call: name( [arg {, arg}] )
-        var args = Separated(comma, expression);
+        var args = Separated(comma, expression, min: 0);
 
-        var call = QualifiedName.And(Between(open, ZeroOrOne(args), close))
+        var call = QualifiedName.And(Between(open, args, close))
                                 .Then<IExpression>(pair => {
                                      var                         name = pair.Item1;
                                      var                         args = pair.Item2;
                                      ImmutableArray<IExpression> array;
-                                     if (args is null || args.Count == 0) {
+                                     if (args.Count == 0) {
                                          array = ImmutableArray<IExpression>.Empty;
                                      } else {
                                          var builder = ImmutableArray.CreateBuilder<IExpression>(args.Count);
@@ -164,17 +164,13 @@ internal static partial class Parser
         // but function call requires parens).
         expression.Parser = Literal.Or(call).Or(reference);
 
-        Expression = expression.Compile();
+        Expression = expression;
 
         // ── String value (returns string, not IExpression) ────────────
 
-        var tripleSingleStringValue = tripleSingleQuote
-                                     .SkipAnd(AnyCharBefore(tripleSingleQuote, true, consumeDelimiter: true))
-                                     .Then(span => span.ToString());
+        var tripleSingleStringValue = tripleSingleContent.Then(span => span.ToString());
 
-        var tripleDoubleStringValue = tripleDoubleQuote
-                                     .SkipAnd(AnyCharBefore(tripleDoubleQuote, true, consumeDelimiter: true))
-                                     .Then(span => span.ToString());
+        var tripleDoubleStringValue = tripleDoubleContent.Then(span => span.ToString());
 
         var quotedValue = Terms.String().Then(span => span.ToString());
 
@@ -244,7 +240,8 @@ internal static partial class Parser
         var contract = Deferred<string>();
         var typeArguments = Between(Terms.Char('<'), Separated(comma, contract), Terms.Char('>'))
             .Then(arguments => "<" + string.Join(", ", arguments) + ">");
-        var contractSegment = Identifier.And(ZeroOrOne(typeArguments)).Then(pair => pair.Item1.ToString() + pair.Item2);
+        var contractSegment = Identifier.And(typeArguments.Optional())
+                                        .Then(pair => pair.Item1.ToString() + pair.Item2.OrSome(string.Empty));
         var suffix = Terms.Char('?').Then(_ => "?")
             .Or(Between(Terms.Char('['), ZeroOrMany(comma), Terms.Char(']')).Then(commas => "[" + new string(',', commas.Count) + "]"));
         contract.Parser = Separated(dot, contractSegment).And(ZeroOrMany(suffix))
@@ -278,16 +275,16 @@ internal static partial class Parser
 
         var fieldBody = Between(lbrace, ZeroOrMany(noteOrProperty), rbrace);
 
-        Field = QualifiedName.And(ZeroOrOne(question))
+        Field = QualifiedName.And(question.Optional())
                              .And(Identifier)
-                             .And(ZeroOrOne(FieldOptions))
-                             .And(ZeroOrOne(fieldBody))
+                             .And(FieldOptions.Optional())
+                             .And(fieldBody.Optional())
                              .Then(parts => {
                                   var type     = parts.Item1;
-                                  var nullable = parts.Item2 != 0;
+                                  var nullable = parts.Item2.HasValue;
                                   var name     = parts.Item3.ToString();
-                                  var options  = parts.Item4;
-                                  var body     = parts.Item5;
+                                  var options  = parts.Item4.OrDefault();
+                                  var body     = parts.Item5.OrDefault();
 
                                   var notes      = ImmutableArray.CreateBuilder<Note>();
                                   var properties = ImmutableArray.CreateBuilder<Property>();
@@ -326,12 +323,12 @@ internal static partial class Parser
 
         Pointer = Terms.Text("Index", true)
                        .SkipAnd(OneOrMany(Identifier))
-                       .And(ZeroOrOne(PointerOptions))
-                       .And(ZeroOrOne(pointerBody))
+                       .And(PointerOptions.Optional())
+                       .And(pointerBody.Optional())
                        .Then(parts => {
                             var spans   = parts.Item1;
-                            var options = parts.Item2;
-                            var body    = parts.Item3;
+                            var options = parts.Item2.OrDefault();
+                            var body    = parts.Item3.OrDefault();
 
                             var columns = ImmutableArray.CreateBuilder<string>(spans.Count);
                             for (var i = 0; i < spans.Count; i++) {
@@ -360,15 +357,17 @@ internal static partial class Parser
 
         var viewFieldBody = Between(lbrace, ZeroOrMany(noteOrViewField), rbrace);
 
-        var assignment = equals.SkipAnd(expression);
+        var viewOptions = ViewOptions.Optional().Then(static options => options.OrDefault());
+        var viewBodyOption = viewFieldBody.Optional().Then(static body => body.OrDefault());
+        var assignment = equals.SkipAnd(expression).Optional().Then(static value => value.OrDefault());
 
         // Nullable typed: qualifiedName ? identifier [viewOptions] [body] [= expr]
         // The '?' unambiguously marks the first qualifiedName as a type.
         var nullable = QualifiedName.And(question)
                                     .And(Identifier)
-                                    .And(ZeroOrOne(ViewOptions))
-                                    .And(ZeroOrOne(viewFieldBody))
-                                    .And(ZeroOrOne(assignment))
+                                    .And(viewOptions)
+                                    .And(viewBodyOption)
+                                    .And(assignment)
                                     .Then<ViewField>(parts => {
                                          var type       = parts.Item1;
                                          var name       = parts.Item3.ToString();
@@ -383,9 +382,9 @@ internal static partial class Parser
         // The continuation token ([, {, =) confirms the second identifier is the name
         // of the same field, not the start of a new field.
         var typed = QualifiedName.And(Identifier)
-                                 .And(ZeroOrOne(ViewOptions))
-                                 .And(ZeroOrOne(viewFieldBody))
-                                 .And(ZeroOrOne(assignment))
+                                 .And(viewOptions)
+                                 .And(viewBodyOption)
+                                 .And(assignment)
                                  .Then<ViewField>(parts => {
                                       var type       = parts.Item1;
                                       var name       = parts.Item2.ToString();
@@ -398,9 +397,9 @@ internal static partial class Parser
 
         // Untyped: qualifiedName [viewOptions] [body] [= expr]
         // (name only, no type specifier)
-        var untyped = QualifiedName.And(ZeroOrOne(ViewOptions))
-                                   .And(ZeroOrOne(viewFieldBody))
-                                   .And(ZeroOrOne(assignment))
+        var untyped = QualifiedName.And(viewOptions)
+                                   .And(viewBodyOption)
+                                   .And(assignment)
                                    .Then<ViewField>(parts => {
                                         var name       = parts.Item1;
                                         var options    = parts.Item2;
@@ -426,9 +425,9 @@ internal static partial class Parser
                                           cursor.ResetPosition(saved);
                                           return result;
                                       })
-                                     .And(ZeroOrOne(ViewOptions))
-                                     .And(ZeroOrOne(viewFieldBody))
-                                     .And(ZeroOrOne(assignment))
+                                     .And(viewOptions)
+                                     .And(viewBodyOption)
+                                     .And(assignment)
                                      .Then<ViewField>(parts => {
                                           var pair       = parts.Item1;
                                           var type       = pair.Item1;
@@ -491,12 +490,12 @@ internal static partial class Parser
 
         var enumValueBody = Between(lbrace, ZeroOrMany(Note), rbrace);
 
-        EnumValue = Identifier.And(ZeroOrOne(equals.SkipAnd(Literal)))
-                              .And(ZeroOrOne(enumValueBody))
+        EnumValue = Identifier.And(equals.SkipAnd(Literal).Optional())
+                              .And(enumValueBody.Optional())
                               .Then(parts => {
                                    var name       = parts.Item1.ToString();
-                                   var assignment = parts.Item2;
-                                   var body       = parts.Item3;
+                                   var assignment = parts.Item2.OrDefault();
+                                   var body       = parts.Item3.OrDefault();
 
                                    var notes = ImmutableArray.CreateBuilder<Note>();
                                    if (body is null) {
@@ -515,7 +514,7 @@ internal static partial class Parser
 
         var noteOrEnumValue = Note.Then<object>(n => n).Or(EnumValue.Then<object>(v => v));
 
-        var enumBody = Between(lbrace, ZeroOrMany(ZeroOrOne(comma).SkipAnd(noteOrEnumValue)), rbrace);
+        var enumBody = Between(lbrace, ZeroOrMany(comma.Optional().SkipAnd(noteOrEnumValue)), rbrace);
 
         Enumeration = Terms.Text("Enum", true)
                            .SkipAnd(Identifier)
@@ -557,7 +556,7 @@ internal static partial class Parser
         // ── Name list (for inheritance) ──────────────────────────────────
 
         var colon = Terms.Char(':');
-        var bases = colon.SkipAnd(Separated(comma, QualifiedName));
+        var bases = colon.SkipAnd(Separated(comma, QualifiedName)).Optional();
 
         // ── Trait ────────────────────────────────────────────────────────
 
@@ -570,11 +569,11 @@ internal static partial class Parser
 
         Trait = Terms.Text("Trait", true)
                      .SkipAnd(Identifier)
-                     .And(ZeroOrOne(bases))
+                     .And(bases)
                      .And(traitBody)
                      .Then(parts => {
                           var name  = parts.Item1.ToString();
-                          var bases = parts.Item2;
+                          var bases = parts.Item2.OrDefault();
                           var body  = parts.Item3;
 
                           var basesBuilder = ImmutableArray.CreateBuilder<string>();
@@ -634,11 +633,11 @@ internal static partial class Parser
 
         Entity = Terms.Text("Entity", true)
                       .SkipAnd(Identifier)
-                      .And(ZeroOrOne(bases))
+                      .And(bases)
                       .And(entityBody)
                       .Then(parts => {
                            var name  = parts.Item1.ToString();
-                           var bases = parts.Item2;
+                           var bases = parts.Item2.OrDefault();
                            var body  = parts.Item3;
 
                            var basesBuilder = ImmutableArray.CreateBuilder<string>();
@@ -721,10 +720,10 @@ internal static partial class Parser
                                 .Or(Trait.Then<object>(t => t))
                                 .Or(Enumeration.Then<object>(e => e));
 
-        Document = ZeroOrOne(Namespace)
+        Document = Namespace.Optional()
                   .And(ZeroOrMany(declaration))
                   .Then(parts => {
-                       var ns           = parts.Item1;
+                       var ns           = parts.Item1.OrDefault();
                        var declarations = parts.Item2;
 
                        var entities = ImmutableArray.CreateBuilder<Entity>();
@@ -750,14 +749,12 @@ internal static partial class Parser
                        return new Document(ns, entities.ToImmutable(), traits.ToImmutable(),
                                            enums.ToImmutable());
                    })
-                  .AndSkip(ZeroOrOne(Terms.WhiteSpace()))
+                  .AndSkip(SkipWhiteSpace(Eof()))
                   .WithComments(comments => {
                        comments.WithWhiteSpaceOrNewLine();
                        comments.WithSingleLine("//");
                        comments.WithMultiLine("/*", "*/");
-                   })
-                  .Eof()
-                  .Compile();
+                   });
     }
 
     // Shared by the field, pointer, and view option parsers so an entry that no

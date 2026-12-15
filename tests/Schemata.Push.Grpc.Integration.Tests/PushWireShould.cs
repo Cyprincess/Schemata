@@ -13,8 +13,6 @@ using Grpc.Net.Client;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Mvc.Testing;
 using Microsoft.Extensions.DependencyInjection;
-using ProtoBuf.Grpc.Client;
-using ProtoBuf.Grpc.Configuration;
 using Schemata.Push.Grpc.Integration.Tests.Fixtures;
 using Schemata.Push.Skeleton;
 using Schemata.Transport.Grpc;
@@ -27,12 +25,7 @@ public sealed class PushWireShould
 {
     private sealed class Factory : WebApplicationFactory<Program>
     {
-        public List<GrpcChannel> Channels { get; } = new();
         protected override void ConfigureWebHost(IWebHostBuilder builder) => builder.UseEnvironment("Testing").UseContentRoot(AppContext.BaseDirectory);
-        protected override void Dispose(bool disposing) {
-            if (disposing) foreach (var channel in Channels) channel.Dispose();
-            base.Dispose(disposing);
-        }
     }
 
     private static HttpClient Http(Factory factory, string owner = "users/operator", string permissions = "push.send") {
@@ -42,11 +35,9 @@ public sealed class PushWireShould
         return http;
     }
 
-    private static IPushControlService Grpc(Factory factory, HttpClient http) {
-        var channel = GrpcChannel.ForAddress(http.BaseAddress!, new() { HttpClient = http });
-        factory.Channels.Add(channel);
-        return channel.CreateGrpcService<IPushControlService>(ClientFactory.Create(BinderConfiguration.Create([
-            ProtoBufMarshallerFactory.Create(factory.Services.GetRequiredService<PushGrpcModel>().Model)])));
+    private static PushRpc Grpc(Factory factory, HttpClient http) {
+        var model = factory.Services.GetRequiredService<PushGrpcModel>();
+        return new(GrpcChannel.ForAddress(http.BaseAddress!, new() { HttpClient = http }), model);
     }
 
     private static StringContent Json(string text) => new(text, Encoding.UTF8, "application/json");
@@ -62,15 +53,16 @@ public sealed class PushWireShould
         using var http = Http(factory);
         var response = await http.PostAsync("/v1/push/subscriptions:send", Json("{\"message\":" + payload + "}"));
         response.EnsureSuccessStatusCode();
-        var grpc = await Grpc(factory, http).SendAsync(new() { MessageJson = payload });
+        using var grpc = Grpc(factory, http);
+        var result = await grpc.SendAsync(new() { MessageJson = payload });
         var deliveries = Receiver(factory).Deliveries.ToArray();
         Assert.Equal(2, deliveries.Length);
         Assert.Equal(payload, Assert.IsType<JsonElement>(deliveries[0].Message).GetRawText());
         Assert.Equal(payload, Assert.IsType<JsonElement>(deliveries[1].Message).GetRawText());
         Assert.All(deliveries, d => Assert.IsType<BroadcastTarget>(d.Target));
         Assert.All(deliveries, d => Assert.Equal(PushPriority.Normal, d.Options.Priority));
-        Assert.Equal(TransportStatus.Sent, grpc.Outcomes.Single(o => o.Transport == "ok").Status);
-        Assert.Equal(TransportStatus.Failed, grpc.Outcomes.Single(o => o.Transport == "later").Status);
+        Assert.Equal(TransportStatus.Sent, result.Outcomes.Single(o => o.Transport == "ok").Status);
+        Assert.Equal(TransportStatus.Failed, result.Outcomes.Single(o => o.Transport == "later").Status);
     }
 
     public static IEnumerable<object[]> Durations() {
@@ -95,7 +87,8 @@ public sealed class PushWireShould
         var roundTrip = model.Deserialize<SendPushCommand>(stream);
         Assert.Equal(duration, roundTrip.Options!.TimeToLive);
         Assert.Equal(PushPriority.Low, roundTrip.Options.Priority);
-        await Grpc(factory, http).SendAsync(roundTrip);
+        using var grpc = Grpc(factory, http);
+        await grpc.SendAsync(roundTrip);
         var deliveries = Receiver(factory).Deliveries.ToArray();
         Assert.Equal(2, deliveries.Length);
         Assert.All(deliveries, d => {
@@ -118,7 +111,8 @@ public sealed class PushWireShould
         using var factory = new Factory();
         using var http = Http(factory);
         (await http.PostAsync("/v1/push/subscriptions:send", Json("{\"message\":null,\"options\":{}}"))).EnsureSuccessStatusCode();
-        await Grpc(factory, http).SendAsync(new() { MessageJson = "null", Options = new() });
+        using var grpc = Grpc(factory, http);
+        await grpc.SendAsync(new() { MessageJson = "null", Options = new() });
         var inputs = Receiver(factory).Deliveries.ToArray();
         Assert.Equal(2, inputs.Length);
         Assert.All(inputs, d => Assert.Equal(PushPriority.Normal, d.Options.Priority));
@@ -129,7 +123,8 @@ public sealed class PushWireShould
         using var factory = new Factory();
         using var http = Http(factory);
         Assert.Equal(HttpStatusCode.BadRequest, (await http.PostAsync("/v1/push/subscriptions:send", Json("{\"message\":null,\"options\":{\"priority\":999}}"))).StatusCode);
-        var error = await Assert.ThrowsAsync<RpcException>(() => Grpc(factory, http).SendAsync(new() { MessageJson = "null", Options = new() { Priority = (PushPriority)999 } }).AsTask());
+        using var grpc = Grpc(factory, http);
+        var error = await Assert.ThrowsAsync<RpcException>(() => grpc.SendAsync(new() { MessageJson = "null", Options = new() { Priority = (PushPriority)999 } }));
         Assert.Equal(StatusCode.InvalidArgument, error.StatusCode);
         Assert.Empty(Receiver(factory).Deliveries);
     }
@@ -152,7 +147,8 @@ public sealed class PushWireShould
         using var factory = new Factory();
         using var http = Http(factory);
         (await http.PostAsync("/v1/push/subscriptions:send", Json("{\"message\":null,\"target\":" + target + ",\"metadata\":{\"key\":\"value\"}}"))).EnsureSuccessStatusCode();
-        await Grpc(factory, http).SendAsync(new() {
+        using var grpc = Grpc(factory, http);
+        await grpc.SendAsync(new() {
             MessageJson = "null", TargetKind = kind, Topic = "news", Channel = "updates", Subject = "users/alice", CustomKind = "device",
             CustomParams = { ["key"] = "value" }, Metadata = { ["key"] = "value" },
         });
@@ -180,8 +176,8 @@ public sealed class PushWireShould
         using var factory = new Factory();
         using var http = Http(factory, permissions: "push.subscriptions.create,push.subscriptions.get");
         Assert.Equal(HttpStatusCode.BadRequest, (await http.PostAsync("/v1/push/subscriptions", Json(payload))).StatusCode);
-        var grpc = Grpc(factory, http);
-        var error = await Assert.ThrowsAsync<RpcException>(() => grpc.CreateAsync(new() { Provider = provider, ProviderKey = key }).AsTask());
+        using var grpc = Grpc(factory, http);
+        var error = await Assert.ThrowsAsync<RpcException>(() => grpc.CreateAsync(new() { Provider = provider, ProviderKey = key }));
         Assert.Equal(StatusCode.InvalidArgument, error.StatusCode);
         Assert.Empty((await grpc.ListAsync(new())).Subscriptions);
     }
@@ -191,7 +187,8 @@ public sealed class PushWireShould
         using var factory = new Factory();
         using var http = Http(factory, permissions: "push.subscriptions.get");
         Assert.Equal(HttpStatusCode.Forbidden, (await http.PostAsync("/v1/push/subscriptions:send", Json("{\"message\":null}"))).StatusCode);
-        var error = await Assert.ThrowsAsync<RpcException>(() => Grpc(factory, http).SendAsync(new() { MessageJson = "null" }).AsTask());
+        using var grpc = Grpc(factory, http);
+        var error = await Assert.ThrowsAsync<RpcException>(() => grpc.SendAsync(new() { MessageJson = "null" }));
         Assert.Equal(StatusCode.PermissionDenied, error.StatusCode);
         Assert.Empty(Receiver(factory).Deliveries);
     }
@@ -207,7 +204,8 @@ public sealed class PushWireShould
         using var http = Http(factory);
         var response = await http.PostAsync("/v1/push/subscriptions:send", Json("{\"message\":null,\"target\":" + target + "}"));
         Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
-        var error = await Assert.ThrowsAsync<RpcException>(() => Grpc(factory, http).SendAsync(new() { MessageJson = "null", TargetKind = (PushTargetKind)kind }).AsTask());
+        using var grpc = Grpc(factory, http);
+        var error = await Assert.ThrowsAsync<RpcException>(() => grpc.SendAsync(new() { MessageJson = "null", TargetKind = (PushTargetKind)kind }));
         Assert.Equal(StatusCode.InvalidArgument, error.StatusCode);
         Assert.Empty(Receiver(factory).Deliveries);
     }
@@ -217,9 +215,9 @@ public sealed class PushWireShould
         using var factory = new Factory();
         using var http = Http(factory);
         Assert.Equal(HttpStatusCode.BadRequest, (await http.PostAsync("/v1/push/subscriptions:send", Json("{}"))).StatusCode);
-        var grpc = Grpc(factory, http);
+        using var grpc = Grpc(factory, http);
         foreach (var payload in new string?[] { null, "{broken" }) {
-            var error = await Assert.ThrowsAsync<RpcException>(() => grpc.SendAsync(new() { MessageJson = payload }).AsTask());
+            var error = await Assert.ThrowsAsync<RpcException>(() => grpc.SendAsync(new() { MessageJson = payload }));
             Assert.Equal(StatusCode.InvalidArgument, error.StatusCode);
             Assert.Contains(error.Trailers, t => t.Key == "grpc-status-details-bin");
         }
@@ -311,11 +309,11 @@ public sealed class PushWireShould
         var text = await response.Content.ReadAsStringAsync();
         Assert.DoesNotContain("secret", text); Assert.DoesNotContain("hidden", text);
         using var created = JsonDocument.Parse(text);
-        var aliceGrpc = Grpc(factory, alice);
+        using var aliceGrpc = Grpc(factory, alice);
         var row = Assert.Single((await aliceGrpc.ListAsync(new())).Subscriptions);
         Assert.Equal(created.RootElement.GetProperty("uid").GetString(), row.Uid);
         Assert.Equal(created.RootElement.GetProperty("canonical_name").GetString(), row.CanonicalName);
-        var bobGrpc = Grpc(factory, bob);
+        using var bobGrpc = Grpc(factory, bob);
         Assert.Empty((await bobGrpc.ListAsync(new())).Subscriptions);
         await bobGrpc.DeleteAsync(new() { Provider = "fcm", ProviderKey = "secret" });
         Assert.Single((await aliceGrpc.ListAsync(new())).Subscriptions);

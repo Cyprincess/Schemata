@@ -35,11 +35,11 @@ internal static class ResourceCustomMethod
     /// </summary>
     /// <typeparam name="TService">The closed resource service type.</typeparam>
     /// <param name="context">The gRPC service method discovery context.</param>
-    /// <param name="config">The resource gRPC binder configuration.</param>
+    /// <param name="config">The host's resource protobuf model.</param>
     /// <param name="registry">The registered resources.</param>
     public static void Register<TService>(
         ServiceMethodProviderContext<TService> context,
-        ResourceBinderConfiguration            config,
+        ResourceGrpcModel                      config,
         ResourceRegistry                      registry
     ) where TService : class {
         var serviceType = typeof(TService);
@@ -76,7 +76,7 @@ internal static class ResourceCustomMethod
 
     private static void RegisterTyped<TService, TEntity, TRequest, TResponse>(
         ServiceMethodProviderContext<TService> context,
-        ResourceBinderConfiguration            config,
+        ResourceGrpcModel                      config,
         string                                 service,
         string                                 rpcName,
         string                                 verb
@@ -91,13 +91,13 @@ internal static class ResourceCustomMethod
             rpcName,
             GrpcMarshallers.Create<TRequest>(config.Model),
             GrpcMarshallers.Create<TResponse>(config.Model));
-        config.Record(rpc);
 
         // [Anonymous] operations keep their exemption at the transport boundary; the
         // service-level scheme policy short-circuits for endpoints carrying IAllowAnonymous.
         object[] metadata = AnonymousAccess.IsAnonymous(typeof(TEntity), verb) ? [new AllowAnonymousAttribute()] : [];
 
-        context.AddUnaryMethod(rpc, metadata, (_, request, callContext) => InvokeAsync<TEntity, TRequest, TResponse>(request, callContext, verb));
+        context.AddSchemataUnaryMethod(config.Model, rpc, metadata,
+            (_, request, callContext) => InvokeAsync<TEntity, TRequest, TResponse>(request, callContext, verb));
     }
 
     private static async Task<TResponse> InvokeAsync<TEntity, TRequest, TResponse>(

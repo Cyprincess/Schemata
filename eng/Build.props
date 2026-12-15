@@ -1,10 +1,8 @@
 <Project>
 
   <ItemGroup>
-    <ProjectToBuild Include="$(RepoRoot)generators\**\*.csproj" />
-    <ProjectToBuild Include="$(RepoRoot)src\**\*.csproj" />
-    <ProjectToBuild Include="$(RepoRoot)targets\**\*.csproj" />
-    <ProjectToBuild Include="$(RepoRoot)tests\**\*.csproj" />
+    <ProjectToBuild Include="$(RepoRoot)generators\*\*.csproj;$(RepoRoot)src\*\*.csproj;
+                             $(RepoRoot)targets\*\*.csproj;$(RepoRoot)tests\*\*.csproj" />
   </ItemGroup>
 
 </Project>

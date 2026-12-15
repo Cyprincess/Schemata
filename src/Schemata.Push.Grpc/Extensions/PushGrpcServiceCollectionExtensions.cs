@@ -1,7 +1,6 @@
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
 using Schemata.Push.Grpc;
-using Schemata.Transport.Grpc;
 using Grpc.AspNetCore.Server.Model;
 using Schemata.Transport.Grpc.Linking;
 
@@ -25,7 +24,6 @@ public static class PushGrpcServiceCollectionExtensions
         services.TryAddSingleton<PushGrpcModel>();
         services.TryAddEnumerable(ServiceDescriptor.Singleton<IGrpcLinkTargetResolver, PushLinkTargetResolver>());
         services.TryAddEnumerable(ServiceDescriptor.Singleton<IServiceMethodProvider<PushControlGrpcService>, PushControlMethodProvider>());
-        services.TryAddEnumerable(ServiceDescriptor.Singleton<IGrpcServiceDescriptorContributor, PushGrpcServiceDescriptorContributor>());
 
         return services;
     }

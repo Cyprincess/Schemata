@@ -11,9 +11,7 @@ using static Schemata.Abstractions.SchemataConstants;
 namespace Schemata.Transport.Grpc.Features;
 
 /// <summary>
-///     Shared gRPC transport stack: code-first protobuf-net serialization, the exception-mapping
-///     interceptor, gRPC server reflection, and the protobuf runtime type model configured from the
-///     registered proto type contributors.
+///     Registers shared gRPC interceptors and exposes the mapped services through server reflection.
 /// </summary>
 [DependsOn<SchemataRoutingFeature>]
 public sealed class SchemataTransportGrpcFeature : FeatureBase
@@ -32,12 +30,6 @@ public sealed class SchemataTransportGrpcFeature : FeatureBase
         IConfiguration      configuration,
         IWebHostEnvironment environment
     ) => services.AddSchemataGrpcTransport();
-
-    public override void ConfigureApplication(
-        IApplicationBuilder app,
-        IConfiguration      configuration,
-        IWebHostEnvironment environment
-    ) => app.UseSchemataProtoModel();
 
     public override void ConfigureEndpoints(
         IApplicationBuilder   app,

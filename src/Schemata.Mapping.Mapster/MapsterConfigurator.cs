@@ -44,12 +44,14 @@ public static class MapsterConfigurator
                     return;
                 }
 
-                if (destination is not Expression<Func<TDestination, object>> member) {
+                if (ignored) {
+                    if (destination is Expression<Func<TDestination, object?>> ignoredMember) {
+                        setter.Ignore(ignoredMember);
+                    }
                     return;
                 }
 
-                if (ignored) {
-                    setter.Ignore(member);
+                if (destination is not Expression<Func<TDestination, object>> member) {
                     return;
                 }
 

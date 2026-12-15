@@ -1,4 +1,5 @@
 using Grpc.AspNetCore.Server.Model;
+using Schemata.Transport.Grpc;
 
 namespace Schemata.Insight.Grpc;
 
@@ -13,10 +14,8 @@ internal sealed class InsightServiceMethodProvider : IServiceMethodProvider<Insi
     void IServiceMethodProvider<InsightGrpcService>.OnServiceMethodDiscovery(
         ServiceMethodProviderContext<InsightGrpcService> context
     ) {
-        context.AddUnaryMethod(
-            InsightGrpcMethods.Query,
-            [],
-            async (service, request, call) => await service.QueryAsync(request, new(service, call)));
+        context.AddSchemataUnaryMethod(InsightGrpcMethods.Model, InsightGrpcMethods.Query, [],
+            static (service, request, call) => service.QueryAsync(request, new(service, call)).AsTask());
     }
 
     #endregion

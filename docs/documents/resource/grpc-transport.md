@@ -1,147 +1,59 @@
 # gRPC Transport
 
-The gRPC transport exposes resources as code-first gRPC services using protobuf-net. `MapGrpc()` is the concrete Resource extension that activates `SchemataGrpcResourceFeature`; its dependencies provide the shared gRPC runtime and map each registered `ResourceService<TEntity,TRequest,TDetail,TSummary>`.
-
-Code blocks are source-traced registration/signature excerpts, not standalone executed programs.
+`MapGrpc()` activates Resource's gRPC adapter. The feature maps each gRPC-enabled `ResourceService<TEntity,TRequest,TDetail,TSummary>`. Use [the Student guide](../../guides/grpc-transport.md) to activate it and inspect the service. Schemata hosts and describes these endpoints; client proxies are not supplied.
 
 ## Where the code lives
 
-| Package                   | Key files                                                                                                                                                      |
-| ------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `Schemata.Resource.Grpc`  | `Features/SchemataGrpcResourceFeature.cs`, `Extensions/SchemataResourceBuilderExtensions.cs`                                                                   |
-| `Schemata.Resource.Grpc`  | `IResourceService.cs`, `ResourceService.cs`, `ResourceServiceBinder.cs`, `ResourceServiceMethodProvider.cs`                                                    |
-| `Schemata.Resource.Grpc` | `ResourceCustomMethod.cs`, `Runtime/GrpcResourceNaming.cs`, `ResourceMethodNaming.cs`, `FileDescriptorBridge.cs` |
-| `Schemata.Transport.Grpc` | `Features/SchemataTransportGrpcFeature.cs`, `Proto/SchemataProtoModelConfigurator.cs`, `Proto/RpcStatusBuilder.cs`, `Interceptors/ExceptionMappingInterceptor.cs` |
+| Concern | Source |
+| --- | --- |
+| Resource services and methods | `src/Schemata.Resource.Grpc/ResourceService.cs`, `src/Schemata.Resource.Grpc/ResourceServiceMethodProvider.cs`, `src/Schemata.Resource.Grpc/ResourceCustomMethod.cs`, `src/Schemata.Resource.Grpc/Runtime/GrpcResourceNaming.cs` |
+| Protobuf model and descriptors | `src/Schemata.Resource.Grpc/ResourceGrpcModel.cs`, `src/Schemata.Transport.Grpc/Proto/SchemataProtoModelConfigurator.cs`, `src/Schemata.Transport.Grpc/MappedGrpcServiceDescriptorContributor.cs`, `src/Schemata.Transport.Grpc/Proto/GrpcSchema.cs` |
+| Status and link trailers | `src/Schemata.Transport.Grpc/Proto/RpcStatusBuilder.cs`, `src/Schemata.Transport.Grpc/Interceptors/ExceptionMappingInterceptor.cs`, `src/Schemata.Transport.Grpc/Linking/GrpcLinkMetadataInterceptor.cs` |
 
-## Activation
+## Activation and service synthesis
 
-```csharp
-schema.UseResource()
-      .MapGrpc()
-      .Use<Student>();
-```
+Resource depends on the shared `SchemataTransportGrpcFeature` for interceptors and reflection. Its own `ResourceGrpcModel` configures the types used by the generated calls. The sealed resource registration supplies DTOs, endpoint eligibility, operations, authentication and custom methods. An explicit selector such as `Use<Student>(r => r.MapGrpc())` restricts that registration; otherwise transport attributes apply, or every active adapter if neither attribute is present. An empty operation whitelist preserves explicit custom methods while suppressing standard RPCs.
 
-`MapGrpc()` activates `SchemataGrpcResourceFeature` and returns the same `SchemataResourceBuilder`. A plain `Use<...>()` exposes a resource on every active transport; `Use<Student>(r => r.MapGrpc())` restricts that resource to the gRPC endpoint.
-
-`SchemataGrpcResourceFeature` depends on `SchemataResourceFeature` and `SchemataTransportGrpcFeature`. The shared feature registers code-first gRPC, the exception-mapping interceptor, the runtime model, and reflection.
-
-## Service synthesis
-
-`IResourceService<TEntity, TRequest, TDetail, TSummary>` defines five operations:
-
-```csharp
-public interface IResourceService<TEntity, TRequest, TDetail, TSummary>
-{
-    [Operation] ValueTask<ListResultBase<TEntity, TSummary>> ListAsync(ListRequest request, CallContext context = default);
-    [Operation] ValueTask<TDetail>  GetAsync(GetRequest request, CallContext context = default);
-    [Operation] ValueTask<TDetail?> CreateAsync(TRequest request, CallContext context = default);
-    [Operation] ValueTask<TDetail?> UpdateAsync(TRequest request, CallContext context = default);
-    [Operation] ValueTask<TDetail?> DeleteAsync(DeleteRequest request, CallContext context = default);
-}
-```
-
-`ResourceService<,,,>` implements it by extracting the user from `IHttpContextAccessor` and delegating to the
-shared `ResourceOperationHandler`, so the same advisors apply to both transports. The interface carries
-`[Operation]` but no `[Service]` attribute; the service and method names come from the entity's
-`ResourceNameDescriptor` through `ResourceServiceBinder`. `ConfigureEndpoints` maps each closed
-`ResourceService<,,,>` via `MapGrpcService`.
+`ResourceServiceMethodProvider<TService>` registers the standard unary methods and dispatches through `IResourceService<TEntity,TRequest,TDetail,TSummary>` so registered service overrides are honored. The default service retrieves the dispatcher from the active request provider and forwards the HTTP context principal and call cancellation token.
 
 ## Routing and method mapping
 
-`ResourceServiceBinder` and `GrpcResourceNaming` name the service and its methods:
+`GrpcResourceNaming` uses `{Package}.{Singular}Service`, where the package comes from `[ResourcePackage]` or the entity's CLR namespace. Without either, the service is unqualified. `List{Plural}` uses the resource plural; `{Operation}{Singular}` is used for the other standard methods.
 
-- **Service name**: `{Package}.{Singular}Service` when a package is set, otherwise `{Singular}Service` (a `Book`
-  in package `library` becomes `library.BookService`).
-- **Method names**: `List{Plural}` for List; `{Operation}{Singular}` for the rest — `GetBook`, `CreateBook`,
-  `UpdateBook`, `DeleteBook`.
+| RPC | Request | Response |
+| --- | --- | --- |
+| `List{Plural}` | `ListRequest`, with query-equivalent fields including `parent`, `filter`, `language`, `order_by`, `show_deleted`, `page_size`, `skip` and `page_token`. | `List{Plural}Response` in reflection, with the resource's plural field, optional `total_size` and `next_page_token`. |
+| `Get{Singular}` | `GetRequest` with the full canonical `name`. | Bare `TDetail`. |
+| `Create{Singular}` | Bare `TRequest`. A child resource needs its request parent inputs; there is no URI to populate them. | Bare `TDetail`. |
+| `Update{Singular}` | Bare `TRequest` with required `name`; optional `etag`, string `update_mask` and other fields depend on the DTO. | Bare `TDetail`. |
+| `Delete{Singular}` | `DeleteRequest` with required `name`, optional `etag` and `allow_missing`. | `TDetail` for an `ISoftDelete` entity, `google.protobuf.Empty` for hard Delete. |
+| `{Verb}{Singular}` | The registered custom DTO. For instance methods put the full target in its `name` field. | The registered custom response message. |
 
-`ResourceServiceMethodProvider<TService>` registers the standard methods through `context.AddUnaryMethod`,
-filtered by the `Operations` whitelist. The Delete response type depends on the entity: an `ISoftDelete` entity
-responds with the updated detail per AIP-164, a hard-deletable entity with `google.protobuf.Empty`.
-For Create, Update, and soft Delete results with a null detail, the unary adapter deserializes an
-empty payload through the configured protobuf-net `RuntimeTypeModel` to create a non-null `TDetail`
-before returning to ASP.NET Core gRPC. The model-created default detail retains the registered
-resource response type and the model's constructor and callback behavior; constructor defaults can
-produce serialized fields. Hard Delete returns a concrete `google.protobuf.Empty`.
+Update and Delete reject a missing `name` before the Resource dispatcher. Create, Update and soft Delete convert a null detail, including a successful validate-only or no-write result, into a default instance by deserializing empty bytes with `ResourceGrpcModel.Model`. Constructor defaults can appear in the serialized output. A null custom response instead uses a parameterless constructor when available, or an uninitialized instance. Neither case changes the reflected response type.
 
-### Custom methods
+Custom routes carry the verb directly in the dispatcher envelope; the custom registration's HTTP method or scope does not change the RPC naming rule. See [Custom Methods](custom-methods.md).
 
-`ResourceCustomMethod.Register` adds one unary RPC for each declared method. The RPC name is `{PascalVerb}{Singular}` (`run` plus `Job` becomes `RunJob`). It resolves `ResourceMethodOperationHandler<TEntity,TRequest,TResponse>`, which packages the verb, target, request, and principal in `ResourceMethodRequest<TEntity,TRequest,TResponse>` and dispatches it. The method envelope runs wrap policy before Resource method handler stages and inner handler dispatch.
+## Protobuf names and reflection
 
-## Request and response wire format
+`GrpcMarshallers` and reflection both use the configured runtime model. `SchemataProtoModelConfigurator` drops `ICanonicalName.Name`, renames `CanonicalName` to `name`, exposes `IFreshness.EntityTag` as `etag` and names List's resource field from the entity. Other fields use snake_case. Shared names do not make the protobuf message equivalent to HTTP JSON: scalar protobuf types, enum values, maps and presence follow the model. Scalar dictionary fields configured as maps use protobuf map semantics; a null string map value serializes as a key-only entry and decodes as an empty string.
 
-`SchemataProtoModelConfigurator` adds each request, detail, summary, and `ListResultBase<TEntity, TSummary>` type
-to the `RuntimeTypeModel`. For each writable property it resolves the wire name through
-`ResourceWireNameRules.ResolveWireName` — the same `ResourceWireNameRules` aliases as HTTP (`Name` dropped,
-`CanonicalName` → `name`, `EntityTag` → `etag`, `Entities` → plural) — then applies snake_case via Humanizer
-`Underscore()`. `GrpcMarshallers.Create<T>` builds marshallers over the model, so payloads serialize with the
-same field names as the HTTP JSON.
+The shared transport maps reflection v1 and v1alpha. `MappedGrpcServiceDescriptorContributor` reads mounted endpoint metadata and builds `proto2` descriptors named `{fully-qualified-service-name}.proto` from the same marshalling model. Reflected enums use prefixed symbols and enum defaults resolved to those symbols. The contributor can also describe mapped proto-first services; additional contributors can supply descriptors. Inspect `grpcurl list` and `describe` rather than inferring names, message tags or types from CLR properties. The descriptor adds the `UUID4` annotation to `request_id` on matching `IRequestIdentification` messages, not to resource `uid`. This metadata does not validate UUID syntax or normalize the runtime cache key. Resource descriptors do not provide canonical `google.api.http` mappings or long-running operation annotations.
 
 ## Error mapping
 
-`ExceptionMappingInterceptor` (registered by `SchemataTransportGrpcFeature`) wraps every unary call. It re-throws
-an existing `RpcException`, converts a `SchemataException` through `RpcStatusBuilder.Build`, and wraps any other
-exception as a 500 `SchemataException(ErrorCodes.Internal)`. `RpcStatusBuilder` builds a `Google.Rpc.Status`:
-`MapFromCanonical` maps the canonical error code to a gRPC `StatusCode` (`not_found` → `NotFound`,
-`invalid_argument` → `InvalidArgument`, `failed_precondition` → `FailedPrecondition`, …, default `Internal`), and
-each error detail is packed into a `google.protobuf.Any`. The status is attached to the response as the
-`grpc-status-details-bin` trailer.
-
-## Reflection and metadata
-
-`SchemataTransportGrpcFeature` maps `ReflectionServiceImpl` (v1alpha) and `ReflectionV1ServiceImpl` (v1) once for
-the application and merges descriptors from every `IGrpcServiceDescriptorContributor`.
-`ResourceGrpcServiceDescriptorContributor` passes the selected resource model and method metadata
-to `FileDescriptorBridge.BuildServiceDescriptors`. The shared `GrpcSchema` emits a `proto2`
-descriptor named `{fully-qualified-service-name}.proto` for each service. Its descriptors preserve
-optional-field presence, enum defaults, and streaming method kinds from the configured runtime model.
-The same model supplies resource marshalling and the contributed reflection schema.
-
-Schema generation uses the pinned `protobuf-net` 3.2.56 field emitter for reachable custom-serializer
-messages that its public schema emitter omits. This integration depends on that version's private
-emitter signature; a dependency upgrade requires checking both descriptor generation and serialized
-bytes. Implementations: `src/Schemata.Transport.Grpc/Proto/GrpcSchema.cs` and
-`src/Schemata.Resource.Grpc/FileDescriptorBridge.cs`.
-
-## Extension points
-
-- Subclass `ResourceService<TEntity, TRequest, TDetail, TSummary>` and override methods; register the subclass as
-  scoped.
-- Implement `IResourceService<TEntity, TRequest, TDetail, TSummary>` directly and map it with
-  `endpoints.MapGrpcService<MyService>()`.
-- `[ResourcePackage("myapi")]` sets the gRPC service-name prefix.
+The shared `ExceptionMappingInterceptor` rethrows existing `RpcException` instances and maps `SchemataException` to the canonical gRPC status with a `google.rpc.Status` payload in `grpc-status-details-bin`. `RpcStatusBuilder` packs supported details into `google.protobuf.Any`. Resource validation uses `InvalidArgument`, a freshness mismatch uses `Aborted`, and the residual-filter scan cap uses `FailedPrecondition`. Call cancellation maps to `Cancelled`; other unexpected exceptions map to `Internal`.
 
 ## Semantic link trailers
 
-`Schemata.Transport.Grpc/Linking/GrpcLinkMetadataInterceptor.cs` resolves only the keyed
-`LinkTransports.Grpc` contributors. Its Resource adapter invokes the same Core
-`ResourceLinkSemantics` used by HTTP. `GrpcLinkProjector` projects through registered
-`IGrpcLinkTargetResolver` implementations; the Resource resolver lives in Resource.Grpc and calls
-`GrpcResourceNaming` directly.
-The Resource adapter resolves semantics through the current ASP.NET Core request provider at
-contribution time. The Resource execution registration supplies the scoped semantics and policy;
-an adapter without an active request emits no links. A custom method returning another registered
-resource uses that response's canonical owner for standard links and parent validation.
+The shared `GrpcLinkMetadataInterceptor` uses the gRPC-keyed link contributors. Resource contributes standard links from the current request scope; its resolver projects only mapped targets using `GrpcResourceNaming`. A custom method can return another registered resource, and standard links use the owner resolved from the response canonical name. The `link` trailer uses full `/{service.FullName}/{Method}` targets and attributes for inputs such as `name`, `parent`, `filter` and `page_token`. Clients retain `name` and `next_page_token` in the body. The gRPC trailer is a Schemata projection, not an HTTP Link header defined by [RFC 8288](https://www.rfc-editor.org/rfc/rfc8288#section-3).
 
-Targets contain the full `/{service.FullName}/{Method}` RPC path. Target attributes carry required
-inputs: `name` for a resource instance, `parent` for a nested List, `filter` for filtered collections,
-and `page_token` for navigation. The protected token retains effective page size and query scope.
-The body keeps canonical `name` and `next_page_token`. Unregistered or disabled target operations
-emit no link.
+## Extension points
 
-The `link` trailer uses Schemata's RPC projection and the shared `WebLink` serializer.
-RFC 8288 defines HTTP serialization; it does not standardize these gRPC trailers or input attributes.
-The shared serializer validates unquoted UTF-8 `title*` and reserves `rev`.
-
-## Caveats
-
-- `WithAuthentication("scheme")` configures the builder transport scheme and registers authentication wraps. `WithAuthorization()` separately registers coarse and handler-stage authorization advisors. A `ResourceAttribute.AuthenticationScheme` overrides the builder default for its endpoint.
+- Register a subclass as the scoped implementation of the closed `ResourceService<,,,>` type to override behavior without changing its existing RPC registration.
+- Use `[ResourcePackage("myapi")]` to choose the service name prefix.
+- `WithAuthentication("scheme")` adds transport authentication and the dispatcher authentication wrap; resource-specific schemes take precedence. `WithAuthorization()` separately enables coarse and handler-stage authorization. Anonymous operations carry transport exemptions.
 
 ## See also
 
-- [Resource Overview](overview.md)
-- [HTTP Transport](http-transport.md)
-- [Custom Methods](custom-methods.md)
-- [Resource Naming](resource-naming.md)
-- [AIP Interactions](aip-interactions.md)
-- [AIP Business Logic](aip-business-logic.md)
+- [HTTP transport](http-transport.md)
+- [Resource API interactions and AIPs](aip-interactions.md)

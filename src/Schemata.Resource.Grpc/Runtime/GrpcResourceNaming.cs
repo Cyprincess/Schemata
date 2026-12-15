@@ -1,5 +1,4 @@
 using System;
-using System.Reflection;
 using Schemata.Abstractions.Entities;
 using Schemata.Common;
 
@@ -48,17 +47,6 @@ public static class GrpcResourceNaming
     /// <returns>The RPC method name.</returns>
     public static string MethodName(ResourceNameDescriptor descriptor, Operations operation) {
         return operation == Operations.List ? $"List{descriptor.Plural}" : $"{operation}{descriptor.Singular}";
-    }
-
-    /// <summary>
-    ///     Gets the RPC name for a resource service method.
-    /// </summary>
-    /// <param name="descriptor">The resolved resource name descriptor.</param>
-    /// <param name="method">The service method.</param>
-    /// <returns>The RPC method name.</returns>
-    public static string MethodName(ResourceNameDescriptor descriptor, MethodInfo method) {
-        var baseName = method.Name.EndsWith("Async", StringComparison.Ordinal) ? method.Name[..^5] : method.Name;
-        return baseName == nameof(Operations.List) ? $"List{descriptor.Plural}" : $"{baseName}{descriptor.Singular}";
     }
 
     /// <summary>

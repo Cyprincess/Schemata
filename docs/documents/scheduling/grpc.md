@@ -1,4 +1,4 @@
-# Scheduling gRPC Transport
+# Scheduling gRPC transport
 
 The Scheduling gRPC transport exposes `SchemataJob` and `SchemataJobExecution` as resources. `MapGrpc()` is the concrete Scheduling extension that activates `SchemataSchedulingGrpcFeature`; its dependencies supply Resource gRPC behavior. Resource and method requests enter dispatcher wraps, including enabled authentication and coarse authorization, before Scheduling handler stages.
 
@@ -26,7 +26,7 @@ schema.UseScheduling()
 
 1. Registers the three custom-method handlers as scoped services — `RunJobHandler`,
    `CancelOperationHandler`, `WaitOperationHandler` — plus the mapper that projects
-   `SchemataJobExecution` to the AIP-151 `Operation` DTO (`OperationMapper.FromExecution`).
+   `SchemataJobExecution` to Scheduling's `Operation` DTO (`OperationMapper.FromExecution`).
 2. Registers two resources tagged with `GrpcResourceAttribute.Name`:
    - `SchemataJob` (entity = request = detail = summary), with the `Run` custom method on
      `RunJobHandler`.
@@ -53,8 +53,7 @@ identically across transports.
 ## Routing and method mapping
 
 The Resource gRPC transport names custom-method RPCs `{PascalVerb}{Singular}` from the resource
-descriptor. This is a Schemata naming convention; AIP-136 specifies a verb followed by a noun and
-the colon convention for HTTP custom-method URIs.
+descriptor.
 
 | Service            | RPC                                                             | Handler                  |
 | ------------------ | --------------------------------------------------------------- | ------------------------ |
@@ -75,53 +74,66 @@ summary, and `ListResultBase<TEntity, TSummary>` to the shared `RuntimeTypeModel
 same `ResourceWireNameRules` aliases as HTTP (`Name` dropped, `CanonicalName` → `name`,
 `EntityTag` → `etag`, `Entities` → plural), then go through snake_case via Humanizer
 `Underscore()`. Payloads serialize with the same field names as the HTTP JSON. Scalar-keyed
-`Dictionary<string, string?>` values are registered as proto3 maps. A null value is written as a
-key-only entry and a proto3 reader materializes that entry as an empty string.
+`Dictionary<string, string?>` values are marshalled as protobuf map entries. A null string value
+is written with the key only; a proto3 consumer sees the default empty string for that entry.
 
 Custom-method request bodies are the same types as the HTTP transport:
 `RunJobRequest`, `CancelOperationRequest`, and `WaitOperationRequest`. Each implements
 `IRequestPrincipal`; the resource method pipeline binds the gRPC call's `HttpContext.User` before
 dispatch.
 
+`RunJob` uses the stored job variables and overlays the request's variables for this occurrence.
+
 ### Related resource metadata
 
 Scheduling.Foundation supplies the same domain relations to the gRPC link projector. Each projected target contains the full RPC path. For the default execution resource, a job's `executions` relation targets `/Schemata.Scheduling.Skeleton.Entities.OperationService/ListOperations` with a `filter` attribute equal to `job="jobs/example"`. An execution's `job` relation targets `/Schemata.Scheduling.Skeleton.Entities.JobService/GetJob` with `name="jobs/example"`. The resource package, or its CLR namespace when no package is declared, qualifies the service name; host-selected job and execution entity types determine the registered RPCs.
 
-The `subject` relation carries the referenced resource's full Get RPC and its canonical `name` input. It is emitted only for an explicitly supplied Subject resolving to a registered addressable resource with an enabled gRPC Get operation. Null Subject emits no subject relation. Report jobs use the report canonical name, Flow timer jobs use the process canonical name, and scheduled Push sends use `PushContext.Subject`. Arguments, output, variables, message context, targets, and tenant strings never infer Subject. Core supplies standard relations; unregistered or unavailable RPCs produce no projected link. Sources: `src/Schemata.Scheduling.Foundation/Linking/SchedulingLinkContributor.cs`, `src/Schemata.Resource.Grpc/Runtime/ResourceGrpcLinkTargetResolver.cs`, and `src/Schemata.Transport.Grpc/Linking/GrpcLinkProjector.cs`.
+The `subject` relation carries the referenced resource's full Get RPC and its canonical `name` input. It is emitted only for an explicitly supplied Subject resolving to a registered addressable resource with an enabled gRPC Get operation. Null Subject emits no subject relation. Report jobs use the report canonical name, Flow timer jobs use the process canonical name, and scheduled Push sends use `PushContext.Subject`. Subject comes from the persisted association. Core supplies standard relations; unregistered or unavailable RPCs produce no projected link. Sources: `src/Schemata.Scheduling.Foundation/Linking/SchedulingLinkContributor.cs`, `src/Schemata.Resource.Grpc/Runtime/ResourceGrpcLinkTargetResolver.cs`, and `src/Schemata.Transport.Grpc/Linking/GrpcLinkProjector.cs`.
 
 ## Error mapping
 
 `ExceptionMappingInterceptor` (registered by `SchemataTransportGrpcFeature`) wraps every unary
-call. A `SchemataException` becomes a `Google.Rpc.Status` mapped through
-`RpcStatusBuilder.MapFromCanonical` (`not_found` → `NotFound`, `failed_precondition` →
-`FailedPrecondition`, default `Internal`). Error details pack into `google.protobuf.Any` payloads
-and ride the `grpc-status-details-bin` trailer. `WaitOperation` returning before the deadline
-surfaces the current `Operation`; a cancelled or expunged execution surfaces as `NotFound`.
+call. `RpcStatusBuilder.MapFromCanonical` maps all canonical codes to their gRPC equivalents
+and falls back to `Internal` for unrecognized values. Mapped details ride the
+`grpc-status-details-bin` trailer as `google.protobuf.Any` values.
+
+`WaitOperation` returns the current operation on terminal settlement or at its wait limit.
+A cancelled execution is terminal and remains readable while its row is visible. `Blocked`
+and `Skipped` also settle with `done = true`; all three carry the error payload described
+in [execution state](persistence.md#executionstate). A missing or deleted execution is not found.
 
 ## Reflection and metadata
 
-`SchemataTransportGrpcFeature` maps `ReflectionServiceImpl` (v1alpha) and `ReflectionV1ServiceImpl`
-(v1) once for the application; `ResourceGrpcServiceDescriptorContributor` adds the closed
-`ResourceService<,,,>` types into the reflection schema. `FileDescriptorBridge` builds a `proto3`
-file descriptor per resource — `job_service.proto`, `operation_service.proto` — covering the
-standard and custom RPCs. `grpcurl -plaintext localhost:5000 list` shows both services.
+The shared reflection services publish descriptors for mapped Scheduling RPCs in v1 and v1alpha.
+`src/Schemata.Transport.Grpc/Proto/GrpcSchema.cs` calls protobuf-net `GetSchema` with proto2 syntax
+and the mapped methods, then publishes the parsed descriptors. The Resource runtime model still
+marshals the calls; descriptor syntax does not change the message bytes.
+
+## Transport requirements
+
+| Requirement | HTTP | gRPC |
+| --- | --- | --- |
+| [AIP-152](https://google.aip.dev/152), [AIP-131](https://google.aip.dev/131)–[AIP-135](https://google.aip.dev/135): configure through standard job methods | Partial: Job CRUD and list use Resource endpoints with Schemata binding and envelopes; see the [standard-method requirements](../resource/aip-interactions.md). | Partial: Job CRUD and list use generated Resource RPCs and reflected messages, with the same [Resource constraints](../resource/aip-interactions.md). |
+| AIP-152 and [AIP-136](https://google.aip.dev/136): scheduled job `Run` custom method | Partial: POST `:run` queues one occurrence and returns an operation. The leaf route name is expanded by the adapter rather than bound by a full-name HTTP annotation. | Partial: generated `RunJob` returns a Schemata operation projection rather than the standard operation response. |
+| [AIP-151](https://google.aip.dev/151): long-running operation envelope and Operations service | Partial: poll or wait for a durable result; operation metadata and result/error payloads are Schemata DTOs. | Partial: resource RPCs expose operation lifecycle methods but not `google.longrunning.Operations`, standard `Any` metadata and result oneof, or `operation_info` on `RunJob`. |
+| [AIP-127](https://google.aip.dev/127): `google.api.http` annotations | Not implemented: routes are mapped independently. | Not implemented: reflected descriptors do not declare HTTP bindings. |
+| [AIP-193](https://google.aip.dev/193): canonical errors and details | Partial: the shared exception handler maps dispatched errors, while failures in a finished execution appear in Scheduling's operation error projection. | Partial: the shared interceptor maps request failures to `google.rpc.Status`; a finished execution carries a Schemata operation status instead. |
 
 ## Extension points
 
 - Register an `[ResourceMethod]`-style advisor against `SchemataJob` or the `Operation` projection
   to intercept `RunJob` / `CancelOperation` / `WaitOperation`.
 - Subclass any handler and replace the registration before `MapGrpc()` to change verb behavior.
-- Implement `IResourceService<SchemataJob, ...>` directly and map it through
-  `endpoints.MapGrpcService<MyService>()` to bypass synthesis.
+- To customize a standard RPC while keeping its mapping, register a scoped subclass of the
+  closed `ResourceService<,,,>` as described in [Resource gRPC Transport](../resource/grpc-transport.md).
 - `[ResourcePackage("scheduler")]` on `SchemataJob` sets the gRPC service-name prefix.
 
 ## Caveats
 
 - `ExceptionMappingInterceptor` is required for status mapping; without it every exception
   surfaces as `INTERNAL`.
-- A persistence provider (EF Core or LinqToDB) is required: `SchemataJob` and `SchemataJobExecution`
-  are persisted entities. Without one, `RunJob` succeeds in memory but `GetOperation` cannot return
-  the row.
+- Install the execution store and repositories for the default durable scheduling path. The
+  initializer resolves the execution store at startup; `RunJob` needs persistence to queue the fire.
 
 ## See also
 

@@ -1,25 +1,21 @@
-# Getting Started
+# Getting started
 
 This guide builds a Student CRUD API with auto-generated HTTP endpoints. By the end you have a
 running application that creates, lists, reads, updates, and soft-deletes students.
 
-Examples are source-traced integration instructions, not a compiled or executed sample application.
-The `dotnet new web` template supplies implicit `System`, threading, task, ASP.NET Core builder,
-and dependency-injection imports; retain those generated project settings.
-
 ## Prerequisites
 
-- .NET 8 SDK or later
-- Familiarity with ASP.NET Core
+- .NET SDK 11.0.101 and ASP.NET Core runtime 10.0.16, matching the repository's `global.json`
+- An empty working directory and a shell with `curl`
 
 ## Create the project
 
 ```shell
-dotnet new web -n StudentApp
+dotnet new web -n StudentApp -f net10.0
 cd StudentApp
 dotnet add package --prerelease Schemata.Application.Complex.Targets
 dotnet add package --prerelease Schemata.Entity.EntityFrameworkCore
-dotnet add package Microsoft.EntityFrameworkCore.Sqlite
+dotnet add package Microsoft.EntityFrameworkCore.Sqlite --version 10.0.16
 ```
 
 `Schemata.Application.Complex.Targets` bundles the core framework, the repository abstraction,
@@ -32,7 +28,7 @@ package supplies the database driver used in this guide.
 Create `Student.cs`. Implement the trait interfaces for the capabilities you want:
 
 ```csharp
-using Microsoft.EntityFrameworkCore;
+using System;
 using Schemata.Abstractions.Entities;
 
 [PrimaryKey(nameof(Uid))]
@@ -63,8 +59,8 @@ Each trait enables behavior through built-in repository advisors:
 
 | Trait            | Behavior                                                                                   |
 | ---------------- | ------------------------------------------------------------------------------------------ |
-| `IIdentifier`    | Supplies a `Guid` primary key via the `Uid` property                                       |
-| `ICanonicalName` | Provides `Name` (short identifier) and `CanonicalName` (fully-qualified resource name)     |
+| `IIdentifier`    | Provides a `Uid`; the repository assigns a GUID when the field is empty                  |
+| `ICanonicalName` | Provides `Name` (short identifier) and `CanonicalName` (relative resource name)           |
 | `ITimestamp`     | Sets `CreateTime` on add and `UpdateTime` on update                                        |
 | `ISoftDelete`    | Sets `DeleteTime` on delete instead of removing the row; queries exclude soft-deleted rows |
 
@@ -85,17 +81,20 @@ public class AppDbContext(DbContextOptions<AppDbContext> options) : DbContext(op
 }
 ```
 
-The class-level `[PrimaryKey(nameof(Uid))]` declares `Uid` as the primary key.
+The Schemata `[PrimaryKey(nameof(Uid))]` on `Student` supplies the EF model's primary key through
+the model customizer installed by `UseEntityFrameworkCore<AppDbContext>()`.
 
 ## Create the name advisor
 
-The resource pipeline clears `Name` on create requests so a client cannot inject it. Because
-`[CanonicalName]` needs a non-null `Name` when the canonical-name advisor runs, add an advisor that
-populates `Uid` and `Name` first:
+The resource pipeline clears client-supplied identity fields on create. Save the following code
+as `AdviceAddStudentName.cs` to supply the application's short name before the repository derives
+the canonical name:
 
 ```csharp
+using System;
+using System.Threading;
+using System.Threading.Tasks;
 using Schemata.Abstractions.Advisors;
-using Schemata.Common;
 using Schemata.Entity.Repository;
 using Schemata.Entity.Repository.Advisors;
 
@@ -131,7 +130,9 @@ identifier advisor at 90,000,000 and canonical-name derivation at 120,000,000.
 Replace `Program.cs`:
 
 ```csharp
+using Microsoft.AspNetCore.Builder;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
 using Schemata.Entity.EntityFrameworkCore;
 using Schemata.Entity.Repository.Advisors;
@@ -142,6 +143,7 @@ var builder = WebApplication.CreateBuilder(args)
         schema.UseRouting();
         schema.UseControllers();
         schema.UseJsonSerializer();
+        schema.UseMapster();
 
         schema.ConfigureServices(services => {
             services.AddRepository<Student, EfCoreRepository<AppDbContext, Student>>()
@@ -172,8 +174,9 @@ app.Run();
 The key pieces:
 
 - `UseSchemata` registers Schemata services and middleware on the `WebApplicationBuilder`.
-- `UseJsonSerializer()` configures `System.Text.Json` with snake_case names and long-as-string
-  output.
+- `UseJsonSerializer()` configures snake_case names and writes `long` values as strings.
+- `UseMapster()` installs `ISimpleMapper`, which the resource handler needs even when its entity
+  and DTOs use the same CLR type.
 - `AddRepository<Student, EfCoreRepository<AppDbContext, Student>>()` registers the closed-generic
   EF Core repository for `Student` and adds the built-in advisors (timestamp, concurrency,
   canonical name, validation, uniqueness, soft-delete). Each entity type takes its own
@@ -188,47 +191,48 @@ fills all four type parameters (entity, request, detail, summary).
 ## Verify
 
 ```shell
-dotnet run
+dotnet run --no-launch-profile -- --urls http://localhost:5000
 ```
 
 These endpoints are now available:
 
-| Method   | Path                     | AIP     | Description           |
-| -------- | ------------------------ | ------- | --------------------- |
-| `GET`    | `/v1/students`           | AIP-132 | List students         |
-| `POST`   | `/v1/students`           | AIP-133 | Create a student      |
-| `GET`    | `/v1/students/{student}` | AIP-131 | Get a student by name |
-| `PATCH`  | `/v1/students/{student}` | AIP-134 | Update a student      |
-| `DELETE` | `/v1/students/{student}` | AIP-135 | Soft-delete a student |
+| Method | Path | Operation |
+| --- | --- | --- |
+| `GET` | `/v1/students` | List students |
+| `POST` | `/v1/students` | Create a student |
+| `GET` | `/v1/students/{name}` | Get a student by name |
+| `PATCH` | `/v1/students/{name}` | Update a student |
+| `DELETE` | `/v1/students/{name}` | Soft-delete a student |
+
+The demo leaves these endpoints unauthenticated. Configure
+[resource security](../documents/security.md) before exposing a resource to untrusted callers.
+
+In another terminal, create a student:
 
 ```shell
-# Create a student
-curl -X POST http://localhost:5000/v1/students \
-     -H "Content-Type: application/json" \
-     -d '{"full_name":"Alice","age":20}'
-# Response includes "name" (e.g. "students/a1b2c3d4e5f6a7b8c9d0e1f2a3b4c5d6")
+curl -i http://localhost:5000/v1/students \
+  -H 'Content-Type: application/json' \
+  -d '{"full_name":"Alice","age":20}'
+```
 
-# List students
+Expect HTTP 201 and a JSON `name` of the form `students/<id>`. Copy that value into `STUDENT_NAME`
+and use it for the remaining requests:
+
+```shell
+STUDENT_NAME='students/<id>'
 curl http://localhost:5000/v1/students
-
-# Get by name (append the "name" value from the create response to /v1/)
-curl http://localhost:5000/v1/students/a1b2c3d4e5f6a7b8c9d0e1f2a3b4c5d6
-
-# Update
-curl -X PATCH http://localhost:5000/v1/students/a1b2c3d4e5f6a7b8c9d0e1f2a3b4c5d6 \
-     -H "Content-Type: application/json" \
-     -d '{"age":21}'
-
-# Soft-delete
-curl -X DELETE http://localhost:5000/v1/students/a1b2c3d4e5f6a7b8c9d0e1f2a3b4c5d6
-
-# The deleted student no longer appears in the list
+curl "http://localhost:5000/v1/$STUDENT_NAME"
+curl -X PATCH "http://localhost:5000/v1/$STUDENT_NAME" \
+  -H 'Content-Type: application/json' \
+  -d '{"age":21}'
+curl -i -X DELETE "http://localhost:5000/v1/$STUDENT_NAME"
 curl http://localhost:5000/v1/students
 ```
 
-The `name` field is the full resource name (`"students/a1b2c3d4..."`), so a resource URL is
-`/v1/` followed by the `name` value. Request and response bodies use `snake_case` property names
-(`full_name`, `create_time`).
+The list's `students` array includes the new row, and the update returns `age: 21`. The soft
+delete returns the resource with `delete_time` populated and removes it from the default list.
+This tutorial uses one CLR type throughout; the Object mapping guide separates the request from
+the entity and makes fields optional for partial updates.
 
 ## Next steps
 
