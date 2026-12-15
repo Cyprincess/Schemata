@@ -5,7 +5,6 @@ using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Http;
 using Microsoft.Extensions.DependencyInjection;
 using ProtoBuf.Grpc;
-using ProtoBuf.Grpc.Configuration;
 using Schemata.Abstractions.Resource;
 using Schemata.Core.Building;
 using ProtoBuf.Grpc.Client;
@@ -49,7 +48,7 @@ public class ResourceGrpcIntegrationShould
             services.PostConfigure<SchemataResourceOptions>(options => options.TotalSize = mode)));
         using var http = factory.CreateClient(new() { BaseAddress = new("http://localhost") });
         using var channel = GrpcChannel.ForAddress(http.BaseAddress!, new() { HttpClient = http });
-        var clientFactory = ClientFactory.Create(factory.Services.GetRequiredService<BinderConfiguration>());
+        var clientFactory = ResourceTestClients.Create(factory.Services);
         var client = channel.CreateGrpcService<IResourceService<Student, Student, Student, Student>>(clientFactory);
         var fullName = $"CountPresence{mode}";
         var filter = $"full_name=\"{fullName}\"";
@@ -78,7 +77,7 @@ public class ResourceGrpcIntegrationShould
             services.AddScoped<ResourceService<Student, Student, Student, Student>, CustomStudentService>()));
         using var http = factory.CreateClient(new() { BaseAddress = new("http://localhost") });
         using var channel = GrpcChannel.ForAddress(http.BaseAddress!, new() { HttpClient = http });
-        var clientFactory = ClientFactory.Create(factory.Services.GetRequiredService<BinderConfiguration>());
+        var clientFactory = ResourceTestClients.Create(factory.Services);
         var client = channel.CreateGrpcService<IResourceService<Student, Student, Student, Student>>(clientFactory);
         var name = $"students/{Guid.NewGuid():N}";
 

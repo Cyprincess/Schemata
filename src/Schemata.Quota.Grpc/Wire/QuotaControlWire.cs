@@ -50,14 +50,21 @@ public sealed class ListQuotaLedgerCommand
 
     [ProtoMember(5)]
     public string? AfterUid { get; set; }
+
+    // An omitted field leaves the constructor default of 100; zero remains the elided wire value.
+    private bool ShouldSerializePageSize() => PageSize != 0;
 }
 
 
 [ProtoContract]
 public sealed class QuotaChargeWire
 {
+    public QuotaChargeWire() {
+        Policy = new();
+    }
+
     [ProtoMember(1)]
-    public QuotaPolicyWire Policy { get; set; } = new();
+    public QuotaPolicyWire Policy { get; set; }
 
     [ProtoMember(2)]
     public string Metric { get; set; } = string.Empty;
@@ -143,8 +150,12 @@ public sealed class QuotaReservationWire
 [ProtoContract]
 public sealed class QuotaAccountWire
 {
+    public QuotaAccountWire() {
+        Policy = new();
+    }
+
     [ProtoMember(1)]
-    public QuotaPolicyWire Policy { get; set; } = new();
+    public QuotaPolicyWire Policy { get; set; }
 
     [ProtoMember(2)]
     public string Metric { get; set; } = string.Empty;

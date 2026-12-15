@@ -1,72 +1,57 @@
 # Scoped streams
 
-`MapSchemataStream<TRequest, TItem>(pattern)` in `Schemata.Transport.Http` exposes a selected
-`IStreamRequest<TItem>` handler over HTTP as newline-delimited JSON. The adapter resolves
-`IStreamDispatcher.Stream(request, HttpContext.User, RequestAborted)`; registration is explicit per
-endpoint and `RequireAuthorization()` composes with endpoint metadata.
+A stream owns its handler scope from the first move through iterator disposal. Use this contract for incremental results instead of returning a lazy sequence from a unary request handler.
 
-Wire contract, one JSON value per physical line:
+## Where the code lives
 
-- `{"item":{…}}` for each produced item.
-- `{"complete":true}` after the enumerator is disposed and every advisor `finally` has run.
-- `{"error":{…}}` when output already started and the producer, validation, or disposal fails. The
-  frame carries the same structured error body as the unary error envelope.
+- `src/Schemata.Messaging.Skeleton/Runtime/InProcessStreamDispatcher.cs`: capture, iteration and cleanup.
+- `src/Schemata.Transport.Http/Extensions/StreamEndpointExtensions.cs` and `ApplicationBuilderExtensions.cs`: HTTP POST binding, response frames and exception middleware.
+- `src/Schemata.Transport.Grpc/StreamRegistration.cs` and `StreamService.cs`: gRPC model, method binding and item writes.
+- `src/Schemata.Transport.Grpc/Interceptors/ExceptionMappingInterceptor.cs` and `MappedGrpcServiceDescriptorContributor.cs`: status mapping and reflection.
 
-Framing details:
+## Enumeration lifetime
 
-- The first item is awaited and serialized before the response starts, so validation and
-  producer failures before any item return the unary structured error status instead of NDJSON.
-- Frames serialize with one lazily initialized clone of the host `JsonSerializerOptions` per mapped
-  endpoint, created from the first request's services with `WriteIndented = false`. Results from that
-  endpoint share the clone; a separately mapped endpoint has its own. Host indentation never splits one
-  frame across lines.
-- Each frame is buffered in one reusable `MemoryStream`, then written and flushed before the next
-  `MoveNextAsync`, so a slow client backpressures the producer without buffering the sequence.
-- Client cancellation aborts the connection; the enumerator and its execution scope are disposed.
-- A host without `IStreamDispatcher` registered answers 501 before any output.
+Call `AddSchemataStreams()` and register one `IStreamRequestHandler<TRequest,TItem>` for an `IStreamRequest<TItem>`. `IStreamDispatcher.Stream(request, principal, ct)` captures message metadata and clones the supplied principal before returning a cold sequence. It retains the request object, so treat the payload as immutable. A never-started enumerator acquires no scope.
 
-Sources: `src/Schemata.Transport.Http/Extensions/StreamEndpointExtensions.cs`,
-`tests/Schemata.Flow.Integration.Tests/Resource/StreamHttpTransportShould.cs`.
+Each enumerator gets its own principal copy. Its first move creates the selected execution scope and one `AdviceContext`, restores message context into that provider, and builds the advisor/handler iterator. Later moves reuse that provider. Distinct enumerators may run concurrently; serialize moves and disposal on a single enumerator. Invocation and enumeration cancellation are combined when both tokens can cancel and differ.
 
-# gRPC server streams
+`IStreamPipelineAdvisor<TRequest,TItem>` wraps the iterator in ascending `Order`; the keyed validation stage, if present, runs after wraps of the same order. Advisors may reject before the handler is resolved. Completion, failure or early disposal releases the iterator before releasing its scope. If iteration and cleanup both fail, both failures are retained. Cancellation is cooperative: dispose an enumerator you stop reading.
 
-`AddSchemataGrpcStream<TRequest, TItem>(serviceName, methodName)` registers a server-streaming
-method bound to the canonical `IStreamDispatcher`; `MapSchemataGrpcStream<TRequest, TItem>()` maps
-the service. Registration is explicit: each call contributes one method, and all methods under the
-same service name are merged into one reflection descriptor generated from the same
-`RuntimeTypeModel` used by the marshallers (`protobuf-net.Reflection` parses the generated schema;
-descriptor messages come from `Google.Protobuf`).
+## HTTP newline-delimited JSON
 
-The stream registry owns the model used by each registered method. `GrpcSchema` composes its
-methods by service name and parses the schema emitted by that model. Resource, Insight, and
-Push contributors use the same composition helper with their executable models. Shared transport
-installation adds one `ExceptionMappingInterceptor` across repeated domain registrations and
-discovers generated proto-first descriptors through `BindServiceMethod` metadata.
-Code-first descriptors use proto2 optional-field presence so reflected clients retain explicit
-zero and false values in nullable slots. The wire tags and runtime marshallers remain the model's
-own definitions. Imported well-known types and generated proto-first files retain their syntax.
-The schema helper uses protobuf-net 3.2.56's field emitter for custom-serializer messages omitted
-by its public schema generator; dependency upgrades must review that pinned internal signature.
+`MapSchemataStream<TRequest,TItem>(pattern)`, from `Schemata.Transport.Http`, maps a POST using a body-bound request, `HttpContext.User` and `RequestAborted`. Add authorization metadata to the endpoint if the application requires it. The adapter uses these frames, one JSON value per line:
 
-Behavior:
+| Frame | When it is written |
+| --- | --- |
+| `{"item":{…}}` | For each produced item. Its value has the item's JSON shape. |
+| `{"complete":true}` | After iteration and disposal succeed, including for an empty stream. |
+| `{"error":{…}}` | On failure after the response starts, if the connection can still carry the frame. This is a structured error envelope; the HTTP status is already committed. |
 
-- Items stream through `IServerStreamWriter<TItem>` with the call's cancellation token.
-- A missing dispatcher or a dispatcher that throws `NotSupportedException` fails with
-  `UNIMPLEMENTED` before any message is written.
-- The shared `ExceptionMappingInterceptor` covers server-streaming calls: `SchemataException`
-  maps to its structured status with `google.rpc.Status` trailers, caller cancellation maps to
-  `CANCELLED`, and unhandled exceptions map to `INTERNAL`.
-- `ValidationException` carries `ErrorReasons.ValidationFailed` on its `ErrorInfo` reason; the
-  message template stays separately localizable.
-- A producer failure before the first item writes zero messages. A failure after output starts
-  ends the RPC with its error status and trailers; it cannot appear as successful completion.
-- Cancellation and early client disposal release the stream's `MessageExecutionScope` after
-  iterator cleanup. Each item write is awaited before the dispatcher requests the next item. The
-  dispatcher restores the captured context once when it creates the iterator; the scoped provider
-  supplies execution identity for handler work and disposal.
+The first move and first item serialization occur before starting the response. An earlier failure is passed to the host's exception middleware if configured. A missing dispatcher or a synchronous `NotSupportedException` from `Stream` yields [501 Not Implemented](https://www.rfc-editor.org/rfc/rfc9110.html#section-15.6.2). A failure from lazy enumeration is handled as a producer failure instead. On observed request cancellation the adapter disposes the enumerator and aborts the response. The adapter writes and flushes each frame before requesting the next item; it reuses a frame buffer rather than buffering the sequence.
 
-Sources: `src/Schemata.Transport.Grpc/StreamService.cs`,
-`src/Schemata.Transport.Grpc/StreamRegistration.cs`,
-`src/Schemata.Transport.Grpc/Extensions/StreamServiceExtensions.cs`,
-`tests/Schemata.Transport.Grpc.Tests/StreamDescriptorContributorShould.cs`,
-`tests/Schemata.Flow.Integration.Tests/Resource/StreamGrpcTransportShould.cs`.
+## gRPC server streams
+
+Use `AddSchemataGrpcStream<TRequest,TItem>(serviceName, methodName)` and map the corresponding service with `MapSchemataGrpcStream<TRequest,TItem>()`. The adapter passes the authenticated HTTP principal and call token to the dispatcher and awaits each gRPC message write before asking for another item.
+
+The shared stream model supplies marshallers and mapped method metadata. If reflection is mapped, the descriptor contributor groups methods by that model and service name. Generated stream descriptors use proto2 field presence; mapped proto-first descriptors are obtained separately from their generated binding metadata.
+
+A missing dispatcher or a synchronous `NotSupportedException` from `Stream` returns `UNIMPLEMENTED`. The shared interceptor preserves `RpcException`, maps `SchemataException` to status and structured detail trailers, and maps `OperationCanceledException` with a cancelled call token to `CANCELLED`; unhandled failures become `INTERNAL`. A failure after items were written terminates the RPC with an error status rather than an application-level error item.
+
+## Transport conventions
+
+| Requirement | HTTP | gRPC |
+| --- | --- | --- |
+| [NDJSON serialization and media type](https://github.com/ndjson/ndjson-spec#3-functional-specification) | **Enforced** by the default output path: UTF-8 JSON followed by LF, an unindented serializer-options clone, and `application/x-ndjson`. Custom converters control the values they write. | **Not applicable**; items are gRPC messages. |
+| [gRPC response framing and terminal status](https://github.com/grpc/grpc/blob/master/doc/PROTOCOL-HTTP2.md#responses) | **Not applicable** to the POST endpoint. The application framing uses a terminal JSON record. | **Enforced** by the gRPC server transport; the adapter writes messages and the interceptor supplies failure status and, when built, details. |
+| Unsupported streaming dispatch | **Enforced** at adapter entry: 501 for a missing dispatcher or one that rejects the call synchronously. | **Enforced** at adapter entry: `UNIMPLEMENTED` for the same conditions. Neither adapter treats an exception raised later by iteration as unsupported dispatch. |
+| Endpoint authorization and application stream policy | **Application responsibility**; configure endpoint authorization and use stream advice for additional policy. | **Application responsibility**; configure endpoint authorization and use stream advice for additional policy. |
+
+## Caveats
+
+Consume the terminal HTTP frame or the gRPC completion status before treating a partial result as complete. Neither transport can roll back items already sent. Propagated stream context is execution metadata, not caller authentication.
+
+## See also
+
+- [Messaging](overview.md)
+- [Transport surfaces](../transport-surfaces.md)
+- [Validation](../validation.md)

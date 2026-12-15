@@ -6,7 +6,11 @@ namespace Schemata.Insight.Grpc.Wire;
 [ProtoContract]
 public sealed class ComputedFieldMessage
 {
-    [ProtoMember(1)] public InsightExpressionMessage Expression { get; set; } = new();
+    public ComputedFieldMessage() {
+        Expression = new();
+    }
+
+    [ProtoMember(1)] public InsightExpressionMessage Expression { get; set; }
 
     [ProtoMember(2)] public string Alias { get; set; } = string.Empty;
 }

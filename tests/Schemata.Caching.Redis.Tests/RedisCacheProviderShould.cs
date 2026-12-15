@@ -54,7 +54,7 @@ public class RedisCacheProviderShould
         var pending = new TaskCompletionSource<long>(TaskCreationOptions.RunContinuationsAsynchronously);
         var db = new Mock<IDatabase>(MockBehavior.Strict);
         db.Setup(d => d.KeyDeleteAsync(It.IsAny<RedisKey[]>(), CommandFlags.None)).Returns(pending.Task);
-        var failure = new RedisConnectionException(ConnectionFailureType.UnableToConnect, "Redis unavailable");
+        var failure = new RedisConnectionException(ConnectionFailureType.UnableToConnect, CommandFlags.None, "Redis unavailable");
 
         var deletion = CreateProvider(db).RemoveAsync("entry");
         Assert.False(deletion.IsCompleted);
@@ -117,7 +117,8 @@ public class RedisCacheProviderShould
               digest = hash;
               return release.Task.IsCompleted
                   ? Task.FromResult(response)
-                  : Task.FromException<RedisResult>(new RedisServerException("NOSCRIPT No matching script. Please use EVAL."));
+                  : Task.FromException<RedisResult>(new RedisServerException(RedisErrorKind.NoScript, CommandFlags.None,
+                      "NOSCRIPT No matching script. Please use EVAL."));
           });
         db.Setup(d => d.ScriptEvaluateAsync(It.IsAny<string>(), It.IsAny<RedisKey[]>(), It.IsAny<RedisValue[]>(), CommandFlags.NoScriptCache))
           .Returns((string script, RedisKey[] _, RedisValue[] _, CommandFlags _) => {
@@ -166,7 +167,7 @@ public class RedisCacheProviderShould
                        CommandFlags.None))
           .Returns(() => {
               clock.Now = retry;
-              return Task.FromException<RedisResult>(new RedisServerException("NOSCRIPT No matching script"));
+              return Task.FromException<RedisResult>(new RedisServerException(RedisErrorKind.NoScript, CommandFlags.None, "NOSCRIPT No matching script"));
           });
         db.Setup(d => d.ScriptEvaluateAsync(It.IsAny<string>(),
                        It.Is<RedisKey[]>(keys => EntryKeys(keys)), It.Is<RedisValue[]>(values => values.SequenceEqual(second)),
@@ -210,7 +211,7 @@ public class RedisCacheProviderShould
                        CommandFlags.None))
           .Returns(() => {
               clock.Now = initial.AddMilliseconds(delayMs);
-              return Task.FromException<RedisResult>(new RedisServerException("NOSCRIPT No matching script"));
+              return Task.FromException<RedisResult>(new RedisServerException(RedisErrorKind.NoScript, CommandFlags.None, "NOSCRIPT No matching script"));
           });
         var expired = delayMs >= 100;
         if (!expired) {
@@ -261,12 +262,12 @@ public class RedisCacheProviderShould
     }
 
     [Theory]
-    [InlineData("ERR script includes NOSCRIPT in its error details")]
-    [InlineData("NOSCRIPTED not the Redis error code")]
-    [InlineData("WRONGTYPE Operation against a key holding the wrong kind of value")]
-    public async Task Script_Errors_Other_Than_Noscript_Are_Not_Retried(string message) {
+    [InlineData("ERR script includes NOSCRIPT in its error details", RedisErrorKind.UnknownError)]
+    [InlineData("NOSCRIPTED not the Redis error code", RedisErrorKind.Unknown)]
+    [InlineData("WRONGTYPE Operation against a key holding the wrong kind of value", RedisErrorKind.WrongType)]
+    public async Task Script_Errors_Other_Than_Noscript_Are_Not_Retried(string message, RedisErrorKind kind) {
         var db = new Mock<IDatabase>(MockBehavior.Strict);
-        var failure = new RedisServerException(message);
+        var failure = new RedisServerException(kind, CommandFlags.None, message);
         db.Setup(d => d.ScriptEvaluateAsync(It.IsAny<byte[]>(), It.IsAny<RedisKey[]>(), It.IsAny<RedisValue[]>(), CommandFlags.None))
           .ThrowsAsync(failure);
 

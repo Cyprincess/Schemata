@@ -10,9 +10,9 @@ using System.Threading.Tasks;
 using Microsoft.Extensions.DependencyInjection;
 using Grpc.Net.Client;
 using ProtoBuf.Grpc.Client;
-using ProtoBuf.Grpc.Configuration;
 using Schemata.Abstractions.Resource;
 using Schemata.Resource.Grpc;
+using Schemata.Resource.Grpc.Integration.Tests.Fixtures;
 using Schemata.Abstractions.Exceptions;
 using Schemata.Entity.Repository;
 using Schemata.Flow.Foundation;
@@ -65,7 +65,7 @@ public sealed class ParticipantAccessShould : IClassFixture<ParticipantWebAppFac
         Assert.Equal(HttpStatusCode.OK, (await client.GetAsync("/v1/" + allowed.CanonicalName)).StatusCode);
         Assert.Equal(HttpStatusCode.Forbidden, (await client.GetAsync("/v1/" + hidden.CanonicalName)).StatusCode);
         using (var channel = GrpcChannel.ForAddress("http://localhost", new() { HttpClient = client })) {
-            var clients = ClientFactory.Create(_factory.Services.GetRequiredService<BinderConfiguration>());
+            var clients = ResourceTestClients.Create(_factory.Services);
             var grpc = channel.CreateGrpcService<IResourceService<SchemataProcess, SchemataProcess, SchemataProcess, SchemataProcess>>(clients);
             var listed = await grpc.ListAsync(new() { PageSize = 1 });
             Assert.Equal(allowed.CanonicalName, Assert.Single(listed.Entities!).CanonicalName);

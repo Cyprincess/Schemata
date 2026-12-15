@@ -7,12 +7,12 @@ using Grpc.Net.Client;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
 using ProtoBuf.Grpc.Client;
-using ProtoBuf.Grpc.Configuration;
 using Schemata.Abstractions.Exceptions;
 using Schemata.Abstractions.Resource;
 using Schemata.Messaging.Skeleton;
 using Schemata.Resource.Skeleton.Commands;
 using Schemata.Resource.Grpc;
+using Schemata.Resource.Grpc.Integration.Tests.Fixtures;
 using Schemata.Resource.Http.Integration.Tests.Fixtures;
 using Xunit;
 
@@ -37,7 +37,7 @@ public class FinalParentShould
         } else if (transport == "grpc") {
             using var channel = GrpcChannel.ForAddress(http.BaseAddress!, new() { HttpClient = http });
             var client = channel.CreateGrpcService<IResourceService<ParentedRecord, ParentedRecordRequest, ParentedRecord, ParentedRecord>>(
-                ClientFactory.Create(host.Services.GetRequiredService<BinderConfiguration>()));
+                ResourceTestClients.Create(host.Services));
             var denied = await Assert.ThrowsAsync<RpcException>(async () => await client.CreateAsync(new() { Parent = "parents/denied" }));
             Assert.Equal(StatusCode.PermissionDenied, denied.StatusCode);
             var allowed = await client.CreateAsync(new() { Parent = "parents/allowed" });

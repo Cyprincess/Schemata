@@ -14,10 +14,9 @@ public static class StreamServiceExtensions
     public static IServiceCollection AddSchemataGrpcStream<TRequest, TItem>(this IServiceCollection services, string serviceName, string methodName)
         where TRequest : class, IStreamRequest<TItem> where TItem : class {
         services.AddSchemataGrpcTransport();
-        services.TryAddSingleton<StreamDescriptorRegistry>();
-        services.TryAddEnumerable(ServiceDescriptor.Singleton<IGrpcServiceDescriptorContributor, StreamDescriptorContributor>());
+        services.TryAddSingleton<StreamGrpcModel>();
         services.AddSingleton<IServiceMethodProvider<StreamService<TRequest, TItem>>>(
-            provider => new StreamRegistration<TRequest, TItem>(provider.GetRequiredService<StreamDescriptorRegistry>(), serviceName, methodName));
+            provider => new StreamRegistration<TRequest, TItem>(provider.GetRequiredService<StreamGrpcModel>(), serviceName, methodName));
         return services;
     }
 

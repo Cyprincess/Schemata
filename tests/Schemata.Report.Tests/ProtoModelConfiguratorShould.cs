@@ -69,6 +69,7 @@ public class ProtoModelConfiguratorShould
 
         var derivedModel = RuntimeTypeModel.Create();
         derivedModel.DefaultCompatibilityLevel = CompatibilityLevel.Level300;
+        derivedModel.AutoAddMissingTypes = false;
         SchemataProtoModelConfigurator.ConfigureType(derivedModel, typeof(DerivedWireDto));
 
         var baseFields    = baseModel[typeof(BaseWireDto)].GetFields().ToDictionary(f => f.Member.Name, f => f.FieldNumber);
@@ -86,6 +87,7 @@ public class ProtoModelConfiguratorShould
         public int Alpha { get; set; }
     }
 
+    [ProtoContract]
     private sealed class DerivedWireDto : BaseWireDto
     {
         public string? AaaExtra { get; set; }

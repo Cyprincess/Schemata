@@ -14,18 +14,15 @@ using Schemata.Transport.Grpc.Proto;
 namespace Schemata.Resource.Grpc;
 
 /// <summary>
-///     Builds protobuf-net runtime models for resource gRPC services.
+///     The host's protobuf model for registered gRPC resources and their custom methods.
 /// </summary>
-internal static class RuntimeTypeModelConfigurator
+public sealed class ResourceGrpcModel
 {
-    /// <summary>
-    ///     Creates a runtime model containing standard resource messages and registered gRPC-enabled resource DTOs.
-    /// </summary>
-    /// <param name="registry">The registered resources.</param>
-    /// <param name="contributors">Domain wire adapters applied before contract registration.</param>
-    /// <returns>The configured protobuf-net runtime model.</returns>
-    public static RuntimeTypeModel Configure(ResourceRegistry registry, IEnumerable<IGrpcRuntimeModelContributor> contributors) {
-        var model = RuntimeTypeModel.Create();
+    /// <summary>The model shared by resource marshallers and server reflection.</summary>
+    public RuntimeTypeModel Model { get; } = RuntimeTypeModel.Create();
+
+    public ResourceGrpcModel(ResourceRegistry registry, IEnumerable<IGrpcRuntimeModelContributor> contributors) {
+        var model = Model;
 
         model.DefaultCompatibilityLevel = CompatibilityLevel.Level300;
         foreach (var contributor in contributors) {
@@ -69,8 +66,6 @@ internal static class RuntimeTypeModelConfigurator
                 model[descriptor.Response].Name = MessageName(descriptor.Response);
             }
         }
-
-        return model;
     }
 
     private static string MessageName(Type type) {

@@ -1,4 +1,4 @@
-# Flow gRPC Transport
+# Flow gRPC transport
 
 `Schemata.Flow.Grpc` exposes process execution over gRPC. Its `MapGrpc()` extension activates `SchemataFlowGrpcFeature`; the feature's dependencies provide shared Resource gRPC transport behavior. Process verbs enter the dispatcher in `ResourceMethodRequest` envelopes, enabling wrap-position authentication and coarse authorization.
 
@@ -6,7 +6,7 @@
 
 | Package                    | Key files                                                                                                                                                                                                                                                                                        |
 | -------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `Schemata.Flow.Grpc`       | `Features/SchemataFlowGrpcFeature.cs`, `Services/IProcessDefinitionService.cs`, `Services/ProcessDefinitionService.cs`, `FlowProtoTypeContributor.cs`, `Extensions/SchemataBuilderExtensions.cs`                                                                                               |
+| `Schemata.Flow.Grpc` | `Features/SchemataFlowGrpcFeature.cs`, `Services/ProcessDefinitionService.cs`, `FlowServiceMethodProvider.cs`, `FlowGrpcMethods.cs`, `Extensions/ServiceCollectionExtensions.cs` |
 | `Schemata.Flow.Foundation` | `StartProcessHandler.cs`, `FlowStartProcessHandler.cs`, `CompleteActivityHandler.cs`, `CorrelateMessageHandler.cs`, `ThrowSignalHandler.cs`, `TerminateProcessHandler.cs`, `CancelTokenHandler.cs`, `FlowResourceRegistration.cs`, `FlowRunner.cs`, `ProcessRegistry.cs`, `Commands/ListProcessDefinitionsQuery.cs`, `Handlers/DefaultListProcessDefinitionsHandler.cs` |
 | `Schemata.Flow.Skeleton`   | `Models/StartProcessInstanceRequest.cs`, `Models/CompleteActivityRequest.cs`, `Models/CorrelateMessageRequest.cs`, `Models/ThrowSignalRequest.cs`, `Entities/SchemataProcess.cs`, `Entities/SchemataProcessToken.cs`, `Entities/SchemataProcessTransition.cs`, `Models/ProcessDefinitionInfo.cs` |
 
@@ -15,28 +15,28 @@
 `MapGrpc()` chains off the `SchemataFlowBuilder` that `UseFlow` returns:
 
 ```csharp
+using Microsoft.AspNetCore.Builder;
+using Schemata.Flow.StateMachine.Extensions;
+
 builder.UseSchemata(schema => {
-    schema.UseLogging();
-    schema.UseRouting();
     schema.UseFlow()
+          .UseStateMachine()
           .MapGrpc()
           .Use<OrderProcess>();
 });
 ```
 
 `SchemataFlowGrpcFeature` declares `[DependsOn<SchemataFlowFeature>]` and
-`[DependsOn<SchemataGrpcResourceFeature>]`; the resource gRPC transport supplies the code-first
-gRPC stack, the exception-mapping interceptor, server reflection, and the shared `RuntimeTypeModel`.
+`[DependsOn<SchemataGrpcResourceFeature>]`. The Resource feature supplies the generated resource
+RPCs, and the shared gRPC transport supplies exception mapping and server reflection.
 
 ## Feature registration
 
 `SchemataFlowGrpcFeature.ConfigureServices`:
 
-1. Registers seven scoped services.
-2. Registers three resources (`SchemataProcess`, `SchemataProcessToken`,
-   `SchemataProcessTransition`) on the gRPC endpoint, the same registration as the HTTP feature.
-3. Registers `ProcessDefinitionService` as scoped.
-4. Registers `FlowProtoTypeContributor` as a singleton `IProtoTypeContributor`.
+1. Registers the host's process, token, and transition types on the gRPC transport with
+   the same operation and custom method sets as the HTTP feature.
+2. Registers `ProcessDefinitionService` as scoped and adds its `FlowServiceMethodProvider`.
 
 `ConfigureEndpoints` maps the definitions service via `endpoints.MapGrpcService<ProcessDefinitionService>()`.
 
@@ -91,26 +91,24 @@ service:
 ## Routing and method mapping
 
 The Resource gRPC transport synthesizes one RPC per custom method on the parent service. Schemata
-names each RPC `{PascalVerb}{Singular}` from the resource descriptor. AIP-136 specifies that a
-custom method name should be a verb followed by a noun and requires the colon convention for its
-HTTP URI; it does not require a singular noun:
+names each RPC `{PascalVerb}{Singular}` from the resource descriptor:
 
-| Method      | Handler                       | Runtime call                  |
-| ----------- | ----------------------------- | ----------------------------- |
-| `start`     | `FlowStartProcessHandler`     | `FlowRunner.StartAsync`       |
-| `complete`  | `CompleteActivityHandler`     | `FlowRunner.CompleteAsync`    |
-| `correlate` | `CorrelateMessageHandler` | `FlowRunner.CorrelateAsync`   |
-| `signal`    | `ThrowSignalHandler`      | `FlowRunner.ThrowSignalAsync` |
-| `terminate` | `TerminateProcessHandler`     | `FlowRunner.TerminateAsync`   |
+| RPC | Flow command |
+| --- | --- |
+| `StartProcess` | `StartProcessRequest` |
+| `CompleteProcess` | `CompleteActivityRequest` |
+| `CorrelateProcess` | `CorrelateMessageRequest` |
+| `SignalProcess` | `ThrowSignalRequest` |
+| `TerminateProcess` | `TerminateProcessRequest` |
 
 `start` and `signal` are collection-scoped on `ProcessService`; `complete`, `correlate`, and
 `terminate` are instance-scoped on `ProcessService`.
 
 ### Token RPCs
 
-| Method   | Handler              | Runtime call                  |
-| -------- | -------------------- | ----------------------------- |
-| `cancel` | `CancelTokenHandler` | `FlowRunner.CancelTokenAsync` |
+| RPC | Flow command |
+| --- | --- |
+| `CancelToken` | `CancelTokenRequest` |
 
 `cancel` is instance-scoped on `TokenService`.
 
@@ -119,29 +117,13 @@ Each handler implements `IRequestHandler<TRequest,TResponse>` for the dedicated 
 `FlowStartProcessHandler` delegates source loading to `FlowSourceLoader`: the loader resolves the
 optional `Source` canonical name through `IResourceTypeResolver`, checks the resolved type against
 `IProcessRegistry.SourceTypes`, loads the entity through the registered `IRepository<TSource>`,
-and calls `FlowRunner.StartAsync` with the typed source. When `Source` is empty, the handler calls
-the no-source `StartAsync` overload.
+and constructs the `StartProcessRequest` command. When `Source` is empty, the handler dispatches
+a start command without a source binding.
 
 ### Definitions service
 
-`ProcessDefinitionService` implements `IProcessDefinitionService`, the only hand-written service:
-
-```csharp
-using System.Threading.Tasks;
-using ProtoBuf.Grpc;
-using ProtoBuf.Grpc.Configuration;
-using Schemata.Abstractions.Resource;
-using Schemata.Flow.Grpc.Wire;
-using Schemata.Flow.Skeleton.Models;
-
-[Service("schemata.flow.v1.ProcessDefinitionService")]
-public interface IProcessDefinitionService
-{
-    [Operation]
-    ValueTask<ListResultBase<ProcessDefinitionInfo, ProcessDefinitionInfo>> ListProcessDefinitionsAsync(
-        ListProcessDefinitionsRequest request, CallContext context = default);
-}
-```
+`ProcessDefinitionService.ListProcessDefinitionsAsync` handles the
+`schemata.flow.v1.ProcessDefinitionService/ListProcessDefinitions` unary RPC.
 
 `ListProcessDefinitionsRequest` has optional protobuf fields `definition_name` (1) and
 `definition_version` (2), and implements `ILinkRequest`. The service dispatches the same
@@ -149,9 +131,8 @@ public interface IProcessDefinitionService
 filters; omitting both fields returns all registered versions. Each entry has a canonical name
 `definitions/{name}/versions/{version}`, labels, and the same definition graph as HTTP.
 
-`FlowServiceMethodProvider` publishes this RPC explicitly with `FlowGrpcMethods` marshallers.
-`FlowGrpcServiceDescriptorContributor` contributes its reflection schema from the same method
-definition and protobuf model.
+`FlowServiceMethodProvider` binds the concrete server method with the `FlowGrpcMethods` method
+definition and protobuf-net marshallers.
 
 Process responses project a `related` definitions link to the full
 `/schemata.flow.v1.ProcessDefinitionService/ListProcessDefinitions` RPC with `definition_name`
@@ -164,41 +145,52 @@ are Schemata's gRPC link projection, rather than an HTTP linking standard for gR
 
 ## Request and response wire format
 
-`FlowProtoTypeContributor` registers four summary types with the shared `RuntimeTypeModel`:
-`ProcessDefinitionInfo`, `SchemataProcess`, `SchemataProcessToken`, and `SchemataProcessTransition`.
-Wire names follow `ResourceWireNameRules` (`Name` dropped, `CanonicalName` → `name`) and then
+`FlowGrpcMethods` configures the definitions request and result on its own protobuf-net model.
+The Resource model covers the generated process, token, and transition services. Wire names
+follow `ResourceWireNameRules` (`Name` dropped, `CanonicalName` → `name`) and then
 `Humanizer.Underscore()` (snake_case). Custom-method request bodies ride the same wire shape as
 the HTTP JSON: `StartProcessInstanceRequest` (`DefinitionName` / `DefinitionVersion` / `DisplayName` / `Description` /
-`Source` plus `ICanonicalName` + `IRequestIdentification`), `CompleteActivityRequest` (`Token`
+`Source` / `IdempotencyKey` plus `ICanonicalName` and `IRequestIdentification`), `CompleteActivityRequest` (`Token`
 plus `ICanonicalName`), `CorrelateMessageRequest` (`MessageName` / `Payload` / `Token` plus
-`ICanonicalName`), `ThrowSignalRequest` (`SignalName` / `Payload` / `Token` plus `ICanonicalName`
+`ICanonicalName`), and `ThrowSignalRequest` (`SignalName`, `Payload`, `Token`, canonical name,
+and request identification).
 
-- `IRequestIdentification`).
-
-Scalar-keyed `Dictionary<string, string?>` values are registered as proto3 maps. A null map value
-is written as a key-only entry and proto3 readers materialize it as an empty string.
+The Resource model marshals scalar-keyed maps as protobuf map entries. A null string value is
+written with the key only; a proto3 consumer sees the default empty string for that entry.
+This wire behavior is independent of the syntax selected for reflected descriptors.
 
 ## Error mapping
 
 `ExceptionMappingInterceptor` (registered by `SchemataTransportGrpcFeature`) wraps every flow RPC.
 A `SchemataException` becomes a `Google.Rpc.Status` mapped through `RpcStatusBuilder.MapFromCanonical`
-(`not_found` → `NotFound`, `failed_precondition` → `FailedPrecondition`, `invalid_argument` →
-`InvalidArgument`, default `Internal`). Error details pack into `google.protobuf.Any` payloads and
-ride the `grpc-status-details-bin` trailer.
+(all canonical codes map to their gRPC equivalents; unrecognized codes fall back to `Internal`).
+Mapped details ride the `grpc-status-details-bin` trailer as `google.protobuf.Any` values.
 
 ## Reflection and metadata
 
-`SchemataTransportGrpcFeature` maps `ReflectionServiceImpl` and `ReflectionV1ServiceImpl` for the
-application; `ResourceGrpcServiceDescriptorContributor` contributes the synthesized
-`ProcessService`, `TokenService`, and `TransitionService` descriptors. `FlowProtoTypeContributor`
-contributes the four Flow summary types. Reflection-capable clients (e.g., `grpcurl`) see the
-full schema.
+Server reflection v1 and v1alpha include the mapped Flow resource RPCs and the definitions RPC.
+`src/Schemata.Transport.Grpc/Proto/GrpcSchema.cs` calls protobuf-net `GetSchema` with proto2 syntax
+and the mapped method definitions, then publishes the parsed descriptors. The definition and
+Resource marshallers use their configured runtime models; the descriptor syntax does not change
+the message bytes.
+
+## Transport requirements
+
+The HTTP and gRPC adapters share dispatch behavior, but publish their own bindings.
+
+| Requirement | HTTP | gRPC |
+| --- | --- | --- |
+| [AIP-136](https://google.aip.dev/136): POST and colon suffix for mutations | Enforced: Flow methods use POST with their registered colon verbs. | Not applicable: the native RPC path has no HTTP route suffix. |
+| AIP-136: verb followed by noun | Not applicable: the HTTP suffix names the verb. | Enforced: generated Flow mutation RPCs use verb plus resource singular. |
+| AIP-136: a single instance `name` variable; [AIP-127](https://google.aip.dev/127): full-name binding | Partial: the route reconstructs the canonical name from leaf and parent segments rather than binding one full resource-name variable. | Not applicable: requests carry resource names in message fields. |
+| AIP-127: `google.api.http` method annotations | Not implemented: HTTP routes are mapped independently. | Not implemented: reflected descriptors do not declare those HTTP bindings. |
+| [AIP-193](https://google.aip.dev/193): canonical errors and details | Partial: the shared error adapter handles dispatched failures; MVC binding errors can originate before that adapter. | Partial: mapped exceptions carry `google.rpc.Status` with supported details; existing `RpcException` values pass through and do not receive guaranteed details. |
 
 ## Extension points
 
 - Add `[ResourceMethod]` advisors or replace a handler to change a verb's behavior; the methods ride
   the same Resource advisor pipeline as any custom method.
-- Replace `ProcessDefinitionService` with a custom `IProcessDefinitionService` implementation.
+- Replace the `ListProcessDefinitionsQuery` handler to customize the definitions returned by the service.
 
 ## Caveats
 

@@ -1,7 +1,6 @@
 <Project Sdk="Microsoft.NET.Sdk">
 
   <PropertyGroup>
-    <TargetFrameworks>net8.0;net10.0</TargetFrameworks>
     <!--
       Required to consume the internal AdviceCommittedPendingEvents<T>. src/* assemblies are
       strong-named and grant friendship with a Key=, so an unsigned test assembly fails the

@@ -69,7 +69,7 @@ public sealed class ResourceNameDescriptor
                 var placeholder = p.Substring(1, p.Length - 2);
                 var property = identifies && i == parts.Length - 1
                     ? nameof(ICanonicalName.Name)
-                    : PascalizeSegment(placeholder);
+                    : placeholder.Pascalize();
                 _segments[i] = new(p, placeholder, property);
             } else {
                 _segments[i] = new(p, null, null);
@@ -77,12 +77,12 @@ public sealed class ResourceNameDescriptor
         }
 
         var leaf = _segments[^1];
-        if (leaf.IsPlaceholder) {
+        if (leaf.Placeholder is { } leafPlaceholder) {
             _leafSegment   = leaf;
             Collection     = _segments.Length >= 2 ? _segments[^2].Raw : "";
             CollectionPath = string.Join("/", SliceSegments(_segments, 0, _segments.Length - 1).Select(s => s.Raw));
-            _singular      = PascalizeSegment(leaf.Placeholder!);
-            _plural        = Collection.Length > 0 ? PascalizeSegment(Collection) : _singular.Pluralize();
+            _singular      = leafPlaceholder.Pascalize();
+            _plural        = Collection.Length > 0 ? Collection.Pascalize() : _singular.Pluralize();
         } else {
             _leafSegment   = null;
             Collection     = leaf.Raw;
@@ -118,12 +118,6 @@ public sealed class ResourceNameDescriptor
             ParentProperties = parentProperties;
         }
     }
-
-    /// <summary>
-    ///     Pascalizes a pattern segment. Humanizer splits on <c>_</c> and spaces only, so
-    ///     <c>event-subscriptions</c> would otherwise become <c>Event-subscriptions</c>.
-    /// </summary>
-    private static string PascalizeSegment(string segment) { return segment.Replace('-', '_').Pascalize(); }
 
     private InvalidOperationException NotAddressable() {
         return new($"Type '{_type.FullName}' declares no [CanonicalName] pattern ending in a placeholder, "

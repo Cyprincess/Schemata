@@ -1,19 +1,6 @@
 <Project>
 
-  <Import Project="$(MSBuildThisFileDirectory)..\..\Directory.Build.targets" />
-
-  <!--
-    Single composition owner for variant-dependent items (Use* composition switches);
-    variant-independent defaults stay in Directory.Build.props (including the
-    unconditional build-file pack items). Item conditions here see the final property
-    table regardless of import position.
-  -->
-
-  <ItemGroup Condition=" '$(UseDSLTargets)' == 'true' ">
-    <None Include="..\..\artifacts\bin\Schemata.Modeling.Generator\$(Configuration)\netstandard2.0\Parlot.dll" Pack="true" PackagePath="analyzers/dotnet/cs" Visible="false" />
-    <None Include="..\..\artifacts\bin\Schemata.Modeling.Generator\$(Configuration)\netstandard2.0\Schemata.Modeling.Generator.dll" Pack="true" PackagePath="analyzers/dotnet/cs" Visible="false" />
-    <ProjectReference Include="..\..\generators\Schemata.Modeling.Generator\Schemata.Modeling.Generator.csproj" OutputItemType="Analyzer" ReferenceOutputAssembly="false" />
-  </ItemGroup>
+  <Import Project="$(MSBuildThisFileDirectory)..\Directory.Build.targets" />
 
   <ItemGroup Condition=" '$(UseAuthorization)' == 'true' ">
     <ProjectReference Include="..\..\src\Schemata.Authorization.Skeleton\Schemata.Authorization.Skeleton.csproj" />
@@ -25,10 +12,6 @@
 
   <ItemGroup Condition=" '$(UseMapping)' == 'true' ">
     <ProjectReference Include="..\..\src\Schemata.Mapping.Skeleton\Schemata.Mapping.Skeleton.csproj" />
-  </ItemGroup>
-
-  <ItemGroup Condition=" '$(UseRepository)' == 'true' ">
-    <ProjectReference Include="..\..\src\Schemata.Entity.Repository\Schemata.Entity.Repository.csproj" />
   </ItemGroup>
 
   <ItemGroup Condition=" '$(UseFlow)' == 'true' ">

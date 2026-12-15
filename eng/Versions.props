@@ -1,7 +1,7 @@
 <Project>
 
   <PropertyGroup>
-    <MajorVersion>10</MajorVersion>
+    <MajorVersion>11</MajorVersion>
     <MinorVersion>0</MinorVersion>
     <PatchVersion>0</PatchVersion>
     <VersionPrefix>$(MajorVersion).$(MinorVersion).$(PatchVersion)</VersionPrefix>
@@ -10,6 +10,12 @@
     <DotNetFinalVersionKind Condition="'$(StabilizePackageVersion)' == 'true'">release</DotNetFinalVersionKind>
     <IncludePreReleaseLabelInPackageVersion>true</IncludePreReleaseLabelInPackageVersion>
     <IncludePreReleaseLabelInPackageVersion Condition=" '$(DotNetFinalVersionKind)' == 'release' ">false</IncludePreReleaseLabelInPackageVersion>
+  </PropertyGroup>
+
+  <PropertyGroup>
+    <MicrosoftNETTestSdkVersion>18.13.0</MicrosoftNETTestSdkVersion>
+    <XUnitRunnerVisualStudioVersion>4.0.2</XUnitRunnerVisualStudioVersion>
+    <XUnitAnalyzersVersion>2.4.0</XUnitAnalyzersVersion>
   </PropertyGroup>
 
 </Project>

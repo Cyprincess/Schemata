@@ -1,4 +1,3 @@
-using System.Collections.Generic;
 using Grpc.Core;
 using ProtoBuf;
 using ProtoBuf.Meta;
@@ -18,7 +17,6 @@ public static class FlowGrpcMethods
         MethodType.Unary, ServiceName, "ListProcessDefinitions",
         GrpcMarshallers.Create<ListProcessDefinitionsRequest>(Model),
         GrpcMarshallers.Create<ListResultBase<ProcessDefinitionInfo, ProcessDefinitionInfo>>(Model));
-    public static IReadOnlyList<GrpcMethodSchema> Methods { get; } = [GrpcMethodSchema.From(Definitions)];
 
     private static RuntimeTypeModel CreateModel() {
         var model = RuntimeTypeModel.Create();

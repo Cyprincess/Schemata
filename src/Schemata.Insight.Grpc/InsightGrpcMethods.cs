@@ -1,6 +1,4 @@
-using System.Collections.Generic;
 using ProtoBuf;
-using Schemata.Transport.Grpc.Proto;
 using Grpc.Core;
 using ProtoBuf.Meta;
 using Schemata.Insight.Grpc.Wire;
@@ -9,8 +7,7 @@ using Schemata.Transport.Grpc;
 namespace Schemata.Insight.Grpc;
 
 /// <summary>
-///     The wire definition of the Insight gRPC method, shared by the server method provider and gRPC
-///     clients so the service and method names and the protobuf-net marshallers always match.
+///     The Insight query method and the protobuf model used for marshalling and reflection.
 /// </summary>
 public static class InsightGrpcMethods
 {
@@ -34,6 +31,4 @@ public static class InsightGrpcMethods
         "Query",
         GrpcMarshallers.Create<QueryInsightGrpcRequest>(Model),
         GrpcMarshallers.Create<QueryInsightGrpcResponse>(Model));
-
-    public static IReadOnlyList<GrpcMethodSchema> Methods { get; } = [GrpcMethodSchema.From(Query)];
 }

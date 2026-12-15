@@ -13,7 +13,7 @@ using Schemata.Quota.Skeleton.Entities;
 
 namespace Schemata.Quota.Grpc;
 
-public sealed class QuotaGrpcService(IRequestDispatcher dispatcher) : IQuotaGrpcService
+public sealed class QuotaGrpcService(IRequestDispatcher dispatcher)
 {
     public async ValueTask<QuotaReservationWire> ReserveAsync(ReserveQuotaCommand request, CallContext context = default) {
         var control = new ReserveQuotaControlRequest(request.OperationId, request.RequestedSubject,

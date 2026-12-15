@@ -4,7 +4,7 @@ Schemata Business packages provide the contracts for a shared .NET business libr
 
 ## Choose a variant
 
-Target .NET 8 or .NET 10 and select one package for the library.
+Target .NET 10 or .NET 11 and select one package for the library.
 
 | Package | Use it when the library needs |
 | --- | --- |

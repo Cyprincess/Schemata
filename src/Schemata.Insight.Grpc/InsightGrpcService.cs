@@ -3,20 +3,19 @@ using System.Threading.Tasks;
 using Microsoft.AspNetCore.Http;
 using Microsoft.Extensions.DependencyInjection;
 using ProtoBuf.Grpc;
-using Schemata.Abstractions.Exceptions;
 using Schemata.Insight.Grpc.Mapping;
 using Schemata.Insight.Grpc.Wire;
-using Schemata.Messaging.Skeleton;
-
 using Schemata.Insight.Skeleton.Models;
 using Schemata.Insight.Skeleton.Queries;
+using Schemata.Messaging.Skeleton;
+
 namespace Schemata.Insight.Grpc;
 
 /// <summary>
 ///     Maps gRPC messages over the registered query handler. The shared exception interceptor
 ///     consumes the canonical Schemata exception produced by the domain.
 /// </summary>
-public sealed class InsightGrpcService : IInsightGrpcService
+public sealed class InsightGrpcService
 {
     private readonly IHttpContextAccessor _accessor;
     private readonly IServiceProvider     _services;
@@ -29,8 +28,7 @@ public sealed class InsightGrpcService : IInsightGrpcService
         _accessor = accessor;
     }
 
-    #region IInsightGrpcService Members
-
+    /// <summary>Executes the query as the current caller.</summary>
     public async ValueTask<QueryInsightGrpcResponse> QueryAsync(
         QueryInsightGrpcRequest request,
         CallContext             context = default
@@ -44,7 +42,4 @@ public sealed class InsightGrpcService : IInsightGrpcService
 
         return InsightStructMapper.ToResponse(response);
     }
-
-    #endregion
-
 }

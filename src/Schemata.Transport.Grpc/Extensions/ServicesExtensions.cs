@@ -7,7 +7,6 @@ using Grpc.Core;
 using Grpc.Reflection;
 using Microsoft.AspNetCore.Routing;
 using Microsoft.Extensions.DependencyInjection.Extensions;
-using ProtoBuf.Grpc.Configuration;
 using Schemata.Common;
 using Schemata.Transport.Grpc;
 using Schemata.Transport.Grpc.Interceptors;
@@ -19,27 +18,11 @@ using ProtoServiceDescriptor = Google.Protobuf.Reflection.ServiceDescriptor;
 namespace Microsoft.Extensions.DependencyInjection;
 
 /// <summary>
-///     Code-first gRPC registration with protobuf-net and the
-///     <see cref="SimpleRpcExceptionsInterceptor" />.
+///     Registers the gRPC server, interceptors, and reflection services.
 /// </summary>
 public static class ServicesExtensions
 {
     private const string DescriptorProperty = "Descriptor";
-
-    /// <summary>
-    ///     Adds gRPC with code-first protobuf-net support.
-    /// </summary>
-    /// <param name="services">The service collection.</param>
-    /// <param name="configureOptions">Optional gRPC server options configuration.</param>
-    /// <returns>The gRPC server builder.</returns>
-    public static IGrpcServerBuilder AddCodeFirstGrpc(
-        this IServiceCollection     services,
-        Action<GrpcServiceOptions>? configureOptions
-    ) {
-        var builder = configureOptions is null ? services.AddGrpc() : services.AddGrpc(configureOptions);
-        services.TryAddSingleton(SimpleRpcExceptionsInterceptor.Instance);
-        return builder;
-    }
 
     /// <summary>
     ///     Adds the shared gRPC transport services: code-first protobuf-net serialization, the
@@ -50,7 +33,7 @@ public static class ServicesExtensions
     public static IServiceCollection AddSchemataGrpcTransport(this IServiceCollection services) {
         services.AddHttpContextAccessor();
 
-        services.AddCodeFirstGrpc(null);
+        services.AddGrpc();
         services.PostConfigure<GrpcServiceOptions>(options => {
             if (!options.Interceptors.Any(interceptor => interceptor.Type == typeof(ExceptionMappingInterceptor))) {
                 options.Interceptors.Add<ExceptionMappingInterceptor>();
@@ -66,6 +49,7 @@ public static class ServicesExtensions
         services.TryAddScoped<GrpcLinkProjector>();
         services.TryAddEnumerable(ServiceDescriptor.KeyedScoped<ILinkContributor, ResourceLinkContributor>(LinkTransports.Grpc));
 
+        services.TryAddEnumerable(ServiceDescriptor.Singleton<IGrpcServiceDescriptorContributor, MappedGrpcServiceDescriptorContributor>());
         services.TryAddSingleton(sp => new ReflectionServiceImpl(MergeDescriptors(sp)));
         services.TryAddSingleton(sp => new ReflectionV1ServiceImpl(MergeDescriptors(sp)));
 

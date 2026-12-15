@@ -1,6 +1,5 @@
 <Project Sdk="Microsoft.NET.Sdk.Web">
   <PropertyGroup>
-    <TargetFrameworks>net8.0;net10.0</TargetFrameworks>
     <GenerateProgramFile>false</GenerateProgramFile>
   </PropertyGroup>
   <ItemGroup>
@@ -12,6 +11,7 @@
     <PackageReference Include="SQLitePCLRaw.bundle_e_sqlite3" />
   </ItemGroup>
   <ItemGroup>
+    <Compile Include="../Schemata.Resource.Grpc.Integration.Tests/Fixtures/ResourceTestClients.cs" Link="Fixtures/ResourceTestClients.cs" />
     <ProjectReference Include="../../src/Schemata.Entity.EntityFrameworkCore/Schemata.Entity.EntityFrameworkCore.csproj" />
     <ProjectReference Include="../../src/Schemata.Caching.Memory/Schemata.Caching.Memory.csproj" />
     <ProjectReference Include="../../src/Schemata.Expressions.Aip/Schemata.Expressions.Aip.csproj" />
@@ -31,7 +31,7 @@
     <ProjectReference Include="../../src/Schemata.Tenancy.Foundation/Schemata.Tenancy.Foundation.csproj" />
   </ItemGroup>
   <ItemGroup>
-    <!-- Relative to the test assembly output directory: five levels up from artifacts/bin/.../Debug|Release/net8.0|net10.0 to the repo root. -->
+    <!-- Relative to the test assembly output directory: five levels up from artifacts/bin/.../{configuration}/{tfm} to the repo root. -->
     <AssemblyMetadata Include="Microsoft.AspNetCore.Testing.ApplicationRootPath"
                       Value="../../../../../tests/Schemata.Report.Integration.Tests" />
   </ItemGroup>

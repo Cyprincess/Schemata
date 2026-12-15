@@ -1,7 +1,6 @@
 <Project Sdk="Microsoft.NET.Sdk.Web">
 
   <PropertyGroup>
-    <TargetFrameworks>net8.0;net10.0</TargetFrameworks>
     <GenerateProgramFile>false</GenerateProgramFile>
   </PropertyGroup>
 
@@ -15,6 +14,7 @@
   </ItemGroup>
 
   <ItemGroup>
+    <Compile Include="..\Schemata.Resource.Grpc.Integration.Tests\Fixtures\ResourceTestClients.cs" Link="Fixtures\ResourceTestClients.cs" />
     <ProjectReference Include="..\..\src\Schemata.Resource.Http\Schemata.Resource.Http.csproj" />
     <ProjectReference Include="..\..\src\Schemata.Resource.Grpc\Schemata.Resource.Grpc.csproj" />
     <ProjectReference Include="..\..\src\Schemata.Expressions.Aip\Schemata.Expressions.Aip.csproj" />
@@ -36,7 +36,7 @@
   </ItemGroup>
 
   <ItemGroup>
-    <!-- Relative to the test assembly output directory: five levels up from artifacts/bin/.../Debug|Release/net8.0|net10.0 to the repo root. -->
+    <!-- Relative to the test assembly output directory: five levels up from artifacts/bin/.../{configuration}/{tfm} to the repo root. -->
     <AssemblyMetadata Include="Microsoft.AspNetCore.Testing.ApplicationRootPath"
                       Value="../../../../../tests/Schemata.Resource.Http.Integration.Tests" />
   </ItemGroup>

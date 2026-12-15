@@ -1,10 +1,6 @@
 <Project Sdk="Microsoft.NET.Sdk">
 
   <PropertyGroup>
-    <TargetFrameworks>net8.0;net10.0</TargetFrameworks>
-  </PropertyGroup>
-
-  <PropertyGroup>
     <Authors>Chino Chang</Authors>
     <Description>Schemata Application Framework - Event for Repository</Description>
     <PackageTags>application;business;framework;entity;repository;event;domain</PackageTags>

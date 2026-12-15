@@ -4,7 +4,7 @@ Schemata Module packages let a .NET library contribute services, middleware and 
 
 ## Choose a variant
 
-Use one of these packages in a .NET 8 or .NET 10 library:
+Use one of these packages in a .NET 10 or .NET 11 library:
 
 | Package | Contents |
 | --- | --- |

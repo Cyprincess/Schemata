@@ -4,25 +4,32 @@
 
   <Import Project="Sdk.targets" Sdk="Microsoft.DotNet.Arcade.Sdk" />
 
+  <!-- Arcade sets Microsoft copyright and public signing in its targets. -->
   <PropertyGroup>
     <Copyright>$(_ProjectCopyright)</Copyright>
     <DelaySign>false</DelaySign>
     <PublicSign>false</PublicSign>
   </PropertyGroup>
 
-  <PropertyGroup Condition="'$(IsTestProject)' == 'true' AND '$(Coverage)' == 'true'">
-    <TestRunnerAdditionalArguments>$(TestRunnerAdditionalArguments) --collect:"XPlat Code Coverage;Format=opencover;Include=[Schemata.*]*;Exclude=[*.Tests]*"</TestRunnerAdditionalArguments>
-    <TestRunnerAdditionalArguments>$(TestRunnerAdditionalArguments) --test-adapter-path "$(Pkgcoverlet_collector)/build/netstandard2.0"</TestRunnerAdditionalArguments>
-  </PropertyGroup>
+  <!-- Arcade invokes VSTest on the DLL, bypassing the collector's normal VSTest hook. -->
+  <Target Name="ConfigureArcadeCoverage" BeforeTargets="_InnerGetTestsToRun"
+          Condition="'$(IsTestProject)' == 'true' AND '$(Coverage)' == 'true'"
+          DependsOnTargets="SetXPlatDataCollectorPath">
+    <PropertyGroup>
+      <TestRunnerAdditionalArguments>$(TestRunnerAdditionalArguments) --collect:"XPlat Code Coverage;Format=opencover;Include=[Schemata.*]*;Exclude=[*.Tests]*"</TestRunnerAdditionalArguments>
+      <TestRunnerAdditionalArguments>$(TestRunnerAdditionalArguments) --test-adapter-path "$(VSTestTestAdapterPath.Trim(';').Replace('\', '/'))"</TestRunnerAdditionalArguments>
+    </PropertyGroup>
+  </Target>
 
-  <Target Name="OverrideResourcesVisibility" Condition=" @(EmbeddedResourceSGResx) != '' " AfterTargets="_GenerateResxSource">
+  <!-- Resource keys are part of the public error contract across assemblies. -->
+  <Target Name="OverrideResourcesVisibility" Condition="'@(EmbeddedResourceSGResx)' != ''" AfterTargets="_GenerateResxSource">
     <WriteLinesToFile
-        File=" %(EmbeddedResourceSGResx.SourceOutputPath) "
-        Lines=" $([System.IO.File]::ReadAllText(%(EmbeddedResourceSGResx.SourceOutputPath))
+        File="%(EmbeddedResourceSGResx.SourceOutputPath)"
+        Lines="$([System.IO.File]::ReadAllText('%(EmbeddedResourceSGResx.SourceOutputPath)')
             .Replace('internal const', 'public const')
             .Replace('internal static', 'public static')
             .Replace('static partial class', 'partial class')) "
-        Overwrite="true"
+        Overwrite="true" WriteOnlyWhenDifferent="true"
         Encoding="Unicode" />
   </Target>
 

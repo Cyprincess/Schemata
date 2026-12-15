@@ -14,9 +14,9 @@ using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Mvc.Testing;
 using Microsoft.Extensions.DependencyInjection;
 using ProtoBuf.Grpc.Client;
-using ProtoBuf.Grpc.Configuration;
 using Schemata.Abstractions.Resource;
 using Schemata.Resource.Grpc;
+using Schemata.Resource.Grpc.Integration.Tests.Fixtures;
 using Schemata.Resource.Http.Integration.Tests.Fixtures;
 using Xunit;
 
@@ -59,7 +59,7 @@ public class ResourceRegistrationSnapshotShould : IClassFixture<WebAppFactory>
         http.DefaultRequestHeaders.Add("X-Test-Scheme", "SnapshotScheme");
         using var channel = GrpcChannel.ForAddress(http.BaseAddress!, new() { HttpClient = http });
         var client = channel.CreateGrpcService<IResourceService<Student, Student, Student, Student>>(
-            ClientFactory.Create(factory.Services.GetRequiredService<BinderConfiguration>()));
+            ResourceTestClients.Create(factory.Services));
 
         using var absent = await http.GetAsync("/v1/students");
         Assert.Equal(HttpStatusCode.NotFound, absent.StatusCode);
@@ -86,7 +86,7 @@ public class ResourceRegistrationSnapshotShould : IClassFixture<WebAppFactory>
         using var http = factory.CreateClient(new() { BaseAddress = new("http://localhost") });
         using var channel = GrpcChannel.ForAddress(http.BaseAddress!, new() { HttpClient = http });
         var client = channel.CreateGrpcService<IResourceService<Student, Student, Student, Student>>(
-            ClientFactory.Create(factory.Services.GetRequiredService<BinderConfiguration>()));
+            ResourceTestClients.Create(factory.Services));
         using var challenge = await http.GetAsync("/v1/students");
         Assert.Equal(HttpStatusCode.Unauthorized, challenge.StatusCode);
         var grpcChallenge = await Assert.ThrowsAsync<RpcException>(async () => await client.ListAsync(new()));

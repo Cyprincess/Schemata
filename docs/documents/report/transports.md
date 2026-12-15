@@ -1,115 +1,71 @@
 # Report transports
 
-`Schemata.Report.Http` and `Schemata.Report.Grpc` expose Report resources through their domain transport features. `MapHttp()` and `MapGrpc()` activate one feature each; shared Resource transport behavior is supplied through feature dependencies. Report, snapshot, and method envelopes receive dispatcher-wrap security when the Report builder enables it.
+Report exposes definition resources and snapshot headers through the Resource transport. Both transports dispatch generation and paged row reads to the same Report handlers. Scheduling exposes the operation used to track generation; it has a separate transport mapping.
 
-```csharp
-using Microsoft.AspNetCore.Builder;
+## Where the code lives
 
-builder.UseSchemata(schema => {
-    schema.UseSecurity();
-    schema.UseScheduling().MapHttp();
+- `src/Schemata.Report.Http/Features/SchemataReportHttpFeature.cs` and `src/Schemata.Report.Grpc/Features/SchemataReportGrpcFeature.cs` register resources and custom methods.
+- `src/Schemata.Report.Foundation/ReportResourceRegistration.cs` defines the exposed methods and snapshot operations.
+- `src/Schemata.Report.Http/ReadSnapshotBindingMetadataProvider.cs` and `src/Schemata.Report.Grpc/ReadSnapshotGrpcResponse.cs` adapt the page contract.
+- `src/Schemata.Report.Foundation/ReportAuthorizationRegistration.cs` attaches dispatcher policies when enabled on the builder.
 
-    schema.UseReport()
-          .WithAuthentication("Bearer")
-          .WithAuthorization()
-          .MapHttp()
-          .MapGrpc();
-});
-```
+## Map the endpoints
 
-The host-level `MapHttp()` on Scheduling exposes operation polling. The Report-level `MapHttp()`
-exposes report and snapshot resource methods.
+Call `MapHttp()` or `MapGrpc()` on the builder returned by `UseReport()`. Map the corresponding
+transport separately on the host Scheduling builder if clients must poll operations. With optional
+Report authentication and authorization enabled, the resource and method pipelines can check
+access before reading data. See [Security](../security.md) for host configuration and providers.
 
-## HTTP surface
+## Remote methods
 
-The Report HTTP integration tests exercise these routes:
+The table uses the built-in entity types. Custom entity names can change the generated gRPC service
+and method names.
 
-| Method | Route | Handler or resource behavior |
+| Operation | HTTP | gRPC |
 | --- | --- | --- |
-| `POST` | `/v1/reports:generate` | Collection custom method using `GenerateReportRequest`; returns an operation. |
-| `GET` | `/v1/reports/{report}/snapshots` | Lists persisted snapshot headers. |
-| `GET` | `/v1/{snapshotName}:read?page_size=&page_token=` | Reads one page of snapshot rows. |
-| `GET` | `/v1/{operationName}` | Polls the operation returned by generation. |
+| Definition CRUD | Standard methods under `/v1/reports` | `ReportService` standard methods |
+| Generate report | `POST /v1/reports:generate` with `name` or `query`, `persist`, and `sync` | `ReportService.GenerateReport` |
+| List snapshot headers | `GET /v1/reports/{report}/snapshots` | `SnapshotService.ListSnapshots` |
+| Get a snapshot header | `GET /v1/reports/{report}/snapshots/{snapshot}` | `SnapshotService.GetSnapshot` |
+| Read snapshot rows | `GET /v1/reports/{report}/snapshots/{snapshot}:read`; `page_size` and `page_token` are query parameters | `SnapshotService.ReadSnapshot` |
+| Poll generation | `GET /v1/{operationName}`, with the returned `operations/{operation}` name, when Scheduling HTTP is mapped | `OperationService.GetOperation`, when Scheduling gRPC is mapped |
 
-The snapshot list is a standard list endpoint. [AIP-132](https://google.aip.dev/132) specifies that
-the list HTTP verb is `GET` and that paginated list requests include `page_size` and `page_token`.
+Report and Snapshot services are in `Schemata.Report.Skeleton.Entities`. The default
+`OperationService` is in `Schemata.Scheduling.Skeleton.Entities`. Snapshot headers are read-only
+through the built-in transport registration. Chunk rows have no Report endpoint.
 
-`generate` and `read` are resource custom methods. [AIP-136](https://google.aip.dev/136) requires a
-custom-method URI to use a colon followed by the custom verb and requires the verb to match the RPC
-name. Its method-name guidance calls for a verb followed by a noun; the `GenerateReport` and
-`ReadSnapshot` spelling below is Schemata's naming convention, rather than an AIP requirement for a
-singular noun.
+## Snapshot page wire
 
-## gRPC services and methods
+HTTP uses `ReadSnapshotResponseConverter` to write `rows`, `schema`, and `next_page_token` when
+set. gRPC uses a `ReadSnapshotGrpcResponse` surrogate with Rows (1), NextPageToken (2), and
+Schema (3). Rows use the shared `DynamicStruct`, `DynamicValue`, and `DynamicList` messages;
+schema uses `DynamicFieldDescriptor<FieldType>`. The adapter decodes stored values with the snapshot
+schema before mapping them to gRPC, keeping exact decimal and unsigned integer representations.
+See [Insight value encodings](../insight/transports.md#dynamic-value-table) for scalar slots and
+[Snapshots](snapshots.md#reading-rows) for continuation rules and concurrent read behavior.
 
-`GrpcResourceNaming.ServiceFullName` computes a service name as
-`{Package ?? entityType.Namespace}.{Singular}Service`. Report entities have no `[ResourcePackage]`,
-so their entity namespace supplies the package.
+`ReportGrpcModelContributor` registers the surrogate on the resource runtime model. That model
+supplies both method marshalling and reflection descriptors for mapped services.
 
-| Entity | gRPC service | Custom RPC |
+## Protocol requirements
+
+The cited AIPs are approved. The classifications cover the mapped Report endpoints.
+
+| Requirement | HTTP | gRPC |
 | --- | --- | --- |
-| `SchemataReport` | `Schemata.Report.Skeleton.Entities.ReportService` | `GenerateReport` |
-| `SchemataReportSnapshot` | `Schemata.Report.Skeleton.Entities.SnapshotService` | `ReadSnapshot` |
-
-`GrpcResourceNaming.CustomMethodName` constructs these custom method names from the resource method
-verb and descriptor singular. The HTTP and gRPC features bind the same
-`GenerateHandler<TReport, TSnapshot, TChunk>` and `ReadSnapshotHandler<TSnapshot>` implementations.
-
-Report CRUD request advisors reject a conflicting entity triple before resource reads or writes.
-Snapshot `:read` checks the same selection before loading its header. Raw generation commands are
-guarded in the dispatcher pipeline before handler construction. Both transports consume the same
-Report registration result and report `FAILED_PRECONDITION` for a conflicting selection.
-
-Implementation: `src/Schemata.Report.Foundation/Advisors/ReportEntityRequestAdvisor.cs`,
-`ReportEntityCrudRequestAdvisor.cs`, `ReportEntityMethodRequestAdvisor.cs`, and
-`ReportCommandPipelineAdvisor.cs`.
-
-### Snapshot page wire
-
-`ReadSnapshotHandler<TSnapshot>` returns the protobuf-free `ReadSnapshotResponse`: one page of
-dictionary rows, its continuation token, and the schema read from the persisted snapshot header.
-`ReportSnapshotWriter` stores the opened schema before publishing chunks. It completes computed
-field labels from each bounded chunk through `SchemaBuilder.Complete`, and commits each schema
-refinement before that chunk. Running snapshots expose rows with the durable restoration labels
-already in their header. A later value incompatible with an established label fails before its
-chunk is published; null-first fields may acquire their label when a later non-null value arrives.
-Snapshot page reads refresh the header after loading their bounded rows, so a concurrent schema
-refinement covers any newly published chunk included in that page. The refreshed header must
-identify the same snapshot UID; deletion or reconstruction during the read rejects the page.
-This ordering does not establish a database-wide snapshot transaction.
-
-`ReportGrpcModelContributor` configures a `ReadSnapshotGrpcResponse` surrogate on the resource
-runtime model before methods are bound. Its fields are `Rows` (1), `NextPageToken` (2), and
-`Schema` (3). Rows use the shared `DynamicStruct`, `DynamicValue`, and `DynamicList` messages;
-schema uses `DynamicFieldDescriptor<FieldType>`. The adapter decodes persisted JSON with those
-labels before shared value encoding, retaining exact ulong and decimal values, nulls, empty
-containers, temporal formats, and nested element types. Resource marshalling and reflection
-schema generation use that same configured model.
-
-Sources: `src/Schemata.Report.Grpc/ReadSnapshotGrpcResponse.cs`, `ReportGrpcModelContributor.cs`,
-`src/Schemata.Report.Foundation/Handlers/ReadSnapshotHandler.cs`, and
-`src/Schemata.Report.Foundation/Snapshots/ReportSnapshotWriter.cs`.
-
-## Generation and operations
-
-`GenerateReportRequest` accepts `Name` or `Query`, `Persist`, and `Sync`. Supplying both or neither
-of `Name` and `Query` raises `InvalidArgumentException`. A synchronous request uses
-`IOperationService.ExecuteAsync` to persist the operation before dispatching `RunReportRequest`
-inside its callback, then updates that same row with the terminal outcome. An asynchronous request
-triggers `ReportGenerationJob<TReport, TSnapshot, TChunk>` and returns the persisted pending
-operation. Both paths return the actual stored canonical name; a caller-reserved execution UID
-does not predict the polling URI. The host must supply execution naming through a repository add
-advisor before canonical-name derivation.
-
-Implementation: `src/Schemata.Report.Foundation/Handlers/GenerateHandler.cs` and
-`src/Schemata.Scheduling.Skeleton/OperationMapper.cs`.
-
-The operation name returned by generation is suitable for the polling route above. [AIP-151](https://google.aip.dev/151)
-requires operations to use the shared `google.longrunning.Operation` type and shared Operations
-service rather than a service-specific operation interface.
+| [AIP-122](https://google.aip.dev/122): path-shaped resource names in `name` | **Enforced** for returned Report and Snapshot resource names: the canonical paths omit a leading slash and use plural collection identifiers. The application supplies resource IDs. | **Enforced** for the canonical `name` wire field; the same resource name patterns apply. |
+| [AIP-132](https://google.aip.dev/132): child List route and paging fields | **Enforced** for `GET` on the snapshot collection, with the report in the route and paging arguments in the query. | **Enforced** for the `ListSnapshots` method, parent and paging fields. |
+| AIP-132: List message naming and descriptor annotations | **Not applicable** to the native HTTP adapter. | **Partial**: generic Resource contracts supply the messages, without the recommended method-signature annotation. |
+| [AIP-136](https://google.aip.dev/136): custom method routing and names | **Enforced** for collection `POST :generate` and instance `GET :read`. | **Enforced** for the verb+noun method names. |
+| [AIP-158](https://google.aip.dev/158): bounded snapshot row pages and opaque token | **Enforced** for paged rows, optional token, and omission of the token on the final page of a completed snapshot. | **Enforced** for the equivalent unary page fields. |
+| AIP-158: accept explicit zero as default and honor changed page size | **Not implemented** for row reads: zero is rejected and a changed effective size invalidates the token. | **Not implemented**: same handler rule. |
+| AIP-158: token grants no authorization | **Enforced**: continuation does not skip registered request policy. | **Enforced**: same policy boundary, with identity taken from the server context. |
+| [AIP-151](https://google.aip.dev/151): return a trackable operation and expose polling | **Partial**: `generate` returns the framework envelope and Scheduling can expose a polling route. HTTP writes the result inside `response.output`, not as an `Any` mapping. | **Partial**: Scheduling maps a framework `OperationService`, not `google.longrunning.Operations`. |
+| AIP-151: use `google.longrunning.Operation` and declare `operation_info` | **Not implemented**: HTTP uses the framework envelope. The protobuf annotation is not applicable to HTTP itself. | **Not implemented**: the return type is a code-first framework message, without `google.longrunning.operation_info`. |
 
 ## See also
 
-- [Generation](generation.md) — request semantics and operation prerequisites
-- [Snapshots](snapshots.md) — snapshot paging behavior
-- [Overview](overview.md) — feature activation and priorities
+- [Generation](generation.md)
+- [Snapshots](snapshots.md)
+- [Scheduling HTTP transport](../scheduling/http.md)
+- [Scheduling gRPC transport](../scheduling/grpc.md)

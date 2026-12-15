@@ -1,10 +1,6 @@
 <Project Sdk="Microsoft.NET.Sdk">
 
   <PropertyGroup>
-    <TargetFrameworks>net8.0;net10.0</TargetFrameworks>
-  </PropertyGroup>
-
-  <PropertyGroup>
     <Authors>Chino Chang</Authors>
     <Description>Schemata Application Framework - Entity Repository for Entity Framework Core</Description>
     <PackageTags>application;business;database;datasource;ef;efcore;entity-framework-core;Entity;framework;repository</PackageTags>

@@ -6,8 +6,8 @@ Schemata turns your .NET business logic into HTTP and gRPC APIs.
 [![Quality Gate](https://sonarcloud.io/api/project_badges/measure?project=Schemata&metric=alert_status)](https://sonarcloud.io/summary/new_code?id=Schemata)
 [![Coverage](https://sonarcloud.io/api/project_badges/measure?project=Schemata&metric=coverage)](https://sonarcloud.io/summary/new_code?id=Schemata)
 [![License](https://img.shields.io/github/license/Cyprincess/Schemata.svg)](https://github.com/Cyprincess/Schemata/blob/master/LICENSE)
-![net8.0](https://img.shields.io/badge/Net-8.0-brightgreen.svg)
 ![net10.0](https://img.shields.io/badge/Net-10.0-brightgreen.svg)
+![net11.0](https://img.shields.io/badge/Net-11.0-brightgreen.svg)
 
 Schemata is a modular framework for business applications built on ASP.NET Core. It connects the work an application does inside a request with the work that continues after the request ends: saving changes, publishing events, running jobs and resuming business processes.
 
@@ -25,7 +25,7 @@ Consider an order service. The public API accepts an order and returns a summary
 
 This example calculates a shipping fee in cents. The endpoint binds the order subtotal and delegates the pricing decision to a query handler. It uses the in-process dispatcher and needs neither a database nor a broker.
 
-In an empty directory with a .NET 8 or .NET 10 SDK:
+In an empty directory with a .NET 10 or .NET 11 SDK:
 
 ```shell
 dotnet new web
@@ -150,7 +150,7 @@ OAuth and OpenID Connect behavior depends on enabled flows, keys, stores and cli
 - [Component reference](https://github.com/Cyprincess/Schemata/blob/master/docs/documents/overview.md) covers configuration, behavior, source locations and extension points.
 - [SKM language reference](https://github.com/Cyprincess/Schemata/blob/master/docs/modeling/overview.md) covers model declarations and generated C#.
 
-**Using the packages:** Runtime and target packages support the latest .NET release and the preceding LTS release (currently `net10.0` and `net8.0`). Source generators target `netstandard2.0`.
+**Using the packages:** Runtime and target packages support the latest .NET release and the preceding LTS release (currently `net11.0` and `net10.0`). Source generators target `netstandard2.0`.
 
 **Building from source:** Use the SDK specified in [global.json](https://github.com/Cyprincess/Schemata/blob/master/global.json). Initialize the CEL and BPMN submodules before running their conformance projects.
 

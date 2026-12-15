@@ -1,10 +1,8 @@
 using System;
-using System.Collections.Generic;
 using Grpc.Core;
 using ProtoBuf;
 using ProtoBuf.Meta;
 using Schemata.Transport.Grpc;
-using Schemata.Transport.Grpc.Proto;
 
 namespace Schemata.Quota.Grpc;
 
@@ -32,8 +30,6 @@ public sealed class QuotaGrpcModel
         Commit = Unary<SettleQuotaCommand, QuotaReservationWire>("Commit");
         Release = Unary<SettleQuotaCommand, QuotaReservationWire>("Release");
         ListLedger = Unary<ListQuotaLedgerCommand, QuotaLedgerWire>("ListLedger");
-        Methods = [GrpcMethodSchema.From(Reserve), GrpcMethodSchema.From(Commit), GrpcMethodSchema.From(Release),
-            GrpcMethodSchema.From(ListLedger)];
     }
 
     public RuntimeTypeModel Model { get; }
@@ -41,7 +37,6 @@ public sealed class QuotaGrpcModel
     public Method<SettleQuotaCommand, QuotaReservationWire> Commit { get; }
     public Method<SettleQuotaCommand, QuotaReservationWire> Release { get; }
     public Method<ListQuotaLedgerCommand, QuotaLedgerWire> ListLedger { get; }
-    public IReadOnlyList<GrpcMethodSchema> Methods { get; }
 
     public Marshaller<T> Marshaller<T>() => GrpcMarshallers.Create<T>(Model);
 

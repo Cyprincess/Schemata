@@ -1,13 +1,14 @@
 <Project>
 
+  <!-- Assemblies are strong-named by the compiler. No files are sent to Arcade signing services. -->
   <PropertyGroup>
     <AllowEmptySignList>true</AllowEmptySignList>
   </PropertyGroup>
-  
+
   <ItemGroup>
     <ItemsToSign Remove="@(ItemsToSign)" />
     <StrongNameSignInfo Remove="@(StrongNameSignInfo)" />
     <FileExtensionSignInfo Remove="@(FileExtensionSignInfo)" />
   </ItemGroup>
-  
+
 </Project>

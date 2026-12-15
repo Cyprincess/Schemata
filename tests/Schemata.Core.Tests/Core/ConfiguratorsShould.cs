@@ -218,11 +218,7 @@ public class ConfiguratorsShould
                 options.ForwardedHeaders = ForwardedHeaders.XForwardedFor;
                 options.KnownProxies.Clear();
                 options.KnownProxies.Add(IPAddress.Parse("203.0.113.1"));
-#if NET10_0_OR_GREATER
                 options.KnownIPNetworks.Clear();
-#else
-                options.KnownNetworks.Clear();
-#endif
             },
             request => request.Headers[ForwardedHeadersDefaults.XForwardedForHeaderName] = "198.51.100.7");
 

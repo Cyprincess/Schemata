@@ -39,7 +39,7 @@ jobs:
           path: |
             .dotnet
             .packages
-          key: ${{ runner.os }}-packages
+          key: ${{ runner.os }}-packages-${{ hashFiles('global.json', 'Directory.Packages.props', 'eng/Versions.props') }}
 
       - name: Install CEL time zone data
         shell: bash
@@ -63,8 +63,8 @@ jobs:
                 /d:sonar.host.url="$SONAR_HOST_URL" \
                 /d:sonar.branch.name="$GITHUB_REF_NAME" \
                 /d:sonar.exclusions="docs/**,eng/**,.dotnet/**,.packages/**" \
-                /d:sonar.cs.opencover.reportsPaths="**/TestResults/**/coverage.opencover.xml" \
-                /d:sonar.cs.vstest.reportsPaths="**/TestResults/**/*.trx"
+                /d:sonar.cs.opencover.reportsPaths="artifacts/TestResults/*/*/coverage.opencover.xml" \
+                /d:sonar.cs.vstest.reportsPaths="artifacts/TestResults/*/*.trx"
         env:
           SONAR_TOKEN: ${{ secrets.SONAR_TOKEN }}
 
@@ -80,8 +80,8 @@ jobs:
                 /d:sonar.pullrequest.branch="$GITHUB_HEAD_REF" \
                 /d:sonar.pullrequest.base="$GITHUB_BASE_REF" \
                 /d:sonar.exclusions="docs/**,eng/**,.dotnet/**,.packages/**" \
-                /d:sonar.cs.opencover.reportsPaths="**/TestResults/**/coverage.opencover.xml" \
-                /d:sonar.cs.vstest.reportsPaths="**/TestResults/**/*.trx"
+                /d:sonar.cs.opencover.reportsPaths="artifacts/TestResults/*/*/coverage.opencover.xml" \
+                /d:sonar.cs.vstest.reportsPaths="artifacts/TestResults/*/*.trx"
         env:
           SONAR_TOKEN: ${{ secrets.SONAR_TOKEN }}
 

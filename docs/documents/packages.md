@@ -4,7 +4,7 @@ Choose one target package per project. **Application** hosts the ASP.NET Core pi
 
 ## Where the code lives
 
-`Directory.Build.props` sets the target frameworks. Each family under `targets/` has a `Directory.Build.props` for base items and a `Directory.Build.targets` for project switches. Each family packs the advice generator through its props file and evaluates the repository and SKM switches in its targets file.
+`Directory.Build.props` sets the target frameworks. Each family under `targets/` has a `Directory.Build.props` for base items and a `Directory.Build.targets` for project switches. `targets/Directory.Build.targets` packs the framework markers and advice generator for every variant and evaluates the shared repository and SKM switches.
 
 ## Application targets
 

@@ -1,6 +1,3 @@
-using System;
-using System.Collections.Generic;
-using Google.Protobuf.Reflection;
 using Grpc.AspNetCore.Server.Model;
 using Grpc.Core;
 using ProtoBuf;
@@ -10,49 +7,26 @@ using Schemata.Transport.Grpc.Proto;
 
 namespace Schemata.Transport.Grpc;
 
-internal sealed class StreamDescriptorRegistry
+internal sealed class StreamGrpcModel
 {
-    public RuntimeTypeModel Model { get; } = CreateModel();
-    private readonly Dictionary<(string Service, string Method), GrpcMethodSchema> _methods = [];
+    public RuntimeTypeModel Model { get; } = RuntimeTypeModel.Create();
 
-    private static RuntimeTypeModel CreateModel() {
-        var model = RuntimeTypeModel.Create();
-        model.DefaultCompatibilityLevel = CompatibilityLevel.Level300;
-        return model;
-    }
-
-    public void Add(string serviceName, string methodName, Type request, Type item) {
-        lock (Model) {
-            SchemataProtoModelConfigurator.ConfigureType(Model, request);
-            SchemataProtoModelConfigurator.ConfigureType(Model, item);
-            _methods[(serviceName, methodName)] = new(serviceName, methodName, request, item, MethodType.ServerStreaming);
-        }
-    }
-
-    public IReadOnlyList<ServiceDescriptor> GetDescriptors() {
-        lock (Model) {
-            return GrpcSchema.Build(Model, _methods.Values);
-        }
+    public StreamGrpcModel() {
+        Model.DefaultCompatibilityLevel = CompatibilityLevel.Level300;
     }
 }
 
-internal sealed class StreamDescriptorContributor(StreamDescriptorRegistry registry) : IGrpcServiceDescriptorContributor
-{
-    public IReadOnlyList<ServiceDescriptor> GetServiceDescriptors(IServiceProvider serviceProvider) => registry.GetDescriptors();
-}
-
-internal sealed class StreamRegistration<TRequest, TItem> : IServiceMethodProvider<StreamService<TRequest, TItem>>
+internal sealed class StreamRegistration<TRequest, TItem>(StreamGrpcModel streams, string serviceName, string methodName)
+    : IServiceMethodProvider<StreamService<TRequest, TItem>>
     where TRequest : class, IStreamRequest<TItem> where TItem : class
 {
-    private readonly Method<TRequest, TItem> _method;
-
-    public StreamRegistration(StreamDescriptorRegistry registry, string serviceName, string methodName) {
-        registry.Add(serviceName, methodName, typeof(TRequest), typeof(TItem));
-        _method = new(MethodType.ServerStreaming, serviceName, methodName,
-            GrpcMarshallers.Create<TRequest>(registry.Model), GrpcMarshallers.Create<TItem>(registry.Model));
-    }
-
-    public void OnServiceMethodDiscovery(ServiceMethodProviderContext<StreamService<TRequest, TItem>> context) =>
-        context.AddServerStreamingMethod(_method, [],
+    public void OnServiceMethodDiscovery(ServiceMethodProviderContext<StreamService<TRequest, TItem>> context) {
+        var model = streams.Model;
+        SchemataProtoModelConfigurator.ConfigureType(model, typeof(TRequest));
+        SchemataProtoModelConfigurator.ConfigureType(model, typeof(TItem));
+        var method = new Method<TRequest, TItem>(MethodType.ServerStreaming, serviceName, methodName,
+            GrpcMarshallers.Create<TRequest>(model), GrpcMarshallers.Create<TItem>(model));
+        context.AddServerStreamingMethod(method, [new MappedGrpcMethod(model, GrpcMethodSchema.From(method))],
             static (service, request, writer, call) => service.InvokeAsync(request, writer, call));
+    }
 }

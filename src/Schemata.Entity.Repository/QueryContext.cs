@@ -43,11 +43,7 @@ public class QueryContext<TEntity, TResult, T> : IDisposable
 
         var failure = queryFailure;
         List<Exception>? failures = null;
-#if NET9_0_OR_GREATER
         var callbacks = Delegate.EnumerateInvocationList(cleanup);
-#else
-        var callbacks = cleanup.GetInvocationList();
-#endif
         foreach (Action<QueryContext<TEntity, TResult, T>> callback in callbacks) {
             try {
                 callback(this);

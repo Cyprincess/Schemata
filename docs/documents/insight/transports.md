@@ -4,6 +4,12 @@ Insight Foundation owns planning, execution and canonical exceptions. Transports
 query handler and pass `InsightValidationException`, a `SchemataException`, to the shared error
 boundary. HTTP JSON and gRPC status trailers retain its reason, domain and metadata.
 
+## Where the code lives
+
+- `src/Schemata.Insight.Http/InsightController.cs` binds HTTP requests and encodes result rows.
+- `src/Schemata.Insight.Grpc/InsightGrpcMethods.cs` and `InsightServiceMethodProvider.cs` bind the unary RPC; `Mapping/InsightStructMapper.cs` adapts the transport messages.
+- `src/Schemata.Transport.Grpc/DynamicValueMapper.cs` maps dynamic values; `src/Schemata.Insight.Foundation/Linking/InsightLinkContributor.cs` contributes navigation.
+
 ## Feature priorities
 
 `SchemataInsightFeature.DefaultPriority` is `Orders.Extension + 90_000_000` = 490,000,000.
@@ -11,42 +17,11 @@ boundary. HTTP JSON and gRPC status trailers retain its reason, domain and metad
 | Feature                      | Priority    | Depends on                                               |
 | ---------------------------- | ----------- | -------------------------------------------------------- |
 | `SchemataInsightFeature`     | 490,000,000 | `SchemataJsonSerializerFeature`                          |
-| `SchemataInsightHttpFeature` | 490,100,000 | `SchemataInsightFeature`, `SchemataTransportHttpFeature` |
+| `SchemataInsightHttpFeature<TInsightSource>` | 490,100,000 | `SchemataInsightFeature<TInsightSource>`, `SchemataTransportHttpFeature` |
 | `SchemataInsightGrpcFeature` | 490,200,000 | `SchemataInsightFeature`, `SchemataTransportGrpcFeature` |
 
-HTTP and gRPC transports are activated from the `SchemataInsightBuilder` returned by `UseInsight()`:
-
-```csharp
-using Schemata.Insight.Foundation.Drivers;
-
-schema.UseInsight(i => {
-    i.AddRepositorySource<Student, StudentRow>("students",
-            s => new StudentRow { FullName = s.FullName, Age = s.Age })
-     .AddSourceDriver<RepositoryDriver>(RepositoryDriver.DriverName);
-}).MapHttp();
-
-public sealed class StudentRow
-{
-    public string? FullName { get; set; }
-    public int     Age      { get; set; }
-}
-```
-
-```csharp
-using Schemata.Insight.Foundation.Drivers;
-
-schema.UseInsight(i => {
-    i.AddRepositorySource<Buyer, BuyerRow>("buyers",
-            b => new BuyerRow { Id = b.Id, FullName = b.FullName })
-     .AddSourceDriver<RepositoryDriver>(RepositoryDriver.DriverName);
-}).MapGrpc();
-
-public sealed class BuyerRow
-{
-    public int     Id       { get; set; }
-    public string? FullName { get; set; }
-}
-```
+Activate `MapHttp()` or `MapGrpc()` on the builder returned by `UseInsight()`. See the
+[Insight guide](../../guides/insight.md) for source and expression setup.
 
 ## HTTP
 
@@ -81,10 +56,10 @@ the host JSON options. Insight normalizes enum values to their declared names wi
 The default Schemata JSON settings use snake_case names, so `PageSize` is `page_size`,
 `NextPageToken` is `next_page_token`, and `TotalSize` is `total_size`.
 
-The response carries RFC 8288 `Link` relations `self`, `next`, and `prev`. `next` carries the
-response's `next_page_token` as a `page_token` target attribute. `prev` carries the continuation
-derived from the request's `page_token`, so every page after the first keeps a previous link on the
-final page.
+With HTTP link projection active, the response uses the [`Link` header syntax](https://www.rfc-editor.org/rfc/rfc8288#section-3).
+`self` identifies the query endpoint. `next` carries the new continuation as a `page_token` target
+attribute. `prev` carries a token calculated from the incoming token, when an earlier page exists.
+The attribute is an input to a new `POST` body, not a GET URL. A final page can still have `prev`.
 
 ### Canonical errors
 
@@ -102,19 +77,7 @@ resource template. Transport adapters propagate the domain exception directly.
 
 ## gRPC
 
-`Schemata.Insight.Grpc` exposes a code-first gRPC service:
-
-```csharp
-[Service]
-public interface IInsightGrpcService
-{
-    [Operation]
-    ValueTask<QueryInsightGrpcResponse> QueryAsync(
-        QueryInsightGrpcRequest request,
-        CallContext             context = default);
-}
-```
-
+`InsightGrpcService.QueryAsync` handles the unary Insight query RPC.
 `SchemataInsightGrpcFeature` registers `InsightGrpcService` as scoped, registers
 `InsightServiceMethodProvider` as an `IServiceMethodProvider<InsightGrpcService>`, and maps the service
 with `endpoints.MapGrpcService<InsightGrpcService>()`.
@@ -149,7 +112,7 @@ for dynamic rows. Scalar slots cover string, number, integer, bool and null. `Li
 empty maps. `DynamicFieldDescriptor<FieldType>` carries the domain field labels, including
 `Element` for nested sequence ranks. Report snapshot pages use the same wire shapes.
 
-## InsightStructMapper
+### Request and response mapping
 
 `InsightStructMapper` maps the edge messages to the core wire types:
 
@@ -182,8 +145,9 @@ their type.
 | map | `Map` or object fields | `StructValue`; map value schema is the `*` child |
 | list | `IsList=true` with `Element` descriptor | `ListValue.Values`; nested lists retain each element rank |
 
-HTTP may encode decimal and ulong as JSON numbers, and encodes bytes as base64. Both transports
-restore the same values using the schema. `RowMaterializer.NormalizeRow(row, schema)` adapts custom
+HTTP can represent decimal and ulong as JSON numbers, and bytes as base64. Consumers that need
+exact values should avoid converting those numbers into a floating-point representation.
+`RowMaterializer.NormalizeRow(row, schema)` adapts custom
 driver CLR children only through explicit object child descriptors and cached public getter bindings.
 Typed dictionaries inside those children use their declared map value types and the map schema's
 `*` descriptor. Getter bindings use weak schema-array keys so released result schemas can be collected.
@@ -220,30 +184,16 @@ gRPC Dynamic leaves retain the existing scalar slots and add optional `DynamicVa
 matching slot. Null and container values carry no scalar label. The reflected proto2 descriptor
 publishes enum presence, and `DynamicValueMapper.FromDynamic` rejects conflicting labels or slots.
 
-
-
 `TransformationMessage` uses nullable members for filter, compute, order, top, and skip. Group-by uses
 `IsGroupBy` plus `GroupByKeys` and `GroupByAggregations` so an empty aggregation list can still mean a
 requested group-by.
 
-## InsightServiceMethodProvider
+## Reflection
 
-`InsightServiceMethodProvider` binds the method at gRPC discovery time:
-
-```csharp
-context.AddUnaryMethod(
-    InsightGrpcMethods.Query,
-    [],
-    async (service, request, call) => await service.QueryAsync(request, new(service, call)));
-```
-
-The shared `InsightGrpcMethods.Query` object keeps server registration and direct test clients on the
-same service name, method name, and protobuf-net marshallers.
-
-`InsightGrpcServiceDescriptorContributor` generates reflection descriptors through `GrpcSchema`
-from `InsightGrpcMethods.Model` and the bound method definitions. Shared transport registration
-adds the exception interceptor once across repeated domain installations. Existing proto-first
-services retain their generated `BindServiceMethod` descriptor discovery.
+`InsightServiceMethodProvider` binds the concrete server method with `InsightGrpcMethods.Query`.
+The shared reflection services publish the mapped endpoint using `InsightGrpcMethods.Model`, which
+also backs the method's marshallers. `grpcurl describe schemata.insight.v1.InsightService` queries
+that descriptor when given the host's address.
 
 ## Shared query links
 
@@ -260,6 +210,21 @@ The shared `ExceptionMappingInterceptor` consumes the domain exception and write
 `grpc-status-details-bin` containing `google.rpc.Status`. Its `ErrorInfo` carries the same reason,
 domain and metadata as the HTTP envelope. `RpcStatusBuilder` maps the canonical `UNIMPLEMENTED`
 status to gRPC `Unimplemented`.
+
+## Protocol requirements
+
+The cited AIPs are approved. These classifications cover the mapped Insight query.
+
+| Requirement | HTTP | gRPC |
+| --- | --- | --- |
+| [AIP-136](https://google.aip.dev/136): HTTP method and colon verb | **Enforced**: `POST` accepts the potentially large query body and the URI ends in `:query`. | **Not applicable** to the RPC itself. |
+| AIP-136: recommended stateless method naming | **Partial**: `/v1/insight:query` uses a prefix and a verb instead of a `:verbNoun` suffix. | **Partial**: the unary `Query` omits the recommended noun. |
+| [AIP-158](https://google.aip.dev/158): bounded pages, opaque token, and terminal token | **Enforced**: `page_size` and `page_token` in the request, no usable next token at the end. | **Enforced**: equivalent fields on unary messages. |
+| AIP-158: negative size rejection and page-size change on resumption | **Not implemented**: negative size selects the default; a different effective page size invalidates the token. | **Not implemented**: same executor policy. |
+| AIP-158: token grants no authorization | **Enforced**: the request re-enters source policy. | **Enforced**: same dispatcher and source checks, with the server principal. |
+| [AIP-217](https://google.aip.dev/217): partial results with per-page unreachable names | **Not implemented**: the response carries an `unreachable` field, but the executor does not populate it or offer a partial-success request mode. | **Not implemented**: the adapter copies the field but does not produce partial results. |
+| [AIP-193](https://google.aip.dev/193): canonical status and `ErrorInfo` for Insight validation exceptions | **Enforced** for these exceptions through the JSON error envelope. | **Enforced** for these exceptions through `google.rpc.Status` trailers. |
+| RFC 8288, §3: HTTP link serialization | **Enforced** for projected query links. `page_token` is a framework-defined target attribute. | **Not applicable** to gRPC metadata serialization. |
 
 ## See also
 

@@ -1,10 +1,6 @@
 <Project Sdk="Microsoft.NET.Sdk">
 
   <PropertyGroup>
-    <TargetFrameworks>net8.0;net10.0</TargetFrameworks>
-  </PropertyGroup>
-
-  <PropertyGroup>
     <Authors>Chino Chang</Authors>
     <Description>Schemata Application Framework - gRPC Transport</Description>
     <PackageTags>application;business;framework;transport;grpc</PackageTags>
@@ -20,7 +16,6 @@
     <PackageReference Include="Grpc.AspNetCore.Server.Reflection" />
     <PackageReference Include="protobuf-net" />
     <PackageReference Include="protobuf-net.Reflection" Aliases="ProtoReflection" />
-    <PackageReference Include="protobuf-net.Grpc" />
   </ItemGroup>
   <ItemGroup>
     <InternalsVisibleTo Include="Schemata.Transport.Grpc.Tests"

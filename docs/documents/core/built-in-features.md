@@ -1,20 +1,14 @@
-# Built-in Features
+# Built-in features
 
-This is the authoritative priority table. Schemata orders its middleware pipeline and service
-registration through **features** that implement `ISimpleFeature` (usually by extending
-`FeatureBase`). Each feature declares a `Priority` — and optionally a separate `Order` — and is
-activated by a `Use*()` extension on `SchemataBuilder`.
-
-Activation snippets are source-traced configuration fragments and were not executed as standalone
-applications. Their host project must import ASP.NET Core builder and dependency-injection extensions.
+Use this table to find the builder call and phase order for a host feature. Activating a feature
+registers its startup hooks; package references make the activation methods available.
 
 ## Where the code lives
 
-| Package                 | Key files                                               |
-| ----------------------- | ------------------------------------------------------- |
-| `Schemata.Core`         | `Features/FeatureBase.cs`, `Features/ISimpleFeature.cs` |
-| `Schemata.Core`         | `Features/Schemata*Feature.cs` (the built-in chain)     |
-| `Schemata.Abstractions` | `SchemataConstants.cs` (`Orders`)                       |
+Core feature values are in `src/Schemata.Core/Features/`; extension feature values are in the
+listed packages' `src/<package>/Features/` directories. The ordering anchors are in
+`src/Schemata.Abstractions/SchemataConstants.cs`, and the Core activation methods are in
+`src/Schemata.Core/Extensions/SchemataBuilderExtensions.cs`.
 
 ## Ordering model
 
@@ -31,15 +25,14 @@ than middleware.
 | `Extension` | 400,000,000 | Anchor for extension feature chains (`Base + 300M`) |
 | `Max`       | 900,000,000 | Terminal anchor for features that must run last     |
 
-The range `[100_000_000, 900_000_000]` is reserved for built-in and extension features. User
-features pick values outside it.
+Choose an explicit `Order` or `Priority` relative to these values when a custom feature needs to
+run before or after a built-in. The runtime sorts by the property value rather than enforcing a
+reserved range.
 
 ## Built-in features (Schemata.Core)
 
-The core chain starts at `Orders.Base` (100M). Source constants in
-`src/Schemata.Core/Features/Schemata*Feature.cs` define the values below. Transport.Http and
-Transport.Grpc sit at 180.1M and 180.2M after CORS; Tenancy request resolution sits at 181M before
-authentication, and principal rebinding sits at 190.1M.
+The core chain starts at `Orders.Base` (100,000,000). Earlier middleware runs before later
+middleware on the incoming request.
 
 | Priority    | Feature class                           | `Use*()` method                    | Registers                                                              |
 | ----------- | --------------------------------------- | ---------------------------------- | ---------------------------------------------------------------------- |
@@ -64,16 +57,14 @@ authentication, and principal rebinding sits at 190.1M.
 | 230,000,000 | `SchemataControllersFeature`            | `UseControllers()`                 | MVC controllers via `AddControllers`; maps `MapDefaultControllerRoute` |
 | 240,000,000 | `SchemataJsonSerializerFeature`         | `UseJsonSerializer()`              | snake_case JSON, kebab-case enums, long-as-string                      |
 
-`SchemataControllersFeature` carries `[DependsOn<SchemataRoutingFeature>]`. It also strips every
-`Schemata.*` `AssemblyPart` from MVC's `ApplicationPartManager`; expose a controller from a
-`Schemata.*` assembly by registering a `SchemataExtensionPart<T>`. `SchemataHttpLoggingFeature`
-can log request and response bodies, so it carries PII warnings.
+`UseControllers()` brings in Routing through a typed dependency. MVC parts marked with
+`SchemataExtensionAssemblyAttribute` are removed from automatic discovery; individual features
+can opt their controllers back in with `SchemataExtensionPart<T>`.
 
 ## Extension features
 
-Extension features usually anchor off `Orders.Extension` (400M), with smaller offsets for
-transports and bridges. Transport.Http and Tenancy run inside the core middleware range;
-Tenancy registers its services at `Orders.Max`.
+Extension features usually anchor off `Orders.Extension` (400,000,000), with offsets for
+transports and bridges. The table states `Priority`; `Order` matches unless noted.
 
 | Priority    | Package                             | Feature class                                                   | `Use*()` method                           | Registers                                                                                                                                                                                 |
 | ----------- | ----------------------------------- | --------------------------------------------------------------- | ----------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -126,38 +117,18 @@ Tenancy registers its services at `Orders.Max`.
 | 530,200,000 | `Schemata.Quota.Grpc`               | `SchemataQuotaGrpcFeature`                                      | `.MapGrpc()` on the quota builder         | Code-first quota reserve, settlement, and ledger service (+200K)                                                                                                                          |
 | 540,000,000 | `Schemata.Scim`                     | `SchemataScimFeature`                                           | _(auto-pulled)_                           | Shared SCIM discovery, controllers, and protocol error-handling middleware                                                                                                                |
 
-Extension constants live in each package's `Features/` directory. Authorization's anchor is
-`SchemataAuthorizationOrders.Feature` in `Schemata.Authorization.Foundation/Features/SchemataAuthorizationFeature.cs`.
-Flow.StateMachine and Push.Http compute `Priority` directly from their parent anchor. The remaining
-rows use `DefaultPriority`; generic features forward their non-generic anchor where one exists.
+Authorization's anchor is `SchemataAuthorizationOrders.Feature` in
+`src/Schemata.Authorization.Foundation/Features/SchemataAuthorizationFeature.cs`.
+Resource declaration emission uses the service finalizer phase, independently of the
+HTTP and gRPC endpoint features.
 
 ## Activation pattern
 
-Because features sort by `Priority` at startup, `Use*()` call order does not change the pipeline:
-
-```csharp
-var builder = WebApplication.CreateBuilder(args)
-    .UseSchemata(schema => {
-        schema.UseForwardedHeaders();
-        schema.UseLogging();
-        schema.UseHttps();
-        schema.UseRouting();
-        schema.UseCors();
-        schema.UseAuthentication(auth => auth.AddJwtBearer());
-        schema.UseControllers();
-        schema.UseJsonSerializer();
-    });
-```
-
-Some extension features return a sub-builder:
-
-```csharp
-builder.UseSchemata(schema => {
-    schema.UseResource()
-          .MapHttp()
-          .MapGrpc();
-});
-```
+Select features on the `SchemataBuilder` in the `UseSchemata` callback. Domain methods such as
+`UseResource()` return a domain builder where you select transports. Numeric ordering controls
+the phases; equal order values, deferred configuration delegates and check-only dependency
+diagnostics still depend on registration order. [Getting started](../../guides/getting-started.md#configure-the-application)
+shows a complete HTTP resource host.
 
 ## Feature dependencies
 
@@ -173,9 +144,9 @@ instantiation), or `[DependsOn("type.name")]` (string, check-only):
 | `SchemataTransportHttpFeature`   | `SchemataDeveloperExceptionPageFeature`, `SchemataControllersFeature`, `SchemataJsonSerializerFeature` |
 | `SchemataTransportGrpcFeature`   | `SchemataRoutingFeature`                                                                               |
 | `SchemataIdentityFeature`        | `SchemataAuthenticationFeature`, `SchemataTransportHttpFeature`                                        |
-| `SchemataAuthorizationFeature`   | `SchemataAuthenticationFeature`, `SchemataTransportHttpFeature`, `SchemataWellKnownFeature`            |
-| `SchemataResourceFeature`        | `SchemataRoutingFeature`, `SchemataMappingFeature<>`                                                 |
-| `SchemataFlowFeature`            | `SchemataEventFeature`                                                                                 |
+| `SchemataAuthorizationFeature` | `SchemataAuthenticationFeature`, `SchemataTransportHttpFeature`; its selection phase additionally requires an explicitly registered security feature |
+| `SchemataResourceFeature` | `SchemataRoutingFeature`; operation handlers separately require an `ISimpleMapper` registration |
+| `SchemataScimFeature` | `SchemataTransportHttpFeature` |
 | `SchemataFlowHttpFeature`        | `SchemataFlowFeature`, `SchemataHttpResourceFeature`                                                   |
 | `SchemataFlowGrpcFeature`        | `SchemataFlowFeature`, `SchemataGrpcResourceFeature`                                                   |
 | `SchemataFlowEventFeature`       | `SchemataFlowFeature`, `SchemataEventFeature`                                                          |
@@ -186,26 +157,8 @@ instantiation), or `[DependsOn("type.name")]` (string, check-only):
 | `SchemataQuotaHttpFeature`       | `SchemataQuotaAccountingFeature`, `SchemataTransportHttpFeature`                                       |
 | `SchemataQuotaGrpcFeature`       | `SchemataQuotaAccountingFeature`, `SchemataTransportGrpcFeature`                                       |
 
-## Design rationale
-
-The 10M stride leaves room for a user feature to slot between any two top-level features. Sub-features
-stack above their parent anchor in uniform `+100K` increments (for example `WellKnown` at `Routing + 100K`,
-`Transport.Http` / `Transport.Grpc` at `Cors + 100K` / `+ 200K`, and domain engines, transports, and bridges
-above each extension anchor). `SchemataTenancyFeature` sits at `Cors + 1M` (`181M`) so request-stage tenant
-resolution stays after CORS and transports and before authentication.
-
-## Caveats
-
-- `AddFeature` deduplicates by `RuntimeTypeHandle`. `SchemataSessionFeature<MyStore>` and
-  `SchemataSessionFeature<OtherStore>` both register.
-- `HasFeature(typeof(SchemataSessionFeature<>))` is the open-generic check, matching any closed
-  instantiation.
-- A feature added during another feature's `ConfigureServices` is picked up by
-  `ConfigureApplication` and `ConfigureEndpoints` only if it was in the sorted list when `Invoke`
-  ran.
-
 ## See also
 
-- [Feature System](feature-system.md) — `Order` vs `Priority`, `DependsOn`, lifecycle
-- [JSON Serialization](json-serialization.md) — `SchemataJsonSerializerFeature`
-- [Error Model](error-model.md) — `SchemataTransportHttpFeature` exception handler
+- [Feature system](feature-system.md) explains `Order`, `Priority` and dependency checks.
+- [JSON serialization](json-serialization.md) explains the serializer and HTTP trait projection.
+- [Error model](error-model.md) describes the HTTP exception handler and gRPC interceptor.

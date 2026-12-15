@@ -6,12 +6,10 @@ using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
 using Microsoft.Extensions.Options;
-using ProtoBuf.Grpc.Configuration;
 using Schemata.Core;
 using Schemata.Core.Features;
 using Schemata.Core.Building;
 using Schemata.Resource.Foundation.Features;
-using Schemata.Transport.Grpc;
 using Schemata.Transport.Grpc.Features;
 using Schemata.Resource.Grpc.Runtime;
 using Schemata.Transport.Grpc.Linking;
@@ -19,12 +17,8 @@ using Schemata.Transport.Grpc.Linking;
 namespace Schemata.Resource.Grpc.Features;
 
 /// <summary>
-///     Feature that registers gRPC transport for resources: code-first protobuf-net
-///     serialization, per-resource service routing, and a code-first reflection
-///     contributor. Shared gRPC plumbing (<c>AddCodeFirstGrpc</c>,
-///     <see cref="Schemata.Transport.Grpc.Interceptors.ExceptionMappingInterceptor" />,
-///     and gRPC server reflection) is supplied by
-///     <see cref="SchemataTransportGrpcFeature" />.
+///     Registers the resource protobuf model and binds the enabled resource methods.
+///     <see cref="SchemataTransportGrpcFeature" /> supplies interceptors and server reflection.
 /// </summary>
 [DependsOn<SchemataResourceFeature>]
 [DependsOn<SchemataTransportGrpcFeature>]
@@ -48,19 +42,8 @@ public sealed class SchemataGrpcResourceFeature : FeatureBase
         services.TryAddScoped(typeof(ResourceService<,,,>));
         services.TryAddEnumerable(ServiceDescriptor.Singleton<IGrpcLinkTargetResolver, ResourceGrpcLinkTargetResolver>());
 
-        services.TryAddSingleton(sp => {
-            var registry   = sp.GetRequiredService<ResourceRegistry>();
-            var model      = RuntimeTypeModelConfigurator.Configure(registry, sp.GetServices<IGrpcRuntimeModelContributor>());
-            var marshaller = ProtoBufMarshallerFactory.Create(model);
-            var binder     = BinderConfiguration.Create([marshaller], new ResourceServiceBinder());
-            return new ResourceBinderConfiguration(model, binder);
-        });
-
-        services.TryAddSingleton(sp => sp.GetRequiredService<ResourceBinderConfiguration>().Binder);
-
+        services.TryAddSingleton<ResourceGrpcModel>();
         services.TryAddEnumerable(ServiceDescriptor.Singleton(typeof(IServiceMethodProvider<>), typeof(ResourceServiceMethodProvider<>)));
-
-        services.TryAddEnumerable(ServiceDescriptor.Singleton<IGrpcServiceDescriptorContributor, ResourceGrpcServiceDescriptorContributor>());
     }
 
     public override void ConfigureEndpoints(

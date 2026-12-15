@@ -13,8 +13,6 @@ using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Mvc.Testing;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
-using ProtoBuf.Grpc.Client;
-using ProtoBuf.Grpc.Configuration;
 using Schemata.Quota.Skeleton;
 using Schemata.Quota.Skeleton.Control;
 using Xunit;
@@ -46,18 +44,18 @@ public sealed class QuotaControlGrpcShould
     public async Task Authentication_And_Operation_Policies_Gate_Grpc_Calls() {
         using var factory = new Factory();
         var anonymous = Grpc(factory, subject: null);
-        var challenge = await Assert.ThrowsAsync<RpcException>(() => anonymous.ReserveAsync(Command("anonymous")).AsTask());
+        var challenge = await Assert.ThrowsAsync<RpcException>(() => anonymous.ReserveAsync(Command("anonymous")));
         Assert.Equal(StatusCode.Unauthenticated, challenge.StatusCode);
 
         var deniedClient = Grpc(factory, "alice");
-        var denied = await Assert.ThrowsAsync<RpcException>(() => deniedClient.ReserveAsync(Command("denied")).AsTask());
+        var denied = await Assert.ThrowsAsync<RpcException>(() => deniedClient.ReserveAsync(Command("denied")));
         Assert.Equal(StatusCode.PermissionDenied, denied.StatusCode);
 
         var reserveOnly = Grpc(factory, "alice", QuotaPolicies.Reserve);
         var reserved = await reserveOnly.ReserveAsync(Command("authorized"));
-        var commitDenied = await Assert.ThrowsAsync<RpcException>(() => reserveOnly.CommitAsync(Settle(reserved.ReservationUid)).AsTask());
-        var releaseDenied = await Assert.ThrowsAsync<RpcException>(() => reserveOnly.ReleaseAsync(Settle(reserved.ReservationUid)).AsTask());
-        var ledgerDenied = await Assert.ThrowsAsync<RpcException>(() => reserveOnly.ListLedgerAsync(new()).AsTask());
+        var commitDenied = await Assert.ThrowsAsync<RpcException>(() => reserveOnly.CommitAsync(Settle(reserved.ReservationUid)));
+        var releaseDenied = await Assert.ThrowsAsync<RpcException>(() => reserveOnly.ReleaseAsync(Settle(reserved.ReservationUid)));
+        var ledgerDenied = await Assert.ThrowsAsync<RpcException>(() => reserveOnly.ListLedgerAsync(new()));
         Assert.Equal(StatusCode.PermissionDenied, commitDenied.StatusCode);
         Assert.Equal(StatusCode.PermissionDenied, releaseDenied.StatusCode);
         Assert.Equal(StatusCode.PermissionDenied, ledgerDenied.StatusCode);
@@ -81,7 +79,7 @@ public sealed class QuotaControlGrpcShould
     public async Task Named_Scheme_Authentication_Gates_Grpc_Control_Calls() {
         using var factory = new Factory("NamedScheme");
         var anonymous = Grpc(factory, subject: null);
-        var challenge = await Assert.ThrowsAsync<RpcException>(() => anonymous.ReserveAsync(Command("named-anon")).AsTask());
+        var challenge = await Assert.ThrowsAsync<RpcException>(() => anonymous.ReserveAsync(Command("named-anon")));
         Assert.Equal(StatusCode.Unauthenticated, challenge.StatusCode);
 
         var authorized = Grpc(factory, "alice", QuotaPolicies.Reserve);
@@ -108,7 +106,7 @@ public sealed class QuotaControlGrpcShould
 
         using var httpChanged = await http.PostAsync("/v1/quota:reserve", HttpReservePayload("shared", amount: 3));
         Assert.Equal(HttpStatusCode.Conflict, httpChanged.StatusCode);
-        var grpcChanged = await Assert.ThrowsAsync<RpcException>(() => grpc.ReserveAsync(Command("shared", amount: 3)).AsTask());
+        var grpcChanged = await Assert.ThrowsAsync<RpcException>(() => grpc.ReserveAsync(Command("shared", amount: 3)));
         Assert.Equal(StatusCode.AlreadyExists, grpcChanged.StatusCode);
         Assert.Equal(1, await CountReservationsAsync(factory));
         Assert.Equal(2, (await AccountsAsync(factory)).Single().Reserved);
@@ -142,7 +140,7 @@ public sealed class QuotaControlGrpcShould
         request.Charges[0].Policy.Algorithm = QuotaConstants.Algorithms.TokenBucket;
         request.Charges[0].Policy.Period = TimeSpan.FromDays(365);
 
-        var error = await Assert.ThrowsAsync<RpcException>(() => grpc.ReserveAsync(request).AsTask());
+        var error = await Assert.ThrowsAsync<RpcException>(() => grpc.ReserveAsync(request));
 
         Assert.Equal(StatusCode.ResourceExhausted, error.StatusCode);
         Assert.Empty(await AccountsAsync(factory));
@@ -162,7 +160,7 @@ public sealed class QuotaControlGrpcShould
 
         Task<QuotaReservationWire> Send(string subject) {
             var command = new SettleQuotaCommand { ReservationUid = reserved.ReservationUid, RequestedSubject = subject };
-            return (commit ? client.CommitAsync(command) : client.ReleaseAsync(command)).AsTask();
+            return commit ? client.CommitAsync(command) : client.ReleaseAsync(command);
         }
     }
 
@@ -171,11 +169,11 @@ public sealed class QuotaControlGrpcShould
         using var factory = new Factory();
         var alice = Grpc(factory, "alice", AllPermissions());
         var reserved = await alice.ReserveAsync(Command("private"));
-        var delegated = await Assert.ThrowsAsync<RpcException>(() => alice.ReserveAsync(Command("delegated", requestedSubject: "bob")).AsTask());
+        var delegated = await Assert.ThrowsAsync<RpcException>(() => alice.ReserveAsync(Command("delegated", requestedSubject: "bob")));
         Assert.Equal(StatusCode.PermissionDenied, delegated.StatusCode);
 
         var bob = Grpc(factory, "bob", AllPermissions());
-        var stolen = await Assert.ThrowsAsync<RpcException>(() => bob.CommitAsync(Settle(reserved.ReservationUid)).AsTask());
+        var stolen = await Assert.ThrowsAsync<RpcException>(() => bob.CommitAsync(Settle(reserved.ReservationUid)));
         Assert.Equal(StatusCode.NotFound, stolen.StatusCode);
         var ledger = await bob.ListLedgerAsync(new());
         Assert.Empty(ledger.Entries);
@@ -187,7 +185,7 @@ public sealed class QuotaControlGrpcShould
         using var factory = new Factory();
         var client = Grpc(factory, "alice", AllPermissions());
         _ = await client.ReserveAsync(Command("full", limit: 1));
-        var error = await Assert.ThrowsAsync<RpcException>(() => client.ReserveAsync(Command("overflow", limit: 1)).AsTask());
+        var error = await Assert.ThrowsAsync<RpcException>(() => client.ReserveAsync(Command("overflow", limit: 1)));
 
         Assert.Equal(StatusCode.ResourceExhausted, error.StatusCode);
         var status = Google.Rpc.Status.Parser.ParseFrom(error.Trailers.GetValueBytes("grpc-status-details-bin"));
@@ -202,7 +200,7 @@ public sealed class QuotaControlGrpcShould
     public async Task Missing_Scope_Resolver_Fails_Closed() {
         using var factory = new Factory("MissingScope");
         var client = Grpc(factory, "alice", AllPermissions());
-        var error = await Assert.ThrowsAsync<RpcException>(() => client.ReserveAsync(Command("unresolved")).AsTask());
+        var error = await Assert.ThrowsAsync<RpcException>(() => client.ReserveAsync(Command("unresolved")));
 
         Assert.Equal(StatusCode.FailedPrecondition, error.StatusCode);
         Assert.Equal(0, await CountReservationsAsync(factory));
@@ -216,15 +214,35 @@ public sealed class QuotaControlGrpcShould
         return client;
     }
 
-    private static IQuotaGrpcService Grpc(WebApplicationFactory<Program> factory, string? subject, params string[] permissions) =>
+    private static QuotaRpc Grpc(WebApplicationFactory<Program> factory, string? subject, params string[] permissions) =>
         Grpc(factory, Http(factory, subject, permissions));
 
-    private static IQuotaGrpcService Grpc(WebApplicationFactory<Program> factory, HttpClient http) {
+    private static QuotaRpc Grpc(WebApplicationFactory<Program> factory, HttpClient http) {
         var channel = GrpcChannel.ForAddress(http.BaseAddress!, new() { HttpClient = http });
         if (factory is Factory owned) owned.Channels.Add(channel);
-        var model = factory.Services.GetRequiredService<QuotaGrpcModel>().Model;
-        return channel.CreateGrpcService<IQuotaGrpcService>(ClientFactory.Create(BinderConfiguration.Create([
-            ProtoBufMarshallerFactory.Create(model)])));
+        return new(channel.CreateCallInvoker(), factory.Services.GetRequiredService<QuotaGrpcModel>());
+    }
+
+    private sealed class QuotaRpc(CallInvoker invoker, QuotaGrpcModel model)
+    {
+        public Task<QuotaReservationWire> ReserveAsync(ReserveQuotaCommand request, CallOptions options = default) =>
+            CallAsync(model.Reserve, request, options);
+
+        public Task<QuotaReservationWire> CommitAsync(SettleQuotaCommand request, CallOptions options = default) =>
+            CallAsync(model.Commit, request, options);
+
+        public Task<QuotaReservationWire> ReleaseAsync(SettleQuotaCommand request, CallOptions options = default) =>
+            CallAsync(model.Release, request, options);
+
+        public Task<QuotaLedgerWire> ListLedgerAsync(ListQuotaLedgerCommand request, CallOptions options = default) =>
+            CallAsync(model.ListLedger, request, options);
+
+        private async Task<TResponse> CallAsync<TRequest, TResponse>(
+            Method<TRequest, TResponse> method, TRequest request, CallOptions options
+        ) where TRequest : class where TResponse : class {
+            using var call = invoker.AsyncUnaryCall(method, null, options, request);
+            return await call.ResponseAsync;
+        }
     }
 
     private static string[] AllPermissions() => [QuotaPolicies.Reserve, QuotaPolicies.Commit, QuotaPolicies.Release, QuotaPolicies.Ledger];

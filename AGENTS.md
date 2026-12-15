@@ -12,7 +12,7 @@ Schemata is a modular ASP.NET Core application framework. Write published docume
 | Request and stream scopes | [Messaging](docs/documents/messaging/overview.md), [streams](docs/documents/messaging/streams.md), `src/Schemata.Messaging.Skeleton/Runtime/` |
 | Persistence and commit outcomes | [Mutation pipeline](docs/documents/repository/mutation-pipeline.md), [unit of work](docs/documents/repository/unit-of-work.md), `src/Schemata.Entity.Repository/` and the selected provider |
 | Security and tenant boundaries | [Security](docs/documents/security.md), [tenancy](docs/documents/tenancy.md), `src/Schemata.Core/Building/ResourceBuilderSecurityExtensions.cs` and the domain registration |
-| HTTP, gRPC and reflection | [Transport surfaces](docs/documents/transport-surfaces.md), the domain adapter and the registration under `src/Schemata.Transport.Grpc/` |
+| HTTP, gRPC and reflection | [Transport surfaces](docs/documents/transport-surfaces.md), the domain adapter and `src/Schemata.Transport.Grpc/MappedGrpcServiceDescriptorContributor.cs` |
 | Identity, OAuth and provisioning | [Identity](docs/documents/identity.md), [Authorization](docs/documents/authorization.md), [SCIM](docs/documents/scim.md) |
 | Workflow, jobs and other domains | [Component index](docs/documents/overview.md) |
 | SKM | [Modeling](docs/modeling/overview.md), `generators/Schemata.Modeling.Generator/` |
@@ -38,9 +38,9 @@ Schemata is a modular ASP.NET Core application framework. Write published docume
 
 ## Development and verification
 
-`global.json` selects SDK `10.0.201`, Arcade and the ASP.NET Core `8.0.34` runtime. `Directory.Build.props` targets `net8.0;net10.0` for source, target and test projects. Both generators target `netstandard2.0`. Initialize `specs/cel` and `specs/bpmn` with `git submodule update --init --recursive` for conformance work.
+`global.json` selects SDK `11.0.101`, Arcade and the ASP.NET Core `10.0.16` runtime. `Directory.Build.props` targets `net10.0;net11.0` for source, target and test projects. Both generators target `netstandard2.0`. Initialize `specs/cel` and `specs/bpmn` with `git submodule update --init --recursive` for conformance work.
 
-Use focused Release builds and tests. The full solution is `Schemata.slnx`. For the Arcade build matrix, Linux time-zone setup, Windows BPMN run and publishing conditions, read `.github/workflows/build.yml`. The documentation workflow is `.github/workflows/docs.yml`.
+Use focused Release builds and tests. The full solution is `Schemata.slnx`. For the Arcade build matrix, Linux time-zone setup, Windows BPMN run and trusted publishing conditions, read `.github/workflows/build.yml`. The documentation workflow is `.github/workflows/docs.yml`.
 
 ```shell
 dotnet build src/Schemata.Core/Schemata.Core.csproj -c Release
