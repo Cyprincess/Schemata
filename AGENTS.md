@@ -40,7 +40,7 @@ Schemata is a modular ASP.NET Core application framework. Write published docume
 
 `global.json` selects SDK `10.0.201`, Arcade and the ASP.NET Core `8.0.34` runtime. `Directory.Build.props` targets `net8.0;net10.0` for source, target and test projects. Both generators target `netstandard2.0`. Initialize `specs/cel` and `specs/bpmn` with `git submodule update --init --recursive` for conformance work.
 
-Use focused Release builds and tests. The full solution is `Schemata.slnx`. For the Arcade build matrix, Linux time-zone setup and publishing conditions, read `.github/workflows/build.yml`. The documentation workflow is `.github/workflows/docs.yml`.
+Use focused Release builds and tests. The full solution is `Schemata.slnx`. For the Arcade build matrix, Linux time-zone setup, Windows BPMN run and publishing conditions, read `.github/workflows/build.yml`. The documentation workflow is `.github/workflows/docs.yml`.
 
 ```shell
 dotnet build src/Schemata.Core/Schemata.Core.csproj -c Release
