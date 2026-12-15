@@ -156,6 +156,7 @@
     <Project Path="tests/Schemata.Resource.Tests/Schemata.Resource.Tests.csproj" />
     <Project Path="tests/Schemata.Scheduling.Integration.Tests/Schemata.Scheduling.Integration.Tests.csproj" />
     <Project Path="tests/Schemata.Scheduling.Tests/Schemata.Scheduling.Tests.csproj" />
+    <Project Path="tests/Schemata.Modular.Tests/Schemata.Modular.Tests.csproj" />
     <Project Path="tests/Schemata.Security.Tests/Schemata.Security.Tests.csproj" />
     <Project Path="tests/Schemata.Tenancy.Tests/Schemata.Tenancy.Tests.csproj" />
     <Project Path="tests/Schemata.Transport.Grpc.Tests/Schemata.Transport.Grpc.Tests.csproj" />
