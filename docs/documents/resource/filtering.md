@@ -1,196 +1,86 @@
 # Filtering
 
-`ResourceOperationHandler.ListAsync` accepts a filter, language, order-by, pagination settings, and parent scope. It resolves the filter language from the resource module profile, compiles the filter through the selected expression compiler, and applies ordering through the language-independent order compiler.
+Resource List applies request advisor predicates, parent scope, an optional filter, ordering, and paging. HTTP and gRPC dispatch the same `ListRequest`; their bindings are described in [HTTP Transport](http-transport.md) and [gRPC Transport](grpc-transport.md).
 
 ## Where the code lives
 
-| Package                         | Key files                                                                                                                                                                     |
-| ------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `Schemata.Resource.Foundation`  | `ResourceOperationHandler.List.cs`, `Models/PageToken.cs`, `SchemataResourceOptions.cs`, `SchemataResourceBuilder.cs`                                       |
-| `Schemata.Common`               | `ResourceRequestContainer.cs`, `ResourceIdentifiers.cs`, `IPagination.cs`                                                                                  |
-| `Schemata.Expressions.Skeleton` | `ExpressionLanguageResolver.cs`, `ResolvedLanguage.cs`, `FilteringMode.cs`, `ResidualPage.cs`, `IExpressionCompiler.cs`, `IExpressionPushdownPlanner.cs`, `IOrderCompiler.cs` |
-| `Schemata.Expressions.Aip`      | `AipCompiler.cs`, `AipPushdownPlanner.cs`, `ExpressionLanguageBuilderExtensions.cs`                                                                                           |
-| `Schemata.Expressions.Cel`      | `CelCompiler.cs`, `CelPushdownPlanner.cs`, `ExpressionLanguageBuilderExtensions.cs`                                                                                           |
-| `Schemata.Expressions.Order`    | `OrderCompiler.cs`, `ServiceCollectionExtensions.cs`                                                                                                                          |
+| Concern | Source |
+| --- | --- |
+| Query, size policy and key ordering | `src/Schemata.Resource.Foundation/ResourceOperationHandler.List.cs`, `src/Schemata.Resource.Foundation/ResourceOperationHandler.cs`, `src/Schemata.Resource.Foundation/KeyOrdering.cs` |
+| Expression selection, ordering and residual paging | `src/Schemata.Expressions.Skeleton/ExpressionLanguageResolver.cs`, `src/Schemata.Expressions.Order/OrderCompiler.cs`, `src/Schemata.Expressions.Skeleton/ResidualPage.cs` |
+| Token encoding and caller binding | `src/Schemata.Resource.Foundation/Models/PageToken.cs`, `src/Schemata.Common/ProtectedContinuation.cs`, `src/Schemata.Common/ProtectedContinuationCaller.cs` |
+| Paging links | `src/Schemata.Resource.Foundation/Linking/ResourceLinkPolicy.cs`, `src/Schemata.Core/Linking/ResourceLinkSemantics.cs` |
 
 ## Enabling languages
 
-`SchemataResourceBuilder` implements `IExpressionLanguageBuilder`. Enable filter languages and ordering on that builder:
+Enable filter languages on the Resource builder. This excerpt belongs in the host's `UseSchemata` callback before its resource registrations:
 
 ```csharp
-builder.UseSchemata(schema => {
-    schema.UseResource()
-          .UseAip(entry => entry.Filtering = FilteringMode.Residual)
-          .UseCel()
-          .UseOrdering();
-});
-```
+using Microsoft.AspNetCore.Builder;
+using Schemata.Expressions.Aip;
+using Schemata.Expressions.Cel;
+using Schemata.Expressions.Order;
+using Schemata.Expressions.Skeleton;
 
-The builder stores its `ExpressionLanguageProfile` into `SchemataResourceOptions.Expressions` when at least one language is enabled. The first enabled language is the default for requests that omit `language`; explicit `language` values must name an enabled entry.
-
-## `filter` and `language`
-
-A request can omit `language` or select an enabled language:
-
-```text
-GET /v1/students?filter=age>18 AND full_name:"ali"
-GET /v1/students?language=cel&filter=age > 18 && full_name.contains('ali')
-```
-
-The handler resolves the request like this:
-
-```csharp
-var resolved = ExpressionLanguageResolver.Resolve(
-    profile,
-    request.Language,
-    name => _sp.GetKeyedService<ExpressionLanguageDescriptor>(name));
-
-var compiler = _sp.GetRequiredKeyedService<IExpressionCompiler>(resolved.Language);
-var tree = compiler.Parse(request.Filter);
-```
-
-If the profile is empty or the requested language is not enabled, the handler maps `UnknownExpressionLanguageException` to a validation error on `language`.
-
-## Filtering mode and residual evaluation
-
-The effective `FilteringMode` comes from descriptor, profile, and entry settings. `Strict` at any level wins; `Residual` applies only when no level is strict; an all-default chain becomes `Strict`.
-
-In `Strict`, the handler compiles the full tree and applies it to the repository query:
-
-```csharp
-container.ApplyWhere(compiler.Compile<TEntity, bool>(tree));
-```
-
-In `Residual`, the handler resolves `IExpressionPushdownPlanner` keyed by the selected language and plans against `ExpressionCapabilities.Relational`:
-
-```csharp
-var planner = _sp.GetRequiredKeyedService<IExpressionPushdownPlanner>(resolved.Language);
-var plan = planner.Plan(tree, ExpressionCapabilities.Relational);
-
-if (plan.Pushed is not null) {
-    container.ApplyWhere(compiler.Compile<TEntity, bool>(plan.Pushed));
-}
-
-if (plan.Residual is not null) {
-    residual = ExpressionCache.GetOrAddDelegate(compiler.Compile<TEntity, bool>(plan.Residual));
-}
-```
-
-The pushed tree narrows the backend query to a superset. `ResidualPage.ScanAsync` then evaluates the residual locally, applies `skip` after residual matches, collects the page, and detects `HasMore`. The default residual scan cap is `10_000` source rows. Override it at descriptor level through `AddAipExpressions` / `AddCelExpressions`, at module profile level, or at language entry level:
-
-```csharp
 schema.UseResource()
-      .UseAip(entry => {
-          entry.Filtering = FilteringMode.Residual;
-          entry.MaxResidualScanRows = 20_000;
-      });
+      .UseAip(entry => entry.Filtering = FilteringMode.Residual)
+      .UseCel()
+      .UseOrdering();
 ```
 
-Reaching the cap before the page or exact count is known throws `InvalidOperationException`.
+The first enabled language supplies the default. A nonblank `filter` resolves the explicit `language` or that default. Unknown or disabled languages return a field violation. `order_by` is independent and requires `UseOrdering()` or an `IOrderCompiler` registration.
 
-## `order_by`
+## Filter and order semantics
 
-`order_by` uses the non-keyed `IOrderCompiler` from `Schemata.Expressions.Order`:
+`UseAip()` provides [AIP-160](https://google.aip.dev/160)-style expressions. A filter such as `age >= 18 AND full_name:"Ali"` combines comparison and substring matching. `field:*` checks presence, not a string glob. The compiler accepts `=`, `!=`, `<`, `<=`, `>`, `>=`, `:`, grouping, `AND`, `OR`, and negation with `NOT` or `-`. String relations use ordinal comparison in the generated expression; provider evaluation depends on translation. For grammar, typed literals and function support see [AIP Expressions](../expressions/aip.md). `UseCel()` adds [CEL expressions](../expressions/cel.md) as a separate language.
 
-```csharp
-var compiler = _sp.GetRequiredService<IOrderCompiler>();
-var order = compiler.CompileOrder<TEntity>(request.OrderBy);
-container.ApplyOrdering(KeyOrdering<TEntity>.Compose(order));
-```
+The effective mode comes from the language descriptor, module profile and entry. Any explicit `Strict` wins over `Residual`; the all-default result is strict. Strict mode pushes the full compiled predicate to the repository. In residual mode, the keyed planner uses `ExpressionCapabilities.Relational` to split backend and local work. The handler compiles both parts as needed and uses the expression cache for the residual delegate. `ResidualPage.ScanAsync` applies the local predicate before skipping and collecting matches. The effective `MaxResidualScanRows` bounds the source scan (10,000 by default). If that cap is exceeded before the required page or exact count is known, the handler returns `FAILED_PRECONDITION` (HTTP `412`, gRPC `FailedPrecondition`).
 
-Per AIP-132, `order_by` is a comma-separated field list: ascending is the default and a ` desc` suffix selects descending order. `OrderCompiler` also accepts a case-insensitive `asc` suffix as a Schemata extension.
+`order_by` accepts the [AIP-132 ordering convention](https://google.aip.dev/132#ordering): comma-separated fields, ascending by default, with `desc` for descending. The compiler accepts `asc` and case-insensitive direction tokens as extensions. `KeyOrdering<TEntity>` appends repository keys as tie-breakers, falling back to the leaf name when keys are unavailable. Without `order_by`, those keys or the leaf name supply the order. With `[ReadAcross]`, cross-parent ordering is best effort across calls; offset pagination does not hold a snapshot or prevent changes in results when rows are mutated.
 
-```text
-GET /v1/students?order_by=age desc, full_name asc
-```
-
-Enable it with `UseOrdering()` or `services.AddOrderExpressions()`.
-
-## Supported AIP-160 operators
-
-AIP remains the default language when `UseAip()` is the first enabled entry. Its common operators are:
-
-| Operator              | Syntax      | Example                         |
-| --------------------- | ----------- | ------------------------------- |
-| Equality              | `=`         | `full_name = "alice"`           |
-| Inequality            | `!=`        | `age != 20`                     |
-| Less than             | `<`         | `age < 25`                      |
-| Less than or equal    | `<=`        | `age <= 25`                     |
-| Greater than          | `>`         | `age > 18`                      |
-| Greater than or equal | `>=`        | `age >= 18`                     |
-| Has                   | `:`         | `full_name:"ali"`               |
-| Presence              | `:*`        | `tags:*`                        |
-| Logical AND           | `AND`       | `age > 18 AND full_name:"ali"`  |
-| Logical OR            | `OR`        | `age = 1 OR age = 2`            |
-| Logical NOT           | `NOT` / `-` | `NOT age = 3`, `-age = 3`       |
-| Grouping              | `(...)`     | `(age > 18 OR full_name:"ali")` |
-
-For CEL syntax, see [CEL Expressions](../expressions/cel.md). For the full AIP grammar, see [AIP Expressions](../expressions/aip.md).
+When the parser or compiler rejects an expression, resource validation identifies `filter`, `language`, or `order_by` with reason `INVALID_FILTER` or `INVALID_ORDER_BY`. The resulting `ValidationException` maps to HTTP `422` and gRPC `InvalidArgument`. Acceptance is not a full syntax check: see the [AIP-160 comparison](aip-interactions.md) for the validation and traversal limits.
 
 ## Pagination
 
-`PageToken` carries `Parent`, `Filter`, `Language`, `OrderBy`, `ShowDeleted`, `PageSize`, and `Skip`. It
-implements `Schemata.Common.IPagination` (`Skip`, `PageSize`), so advisors can feed it to
-`PaginationExtensions.WithPaginating`. It is serialized to JSON, Brotli-compressed, sealed with ASP.NET
-Core Data Protection purpose `Schemata.Resource.Foundation.PageToken`, and emitted as URL-safe Base64.
-`PageToken.FromStringAsync` rejects tampered or malformed tokens with `ValidationException`
-(`INVALID_PAGE_TOKEN`).
+| Input | Behavior |
+| --- | --- |
+| Initial `page_size` | Omission or zero selects the effective default (25 built in). Oversize values clamp to the effective maximum (100 built in); a negative value is invalid. |
+| Continuation `page_size` | Omission retains the previous effective size, subject to the current maximum. Explicit zero selects the current default; a positive value takes effect from the previous page's end, subject to the maximum. |
+| `skip` | A row count added to the initial or continuation offset. Negative effective offsets clamp to zero. Overflow fails validation. Omit it on subsequent pages unless intentionally moving the offset. |
+| `page_token` | Supply the previous `next_page_token` verbatim. Keep `parent`, `filter`, `language`, `order_by` and `show_deleted` unchanged, including omitted versus explicitly supplied values. |
 
-| Parameter   | Default | Cap       |
-| ----------- | ------- | --------- |
-| `page_size` | 25      | 100       |
-| `skip`      | 0       | unbounded |
+`ResourceAttribute.DefaultPageSize` and `MaxPageSize` override the corresponding `SchemataResourceOptions` values when nonzero. The effective policy must satisfy `0 < default <= maximum < int.MaxValue` to leave room for one look-ahead row. A misconfigured policy fails the call. Page advancement uses actual source rows, after residual filtering when enabled, before summary mapping.
 
-The token must match `Parent`, `Filter`, `Language`, `OrderBy`, and `ShowDeleted` from the current request. A mismatch throws `ValidationException` (`INVALID_PAGE_TOKEN`). A negative `page_size` throws `ValidationException` (`INVALID_PAGE_SIZE`).
+### Continuation scope
 
-Without a residual predicate, paging applies in the backend query with one look-ahead row. With a residual predicate, backend paging is delayed until `ResidualPage` has applied local filtering.
+`PageToken` writes internal JSON through Brotli, then uses ASP.NET Core Data Protection and URL-safe Base64 under `Schemata.Resource.Foundation.PageToken`. It records the effective page size and offset and binds the five query values above plus the caller's authentication identity. The caller key uses the authenticated identity's authentication type and identifier claim (or identity name); anonymous callers share the anonymous binding. A token is not an authorization credential. Access and entitlements still apply to each read.
 
-`total_size` follows `TotalSizeMode`: `Exact` (default) counts exactly, `Estimated` calls `EstimateCountAsync`, and `None` omits the field. During residual evaluation, exact mode uses `ResidualPage`'s exact total; estimated mode estimates the pushed superset.
+The token contains no explicit expiration or resource-type discriminator. Treat it as opaque and reuse it only with the originating List method and request scope. Hosts that accept each other's tokens need compatible Data Protection providers, a persistent shared key ring and a matching application discriminator.
 
-## `ResourceRequestContainer`
+Token parsing rejects negative stored offsets, malformed encoding, invalid protection and malformed compressed or JSON payloads. A caller or scope mismatch returns the same `INVALID_PAGE_TOKEN` validation violation on `page_token`.
 
-`ResourceRequestContainer<T>` accumulates query modifications into a composable `Func<IQueryable<T>, IQueryable<T>>`:
+### Counts and navigation
 
-| Member                              | Effect                                                                                                            |
-| ----------------------------------- | ----------------------------------------------------------------------------------------------------------------- |
-| `ApplyWhere(predicate)`             | Appends `Where(predicate)`; serves AIP-160 filtering and advisor predicates (parent scoping, entitlement filtering). |
-| `ApplyOrdering(order)`              | Applies the order function.                                                                                       |
-| `ApplyPaginating(token, lookahead)` | Appends `Skip` and `Take` with the look-ahead row.                                                                |
+| `TotalSizeMode` | Count before paging |
+| --- | --- |
+| `Default` / `Exact` | Resolve the global setting unless the resource specifies a mode. The ultimate default is exact. With a residual filter, count only local matches. |
+| `Estimated` | Use `EstimateCountAsync` on the scoped filtered query. Omit the total if no estimate is available or a residual filter is active; do not fall back to exact counting. |
+| `None` | Skip count and estimation; omit the total. |
 
-The composed `Query` function is passed to `CountAsync`, `EstimateCountAsync`, and `ListAsync`.
+A nonnegative estimate above `int.MaxValue` is capped; a negative estimate fails the request. Matching counts can change during pagination. Backend queries and residual scans use one actual look-ahead match for `next_page_token`, so a missing, zero, or low estimate never decides whether a next page exists. Follow the token until it is absent or empty, even if a page contains fewer mapped summaries than expected. Provider estimation can require opt-in; see [Repository Providers](../repository/providers.md).
 
-Suppression of query-time advisors (owner filtering, soft-delete) happens on the repository, not
-the container: the handler queries through its own `IRepository<TEntity>` instance, which request
-advisors never see, so `container`-level suppression entry points do not exist. List suppresses
-soft-delete filtering only when `request.ShowDeleted` is `true`; the other reads query with the
-repository's default filters. A consumer that needs owner-free or tombstone reads for its own
-resource registers a scoped `IRepositoryBuildQueryAdvisor<TEntity>` that marks the query advice
-context, or scopes `repository.SuppressQueryOwner()` / `repository.SuppressQuerySoftDelete()`
-around queries against a repository it resolves itself.
+Semantic paging links use the same protection boundary as the active resource invocation. `next` uses the returned token. `first` and `prev` reinterpret the incoming token's offset and size; `last` uses an available token basis and positive total, and is suppressed for estimated totals. Generated navigation removes explicit `skip` and `page_size` parameters, leaving the link token to carry the size and position. If a client changed size or offset on a continuation, prefer the response token for forward navigation.
 
-## Error mapping
+## Query scoping
 
-A malformed filter, unknown field, or failed compilation maps to `ValidationException` with field `filter` and `Reason = INVALID_FILTER`. An unknown language maps to field `language` and `Reason = INVALID_FILTER`. An invalid order-by maps to field `order_by` and `Reason = INVALID_ORDER_BY`.
-
-HTTP surfaces these as `422`; gRPC surfaces them as `InvalidArgument`.
+`ResourceRequestContainer<TEntity>` composes advisor and parent predicates with filter and order, then appends `Skip` and `Take` for provider paging. List applies `QueryOptions(IgnoreSoftDelete: request.ShowDeleted is true)` to count, estimate and row queries. This affects soft-delete visibility, not ownership or entitlement predicates.
 
 ## Extension points
 
-- Implement `IResourceListRequestAdvisor<TEntity>` to add predicates through `container.ApplyWhere` before the handler compiles the request filter.
-- Implement a custom `IExpressionCompiler` plus `Use*` builder seam to add a filter language.
-- Implement `IExpressionPushdownPlanner` for residual mode when the language can push a backend-safe subset.
-
-## Caveats
-
-- `field:*` is a presence check, not a glob pattern.
-- Residual mode can scan up to `MaxResidualScanRows` source rows per request before failing.
-- `CountAsync` runs before paging in strict mode; use `TotalSizeMode.Estimated` or `None` on large collections when exact totals are not needed.
+- Implement `IResourceListRequestAdvisor<TEntity,TSummary>` to apply domain predicates before filtering.
+- Register an `IExpressionCompiler` for a new language and an `IExpressionPushdownPlanner` if that language can divide backend-safe from local work.
 
 ## See also
 
-- [Read Pipeline](read-pipeline.md)
-- [Expressions Overview](../expressions/overview.md)
-- [Pushdown and Residual Evaluation](../expressions/pushdown.md)
-- [AIP Expressions](../expressions/aip.md)
-- [CEL Expressions](../expressions/cel.md)
-- [Filtering and Pagination](../../guides/filtering-and-pagination.md)
+- [Read pipeline](read-pipeline.md)
+- [Filtering and pagination guide](../../guides/filtering-and-pagination.md)

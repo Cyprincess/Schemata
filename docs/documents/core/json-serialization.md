@@ -1,152 +1,122 @@
-# JSON Serialization
+# JSON serialization
 
-`SchemataJsonSerializerFeature` configures `System.Text.Json` with opinionated defaults aligned to
-AIP conventions. It applies one set of settings to up to three options instances — the
-global `JsonSerializerOptions`, the minimal-API `JsonOptions`, and (when controllers are enabled)
-the MVC `JsonOptions` — so every endpoint serializes the same way.
+`UseJsonSerializer()` configures the ambient, minimal-API and MVC JSON options. It installs
+polymorphic serialization for registered derived types, including structured error details.
+Resource HTTP transport adds member-name projections on top of those options.
 
 ## Where the code lives
 
-| Package                   | Key files                                                                  |
-| ------------------------- | -------------------------------------------------------------------------- |
-| `Schemata.Core`           | `Features/SchemataJsonSerializerFeature.cs`                                |
-| `Schemata.Core`           | `Json/JsonStringNumberConverter.cs`, `Json/PolymorphicTypeResolver.cs`     |
-| `Schemata.Abstractions`   | `Json/PolymorphicAttribute.cs`                                             |
-| `Schemata.Transport.Http` | `SchemataJsonTraits.cs`, `Features/SchemataTransportHttpFeature.cs`        |
+| Concern | Source |
+| --- | --- |
+| Activation and base defaults | `src/Schemata.Core/Features/SchemataJsonSerializerFeature.cs`, `Extensions/ServiceCollectionExtensions.cs`, `Json/JsonStringNumberConverter.cs` |
+| Polymorphism | `src/Schemata.Abstractions/Json/PolymorphicAttribute.cs`, `src/Schemata.Core/Json/PolymorphicTypeResolver.cs`, `src/Schemata.Common/AppDomainTypeCache.cs` |
+| Resource aliases | `src/Schemata.Common/ResourceWireNameRules.cs`, `src/Schemata.Transport.Http/SchemataJsonTraits.cs`, `Extensions/ServiceCollectionExtensions.cs`, `src/Schemata.Transport.Grpc/Proto/SchemataProtoModelConfigurator.cs` |
 
-Two layers configure JSON. `SchemataJsonSerializerFeature` (`Schemata.Core`, Priority 240M)
-installs the base policies — snake_case names, kebab-case enums, long-as-string, null omission.
-`SchemataTransportHttpFeature` (`Schemata.Transport.Http`, Priority 410M) layers the
-`PolymorphicTypeResolver` and the `SchemataJsonTraits` trait → AIP wire-name rewrites on top.
+## Base settings
 
-## Base settings (SchemataJsonSerializerFeature)
+`SchemataJsonSerializerFeature` consumes the optional `Action<JsonSerializerOptions>` from
+`Configurators` and calls `AddSchemataJsonSerializer`. The registration configures
+`IOptions<JsonSerializerOptions>`, `Microsoft.AspNetCore.Http.Json.JsonOptions` and
+`Microsoft.AspNetCore.Mvc.JsonOptions`, independently of whether MVC controllers are enabled.
+Each receives the defaults, then the application's callback.
 
-`ConfigureServices` pops any user-provided `Action<JsonSerializerOptions>` from `Configurators`,
-then registers a `Configure` delegate that applies these defaults and finally invokes the user
-delegate:
+| Setting | Default and effect |
+| --- | --- |
+| `MaxDepth` | 32 levels |
+| `PropertyNamingPolicy` | `SnakeCaseLower` for properties without an explicit wire name |
+| `DictionaryKeyPolicy` | `SnakeCaseLower` on write; deserialized dictionary keys retain their spelling |
+| `NumberHandling` | `AllowReadingFromString` |
+| `DefaultIgnoreCondition` | `WhenWritingNull` |
+| Enum converter | `JsonStringEnumConverter` with `KebabCaseLower` |
+| Signed 64-bit integer converter | Read a JSON integer or parse an integer string; write the `long` value as a string |
+| Type resolver | `PolymorphicTypeResolver.Instance` |
 
-| Setting                  | Value                                                      | Effect                                                  |
-| ------------------------ | ---------------------------------------------------------- | ------------------------------------------------------- |
-| `MaxDepth`               | `32`                                                       | Caps object-graph traversal at 32 levels                |
-| `PropertyNamingPolicy`   | `JsonNamingPolicy.SnakeCaseLower`                          | Property names written as `snake_case`                  |
-| `DictionaryKeyPolicy`    | `JsonNamingPolicy.SnakeCaseLower`                          | Dictionary keys written as `snake_case`                 |
-| `NumberHandling`         | `JsonNumberHandling.AllowReadingFromString`                | Accepts numbers encoded as JSON strings on read         |
-| `DefaultIgnoreCondition` | `JsonIgnoreCondition.WhenWritingNull`                      | Omits `null` properties from output                     |
-| Enum converter           | `JsonStringEnumConverter(JsonNamingPolicy.KebabCaseLower)` | Enums serialize as `kebab-case` strings (`"not-found"`) |
-| Number converter         | `JsonStringNumberConverter.Instance`                       | Writes every `long` as a JSON string                    |
-
-The feature applies `Configure` to `JsonSerializerOptions` and
-`Microsoft.AspNetCore.Http.Json.JsonOptions` unconditionally, and to
-`Microsoft.AspNetCore.Mvc.JsonOptions` when `SchemataControllersFeature` is registered. The user
-delegate runs after the defaults, so it can add converters or override any policy.
-
-## JsonStringNumberConverter
-
-JavaScript's `Number` is an IEEE 754 double; its maximum safe integer is 2^53 − 1
-(9,007,199,254,740,991). A C# `long` reaches 2^63 − 1, so a large `long` serialized as a JSON
-number loses precision in a JavaScript client. `JsonStringNumberConverter` is a
-`JsonConverter<long>` that:
-
-- **Writes** via `writer.WriteStringValue(value.ToString())`, so `1234567890123456789` becomes
-  `"1234567890123456789"`.
-- **Reads** from both `JsonTokenType.Number` (via `reader.GetInt64()`) and `JsonTokenType.String`
-  (via `long.TryParse`), throwing `JsonException` for invalid strings and unsupported token types.
-  The error identifies a non-string token by its kind.
-
-It is a singleton, `JsonStringNumberConverter.Instance`.
+Distinct dictionary keys such as `FooBar` and `foo_bar` can write the same JSON member name.
+Use stable keys, or make human-readable labels values when their spelling must survive a round
+trip. The `long` converter lets clients preserve integers outside JavaScript's safe range. A
+property-level converter can override this default for an owning protocol; the
+[Authorization reference](../authorization.md) describes its protocol fields.
 
 ## Polymorphic serialization
 
-### PolymorphicAttribute
-
-`Schemata.Abstractions.Json.PolymorphicAttribute` registers a class as a derived type under a base
-type:
+Annotate a public derived class with `PolymorphicAttribute` and the base/interface it implements.
+The application below can serialize an instance as an `IErrorDetail` entry with the specified
+custom type URL, assuming the assembly is loaded before the resolver is initialized:
 
 ```csharp
-[Polymorphic(typeof(IErrorDetail))]
-public class BadRequestDetail : IErrorDetail { ... }
+using Schemata.Abstractions.Errors;
+using Schemata.Abstractions.Json;
+
+[Polymorphic(typeof(IErrorDetail), Name = "type.example.com/StudentIssue")]
+public sealed class StudentIssue : IErrorDetail
+{
+    public string? Student { get; set; }
+}
 ```
 
-- `BaseType` (constructor argument) — the base type or interface this class derives from.
-- `Name` (optional) — the discriminator value. When `null`, the runtime type is used.
+The resolver snapshots exported types indexed by `AppDomainTypeCache` on initialization and
+adds discovered classes to the base type's `JsonPolymorphismOptions`. A specified `Name` becomes
+the `@type` discriminator; omitting `Name` registers the runtime type without a discriminator.
+Built-in error details declare their `type.googleapis.com/google.rpc.*` URL. For an interface
+declared as the serialized type, the configured resolver selects the underlying registered
+shape on write rather than writing only the interface's members. This applies through the
+Core serializer feature even without the HTTP transport.
 
-The built-in error details all carry `[Polymorphic(typeof(IErrorDetail))]`: `BadRequestDetail`,
-`ErrorInfoDetail`, `PreconditionFailureDetail`, `QuotaFailureDetail`, `RequestInfoDetail`,
-`ResourceInfoDetail`, and others.
-
-### PolymorphicTypeResolver
-
-`PolymorphicTypeResolver` extends `DefaultJsonTypeInfoResolver`. Its constructor scans the
-application domain (via `AppDomainTypeCache`) for every `[Polymorphic]` type and groups them by
-`BaseType`. `GetTypeInfo` configures `JsonPolymorphismOptions` for any base type with registered
-derived types:
-
-| Option                                 | Value                                              |
-| -------------------------------------- | -------------------------------------------------- |
-| `TypeDiscriminatorPropertyName`        | `"@type"`                                          |
-| `IgnoreUnrecognizedTypeDiscriminators` | `true`                                             |
-| `UnknownDerivedTypeHandling`           | `JsonUnknownDerivedTypeHandling.FailSerialization` |
-
-The discriminator is emitted directly as `@type`; there is no separate rename step. The resolver
-is a singleton, `PolymorphicTypeResolver.Instance`, applied by the HTTP transport.
+The resolver fails serialization of an unregistered derived type. It sets
+`IgnoreUnrecognizedTypeDiscriminators` when reading; this does not make an interface itself
+instantiable. Read more about the [type index](feature-system.md#metadata-publication) and
+[gRPC detail projection](error-model.md#grpc-transport).
 
 ## SchemataJsonTraits
 
-`SchemataJsonTraits.Apply` runs once per options instance from `SchemataTransportHttpFeature`. It
-chains a modifier onto the active `TypeInfoResolver` that rewrites trait-driven properties on the
-wire:
+`SchemataTransportHttpFeature` depends on the Core serializer feature and post-configures the
+three JSON option types. `SchemataJsonTraits` wraps the active resolver chain and changes
+member contracts through `ResourceWireNameRules`. Ordinary JSON serialization with just
+`UseJsonSerializer()` does not apply those resource aliases.
 
-| Trait                    | Property        | Wire effect                                                                                                                                  |
-| ------------------------ | --------------- | -------------------------------------------------------------------------------------------------------------------------------------------- |
-| `ICanonicalName`         | `Name`          | Hidden — the short identifier is server-managed                                                                                              |
-| `ICanonicalName`         | `CanonicalName` | Renamed to `name` (AIP-122)                                                                                                                  |
-| `IFreshness`             | `EntityTag`     | Renamed to `etag` (AIP-154)                                                                                                                  |
-| `IEntitiesResult<TItem>` | `Entities`      | Renamed to the entity plural from `ResourceNameDescriptor.ForType(...).Plural`, then run through the active `PropertyNamingPolicy` (AIP-132) |
+| CLR member | HTTP JSON | gRPC protobuf |
+| --- | --- | --- |
+| `ICanonicalName.Name` | Removed from the JSON contract | Skipped when the model adds fields |
+| `ICanonicalName.CanonicalName` | `name` under the default naming policy | `name` for the generated field |
+| `IFreshness.EntityTag` | `etag` under the default naming policy | `etag` for the generated field |
+| `IEntitiesResult<TEntity,TItem>.Entities` | Resolved entity plural, then the active property naming policy | Resolved entity plural, underscored for the generated field |
 
-The traits layer is HTTP-only. The gRPC transport (`Schemata.Transport.Grpc`) applies equivalent
-renames at the protobuf-net level via `SchemataProtoModelConfigurator`.
+The List name comes from `ResourceNameDescriptor.ForType(TEntity)`, independent of request,
+detail and summary type names. gRPC uses `SchemataProtoModelConfigurator` when adding generated
+fields and does not apply the HTTP JSON options. The gRPC configurator preserves members
+already present in the model; application-defined protobuf mappings can differ.
 
-## Customizing serialization
+| Naming requirement | HTTP | gRPC |
+| --- | --- | --- |
+| Resource name field ([AIP-122](https://google.aip.dev/122)) | **Enforced** as `name` for the standard trait projection. | **Enforced** as `name` for the generated trait field. |
+| Freshness field name when present ([AIP-154](https://google.aip.dev/154)) | **Enforced** as `etag` for the standard trait projection. | **Enforced** as `etag` for the generated trait field. |
+| List collection field named for the plural resource ([AIP-132](https://google.aip.dev/132)) | **Enforced** by the default result projection. | **Enforced** for the generated result field. |
 
-Pass a delegate to `UseJsonSerializer`; it runs after the base defaults:
-
-```csharp
-var builder = WebApplication.CreateBuilder(args)
-    .UseSchemata(schema => {
-        schema.UseJsonSerializer(options => {
-            options.WriteIndented = true;
-        });
-    });
-```
+These rows concern field naming only. See [AIP modeling](../resource/aip-modeling.md) and
+[AIP interactions](../resource/aip-interactions.md) for requirements beyond serialization.
 
 ## Extension points
 
-- Add a `JsonConverter<T>` by appending to `options.Converters` in the `UseJsonSerializer`
-  delegate.
-- Add a polymorphic hierarchy by annotating derived classes with `[Polymorphic(typeof(BaseType))]`;
-  `PolymorphicTypeResolver` discovers them at startup.
+Pass a delegate to `UseJsonSerializer()` to change the base policy or register converters:
 
-## Design rationale
+```csharp
+using Microsoft.AspNetCore.Builder;
 
-Applying one `Configure` delegate to all three options instances means minimal-API endpoints,
-controller endpoints, and any code resolving `IOptions<JsonSerializerOptions>` see identical
-behavior. Popping the user delegate from `Configurators` consumes it once, so it applies a single
-time.
+var builder = WebApplication.CreateBuilder(args);
+builder.UseSchemata(schema => schema.UseJsonSerializer(options => options.WriteIndented = true));
+```
+
+This is a host configuration fragment. The callback runs separately for each configured
+options instance; HTTP transport post-configuration runs after it.
 
 ## Caveats
 
-- The long-as-string behavior covers every `long` property, including primary keys. Clients parse
-  these as strings.
-- `PolymorphicTypeResolver` scans loaded assemblies at construction. A type in an assembly loaded
-  afterward is not discovered.
-- `PolymorphicTypeResolver` and `SchemataJsonTraits` take effect only when
-  `Schemata.Transport.Http` is present; the base `Schemata.Core` feature alone does not apply
-  them.
+- Load assemblies containing polymorphic types before the resolver singleton initializes.
+  The underlying type index can refresh, but an already constructed resolver does not rescan.
+- Replacing the resolver in the application's callback can bypass the built-in polymorphism.
+  Preserve that resolver in your chain if responses still carry `IErrorDetail` values.
 
 ## See also
 
-- [Error Model](error-model.md) — how `IErrorDetail` and `@type` appear in error responses
-- [Built-in Features](built-in-features.md) — `SchemataJsonSerializerFeature` (240M)
-- [Feature System](feature-system.md) — the `Configurators.PopOrDefault` pattern
-- [AIP Modeling](../resource/aip-modeling.md) — internal traits versus the final HTTP and gRPC contracts
-- [AIP Interactions](../resource/aip-interactions.md) — operation-level wire tracing and transport limits
+- [Error model](error-model.md) describes JSON detail payloads and their protobuf counterparts.
+- [Feature system](feature-system.md) describes deferred configuration and phase ordering.

@@ -1,0 +1,42 @@
+<?xml version="1.0" encoding="utf-8"?>
+<xliff xmlns="urn:oasis:names:tc:xliff:document:1.2" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" version="1.2" xsi:schemaLocation="urn:oasis:names:tc:xliff:document:1.2 xliff-core-1.2-transitional.xsd">
+  <file datatype="xml" source-language="en" target-language="ko" original="../ReportResources.resx">
+    <body>
+      <trans-unit id="REPORT_OPERATION_SERVICE_REQUIRED">
+        <source>Report generation requires an operation service.</source>
+        <target state="new">Report generation requires an operation service.</target>
+        <note />
+      </trans-unit>
+      <trans-unit id="REPORT_SCHEDULER_REQUIRED">
+        <source>Report generation requires a scheduler.</source>
+        <target state="new">Report generation requires a scheduler.</target>
+        <note />
+      </trans-unit>
+      <trans-unit id="REPORT_NAME_OR_QUERY_REQUIRED">
+        <source>Specify exactly one report name or inline query.</source>
+        <target state="new">Specify exactly one report name or inline query.</target>
+        <note />
+      </trans-unit>
+      <trans-unit id="REPORT_SNAPSHOT_NAME_REQUIRED">
+        <source>Snapshot name is required.</source>
+        <target state="new">Snapshot name is required.</target>
+        <note />
+      </trans-unit>
+      <trans-unit id="REPORT_PAGE_SIZE_INVALID">
+        <source>Page size must be greater than zero.</source>
+        <target state="new">Page size must be greater than zero.</target>
+        <note />
+      </trans-unit>
+      <trans-unit id="REPORT_SNAPSHOT_NOT_FOUND">
+        <source>Report snapshot was not found.</source>
+        <target state="new">Report snapshot was not found.</target>
+        <note />
+      </trans-unit>
+      <trans-unit id="REPORT_NOT_FOUND">
+        <source>Report '{name}' was not found.</source>
+        <target state="new">Report '{name}' was not found.</target>
+        <note />
+      </trans-unit>
+    </body>
+  </file>
+</xliff>

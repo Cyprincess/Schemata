@@ -1,61 +1,20 @@
 using System;
 using System.Collections.Generic;
+using System.Data;
 using System.Linq;
 using System.Security.Claims;
 using System.Threading;
 using System.Threading.Tasks;
 using Microsoft.AspNetCore.Identity;
+using Microsoft.Extensions.DependencyInjection;
 using Schemata.Abstractions;
+using Schemata.Abstractions.Entities;
 using Schemata.Abstractions.Exceptions;
 using Schemata.Entity.Repository;
 using Schemata.Identity.Skeleton.Entities;
+using Schemata.Identity.Skeleton;
 
 namespace Schemata.Identity.Skeleton.Stores;
-
-/// <summary>
-///     Repository-backed user store using the default Schemata role entity.
-/// </summary>
-/// <typeparam name="TUser">The user entity type.</typeparam>
-public class SchemataUserStore<TUser> : SchemataUserStore<TUser, SchemataRole>
-    where TUser : SchemataUser
-{
-    /// <summary>
-    ///     Initializes a user store with the default Schemata role entity.
-    /// </summary>
-    public SchemataUserStore(
-        IRepository<TUser>             users,
-        IRepository<SchemataRole>      roles,
-        IRepository<SchemataUserClaim> userClaims,
-        IRepository<SchemataUserRole>  userRole,
-        IRepository<SchemataUserLogin> userLogins,
-        IRepository<SchemataUserToken> userTokens,
-        IdentityErrorDescriber?        describer = null
-    ) : base(users, roles, userClaims, userRole, userLogins, userTokens, describer) { }
-}
-
-/// <summary>
-///     Repository-backed user store using the default Schemata user relation entities.
-/// </summary>
-/// <typeparam name="TUser">The user entity type.</typeparam>
-/// <typeparam name="TRole">The role entity type.</typeparam>
-public class SchemataUserStore<TUser, TRole> : SchemataUserStore<TUser, TRole, SchemataUserClaim, SchemataUserRole,
-    SchemataUserLogin, SchemataUserToken, SchemataRoleClaim>
-    where TUser : SchemataUser
-    where TRole : SchemataRole
-{
-    /// <summary>
-    ///     Initializes a user store with the default Schemata user relation entities.
-    /// </summary>
-    public SchemataUserStore(
-        IRepository<TUser>             users,
-        IRepository<TRole>             roles,
-        IRepository<SchemataUserClaim> userClaims,
-        IRepository<SchemataUserRole>  userRole,
-        IRepository<SchemataUserLogin> userLogins,
-        IRepository<SchemataUserToken> userTokens,
-        IdentityErrorDescriber?        describer = null
-    ) : base(users, roles, userClaims, userRole, userLogins, userTokens, describer) { }
-}
 
 /// <summary>
 ///     Repository-backed user store that routes identity queries through the
@@ -73,7 +32,7 @@ public class SchemataUserStore<TUser, TRole, TUserClaim, TUserRole, TUserLogin, 
     IUserEmailStore<TUser>, IUserLockoutStore<TUser>, IUserTwoFactorStore<TUser>, IUserAuthenticationTokenStore<TUser>,
     IUserAuthenticatorKeyStore<TUser>, IUserTwoFactorRecoveryCodeStore<TUser>, IUserRoleStore<TUser>,
     IUserCanonicalNameStore<TUser>, IUserDisplayNameStore<TUser>, IUserPhoneStore<TUser>,
-    IUserPrincipalNameStore<TUser>, IProtectedUserStore<TUser>
+    IUserPrincipalNameStore<TUser>, IProtectedUserStore<TUser>, IUserProvisioningStore<TUser>
     where TUser : SchemataUser
     where TRole : SchemataRole
     where TUserClaim : SchemataUserClaim, new()
@@ -82,12 +41,13 @@ public class SchemataUserStore<TUser, TRole, TUserClaim, TUserRole, TUserLogin, 
     where TUserToken : SchemataUserToken, new()
     where TRoleClaim : SchemataRoleClaim, new()
 {
+    static SchemataUserStore() {
+        IdentitySkeletonLocalization.EnsureRegistered();
+    }
+
     private const string InternalLoginProvider     = "[AspNetUserStore]";
     private const string AuthenticatorKeyTokenName = "AuthenticatorKey";
     private const string RecoveryCodeTokenName     = "RecoveryCodes";
-
-    /// <summary>Repository for roles.</summary>
-    protected readonly IRepository<TRole> RolesRepository;
 
     /// <summary>Repository for user claims.</summary>
     protected readonly IRepository<TUserClaim> UserClaimsRepository;
@@ -98,34 +58,35 @@ public class SchemataUserStore<TUser, TRole, TUserClaim, TUserRole, TUserLogin, 
     /// <summary>Repository for user-role links.</summary>
     protected readonly IRepository<TUserRole> UserRoleRepository;
 
-    /// <summary>Repository for users.</summary>
-    protected readonly IRepository<TUser> UsersRepository;
-
     /// <summary>Repository for user tokens.</summary>
     protected readonly IRepository<TUserToken> UserTokensRepository;
 
     private bool _disposed;
 
     /// <summary>
-    ///     Initializes a user store with repositories for users, roles, and user relation entities.
+    ///     Initializes a user store with repositories for users, roles, and user relation entities,
+    ///     plus the user resource mutation owner that performs row writes.
     /// </summary>
     public SchemataUserStore(
-        IRepository<TUser>      users,
-        IRepository<TRole>      roles,
-        IRepository<TUserClaim> userClaims,
-        IRepository<TUserRole>  userRole,
-        IRepository<TUserLogin> userLogins,
-        IRepository<TUserToken> userTokens,
-        IdentityErrorDescriber? describer = null
+        IRepository<TUserClaim>  userClaims,
+        IRepository<TUserRole>   userRole,
+        IRepository<TUserLogin>  userLogins,
+        IRepository<TUserToken>  userTokens,
+        IResourceMutation<TUser> mutation,
+        IServiceProvider        services,
+        IdentityErrorDescriber?  describer = null
     ) {
-        RolesRepository      = roles;
         UserClaimsRepository = userClaims;
         UserLoginsRepository = userLogins;
         UserRoleRepository   = userRole;
-        UsersRepository      = users;
         UserTokensRepository = userTokens;
+        _mutation            = mutation;
+        _services            = services;
         ErrorDescriber       = describer ?? new IdentityErrorDescriber();
     }
+
+    private readonly IResourceMutation<TUser> _mutation;
+    private readonly IServiceProvider _services;
 
     /// <summary>Provides localized error messages for identity operations.</summary>
     public IdentityErrorDescriber ErrorDescriber { get; set; }
@@ -212,7 +173,8 @@ public class SchemataUserStore<TUser, TRole, TUserClaim, TUserRole, TUserLogin, 
         ct.ThrowIfCancellationRequested();
         ThrowIfDisposed();
 
-        return await UsersRepository.SingleOrDefaultAsync(q => q.Where(u => u.CanonicalName == canonicalName), ct);
+        await using var users = _services.GetRequiredService<IRepository<TUser>>();
+        return await users.SingleOrDefaultAsync(q => q.Where(u => u.CanonicalName == canonicalName), ct);
     }
 
     #endregion
@@ -225,7 +187,7 @@ public class SchemataUserStore<TUser, TRole, TUserClaim, TUserRole, TUserLogin, 
             throw new ArgumentNullException(nameof(user));
         }
 
-        return await UserClaimsRepository.ListAsync(q => q.Where(uc => uc.UserId.Equals(user.Uid)), ct)
+        return await UserClaimsRepository.ListAsync(q => q.Where(uc => uc.UserId == user.CanonicalName), ct)
                                          .Map(c => c.ToClaim(), ct)
                                          .ToListAsync(ct);
     }
@@ -268,7 +230,7 @@ public class SchemataUserStore<TUser, TRole, TUserClaim, TUserRole, TUserLogin, 
 
         var claims = await UserClaimsRepository
                           .ListAsync(
-                               q => q.Where(uc => uc.UserId.Equals(user.Uid)
+                               q => q.Where(uc => uc.UserId == user.CanonicalName
                                                && uc.ClaimValue == claim.Value
                                                && uc.ClaimType == claim.Type), ct)
                           .ToListAsync(ct);
@@ -291,16 +253,33 @@ public class SchemataUserStore<TUser, TRole, TUserClaim, TUserRole, TUserLogin, 
             throw new ArgumentNullException(nameof(claims));
         }
 
+        await using var repository = _services.GetRequiredService<IRepository<TUserClaim>>();
+        await using var unit = repository.Begin();
         foreach (var claim in claims) {
-            await foreach (var c in UserClaimsRepository.ListAsync(
-                               q => q.Where(uc => uc.UserId.Equals(user.Uid)
-                                               && uc.ClaimValue == claim.Value
-                                               && uc.ClaimType == claim.Type), ct)) {
-                await UserClaimsRepository.RemoveAsync(c, ct);
+            Guid? cursor = null;
+            while (true) {
+                ct.ThrowIfCancellationRequested();
+                var page = await repository.ListAsync(q => {
+                    var query = q.Where(uc => uc.UserId == user.CanonicalName
+                                           && uc.ClaimValue == claim.Value
+                                           && uc.ClaimType == claim.Type);
+                    if (cursor is not null) {
+                        query = query.Where(uc => uc.Uid.CompareTo(cursor.Value) > 0);
+                    }
+
+                    return query.OrderBy(uc => uc.Uid).Take(100);
+                }, ct).ToListAsync(ct);
+                if (page.Count == 0) break;
+
+                cursor = page[^1].Uid;
+                foreach (var row in page) {
+                    ct.ThrowIfCancellationRequested();
+                    await repository.RemoveAsync(row, ct);
+                }
             }
         }
 
-        await UserClaimsRepository.CommitAsync(ct);
+        await unit.CommitAsync(ct);
     }
 
     public virtual async Task<IList<TUser>> GetUsersForClaimAsync(Claim claim, CancellationToken ct = default) {
@@ -316,7 +295,8 @@ public class SchemataUserStore<TUser, TRole, TUserClaim, TUserRole, TUserLogin, 
                                     .Select(uc => uc.UserId), ct)
                          .ToListAsync(ct);
 
-        return await UsersRepository.ListAsync(q => q.Where(u => users.Contains(u.Uid)), ct).ToListAsync(ct);
+        await using var repository = _services.GetRequiredService<IRepository<TUser>>();
+        return await repository.ListAsync(q => q.Where(u => users.Contains(u.CanonicalName!)), ct).ToListAsync(ct);
     }
 
     #endregion
@@ -385,7 +365,8 @@ public class SchemataUserStore<TUser, TRole, TUserClaim, TUserRole, TUserLogin, 
         ct.ThrowIfCancellationRequested();
         ThrowIfDisposed();
 
-        return await UsersRepository.SingleOrDefaultAsync(q => q.Where(u => u.NormalizedEmail == normalizedEmail), ct);
+        await using var users = _services.GetRequiredService<IRepository<TUser>>();
+        return await FindUniqueAsync(users, query => query.Where(u => u.NormalizedEmail == normalizedEmail), ct);
     }
 
     public virtual Task<string?> GetNormalizedEmailAsync(TUser user, CancellationToken ct = default) {
@@ -496,29 +477,66 @@ public class SchemataUserStore<TUser, TRole, TUserClaim, TUserRole, TUserLogin, 
 
     #region IUserLoginStore<TUser> Members
 
+    public virtual IUnitOfWork BeginProvisioning() {
+        ThrowIfDisposed();
+        var users = _services.GetRequiredService<IRepository<TUser>>();
+        return users.Begin(IsolationLevel.Serializable);
+    }
+
     public virtual async Task<IdentityResult> CreateAsync(TUser user, CancellationToken ct = default) {
         ct.ThrowIfCancellationRequested();
         ThrowIfDisposed();
-        if (user is null) {
-            throw new ArgumentNullException(nameof(user));
+        ArgumentNullException.ThrowIfNull(user);
+        await using var transaction = BeginProvisioning();
+        var result = await CreateAsync(user, transaction, ct);
+        if (result.Succeeded) {
+            await transaction.CommitAsync(ct);
         }
 
-        await UsersRepository.AddAsync(user, ct);
-        await UsersRepository.CommitAsync(ct);
+        return result;
+    }
 
+    public virtual async Task<IdentityResult> CreateAsync(
+        TUser user,
+        IUnitOfWork transaction,
+        CancellationToken ct
+    ) {
+        ct.ThrowIfCancellationRequested();
+        ThrowIfDisposed();
+        ArgumentNullException.ThrowIfNull(user);
+        ArgumentNullException.ThrowIfNull(transaction);
+        await _mutation.CreateAsync(user, transaction, ct);
         return IdentityResult.Success;
     }
 
     public virtual async Task<IdentityResult> UpdateAsync(TUser user, CancellationToken ct = default) {
         ct.ThrowIfCancellationRequested();
         ThrowIfDisposed();
-        if (user is null) {
-            throw new ArgumentNullException(nameof(user));
+        ArgumentNullException.ThrowIfNull(user);
+        await using var transaction = BeginProvisioning();
+        var result = await UpdateAsync(user, transaction, ct);
+        if (result.Succeeded) {
+            try {
+                await transaction.CommitAsync(ct);
+            } catch (AbortedException) {
+                return IdentityResult.Failed(ErrorDescriber.ConcurrencyFailure());
+            }
         }
 
-        await UsersRepository.UpdateAsync(user, ct);
+        return result;
+    }
+
+    public virtual async Task<IdentityResult> UpdateAsync(
+        TUser user,
+        IUnitOfWork transaction,
+        CancellationToken ct
+    ) {
+        ct.ThrowIfCancellationRequested();
+        ThrowIfDisposed();
+        ArgumentNullException.ThrowIfNull(user);
+        ArgumentNullException.ThrowIfNull(transaction);
         try {
-            await UsersRepository.CommitAsync(ct);
+            await _mutation.UpdateAsync(user, transaction, Operations.Update, ct);
         } catch (AbortedException) {
             return IdentityResult.Failed(ErrorDescriber.ConcurrencyFailure());
         }
@@ -529,38 +547,31 @@ public class SchemataUserStore<TUser, TRole, TUserClaim, TUserRole, TUserLogin, 
     public virtual async Task<IdentityResult> DeleteAsync(TUser user, CancellationToken ct = default) {
         ct.ThrowIfCancellationRequested();
         ThrowIfDisposed();
-        if (user is null) {
-            throw new ArgumentNullException(nameof(user));
+        ArgumentNullException.ThrowIfNull(user);
+        await using var transaction = BeginProvisioning();
+        var result = await DeleteAsync(user, transaction, ct);
+        if (result.Succeeded) {
+            try {
+                await transaction.CommitAsync(ct);
+            } catch (AbortedException) {
+                return IdentityResult.Failed(ErrorDescriber.ConcurrencyFailure());
+            }
         }
 
-        // Remove the user and every dependent row (role links, claims, logins, tokens) in one unit
-        // of work so a failure cannot delete the user while leaving orphaned child rows behind.
-        await using var uow = UsersRepository.Begin();
-        UserRoleRepository.Join(uow);
-        UserClaimsRepository.Join(uow);
-        UserLoginsRepository.Join(uow);
-        UserTokensRepository.Join(uow);
+        return result;
+    }
 
-        await foreach (var role in UserRoleRepository.ListAsync(q => q.Where(ur => ur.UserId.Equals(user.Uid)), ct)) {
-            await UserRoleRepository.RemoveAsync(role, ct);
-        }
-
-        await foreach (var claim in UserClaimsRepository.ListAsync(q => q.Where(uc => uc.UserId.Equals(user.Uid)), ct)) {
-            await UserClaimsRepository.RemoveAsync(claim, ct);
-        }
-
-        await foreach (var login in UserLoginsRepository.ListAsync(q => q.Where(l => l.UserId.Equals(user.Uid)), ct)) {
-            await UserLoginsRepository.RemoveAsync(login, ct);
-        }
-
-        await foreach (var token in UserTokensRepository.ListAsync(q => q.Where(t => t.UserId.Equals(user.Uid)), ct)) {
-            await UserTokensRepository.RemoveAsync(token, ct);
-        }
-
-        await UsersRepository.RemoveAsync(user, ct);
-
+    public virtual async Task<IdentityResult> DeleteAsync(
+        TUser user,
+        IUnitOfWork transaction,
+        CancellationToken ct
+    ) {
+        ct.ThrowIfCancellationRequested();
+        ThrowIfDisposed();
+        ArgumentNullException.ThrowIfNull(user);
+        ArgumentNullException.ThrowIfNull(transaction);
         try {
-            await uow.CommitAsync(ct);
+            await _mutation.DeleteAsync(user, transaction, Operations.Delete, ct);
         } catch (AbortedException) {
             return IdentityResult.Failed(ErrorDescriber.ConcurrencyFailure());
         }
@@ -626,15 +637,15 @@ public class SchemataUserStore<TUser, TRole, TUserClaim, TUserRole, TUserLogin, 
         ct.ThrowIfCancellationRequested();
         ThrowIfDisposed();
         var id = Guid.Parse(userId);
-        return await UsersRepository.SingleOrDefaultAsync(q => q.Where(u => u.Uid == id), ct);
+        await using var users = _services.GetRequiredService<IRepository<TUser>>();
+        return await users.SingleOrDefaultAsync(q => q.Where(u => u.Uid == id), ct);
     }
 
     public virtual async Task<TUser?> FindByNameAsync(string normalizedUserName, CancellationToken ct = default) {
         ct.ThrowIfCancellationRequested();
         ThrowIfDisposed();
-
-        return await UsersRepository.SingleOrDefaultAsync(q => q.Where(u => u.NormalizedUserName == normalizedUserName),
-                                                          ct);
+        await using var users = _services.GetRequiredService<IRepository<TUser>>();
+        return await FindUniqueAsync(users, query => query.Where(u => u.NormalizedUserName == normalizedUserName), ct);
     }
 
     public virtual void Dispose() { _disposed = true; }
@@ -666,7 +677,7 @@ public class SchemataUserStore<TUser, TRole, TUserClaim, TUserRole, TUserLogin, 
             throw new ArgumentNullException(nameof(user));
         }
 
-        var entry = await FindUserLoginAsync(user.Uid, loginProvider, providerKey, ct);
+        var entry = await FindUserLoginAsync(user.CanonicalName!, loginProvider, providerKey, ct);
         if (entry is null) {
             return;
         }
@@ -682,7 +693,7 @@ public class SchemataUserStore<TUser, TRole, TUserClaim, TUserRole, TUserLogin, 
             throw new ArgumentNullException(nameof(user));
         }
 
-        return await UserLoginsRepository.ListAsync(q => q.Where(l => l.UserId.Equals(user.Uid)), ct)
+        return await UserLoginsRepository.ListAsync(q => q.Where(l => l.UserId == user.CanonicalName), ct)
                                          .Map(
                                               l => new UserLoginInfo(l.LoginProvider, l.ProviderKey,
                                                                      l.ProviderDisplayName), ct)
@@ -792,7 +803,17 @@ public class SchemataUserStore<TUser, TRole, TUserClaim, TUserRole, TUserLogin, 
         ct.ThrowIfCancellationRequested();
         ThrowIfDisposed();
 
-        return await UsersRepository.SingleOrDefaultAsync(q => q.Where(u => u.PhoneNumber == phone), ct);
+        await using var users = _services.GetRequiredService<IRepository<TUser>>();
+        return await FindUniqueAsync(users, query => query.Where(u => u.PhoneNumber == phone), ct);
+    }
+
+    private static async Task<TUser?> FindUniqueAsync(
+        IRepository<TUser> users,
+        Func<IQueryable<TUser>, IQueryable<TUser>> predicate,
+        CancellationToken ct
+    ) {
+        var matches = await users.ListAsync(query => predicate(query).Take(2), ct).ToListAsync(ct);
+        return matches.Count == 1 ? matches[0] : null;
     }
 
     #endregion
@@ -810,23 +831,45 @@ public class SchemataUserStore<TUser, TRole, TUserClaim, TUserRole, TUserLogin, 
     public virtual async Task AddToRoleAsync(TUser user, string normalizedRoleName, CancellationToken ct = default) {
         ct.ThrowIfCancellationRequested();
         ThrowIfDisposed();
-        if (user is null) {
-            throw new ArgumentNullException(nameof(user));
-        }
-
+        ArgumentNullException.ThrowIfNull(user);
         if (string.IsNullOrWhiteSpace(normalizedRoleName)) {
             throw new ArgumentNullException(nameof(normalizedRoleName));
         }
 
-        var roleEntity = await FindRoleAsync(normalizedRoleName, ct);
-        if (roleEntity is null) {
+        var role = await FindRoleAsync(normalizedRoleName, ct);
+        if (role is null) {
             throw new InvalidOperationException(
-                string.Format(SchemataResources.GetResourceString(SchemataResources.NAMED_NOT_FOUND), "Role",
+                string.Format(IdentityResources.GetResourceString(IdentityResources.NAMED_NOT_FOUND), "Role",
                               normalizedRoleName));
         }
 
-        await UserRoleRepository.AddAsync(CreateUserRole(user, roleEntity), ct);
-        await UserRoleRepository.CommitAsync(ct);
+        await using var scope = _services.CreateAsyncScope();
+        if (scope.ServiceProvider.GetRequiredService<IUserStore<TUser>>() is not IUserProvisioningStore<TUser> provisioning) {
+            throw new NotSupportedException("The user store does not support transactional provisioning.");
+        }
+        await using var transaction = provisioning.BeginProvisioning();
+        await provisioning.AddToRoleAsync(user, role, transaction, ct);
+        await transaction.CommitAsync(ct);
+    }
+
+    public virtual async Task AddToRoleAsync(
+        TUser user,
+        SchemataRole role,
+        IUnitOfWork transaction,
+        CancellationToken ct
+    ) {
+        ct.ThrowIfCancellationRequested();
+        ThrowIfDisposed();
+        ArgumentNullException.ThrowIfNull(user);
+        ArgumentNullException.ThrowIfNull(transaction);
+        if (role is not TRole typed) {
+            throw new ArgumentException("The role type does not match this user store.", nameof(role));
+        }
+
+        UserRoleRepository.Join(transaction);
+        if (await UserRoleRepository.AddAsync(CreateUserRole(user, typed), ct) != MutationResult.Applied) {
+            throw new InvalidOperationException("The membership addition was not staged.");
+        }
     }
 
     public virtual async Task RemoveFromRoleAsync(
@@ -836,26 +879,52 @@ public class SchemataUserStore<TUser, TRole, TUserClaim, TUserRole, TUserLogin, 
     ) {
         ct.ThrowIfCancellationRequested();
         ThrowIfDisposed();
-        if (user is null) {
-            throw new ArgumentNullException(nameof(user));
-        }
-
+        ArgumentNullException.ThrowIfNull(user);
         if (string.IsNullOrWhiteSpace(normalizedRoleName)) {
             throw new ArgumentNullException(nameof(normalizedRoleName));
         }
 
-        var roleEntity = await FindRoleAsync(normalizedRoleName, ct);
-        if (roleEntity is null) {
+        var role = await FindRoleAsync(normalizedRoleName, ct);
+        if (role is null) {
             return;
         }
 
-        var userRole = await FindUserRoleAsync(user.Uid, roleEntity.Uid, ct);
+        await using var scope = _services.CreateAsyncScope();
+        if (scope.ServiceProvider.GetRequiredService<IUserStore<TUser>>() is not IUserProvisioningStore<TUser> provisioning) {
+            throw new NotSupportedException("The user store does not support transactional provisioning.");
+        }
+        await using var transaction = provisioning.BeginProvisioning();
+        await provisioning.RemoveFromRoleAsync(user, role, transaction, ct);
+        await transaction.CommitAsync(ct);
+    }
+
+    public virtual async Task RemoveFromRoleAsync(
+        TUser user,
+        SchemataRole role,
+        IUnitOfWork transaction,
+        CancellationToken ct
+    ) {
+        ct.ThrowIfCancellationRequested();
+        ThrowIfDisposed();
+        ArgumentNullException.ThrowIfNull(user);
+        ArgumentNullException.ThrowIfNull(transaction);
+        if (role is not TRole typed) {
+            throw new ArgumentException("The role type does not match this user store.", nameof(role));
+        }
+
+        if (user.CanonicalName is not { } userId || typed.CanonicalName is not { } roleId) {
+            return;
+        }
+
+        var userRole = await FindUserRoleAsync(userId, roleId, ct);
         if (userRole is null) {
             return;
         }
 
-        await UserRoleRepository.RemoveAsync(userRole, ct);
-        await UserRoleRepository.CommitAsync(ct);
+        UserRoleRepository.Join(transaction);
+        if (await UserRoleRepository.RemoveAsync(userRole, ct) != MutationResult.Applied) {
+            throw new InvalidOperationException("The membership removal was not staged.");
+        }
     }
 
     public virtual async Task<IList<string>> GetRolesAsync(TUser user, CancellationToken ct = default) {
@@ -866,10 +935,13 @@ public class SchemataUserStore<TUser, TRole, TUserClaim, TUserRole, TUserLogin, 
         }
 
         var roles = await UserRoleRepository
-                         .ListAsync(q => q.Where(r => r.UserId == user.Uid).Select(r => r.RoleId), ct)
+                         .ListAsync(q => q.Where(r => r.UserId == user.CanonicalName).Select(r => r.RoleId), ct)
                          .ToListAsync(ct);
 
-        return await RolesRepository.ListAsync(q => q.Where(r => roles.Contains(r.Uid)).Select(r => r.DisplayName!), ct)
+        await using var repository = _services.GetRequiredService<IRepository<TRole>>();
+        return await repository.ListAsync(q => q.Where(r => roles.Contains(r.CanonicalName!)
+                                                              && r.DisplayName != null)
+                                                    .Select(r => r.DisplayName!), ct)
                                     .ToListAsync(ct);
     }
 
@@ -893,7 +965,7 @@ public class SchemataUserStore<TUser, TRole, TUserClaim, TUserRole, TUserLogin, 
             return false;
         }
 
-        var userRole = await FindUserRoleAsync(user.Uid, role.Uid, ct);
+        var userRole = await FindUserRoleAsync(user.CanonicalName!, role.CanonicalName!, ct);
 
         return userRole is not null;
     }
@@ -915,10 +987,11 @@ public class SchemataUserStore<TUser, TRole, TUserClaim, TUserRole, TUserLogin, 
         }
 
         var users = await UserRoleRepository
-                         .ListAsync(q => q.Where(ur => ur.RoleId == role.Uid).Select(ur => ur.UserId), ct)
+                         .ListAsync(q => q.Where(ur => ur.RoleId == role.CanonicalName).Select(ur => ur.UserId), ct)
                          .ToListAsync(ct);
 
-        return await UsersRepository.ListAsync(q => q.Where(u => users.Contains(u.Uid)), ct).ToListAsync(ct);
+        await using var repository = _services.GetRequiredService<IRepository<TUser>>();
+        return await repository.ListAsync(q => q.Where(u => users.Contains(u.CanonicalName!)), ct).ToListAsync(ct);
     }
 
     #endregion
@@ -974,14 +1047,29 @@ public class SchemataUserStore<TUser, TRole, TUserClaim, TUserRole, TUserLogin, 
             throw new ArgumentNullException(nameof(code));
         }
 
-        var mergedCodes = await GetTokenAsync(user, InternalLoginProvider, RecoveryCodeTokenName, ct) ?? "";
-        var splitCodes  = mergedCodes.Split(';');
+        var entry = await FindTokenAsync(user, InternalLoginProvider, RecoveryCodeTokenName, ct);
+        if (entry is not { Value: { } stored }) {
+            return false;
+        }
+
+        var splitCodes = stored.Split(';');
         if (!splitCodes.Contains(code)) {
             return false;
         }
 
-        var updatedCodes = splitCodes.Where(s => s != code);
-        await ReplaceCodesAsync(user, updatedCodes, ct);
+        // One compare-and-update through the Timestamp register: a concurrent redemption of
+        // the same code loses the stamp and reports failure instead of double-spending.
+        entry.Value = string.Join(";", splitCodes.Where(s => s != code));
+        try {
+            await using var transaction = UserTokensRepository.Begin();
+            if (await UserTokensRepository.UpdateAsync(entry, ct) != MutationResult.Applied) {
+                return false;
+            }
+            await transaction.CommitAsync(ct);
+        } catch (AbortedException) {
+            return false;
+        }
+
         return true;
     }
 
@@ -1031,7 +1119,7 @@ public class SchemataUserStore<TUser, TRole, TUserClaim, TUserRole, TUserLogin, 
     ///     Creates a user claim entity from a user and claim.
     /// </summary>
     protected virtual TUserClaim CreateUserClaim(TUser user, Claim claim) {
-        var userClaim = new TUserClaim { UserId = user.Uid };
+        var userClaim = new TUserClaim { UserId = user.CanonicalName! };
         userClaim.InitializeFromClaim(claim);
         return userClaim;
     }
@@ -1041,7 +1129,7 @@ public class SchemataUserStore<TUser, TRole, TUserClaim, TUserRole, TUserLogin, 
     /// </summary>
     protected virtual TUserLogin CreateUserLogin(TUser user, UserLoginInfo login) {
         return new() {
-            UserId              = user.Uid,
+            UserId              = user.CanonicalName!,
             ProviderKey         = login.ProviderKey,
             LoginProvider       = login.LoginProvider,
             ProviderDisplayName = login.ProviderDisplayName,
@@ -1058,7 +1146,7 @@ public class SchemataUserStore<TUser, TRole, TUserClaim, TUserRole, TUserLogin, 
         string? value
     ) {
         return new() {
-            UserId        = user.Uid,
+            UserId        = user.CanonicalName!,
             LoginProvider = loginProvider,
             Name          = name,
             Value         = value,
@@ -1069,36 +1157,37 @@ public class SchemataUserStore<TUser, TRole, TUserClaim, TUserRole, TUserLogin, 
     ///     Creates a user-role link entity from a user and role.
     /// </summary>
     protected virtual TUserRole CreateUserRole(TUser user, TRole role) {
-        return new() { UserId = user.Uid, RoleId = role.Uid };
+        return new() { UserId = user.CanonicalName!, RoleId = role.CanonicalName! };
     }
 
     /// <summary>
     ///     Finds a role by normalized role name.
     /// </summary>
     protected virtual async Task<TRole?> FindRoleAsync(string normalizedRoleName, CancellationToken ct) {
-        return await RolesRepository.SingleOrDefaultAsync(q => q.Where(r => r.NormalizedName == normalizedRoleName),
-                                                          ct);
+        await using var roles = _services.GetRequiredService<IRepository<TRole>>();
+        return await roles.SingleOrDefaultAsync(q => q.Where(r => r.NormalizedName == normalizedRoleName), ct);
     }
 
     /// <summary>
     ///     Finds a user-role link by user and role identifiers.
     /// </summary>
-    protected virtual async Task<TUserRole?> FindUserRoleAsync(Guid userId, Guid roleId, CancellationToken ct) {
+    protected virtual async Task<TUserRole?> FindUserRoleAsync(string userId, string roleId, CancellationToken ct) {
         return await UserRoleRepository.FindAsync([userId, roleId], ct);
     }
 
     /// <summary>
     ///     Finds a user by identifier.
     /// </summary>
-    protected virtual async Task<TUser?> FindUserAsync(Guid userId, CancellationToken ct) {
-        return await UsersRepository.SingleOrDefaultAsync(q => q.Where(u => u.Uid == userId), ct);
+    protected virtual async Task<TUser?> FindUserAsync(string userId, CancellationToken ct) {
+        await using var users = _services.GetRequiredService<IRepository<TUser>>();
+        return await users.SingleOrDefaultAsync(q => q.Where(u => u.CanonicalName == userId), ct);
     }
 
     /// <summary>
     ///     Finds a user login by user identifier, login provider, and provider key.
     /// </summary>
     protected virtual async Task<TUserLogin?> FindUserLoginAsync(
-        Guid              userId,
+        string            userId,
         string            loginProvider,
         string            providerKey,
         CancellationToken ct
@@ -1129,7 +1218,7 @@ public class SchemataUserStore<TUser, TRole, TUserClaim, TUserRole, TUserLogin, 
         string            name,
         CancellationToken ct
     ) {
-        return await UserTokensRepository.FindAsync([user.Uid, loginProvider, name], ct);
+        return await UserTokensRepository.FindAsync([user.CanonicalName!, loginProvider, name], ct);
     }
 
     /// <summary>

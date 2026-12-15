@@ -1,4 +1,4 @@
-# Flow Event Integration
+# Flow event integration
 
 `Schemata.Flow.Event` bridges BPMN message and signal catches to the event bus. As a process
 transitions, `FlowEventCatchHandler` keeps `IRepository<SchemataEventSubscription>` in sync with
@@ -11,7 +11,7 @@ notifications through `ProcessEventLifecycleObserver`.
 
 | Package                     | Key files                                                                                                                                                                                                                                                                                                                                                                                                                              |
 | --------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `Schemata.Flow.Event`       | `Features/SchemataFlowEventFeature.cs`, `Events/ProcessStartedEvent.cs`, `Events/ProcessCompletedEvent.cs`, `Events/ProcessFailedEvent.cs`, `Events/TransitionMadeEvent.cs`, `Internal/FlowEventCatchHandler.cs`, `Internal/FlowEventHandler.cs`, `Internal/ProcessEventLifecycleObserver.cs`, `Extensions/FlowEventBuilderExtensions.cs` |
+| `Schemata.Flow.Event`       | `Features/SchemataFlowEventFeature.cs`, `Events/ProcessStartedEvent.cs`, `Events/ProcessCompletedEvent.cs`, `Events/ProcessFailedEvent.cs`, `Events/TransitionMadeEvent.cs`, `Handlers/FlowEventCatchHandler.cs`, `Handlers/FlowEventHandler.cs`, `Internal/ProcessEventLifecycleObserver.cs`, `Extensions/FlowEventBuilderExtensions.cs` |
 | `Schemata.Flow.Skeleton`    | `Runtime/IFlowCatchHandler.cs`, `Observers/FlowTransitionContext.cs`, `Runtime/FlowEventMatcher.cs`, `Runtime/IProcessLifecycleObserver.cs`                                                                                                                                                                                                                                                           |
 | `Schemata.Event.Skeleton`   | `Entities/SchemataEventSubscription.cs`, `IEventHandler.cs`, `IEventDispatchContext.cs`                                                                                                                                                                                                                                                                                                                                                |
 | `Schemata.Event.Foundation` | `SchemataEventSubscriptionExtensions.cs`                                                                                                                                                                                                                                                                                                                                                                                               |
@@ -21,9 +21,13 @@ notifications through `ProcessEventLifecycleObserver`.
 `UseEvent()` chains off the `SchemataFlowBuilder` that `UseFlow` returns:
 
 ```csharp
+using Microsoft.AspNetCore.Builder;
+using Schemata.Flow.StateMachine.Extensions;
+
 builder.UseSchemata(schema => {
     schema.UseEvent().UseProducer(p => p.UseInProcess()).UseConsumer(c => c.UseInProcess());
     schema.UseFlow()
+          .UseStateMachine()
           .UseEvent()
           .Use<OrderProcess>();
 });
@@ -34,29 +38,15 @@ builder.UseSchemata(schema => {
 `[DependsOn<SchemataEventFeature>]`, so both are pulled in if missing. You still need a producer and
 consumer transport on the event bus for events to move between publishers and consumers.
 
-## What gets registered
+## Feature registration
 
-`SchemataFlowEventFeature.ConfigureServices` registers three scoped services and four event type
-aliases:
-
-```csharp
-services.TryAddEnumerable(ServiceDescriptor.Scoped<IFlowCatchHandler, FlowEventCatchHandler>());
-services.TryAddEnumerable(ServiceDescriptor.Scoped<IProcessLifecycleObserver, ProcessEventLifecycleObserver>());
-services.TryAddScoped<IEventHandler<IEvent>, FlowEventHandler>();
-
-services.Configure<EventTypeRegistryConfiguration>(options => {
-    options.Registrations.Add((typeof(ProcessStartedEvent),    "schemata/flow/process.started"));
-    options.Registrations.Add((typeof(ProcessCompletedEvent),  "schemata/flow/process.completed"));
-    options.Registrations.Add((typeof(ProcessFailedEvent),     "schemata/flow/process.failed"));
-    options.Registrations.Add((typeof(TransitionMadeEvent),    "schemata/flow/transition.made"));
-});
-```
+`SchemataFlowEventFeature.ConfigureServices` adds `FlowEventCatchHandler`,
+`ProcessEventLifecycleObserver`, and `FlowEventHandler` to their scoped enumerable registrations
+and registers the four [lifecycle event names](#processeventlifecycleobserver).
 
 `FlowEventCatchHandler` reconciles the subscription repository before a transition commits.
-`ProcessEventLifecycleObserver` publishes process lifecycle events after persistence; the per-token
-lifecycle observer path and its fork/join/cancel events were removed, so only process-level
-notifications remain. `FlowEventHandler` is
-the generic `IEvent` handler that wakes waiting instances when the bus dispatches a matched event.
+`ProcessEventLifecycleObserver` publishes process lifecycle events after persistence.
+`FlowEventHandler` wakes waiting instances when the bus dispatches a matched event.
 `FlowEventMatcher` lives in `Schemata.Flow.Skeleton`, so both engines apply the same matching rule to
 boundary events, event-based branches, and intermediate catches.
 
@@ -64,9 +54,9 @@ boundary events, event-based branches, and intermediate catches.
 
 `FlowEventCatchHandler` is an `IFlowCatchHandler`: it claims the `Message` and `Signal` catch kinds,
 and its `ArmAsync` runs inside the transition's unit of work, before the process row is persisted,
-reconciling `IRepository<SchemataEventSubscription>` against the new waiting state. It enlists the
-subscription repository in `context.UnitOfWork` via `IRepository.Join`, so subscription writes commit
-atomically with the process row and roll back together on any failure.
+reconciling `IRepository<SchemataEventSubscription>` against the new waiting state. Subscription
+writes stage through `IResourceMutation<SchemataEventSubscription>` on `context.UnitOfWork`, so
+subscription rows commit atomically with the process row and roll back together on any failure.
 
 ### Subscription lifecycle
 
@@ -90,7 +80,8 @@ alongside the waiting-element subscriptions.
 
 `FlowEventCatchHandler` writes `SchemataEventSubscription` rows through
 `IRepository<SchemataEventSubscription>`. Each row carries `SubscriptionId`, `EventType`,
-`CorrelationKey`, `Target`, and `Token`.
+`CorrelationKey`, `Target`, and `Token`, plus an optional `CorrelationFilter` the bus evaluates
+against the envelope's correlation metadata before dispatch.
 
 ```csharp
 // Message catch (point-to-point, token-scoped):
@@ -124,31 +115,45 @@ The DSL emits one intermediate catch event per `On(message)` call, and the gatew
 ## FlowEventHandler
 
 `FlowEventHandler` implements `IEventHandler<IEvent>`. It reads `IEventDispatchContext`'s
-`MatchedSubscriptions`, which the event bus fills before handler dispatch, and wakes waiting
-processes by invoking the engine-neutral resource method handlers in `Schemata.Flow.Foundation`
-within a fresh DI scope per call. The handlers in turn call `FlowRunner.CorrelateAsync` or
-`FlowRunner.ThrowSignalAsync`.
+`MatchedSubscriptions`, which the event bus fills before handler dispatch after evaluating each
+row's `CorrelationFilter` against the envelope's correlation metadata, and wakes the matched
+processes through the engine-neutral request handlers in `Schemata.Flow.Foundation` within a fresh
+DI scope per delivery. The bus compares the registered wire event name to the subscription's
+`EventType`, which Flow populated from the BPMN catch name. These names must match. The bus does
+not filter subscriptions by `CorrelationKey` or by fields in the payload.
 
-The bridge serializes the inbound `IEvent` to JSON (`JsonSerializer.Serialize(@event,
-@event.GetType(), SchemataJson.Default)`) and forwards it as the request `Payload`; the matched
-`EventType` becomes the message or signal name. The handler-internal request types
-(`CorrelateMessageRequest`, `ThrowSignalRequest`) live in
-`Schemata.Flow.Skeleton.Models`.
+The bridge forwards the materialized event instance as the request `Payload`; the matched
+`EventType` becomes the message or signal name. Passing the instance (rather than a serialized JSON
+string) keeps delivery working for processes that declare no payload type for the catch, since the
+flow handlers bind only string payloads against the declared payload type. The handler-internal
+request types (`CorrelateMessageRequest`, `DeliverSignalRequest`) live in
+`Schemata.Flow.Foundation.Commands`.
 
-- `CorrelationKey` set — open a scope, resolve `ProcessPersistence`, load the process via
-  `persistence.FindAsync`, resolve `CorrelateMessageHandler` from the scope, and invoke it with
-  `MessageName = sub.EventType`, `Payload = <serialized event>`, `Token = sub.Token`, the loaded
-  process as entity, and `null` principal.
-- `CorrelationKey` null — open a scope, resolve `ThrowSignalHandler` from the scope, and invoke it
-  with `SignalName = sub.EventType`, `Payload = <serialized event>`, `Token = null`, `null` entity,
-  and `null` principal.
+- `CorrelationKey` set — open a scope, resolve `IRequestDispatcher` from it, and send
+  `CorrelateMessageRequest` with `ProcessCanonicalName = sub.Target`, `MessageName = sub.EventType`,
+  the event instance as payload, `Token = sub.Token`, and a null principal.
+- `CorrelationKey` null — open a scope, resolve `IRequestDispatcher` from it, and send
+  `DeliverSignalRequest` with `ProcessCanonicalName = sub.Target`, `SignalName = sub.EventType`,
+  the event instance as payload, `Token = null`, and a null principal.
 
-Signal throws are de-duplicated by event type within one handler call. If one dispatched event
-matches several signal subscriptions with the same `EventType`, `FlowEventHandler` invokes the
-`ThrowSignalHandler` once for that name; `FlowRunner.ThrowSignalAsync` then delivers to every waiting
-process that declares the signal, each in its own unit of work, and returns one `SignalDeliveryResult`
-per target. Message subscriptions are handled one by one because each message subscription targets one
-process instance.
+Automatic deliveries carry no caller: both requests pass an explicit null principal, and the Flow
+handlers run participant eligibility only when a request carries one. User-facing `correlate` and
+`signal` calls travel in `ResourceMethodRequest` envelopes whose registered authentication and
+authorization advisors run as before, and their principals drive the same eligibility checks. The
+engine admits automatic deliveries by triggering only the tokens already waiting on the matched
+message or signal.
+
+Signal deliveries are de-duplicated by target process within one handler call: the matched
+subscription rows are the candidate set, so a process receives at most one delivery per dispatched
+event even when several of its catches share the signal name. Each delivery runs in its own unit of
+work and returns one `SignalDeliveryResult`. Message subscriptions are handled one by one because
+each message subscription targets one process instance.
+
+Signal deliveries report per-target `SignalDeliveryResult` outcomes instead of throwing; the bridge
+inspects them and rethrows a faulted delivery's original exception, so a failed delivery never
+reads as a successful publish. `NoLongerWaiting` — the target stopped waiting between subscription
+match and delivery — is a legitimate race outcome and stays non-fatal. Message deliveries propagate
+handler exceptions directly.
 
 ## ProcessEventLifecycleObserver
 
@@ -157,10 +162,10 @@ notifications to `IEventBus` when the bus is available:
 
 | Observer method         | Interface                   | Published event         | Payload                                                                         |
 | ----------------------- | --------------------------- | ----------------------- | ------------------------------------------------------------------------------- |
-| `OnStartedAsync`        | `IProcessLifecycleObserver` | `ProcessStartedEvent`   | `ProcessCanonicalName`, `DefinitionName`                                        |
+| `OnStartedAsync`        | `IProcessLifecycleObserver` | `ProcessStartedEvent`   | `ProcessCanonicalName`, `DefinitionName`, `DefinitionVersion` |
 | `OnTransitionedAsync`   | `IProcessLifecycleObserver` | `TransitionMadeEvent`   | `ProcessCanonicalName`, `FromStateName`, `ToStateName`                              |
-| `OnTerminatedAsync`     | `IProcessLifecycleObserver` | `ProcessCompletedEvent` | `ProcessCanonicalName`, `DefinitionName`                                            |
-| `OnFailedAsync`         | `IProcessLifecycleObserver` | `ProcessFailedEvent`    | `ProcessCanonicalName`, `DefinitionName`, `ErrorMessage`                            |
+| `OnTerminatedAsync`     | `IProcessLifecycleObserver` | `ProcessCompletedEvent` | `ProcessCanonicalName`, `DefinitionName`, `DefinitionVersion` |
+| `OnFailedAsync`         | `IProcessLifecycleObserver` | `ProcessFailedEvent`    | `ProcessCanonicalName`, `DefinitionName`, `DefinitionVersion`, `ErrorMessage` |
 
 The Flow runtime calls lifecycle observers after commits and logs observer exceptions. A failed
 observer does not roll back a transition that already committed.
@@ -178,9 +183,12 @@ observer does not roll back a transition that already committed.
 - Subscription reconciliation joins the transition's unit of work. Subscription writes commit
   atomically with the process row; a transition rollback rolls subscription writes back together,
   so no orphan rows are left behind.
-- `IEventHandler<IEvent>` is the generic handler. The bus dispatches by CLR type, and the order in
-  which handlers see a given event depends on the bus implementation and any registered
-  `IEventHandler<TEvent>` for a more specific CLR type.
+- `IEventHandler<IEvent>` is the catch-all handler; the Flow bridge registers `FlowEventHandler`
+  behind it. One publish composes the typed `IEventHandler<TEvent>` set for the event's runtime CLR
+  type with the catch-all set into one candidate collection, deduplicated by instance reference, so
+  an event with both an armed Flow subscription and a typed handler reaches both exactly once.
+  Typed candidates run first in their own DI registration order, then catch-all candidates in
+  theirs.
 - Subscription ids use the `flow:{processCanonicalName}:{elementName}:{token|broadcast}` format.
   Reserve the `flow:` prefix for this integration.
 - Persisted or manually seeded processes must carry `StateName`; display `State` is not a resume key.

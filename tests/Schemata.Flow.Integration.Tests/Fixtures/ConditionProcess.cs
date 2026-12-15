@@ -15,7 +15,7 @@ public sealed class ConditionProcess : ProcessDefinition
         this.During(Rejected).End();
     }
 
-    public UserTask Review   { get; } = null!;
-    public UserTask Accepted { get; } = null!;
-    public UserTask Rejected { get; } = null!;
+    public UserTask Review   { get; init; } = null!;
+    public UserTask Accepted { get; init; } = null!;
+    public UserTask Rejected { get; init; } = null!;
 }

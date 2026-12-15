@@ -1,0 +1,187 @@
+<?xml version="1.0" encoding="utf-8"?>
+<xliff xmlns="urn:oasis:names:tc:xliff:document:1.2" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" version="1.2" xsi:schemaLocation="urn:oasis:names:tc:xliff:document:1.2 xliff-core-1.2-transitional.xsd">
+  <file datatype="xml" source-language="en" target-language="ja" original="../InsightResources.resx">
+    <body>
+      <trans-unit id="INSIGHT_ACCESS_DENIED">
+        <source>Access to source '{name}' is denied.</source>
+        <target state="translated">ソース '{name}' へのアクセスが拒否されました。</target>
+        <note />
+      </trans-unit>
+      <trans-unit id="INSIGHT_SOURCE_REQUIRES_RESOURCE">
+        <source>A repository source requires a resource parameter.</source>
+        <target state="translated">リポジトリ ソースには、resource パラメーターが必要です。</target>
+        <note />
+      </trans-unit>
+      <trans-unit id="INSIGHT_UNKNOWN_SOURCE">
+        <source>Unknown resource '{name}'.</source>
+        <target state="translated">不明なリソース '{name}' です。</target>
+        <note />
+      </trans-unit>
+      <trans-unit id="INSIGHT_NODE_UNSUPPORTED">
+        <source>Plan node '{node}' is not supported by the repository driver.</source>
+        <target state="translated">プラン ノード '{node}' は、リポジトリ ドライバーでサポートされていません。</target>
+        <note />
+      </trans-unit>
+      <trans-unit id="INSIGHT_NESTED_STAGE_REQUIRED">
+        <source>Plan node '{node}' is not a nested stage.</source>
+        <target state="translated">プラン ノード '{node}' は、入れ子のステージではありません。</target>
+        <note />
+      </trans-unit>
+      <trans-unit id="INSIGHT_NESTED_COLLECTION_MISSING">
+        <source>Driver '{driver}' returned no child collection for nested selection '{alias}' (path '{field}'); declare Nested or include the child collection in raw rows.</source>
+        <target state="translated">ドライバー '{driver}' は、入れ子の選択 '{alias}' (パス '{field}') の子コレクションを返しませんでした。Nested を宣言するか、生の行に子コレクションを含めてください。</target>
+        <note />
+      </trans-unit>
+      <trans-unit id="INSIGHT_NESTED_ANCHOR_INVALID">
+        <source>Nested selection '{alias}' (path '{field}') cannot be anchored to a single source.</source>
+        <target state="translated">入れ子の選択 '{alias}' (パス '{field}') を、単一のソースに固定することはできません。</target>
+        <note />
+      </trans-unit>
+      <trans-unit id="INSIGHT_NESTED_NOT_COLLECTION">
+        <source>Nested selection '{alias}' (path '{field}') targets a non-collection value.</source>
+        <target state="translated">入れ子の選択 '{alias}' (パス '{field}') が、コレクション以外の値をターゲットにしています。</target>
+        <note />
+      </trans-unit>
+      <trans-unit id="INSIGHT_LOCAL_STAGE_REQUIRED">
+        <source>Plan node '{stage}' is not a local stage.</source>
+        <target state="translated">プラン ノード '{stage}' は、ローカル ステージではありません。</target>
+        <note />
+      </trans-unit>
+      <trans-unit id="INSIGHT_AGGREGATION_UNSUPPORTED">
+        <source>Unsupported aggregation '{function}'.</source>
+        <target state="translated">サポートされていない集計 '{function}' です。</target>
+        <note />
+      </trans-unit>
+      <trans-unit id="INSIGHT_SOURCE_REQUIRED">
+        <source>The plan has no source.</source>
+        <target state="translated">プランにソースがありません。</target>
+        <note />
+      </trans-unit>
+      <trans-unit id="INSIGHT_JOIN_SOURCE_REQUIRED">
+        <source>A join input has no source.</source>
+        <target state="translated">結合入力にソースがありません。</target>
+        <note />
+      </trans-unit>
+      <trans-unit id="INSIGHT_DRIVER_UNREGISTERED">
+        <source>No driver '{driver}' is registered.</source>
+        <target state="translated">ドライバー '{driver}' が登録されていません。</target>
+        <note />
+      </trans-unit>
+      <trans-unit id="INSIGHT_SINGLE_SOURCE_STAGE_REQUIRED">
+        <source>Plan node '{stage}' is not a single-source stage.</source>
+        <target state="translated">プラン ノード '{stage}' は、単一ソースのステージではありません。</target>
+        <note />
+      </trans-unit>
+      <trans-unit id="INSIGHT_AT_LEAST_ONE_SOURCE">
+        <source>At least one source is required.</source>
+        <target state="translated">少なくとも 1 つのソースが必要です。</target>
+        <note />
+      </trans-unit>
+      <trans-unit id="INSIGHT_ALIAS_DUPLICATE">
+        <source>Duplicate source alias '{alias}'.</source>
+        <target state="translated">ソース エイリアス '{alias}' が重複しています。</target>
+        <note />
+      </trans-unit>
+      <trans-unit id="INSIGHT_JOIN_KIND_REQUIRED">
+        <source>A join must specify a kind.</source>
+        <target state="translated">結合には、種類を指定する必要があります。</target>
+        <note />
+      </trans-unit>
+      <trans-unit id="INSIGHT_JOIN_ALREADY_JOINED">
+        <source>Join aliases '{left}' and '{right}' are already joined.</source>
+        <target state="translated">結合エイリアス '{left}' と '{right}' は、既に結合されています。</target>
+        <note />
+      </trans-unit>
+      <trans-unit id="INSIGHT_JOIN_ALL_CONNECTED">
+        <source>All sources must be connected by joins.</source>
+        <target state="translated">すべてのソースを、結合で接続する必要があります。</target>
+        <note />
+      </trans-unit>
+      <trans-unit id="INSIGHT_JOIN_ALIAS_UNKNOWN">
+        <source>Join references unknown alias '{alias}'.</source>
+        <target state="translated">結合が、不明なエイリアス '{alias}' を参照しています。</target>
+        <note />
+      </trans-unit>
+      <trans-unit id="INSIGHT_TOP_SKIP_UNSUPPORTED">
+        <source>Mid-pipeline top/skip is not supported at the top level; use top-level page_size/skip.</source>
+        <target state="translated">パイプライン途中の top/skip は最上位レベルではサポートされていません。最上位レベルの page_size/skip を使用してください。</target>
+        <note />
+      </trans-unit>
+      <trans-unit id="INSIGHT_TRANSFORM_ONE_OPERATION">
+        <source>A transformation must set exactly one operation.</source>
+        <target state="translated">変換には、操作を 1 つだけ設定する必要があります。</target>
+        <note />
+      </trans-unit>
+      <trans-unit id="INSIGHT_EXPRESSION_LANGUAGE_UNKNOWN">
+        <source>Unknown expression language '{language}'.</source>
+        <target state="translated">不明な式言語 '{language}' です。</target>
+        <note />
+      </trans-unit>
+      <trans-unit id="INSIGHT_EXPRESSION_NOT_VALUE_CAPABLE">
+        <source>Language '{language}' cannot compile value expressions.</source>
+        <target state="translated">言語 '{language}' は、値式をコンパイルできません。</target>
+        <note />
+      </trans-unit>
+      <trans-unit id="INSIGHT_EXPRESSION_INVALID">
+        <source>Invalid expression '{expression}'.</source>
+        <target state="translated">式 '{expression}' が無効です。</target>
+        <note />
+      </trans-unit>
+      <trans-unit id="INSIGHT_FLAT_SELECTION_TRANSFORMATIONS">
+        <source>A flat selection cannot carry transformations.</source>
+        <target state="translated">フラットな選択に、変換を含めることはできません。</target>
+        <note />
+      </trans-unit>
+      <trans-unit id="INSIGHT_SELECTION_ALIAS_REQUIRED">
+        <source>A computed selection requires an alias.</source>
+        <target state="translated">計算された選択には、エイリアスが必要です。</target>
+        <note />
+      </trans-unit>
+      <trans-unit id="INSIGHT_SELECTION_FIELD_REQUIRED">
+        <source>A selection must specify a field.</source>
+        <target state="translated">選択には、フィールドを指定する必要があります。</target>
+        <note />
+      </trans-unit>
+      <trans-unit id="INSIGHT_NESTED_FIELD_REQUIRED">
+        <source>A nested selection must name its navigation field.</source>
+        <target state="translated">入れ子の選択には、そのナビゲーション フィールドの名前を指定する必要があります。</target>
+        <note />
+      </trans-unit>
+      <trans-unit id="INSIGHT_NESTED_ALIAS_UNKNOWN">
+        <source>A nested selection '{field}' must name an existing source alias.</source>
+        <target state="translated">入れ子の選択 '{field}' には、既存のソース エイリアスの名前を指定する必要があります。</target>
+        <note />
+      </trans-unit>
+      <trans-unit id="INSIGHT_PUBLIC_FIELD_INVALID">
+        <source>Field '{field}' is not part of the public query model.</source>
+        <target state="new">Field '{field}' is not part of the public query model.</target>
+        <note />
+      </trans-unit>
+      <trans-unit id="INSIGHT_NESTED_PUBLIC_MODEL_REQUIRED">
+        <source>Nested query rows must use their declared public model.</source>
+        <target state="new">Nested query rows must use their declared public model.</target>
+        <note />
+      </trans-unit>
+      <trans-unit id="INSIGHT_REFERENCE_PROVIDER_REQUIRED">
+        <source>Language '{language}' does not provide query field references.</source>
+        <target state="new">Language '{language}' does not provide query field references.</target>
+        <note />
+      </trans-unit>
+      <trans-unit id="INSIGHT_VALUE_TYPE_UNSUPPORTED">
+        <source>Type '{type}' cannot be represented as a public Insight value.</source>
+        <target state="new">Type '{type}' cannot be represented as a public Insight value.</target>
+        <note />
+      </trans-unit>
+      <trans-unit id="INSIGHT_SCAN_LIMIT_EXCEEDED">
+        <source>Insight source scan exceeded the maximum of {cap} rows.</source>
+        <target state="new">Insight source scan exceeded the maximum of {cap} rows.</target>
+        <note />
+      </trans-unit>
+      <trans-unit id="INSIGHT_REFERENCE_ANALYSIS_FAILED">
+        <source>Query field reference analysis failed for language '{language}'.</source>
+        <target state="new">Query field reference analysis failed for language '{language}'.</target>
+        <note />
+      </trans-unit>
+    </body>
+  </file>
+</xliff>

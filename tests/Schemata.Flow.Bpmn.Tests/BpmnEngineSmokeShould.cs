@@ -6,6 +6,7 @@ using Schemata.Abstractions.Errors;
 using Schemata.Abstractions.Exceptions;
 using Schemata.Flow.Skeleton.Entities;
 using Schemata.Flow.Skeleton.Models;
+using Schemata.Flow.Skeleton;
 using Xunit;
 
 namespace Schemata.Flow.Bpmn.Tests;
@@ -56,9 +57,11 @@ public class BpmnEngineSmokeShould
         var ex = await Assert.ThrowsAsync<FailedPreconditionException>(async () =>
             await engine.AdvanceAsync(definition, started.Process, started.Tokens, null, CancellationToken.None));
 
-        Assert.Equal(SchemataResources.BPMN_CALL_ACTIVITY_REQUIRES_SERVICES, ex.Details?.OfType<ErrorInfoDetail>().FirstOrDefault()?.Reason);
+        Assert.Equal(FlowResources.BPMN_CALL_ACTIVITY_REQUIRES_SERVICES, ex.Details?.OfType<ErrorInfoDetail>().FirstOrDefault()?.Reason);
     }
 
+    // Contract pinned here: BpmnValidator owns syntactic well-formedness and accepts this fork shape, while the
+    // engine owns runtime semantics and rejects execution-unsupported shapes. Moving checks between them must update this test on purpose.
     [Fact]
     public void BpmnValidator_AllowsParallelGateway_DeferringExecutionRejectionToEngine() {
         var start    = new FlowEvent { Name = "start", Position = EventPosition.Start };

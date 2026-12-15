@@ -21,6 +21,8 @@ public class IntegrationFixture : IAsyncLifetime
 
     public IServiceProvider ServiceProvider => _root!;
 
+    public string DatabasePath => _dbPath;
+
     public IntegrationFixture(bool useQueryCache = false) {
         _useQueryCache = useQueryCache;
     }
@@ -53,6 +55,8 @@ public class IntegrationFixture : IAsyncLifetime
         }
 
         services.AddRepository<Course, LinqToDbRepository<TestDataConnection, Course>>();
+        services.AddRepository<NestedThing, LinqToDbRepository<TestDataConnection, NestedThing>>();
+        services.AddRepository<NullableKeyThing, LinqToDbRepository<TestDataConnection, NullableKeyThing>>();
 
         services.AddScoped<IUnitOfWork<TestDataConnection>, LinqToDbUnitOfWork<TestDataConnection>>();
 
@@ -62,6 +66,8 @@ public class IntegrationFixture : IAsyncLifetime
         var       connection = scope.ServiceProvider.GetRequiredService<TestDataConnection>();
         connection.CreateTableWithIndexes<Student>();
         connection.CreateTableWithIndexes<Course>();
+        connection.CreateTableWithIndexes<NestedThing>();
+        connection.CreateTableWithIndexes<NullableKeyThing>();
 
         return Task.CompletedTask;
     }
@@ -89,6 +95,12 @@ public class IntegrationFixture : IAsyncLifetime
     public (IRepository<Course> Repository, IServiceScope Scope) CreateScopeWithCourseRepository() {
         var scope      = _root!.CreateScope();
         var repository = scope.ServiceProvider.GetRequiredService<IRepository<Course>>();
+        return (repository, scope);
+    }
+
+    public (IRepository<NullableKeyThing> Repository, IServiceScope Scope) CreateScopeWithNullableKeyThingRepository() {
+        var scope      = _root!.CreateScope();
+        var repository = scope.ServiceProvider.GetRequiredService<IRepository<NullableKeyThing>>();
         return (repository, scope);
     }
 

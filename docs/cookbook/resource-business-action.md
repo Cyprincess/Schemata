@@ -1,91 +1,53 @@
-# Publish a Resource with a Business Action
-
-This cookbook is for an application developer adding the `publish` transition to an existing public `Course` resource. It uses one instance-scoped custom method, one handler as the business owner, and the resource pipeline for authorization, request replay, and freshness checks.
+# Publish a resource with a business action
 
 ## What you'll build
 
-`publish` moves one course from `draft` to `published`. It is not an ordinary Update: the request has one business meaning, permits one transition, and must fail when the course is already published. The public action is a custom method under [AIP-136](https://google.aip.dev/136), which requires a mutating action to use `POST` and a colon-delimited verb in its HTTP path.
-
-The transition is synchronous and single-step, so the custom-method handler owns it. A Flow state machine would persist process, token, and transition rows for a lifecycle with no waits, branching, compensation, or external events, and would move the transition out of its single business owner. Flow becomes the owner when the process itself needs durable multi-step state; see [AIP Business Logic](../documents/resource/aip-business-logic.md).
-
-| Concern | Owner | Status |
-| --- | --- | --- |
-| `draft` to `published` precondition and persistence | `PublishCourseHandler` | Application responsibility |
-| Route target, authorization, request replay, and freshness gate | Resource operation and its advisors | Supported by extension point |
-| Timestamp rotation for this resource's ETag | `CourseConcurrencyAdvisor` | Application responsibility |
-| HTTP JSON and gRPC protobuf projection | Registered resource transports | Enforced |
+Add an instance-scoped `publish` method that changes one Course from `draft` to `published`. The handler owns the transition and commit; Resource supplies routing, policy, request replay, and a freshness check. [AIP-136](https://google.aip.dev/136) calls for a POST binding with a colon-delimited verb for a mutating custom method.
 
 ## Prerequisites
 
-- An ASP.NET Core application using Schemata resources and an EF Core repository.
-- `Schemata.Resource.Foundation`, `Schemata.Resource.Http`, `Schemata.Resource.Grpc`, `Schemata.Security.Foundation`, `Schemata.Caching.Distributed`, `Schemata.Mapping.Mapster`, and `Schemata.Entity.EntityFrameworkCore`.
-- An authorization policy implemented through `IAccessProvider<Course, PublishCourseRequest>` and, when row-level visibility is required, `IEntitlementProvider<Course, PublishCourseRequest>`.
+- The registered `Course` resource, mappings, name advisor, and SQLite repository from [Add a resource](adding-a-resource.md).
+- The Identity bearer and Security setup from [Access control](../guides/access-control.md), or an equivalent authenticated host. Use the Identity bearer scheme in the setup below, or substitute your installed scheme.
+- `Schemata.Caching.Memory` for request replay in this single-process sample. The C# and wire examples were traced against source, not executed.
 
-## Step 1: Model the resource and action contract
+## Step 1: Add the publication state and version
 
-Keep the persistent resource state on `Course`, use a dedicated custom-method request, and return the normal detail representation. `CourseDetail` is a static response shape; it is not AIP-157 partial response.
+On the existing `Course` entity, add `IConcurrency` to its interface list, keep its `ICanonicalName` and other traits, and add the method attribute beside `[Resource]`. Add the following fields inside `Course`:
 
 ```csharp
-using System;
-using System.ComponentModel.DataAnnotations;
+[ConcurrencyCheck]
+public Guid Timestamp { get; set; }
+
+public CoursePublicationState State { get; set; } = CoursePublicationState.Draft;
+```
+
+Import `System.ComponentModel.DataAnnotations` for `ConcurrencyCheck`. Apply the schema change before use;
+recreate the sample database only when you can discard its contents. Keep publication state off `CourseRequest`.
+Add `public CoursePublicationState State { get; set; }` to `CourseDetail` and `CourseSummary`.
+
+Add `IFreshness` and `IConcurrency` to `CourseDetail` and add these fields. The standard Course mapping must carry `Timestamp` from the entity so that `DefaultEntityTagProvider` can populate `EntityTag` on a Get response. The serializers hide `Timestamp` through `[JsonIgnore]` while exposing the string tag as `etag`.
+
+```csharp
+public string? EntityTag { get; set; }
+
+[JsonIgnore]
+public Guid Timestamp { get; set; }
+```
+
+`IFreshness`, `IConcurrency`, and `JsonIgnore` use the imports shown below. Put the enum and command in the same namespace as the resource:
+
+```csharp
 using System.Security.Claims;
 using System.Text.Json.Serialization;
-using System.Threading;
-using System.Threading.Tasks;
-using Microsoft.EntityFrameworkCore;
 using Schemata.Abstractions.Entities;
 using Schemata.Abstractions.Resource;
 using Schemata.Messaging.Skeleton;
-using Schemata.Security.Skeleton;
-
-[global::Schemata.Abstractions.Entities.PrimaryKey(nameof(Uid))]
-[Resource<Course, CourseRequest, CourseDetail, CourseSummary>]
-[ResourceMethod("publish", typeof(PublishCourseHandler), ResourceMethodScope.Instance)]
-[CanonicalName("courses/{course}")]
-public sealed class Course : IIdentifier, ICanonicalName, IConcurrency, ITimestamp
-{
-    public Guid Uid { get; set; }
-    public string? Name { get; set; }
-    public string? CanonicalName { get; set; }
-
-    [ConcurrencyCheck]
-    public Guid Timestamp { get; set; }
-
-    public DateTime? CreateTime { get; set; }
-    public DateTime? UpdateTime { get; set; }
-    public string? Title { get; set; }
-    public CoursePublicationState State { get; set; }
-}
 
 public enum CoursePublicationState
 {
     StateUnspecified,
     Draft,
     Published,
-}
-
-public sealed class CourseRequest : ICanonicalName
-{
-    public string? Name { get; set; }
-    public string? CanonicalName { get; set; }
-    public string? Title { get; set; }
-}
-
-public sealed class CourseDetail : ICanonicalName, IFreshness
-{
-    public string? Name { get; set; }
-    public string? CanonicalName { get; set; }
-    public string? EntityTag { get; set; }
-    public string? Title { get; set; }
-    public CoursePublicationState State { get; set; }
-}
-
-public sealed class CourseSummary : ICanonicalName
-{
-    public string? Name { get; set; }
-    public string? CanonicalName { get; set; }
-    public string? Title { get; set; }
-    public CoursePublicationState State { get; set; }
 }
 
 public sealed class PublishCourseRequest : ICommand<CourseDetail>, ICanonicalName, IFreshness,
@@ -99,238 +61,113 @@ public sealed class PublishCourseRequest : ICommand<CourseDetail>, ICanonicalNam
     [JsonIgnore]
     public ClaimsPrincipal? Principal { get; set; }
 }
-
-public sealed class CoursePublishAccessProvider : IAccessProvider<Course, PublishCourseRequest>
-{
-    public Task<bool> HasAccessAsync(
-        Course?                             course,
-        AccessContext<PublishCourseRequest> context,
-        ClaimsPrincipal?                    principal,
-        CancellationToken                   ct = default)
-    {
-        return Task.FromResult(
-            principal?.Identity?.IsAuthenticated == true
-         && principal.HasClaim("permission", "course.publish"));
-    }
-}
 ```
 
-`ResourceMethodAttribute` requires a handler implementing `IRequestHandler<TRequest, TResponse>`. Resource registration also requires its request to implement `IRequestPrincipal` and its response to implement `ICanonicalName`. `ICommand<CourseDetail>` supplies the dispatcher request shape. `IFreshness` and `IRequestIdentification` activate their advisor lanes when `EntityTag` or `RequestId` is nonempty.
+Add `[ResourceMethod("publish", typeof(PublishCourseHandler), ResourceMethodScope.Instance)]` to `Course` using `Schemata.Abstractions.Resource`. The attribute registers its `IRequestHandler<PublishCourseRequest, CourseDetail>` implementation when the resource is registered. The method DTO implements `IRequestPrincipal` so the Resource dispatcher can pass the authenticated caller to the inner handler. `IFreshness` and `IRequestIdentification` supply optional `etag` and `request_id` inputs.
 
-The instance route is the authoritative target. The operation handler overwrites `PublishCourseRequest.CanonicalName` from the route before dispatch, so a body cannot select another course.
+## Step 2: Implement the transition and check the write result
 
-## Step 2: Put the transition in one handler
-The resource pipeline first loads the target for instance authorization and freshness. The current custom-method dispatcher passes only the request to the business handler, so the handler performs a second repository read to own the transition and persistence. No controller, advisor, job, or Flow duplicates the publication decision.
+The Resource method pipeline checks the target and loads the row for instance authorization and freshness before sending the inner command. The handler receives the command, not that loaded row, and performs its own read for the transition. On HTTP the route supplies `CanonicalName`; on gRPC the request's `name` field supplies it.
 
 ```csharp
 using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
+using Schemata.Abstractions.Advisors;
+using Schemata.Abstractions.Entities;
 using Schemata.Common.Errors;
 using Schemata.Entity.Repository;
 using Schemata.Messaging.Skeleton;
 
-public sealed class PublishCourseHandler(IRepository<Course> courses)
+public sealed class PublishCourseHandler(IRepository<Course> courses, IResourceMutation<Course> mutation)
     : IRequestHandler<PublishCourseRequest, CourseDetail>
 {
     public async Task<CourseDetail> HandleAsync(
-        PublishCourseRequest request,
-        CancellationToken    ct = default)
+        PublishCourseRequest request, AdviceContext context, CancellationToken ct = default)
     {
         var course = await courses.SingleOrDefaultAsync(
-            query => query.Where(candidate => candidate.CanonicalName == request.CanonicalName),
-            ct);
+            query => query.Where(candidate => candidate.CanonicalName == request.CanonicalName), ct);
 
         if (course is null)
-        {
             throw SchemataResourceErrors.NotFound<Course>(request.CanonicalName);
-        }
 
         if (course.State != CoursePublicationState.Draft)
-        {
             throw SchemataResourceErrors.PreconditionFailed<Course>(
-                course.CanonicalName,
-                subject: "state",
-                description: "Only draft courses can be published.",
-                reason: "COURSE_NOT_DRAFT");
-        }
+                course.CanonicalName, subject: "state",
+                description: "Only draft courses can be published.", reason: "COURSE_NOT_DRAFT");
 
         course.State = CoursePublicationState.Published;
-        await courses.UpdateAsync(course, ct);
-        await courses.CommitAsync(ct);
+        var outcome = await mutation.UpdateAsync(course, null, Operations.Update, ct);
+        if (outcome != MutationResult.Applied)
+            throw SchemataResourceErrors.PreconditionFailed<Course>(
+                course.CanonicalName, subject: "state",
+                description: "The publication update was not applied.", reason: "COURSE_NOT_PUBLISHED");
 
         return new CourseDetail {
-            Name          = course.Name,
+            Name = course.Name,
             CanonicalName = course.CanonicalName,
-            Title         = course.Title,
-            State         = course.State,
+            Title = course.Title,
+            Credits = course.Credits,
+            CreateTime = course.CreateTime,
+            UpdateTime = course.UpdateTime,
+            State = course.State,
         };
     }
 }
 ```
 
-`UpdateAsync` runs repository update advisors and `CommitAsync` persists pending changes. `SchemataResourceErrors.PreconditionFailed<Course>` creates a `FAILED_PRECONDITION` exception with resource and precondition details. The handler is the only code that decides whether `publish` is a legal state transition.
+With no caller-owned transaction, `IResourceMutation<Course>` commits its own unit of work. Check its return value before reporting the new state; an advisor can stop the write without throwing. An invalid transition produces `FAILED_PRECONDITION`, which this framework maps to HTTP 412 rather than [AIP-216's](https://google.aip.dev/216#state-transition-methods) HTTP 400. This handler leaves the response concurrency stamp empty, so clients should Get the course again when they need its new ETag.
 
-## Step 3: Rotate the concurrency token on every Course update
+## Step 3: Activate policy and replay
 
-`AdviceMethodFreshness` compares a supplied `EntityTag` with the target entity's `IConcurrency.Timestamp`. The framework creates a timestamp during an add, but its built-in update advisor updates `ITimestamp.UpdateTime`, not `IConcurrency.Timestamp`. Add a repository update advisor so a successful `Course` write changes the weak ETag value used by the next action.
+Keep the Course repository, Mapster mappings, and both transports from the preceding recipe. Replace its Resource registration with the following in `Program.cs`:
 
-```csharp
-using System.Threading;
-using System.Threading.Tasks;
-using Schemata.Abstractions.Advisors;
-using Schemata.Common;
-using Schemata.Entity.Repository;
-using Schemata.Entity.Repository.Advisors;
-
-public sealed class CourseConcurrencyAdvisor : IRepositoryUpdateAdvisor<Course>
-{
-    public int Order => global::Schemata.Abstractions.SchemataConstants.Orders.Max + 10_000_000;
-
-    public Task<AdviseResult> AdviseAsync(
-        AdviceContext       ctx,
-        IRepository<Course> repository,
-        Course              course,
-        CancellationToken   ct = default)
-    {
-        course.Timestamp = Identifiers.NewUid();
-        return Task.FromResult(AdviseResult.Continue);
-    }
-}
-```
-
-This advisor establishes the resource's persistence rule for all `Course` updates, including writes that do not arrive through `:publish`. It runs after the reserved built-in advisor range and contains no publication decision.
-
-The freshness comparison is a resource-advisor check before dispatch, rather than an atomic provider-level compare-and-swap. A service requiring an atomic state-and-version write must implement that provider-specific invariant at its repository boundary.
-
-## Step 4: Register persistence, mapping, policy lanes, and transports
-
-Configure the repository, concurrency advisor, cache provider for request replay, Mapster mappings for CRUD, the closed publish access policy, and both transports before registering `Course`.
 ```csharp
 using Microsoft.AspNetCore.Builder;
-using Microsoft.EntityFrameworkCore;
+using Microsoft.AspNetCore.Identity;
 using Microsoft.Extensions.DependencyInjection;
-using Microsoft.Extensions.DependencyInjection.Extensions;
-using Schemata.Entity.EntityFrameworkCore;
-using Schemata.Entity.Repository;
-using Schemata.Entity.Repository.Advisors;
-using Schemata.Security.Skeleton;
-var builder = WebApplication.CreateBuilder(args);
 
-builder.UseSchemata(schema => {
-    schema.UseControllers();
-    schema.UseJsonSerializer();
-    schema.UseSecurity();
-
-    schema.UseMapster()
-          .Map<CourseRequest, Course>()
-          .Map<Course, CourseDetail>()
-          .Map<Course, CourseSummary>();
-
-    schema.ConfigureServices(services => {
-        services.AddDistributedMemoryCache();
-        services.AddDistributedCache();
-
-        services.AddRepository<Course, EfCoreRepository<AppDbContext, Course>>()
-                .UseEntityFrameworkCore<AppDbContext>(
-                    (_, options) => options.UseSqlite("Data Source=courses.db"));
-
-        services.TryAddEnumerable(
-            ServiceDescriptor.Scoped<IRepositoryUpdateAdvisor<Course>, CourseConcurrencyAdvisor>());
-        services.AddScoped<IAccessProvider<Course, PublishCourseRequest>, CoursePublishAccessProvider>();
-    });
-
-    schema.UseResource()
-          .WithAuthorization()
-          .MapHttp()
-          .MapGrpc()
-          .AddResource<Course>();
-});
-
-var app = builder.Build();
-app.Run();
-
-public sealed class AppDbContext(DbContextOptions<AppDbContext> options) : DbContext(options)
-{
-    public DbSet<Course> Courses => Set<Course>();
-}
+// Inside UseSchemata, keeping UseIdentity(), mappings, and repositories:
+schema.UseSecurity();
+schema.ConfigureServices(services => services.AddMemoryCacheProvider());
+schema.UseResource()
+      .WithAuthentication(IdentityConstants.BearerScheme)
+      .WithAuthorization()
+      .MapHttp()
+      .MapGrpc()
+      .AddResource<Course>();
 ```
 
-`WithAuthorization()` is required. It adds the coarse operation check at the dispatcher boundary and registers the access and entitlement advisor families for this resource's verbs, including the instance-stage access check on the loaded entity. `UseSecurity()` supplies default permission resolution and open-generic access and entitlement providers; the closed `CoursePublishAccessProvider` registration supplies the `publish` policy used by this action. The default entitlement provider leaves the target query unfiltered; replace it with a closed `IEntitlementProvider<Course, PublishCourseRequest>` when row-level visibility is required.
-`AddResource<Course>()` reads the `[Resource]` and `[ResourceMethod]` attributes, registers the closed handler interface as scoped, and registers method idempotency and freshness advisors because `PublishCourseRequest` implements `ICanonicalName`. Idempotency then activates only when the request also implements `IRequestIdentification` and carries a nonempty `request_id`. The cache key includes resource type, lower-camel verb, caller, canonical name, request ID, and payload hash. An exact completed replay returns the cached detail; a competing unresolved reservation returns `ABORTED`. A changed payload produces a different cache key, so the application must validate any stricter request-ID reuse policy.
+Grant `course.publish` to callers allowed to publish. The default providers match the configured permission claims from the authenticated principal. For row-specific rules, register an `IAccessProvider<Course, PublishCourseRequest>` or an `IEntitlementProvider<Course, PublishCourseRequest>` as appropriate. A finalized replay runs the earlier authentication and coarse permission wraps, but returns before instance loading and the business handler. See [resource idempotency](../documents/resource/create-pipeline.md#idempotency) for the replay boundary.
 
-Authorization executes before persistence. The entitlement advisor filters the target query through the entitlement provider before rows load; the access advisor checks the `publish` operation against the caller, and the instance-stage advisor checks the loaded entity. Freshness and idempotency wraps run before the handler. These advisors are policy lanes, not alternate publication implementations.
+## Step 4: Verify the HTTP and gRPC calls
 
-## Step 5: Call the final wire contract
-
-The internal route target reaches `ResourceMethodOperationHandler<Course, PublishCourseRequest, CourseDetail>`. It creates a `ResourceMethodRequest` carrying the verb, target, payload, and principal; dispatcher wraps run policy, then the Resource method dispatch handler loads the instance and invokes `PublishCourseHandler`.
-
-### HTTP JSON
-
-`MapHttp()` creates this endpoint:
-
-```text
-POST /v1/courses/{name}:publish
-```
-
-A client sends the route-relative leaf name and a bare request body:
+Create a draft Course as a caller allowed to create and read it. Use the `name` returned by Create to extract the leaf ID, and Get that Course to obtain its `etag`. Use both in the POST below with an authorized bearer token. The body contains only action options; the route selects the target.
 
 ```http
 POST /v1/courses/course-42:publish
+Authorization: Bearer <access-token>
 Content-Type: application/json
 
 {
-  "etag": "W/\"previous-tag\"",
+  "etag": "W/\"example-tag-from-get\"",
   "request_id": "d6bd02c6-88f1-4740-a11c-70a92667781b"
 }
 ```
 
-The HTTP resource controller builds the canonical target `courses/course-42`. `SchemataJsonTraits` hides CLR `Name`, writes `CanonicalName` as `name`, and writes `EntityTag` as `etag`; the configured HTTP serializer writes remaining properties in `snake_case`, enums in `kebab-case`, and omits nulls. The response from this handler is a bare `CourseDetail`:
+Expect a bare Course detail with `name: "courses/course-42"` and `state: "published"`. Reload and confirm the new state. An exact completed retry with the same ID and payload replays that result. On a new request ID, omit the ETag to check the transition error; a stale ETag can fail before the handler reaches that check.
 
-```json
-{
-  "name": "courses/course-42",
-  "title": "Relational Design",
-  "state": "published"
-}
-```
-
-The custom-method response advisor receives no entity from `ResourceMethodOperationHandler`, so it does not calculate a new detail ETag for this response. Read the course afterward when the client needs the newly rotated ETag.
-
-### gRPC protobuf
-
-`MapGrpc()` registers a unary `PublishCourse` RPC on the generated `CourseService`. It receives the declared `PublishCourseRequest` and returns the declared `CourseDetail`; it does not generate `google.api.http` annotations or canonical protobuf request wrappers.
-
-At registration, `RuntimeTypeModelConfigurator` calls `SchemataProtoModelConfigurator.ConfigureType` for both custom types. The protobuf-net runtime model applies trait aliases and snake_case field names recursively, and the descriptor bridge is built from that same model. `name`, `etag`, and `request_id` are therefore the protobuf field names for `CanonicalName`, `EntityTag`, and `RequestId`.
-
-## When to escalate the action
-
-Keep `:publish` synchronous when it performs one bounded state transition and a repository commit. Escalate based on durable execution needs, not on the transport name.
-
-| Condition | Owner | Status | Reason |
-| --- | --- | --- | --- |
-| Publish must run later, repeat, recover after restart, or expose a persisted execution lifecycle | Scheduling Job | Supported by extension point | Register a job with `UseScheduling().WithJob<T>()`; its trigger and execution rows establish a background boundary. Schemata's `Operation` is not automatically `google.longrunning.Operation`, so a public AIP-151 contract remains Partial. |
-| Publish has multiple durable steps, waits for human or external events, needs compensation, or branches through a process | Flow | Supported by extension point | Register a `ProcessDefinition` through `UseFlow().UseStateMachine().Use<TProcess>()`; Flow owns persistent process and token state. |
-| The action still changes only this resource immediately | Custom-method handler | Application responsibility | Keep `PublishCourseHandler` as the one business owner. |
-
-Do not move the same transition into a job or Flow while leaving it in the handler. The handler may start a chosen process or job, but the state machine must have one owner.
+On gRPC, call unary `PublishCourse` on the reflected `CourseService`. Use the full canonical `name`, such as `courses/course-42`, with `etag` and `request_id` on `PublishCourseRequest`. The method returns `CourseDetail`; read the state as a protobuf enum. Look up the service's package in reflection if the CLR entity is namespaced.
 
 ## Common pitfalls
 
-- **Using Update for `state = published`.** Update expresses a representation change. `publish` has a separate verb, transition precondition, and permission, so it belongs in an instance custom method.
-- **Omitting `WithAuthorization()`.** `UseSecurity()` registers provider defaults, but resource authorization advisors run only after `WithAuthorization()` registers them.
-- **Trusting a body `name`.** The instance route is authoritative. The operation handler overwrites `CanonicalName` from the route before the handler runs.
-- **Adding `IRequestIdentification` without a cache provider.** A request ID invokes `AdviceMethodRequestIdempotency`, which requires `ICacheProvider`; register one `AddDistributedCache()` implementation.
-- **Treating an ETag as atomic locking.** The advisor compares the entity loaded by the resource pipeline before dispatch. Provider-specific conditional persistence remains necessary when the domain requires a single atomic state-and-version check.
-- **Returning a static detail or summary type as AIP-157 support.** `CourseDetail` and `CourseSummary` are fixed mapped shapes, not a per-request partial-response protocol.
-- **Returning `Schemata.Abstractions.Resource.Operation` as an AIP-151 operation.** Scheduling offers a durable Schemata operation resource, while AIP-151 requires `google.longrunning.Operation`, its annotations, and the Operations service.
+- **Treating the early ETag check as an atomic condition on the write.** The method advisor checks one load; the handler reads again. The provider's conditional write protects the version read by the handler. If the client's version must be a single atomic condition on the transition, carry that version to the conditional write.
+- **Rotating the concurrency token in an update advisor.** EF Core uses the handler's stamp as the original value and replaces a configured GUID token when saving. Preserve it for the provider's comparison.
+- **Checking only `UseSecurity()`.** Activate the Resource stages with the builder extensions and install the matching auth scheme. The provider registrations alone do not protect Resource routes.
+- **Assuming that every error releases a request ID.** A failure after inner dispatch reaches business execution can leave the reservation pending. See [custom methods](../documents/resource/custom-methods.md) for replay and settlement boundaries.
 
 ## See also
 
-- [Design a Resource API with AIPs](../guides/aip-resource-design.md)
-- [Resource API Interactions and AIPs](../documents/resource/aip-interactions.md)
-- [Business Logic and AIP](../documents/resource/aip-business-logic.md)
-- [Custom Methods](../documents/resource/custom-methods.md)
+- [Custom methods](../documents/resource/custom-methods.md)
+- [AIP business logic](../documents/resource/aip-business-logic.md)
 - [Security](../documents/security.md)
-- [Cron Jobs](cron-jobs.md)
-- [Flow with Timers](flow-with-timers.md)

@@ -24,13 +24,14 @@
   </ItemGroup>
 
   <ItemGroup>
+    <ProjectReference Include="..\Schemata.Core\Schemata.Core.csproj" />
     <ProjectReference Include="..\Schemata.Advice\Schemata.Advice.csproj" />
     <ProjectReference Include="..\Schemata.Insight.Foundation\Schemata.Insight.Foundation.csproj" />
     <ProjectReference Include="..\Schemata.Messaging.Skeleton\Schemata.Messaging.Skeleton.csproj" />
     <ProjectReference Include="..\Schemata.Report.Skeleton\Schemata.Report.Skeleton.csproj" />
     <ProjectReference Include="..\Schemata.Scheduling.Skeleton\Schemata.Scheduling.Skeleton.csproj" />
     <ProjectReference Include="..\Schemata.Security.Skeleton\Schemata.Security.Skeleton.csproj" />
-    <ProjectReference Include="..\Schemata.Security.Foundation\Schemata.Security.Foundation.csproj" />
+    <ProjectReference Include="..\Schemata.Resource.Skeleton\Schemata.Resource.Skeleton.csproj" />
   </ItemGroup>
 
 </Project>

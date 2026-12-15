@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.Collections.Generic;
 using System.Linq;
 using System.Security.Claims;
@@ -8,6 +8,7 @@ using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Options;
 using Moq;
 using Schemata.Abstractions.Advisors;
+using Schemata.Abstractions.Resource;
 using Schemata.Entity.Repository;
 using Schemata.Abstractions.Exceptions;
 using Schemata.Flow.Foundation;
@@ -17,10 +18,16 @@ using Schemata.Flow.Skeleton.Models;
 using Schemata.Flow.Skeleton.Runtime;
 using Schemata.Messaging.Skeleton;
 using Schemata.Messaging.Skeleton.Advisors;
-using Schemata.Messaging.Skeleton.Commands;
+using Schemata.Resource.Skeleton.Advisors;
+using Schemata.Resource.Skeleton.Commands;
 using Schemata.Security.Foundation;
 using Schemata.Security.Skeleton;
 using Xunit;
+using FlowAuth = Schemata.Flow.Foundation.FlowAuthorizationRegistration<
+    Schemata.Flow.Skeleton.Entities.SchemataProcess,
+    Schemata.Flow.Skeleton.Entities.SchemataProcessToken,
+    Schemata.Flow.Skeleton.Entities.SchemataProcessTransition,
+    Schemata.Flow.Skeleton.Entities.SchemataProcessParticipant>;
 using CompleteActivityRequest = Schemata.Flow.Foundation.Commands.CompleteActivityRequest;
 using StartProcessRequest = Schemata.Flow.Foundation.Commands.StartProcessRequest;
 
@@ -45,12 +52,21 @@ public sealed class FlowMethodEnvelopeShould
         var dispatcher = harness.Services.GetRequiredService<IRequestDispatcher>();
         var principal  = new ClaimsPrincipal(new ClaimsIdentity());
 
-        var process = await dispatcher.SendAsync<ResourceMethodRequest<SchemataProcess, StartProcessRequest, SchemataProcess>, SchemataProcess>(
-            new(FlowOperations.Start,
-                null,
-                new("envelope-process", Source: null, SourceType: null, SourceCanonicalName: null, Options: null, principal),
-                principal),
-            CancellationToken.None);
+        var accessor = harness.Services.GetRequiredService<ResourceDispatchExecutionAccessor>();
+        var execution = new ResourceDispatchExecution();
+        var envelope = new ResourceMethodRequest<SchemataProcess, StartProcessRequest, SchemataProcess>(
+            FlowOperations.Start,
+            null,
+            new("envelope-process", Source: null, SourceType: null, SourceCanonicalName: null, Options: null, principal),
+            principal);
+        SchemataProcess process;
+        using (accessor.Push(envelope, execution)) {
+            process = await dispatcher.SendAsync<ResourceMethodRequest<SchemataProcess, StartProcessRequest, SchemataProcess>, SchemataProcess>(
+                envelope, CancellationToken.None);
+        }
+
+
+        Assert.Equal(ResourceDispatchOutcome.Committed, execution.Outcome);
 
         var observed = Assert.Single(wrap.Observed);
         Assert.Equal(FlowOperations.Start, observed.Verb);
@@ -114,7 +130,7 @@ public sealed class FlowMethodEnvelopeShould
         var facade = harness.Services.GetRequiredService<FlowRunner>();
 
         await facade.CompleteAsync(
-            new SchemataProcess { Name = "p1", CanonicalName = "processes/p1", DefinitionName = "envelope-process" },
+            new() { Name = "p1", CanonicalName = "processes/p1", DefinitionName = "envelope-process", DefinitionVersion = "1" },
             null, null, CancellationToken.None);
 
         var observed = Assert.Single(wrap.Observed);
@@ -130,7 +146,7 @@ public sealed class FlowMethodEnvelopeShould
             services.Configure<SchemataSecurityOptions>(_ => { });
             services.AddScoped<IPermissionResolver, DefaultPermissionResolver>();
             services.AddScoped<IPermissionMatcher, DefaultPermissionMatcher>();
-            services.AddFlowAuthorization();
+            FlowAuth.AddFlowAuthorization(services);
         });
         var deniedDispatcher = denied.Services.GetRequiredService<IRequestDispatcher>();
         var principal = new ClaimsPrincipal(new ClaimsIdentity("test"));
@@ -142,10 +158,10 @@ public sealed class FlowMethodEnvelopeShould
             services.Configure<SchemataSecurityOptions>(_ => { });
             services.AddScoped<IPermissionResolver, DefaultPermissionResolver>();
             services.AddScoped<IPermissionMatcher, DefaultPermissionMatcher>();
-            services.AddFlowAuthorization();
+            FlowAuth.AddFlowAuthorization(services);
         });
         var allowedDispatcher = allowed.Services.GetRequiredService<IRequestDispatcher>();
-        var allowedPrincipal = new ClaimsPrincipal(new ClaimsIdentity([new Claim("role", "schemata-process.start")], "test"));
+        var allowedPrincipal = new ClaimsPrincipal(new ClaimsIdentity([new("role", "schemata-process.start")], "test"));
 
         var result = await allowedDispatcher.SendAsync<ResourceMethodRequest<SchemataProcess, StartProcessRequest, SchemataProcess>, SchemataProcess>(
             new(FlowOperations.Start, null, new("envelope-process", null, null, null, null, allowedPrincipal), allowedPrincipal), CancellationToken.None);
@@ -158,8 +174,8 @@ public sealed class FlowMethodEnvelopeShould
             services.Configure<SchemataSecurityOptions>(_ => { });
             services.AddScoped<IPermissionResolver, DefaultPermissionResolver>();
             services.AddScoped<IPermissionMatcher, DefaultPermissionMatcher>();
-            services.AddFlowAuthentication();
-            services.AddFlowAuthorization();
+            FlowAuth.AddFlowAuthentication(services);
+            FlowAuth.AddFlowAuthorization(services);
         });
         var dispatcher = harness.Services.GetRequiredService<IRequestDispatcher>();
 
@@ -172,7 +188,6 @@ public sealed class FlowMethodEnvelopeShould
             Name          = "envelope-process",
             Engine        = FlowConstants.Engines.StateMachine,
             Definition    = new EnvelopeProcess(),
-            Configuration = new ProcessConfiguration(),
         };
 
         var harness = new Harness();
@@ -182,34 +197,38 @@ public sealed class FlowMethodEnvelopeShould
                   It.IsAny<CancellationToken>()))
               .Returns((ProcessDefinition _, SchemataProcess process, FlowExecutionContext _, CancellationToken _) => {
                   harness.EngineStarts++;
-                  return new ValueTask<ProcessSnapshot>(new ProcessSnapshot { Process = process, Tokens = [], Transitions = [] });
+                  return new(new ProcessSnapshot { Process = process, Tokens = [], Transitions = [] });
               });
         engine.Setup(e => e.AdvanceAsync(
                   It.IsAny<ProcessDefinition>(), It.IsAny<SchemataProcess>(), It.IsAny<IReadOnlyList<SchemataProcessToken>>(),
                   It.IsAny<FlowExecutionContext>(), It.IsAny<string?>(), It.IsAny<CancellationToken>()))
               .Returns((ProcessDefinition _, SchemataProcess process, IReadOnlyList<SchemataProcessToken> tokens,
                         FlowExecutionContext _, string? _, CancellationToken _) =>
-                            new ValueTask<ProcessSnapshot>(new ProcessSnapshot { Process = process, Tokens = tokens, Transitions = [] }));
+                            new(new ProcessSnapshot { Process = process, Tokens = tokens, Transitions = [] }));
 
         var registry = new Mock<IProcessRegistry>();
-        registry.Setup(r => r.GetRegistration("envelope-process")).Returns(registration);
+        registry.Setup(r => r.GetRegistration("envelope-process", "1")).Returns(registration);
 
         var collection = new ServiceCollection()
                         .AddLogging()
+                        .AddScoped(typeof(IResourceMutation<>), typeof(ResourceMutation<>))
                         .AddSingleton(registry.Object)
                         .AddSingleton<IOptions<SchemataFlowOptions>>(Options.Create(new SchemataFlowOptions()))
                         .AddSingleton(Repository(new SchemataProcess {
-                            Name           = "p1",
-                            CanonicalName  = "processes/p1",
-                            DefinitionName = "envelope-process",
+                            Name              = "p1",
+                            CanonicalName     = "processes/p1",
+                            DefinitionName    = "envelope-process",
+                            DefinitionVersion = "1",
                         }).Object)
                         .AddSingleton(Repository<SchemataProcessToken>().Object)
                         .AddSingleton(Repository<SchemataProcessTransition>().Object)
                         .AddSingleton(Repository<SchemataProcessSource>().Object)
                         .AddSingleton(Repository<SchemataProcessCompensation>().Object)
                         .AddKeyedSingleton<IFlowRuntime>(FlowConstants.Engines.StateMachine, engine.Object);
+        collection.AddScoped<ResourceDispatchExecutionAccessor>();
         advisors?.Invoke(collection);
         collection.AddSchemataFlow();
+
         harness.Services = collection.BuildServiceProvider();
         return harness;
     }
@@ -218,20 +237,22 @@ public sealed class FlowMethodEnvelopeShould
         where T : class {
         var data       = items.ToList();
         var repository = new Mock<IRepository<T>>();
+        repository.Setup(r => r.AdviceContext).Returns(new AdviceContext(new ServiceCollection().BuildServiceProvider()));
         repository.Setup(r => r.Join(It.IsAny<IUnitOfWork>()));
-        repository.Setup(r => r.Begin()).Returns(Mock.Of<IUnitOfWork>());
-        repository.Setup(r => r.AddAsync(It.IsAny<T>(), It.IsAny<CancellationToken>()))
-                  .Returns((T entity, CancellationToken _) => {
+        repository.Setup(r => r.Begin(It.IsAny<System.Data.IsolationLevel?>())).Returns(Mock.Of<IUnitOfWork>());
+        repository.Setup(r => r.AddAsync(It.IsAny<T>(), It.IsAny<CancellationToken>(), It.IsAny<MutationOptions>()))
+                  .ReturnsAsync((T entity, CancellationToken _, MutationOptions _) => {
+                      FlowTestCreation.Assign(entity);
                       data.Add(entity);
-                      return Task.CompletedTask;
+                      return MutationResult.Applied;
                   });
-        repository.Setup(r => r.UpdateAsync(It.IsAny<T>(), It.IsAny<CancellationToken>())).Returns(Task.CompletedTask);
-        repository.Setup(r => r.ListAsync<T>(It.IsAny<Func<IQueryable<T>, IQueryable<T>>>(), It.IsAny<CancellationToken>()))
-                  .Returns((Func<IQueryable<T>, IQueryable<T>> predicate, CancellationToken _) => Async(predicate(data.AsQueryable()).ToList()));
-        repository.Setup(r => r.SingleOrDefaultAsync(It.IsAny<Func<IQueryable<T>, IQueryable<T>>>(), It.IsAny<CancellationToken>()))
-                  .Returns((Func<IQueryable<T>, IQueryable<T>> predicate, CancellationToken _) => new ValueTask<T?>(predicate(data.AsQueryable()).SingleOrDefault()));
-        repository.Setup(r => r.FirstOrDefaultAsync(It.IsAny<Func<IQueryable<T>, IQueryable<T>>>(), It.IsAny<CancellationToken>()))
-                  .Returns((Func<IQueryable<T>, IQueryable<T>> predicate, CancellationToken _) => new ValueTask<T?>(predicate(data.AsQueryable()).FirstOrDefault()));
+        repository.Setup(r => r.UpdateAsync(It.IsAny<T>(), It.IsAny<CancellationToken>(), It.IsAny<MutationOptions>())).ReturnsAsync(MutationResult.Applied);
+        repository.Setup(r => r.ListAsync<T>(It.IsAny<Func<IQueryable<T>, IQueryable<T>>>(), It.IsAny<CancellationToken>(), It.IsAny<QueryOptions>()))
+                  .Returns((Func<IQueryable<T>, IQueryable<T>> predicate, CancellationToken _, QueryOptions _) => Async(predicate(data.AsQueryable()).ToList()));
+        repository.Setup(r => r.SingleOrDefaultAsync(It.IsAny<Func<IQueryable<T>, IQueryable<T>>>(), It.IsAny<CancellationToken>(), It.IsAny<QueryOptions>()))
+                  .Returns((Func<IQueryable<T>, IQueryable<T>> predicate, CancellationToken _, QueryOptions _) => new(predicate(data.AsQueryable()).SingleOrDefault()));
+        repository.Setup(r => r.FirstOrDefaultAsync(It.IsAny<Func<IQueryable<T>, IQueryable<T>>>(), It.IsAny<CancellationToken>(), It.IsAny<QueryOptions>()))
+                  .Returns((Func<IQueryable<T>, IQueryable<T>> predicate, CancellationToken _, QueryOptions _) => new(predicate(data.AsQueryable()).FirstOrDefault()));
         return repository;
     }
 

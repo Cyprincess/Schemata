@@ -4,7 +4,7 @@ using Schemata.Abstractions.Advisors;
 using Schemata.Abstractions.Entities;
 using Schemata.Abstractions.Resource;
 using Schemata.Messaging.Skeleton.Advisors;
-using Schemata.Resource.Foundation.Commands;
+using Schemata.Resource.Skeleton.Commands;
 
 namespace Schemata.Resource.Foundation.Advisors;
 
@@ -15,7 +15,7 @@ namespace Schemata.Resource.Foundation.Advisors;
 /// <typeparam name="TEntity">The entity type being created.</typeparam>
 /// <typeparam name="TRequest">The request DTO type carrying creation data.</typeparam>
 /// <typeparam name="TDetail">The resource detail response type.</typeparam>
-public sealed class ResourceCreateResponsePipelineAdvisor<TEntity, TRequest, TDetail>(IEntityTagProvider entityTags)
+public sealed class ResourceCreateResponsePipelineAdvisor<TEntity, TRequest, TDetail>
     : IRequestPipelineAdvisor<CreateResourceRequest<TEntity, TRequest, TDetail>, CreateResultBase<TDetail>>
     where TEntity : class, ICanonicalName
     where TRequest : class, ICanonicalName
@@ -32,7 +32,7 @@ public sealed class ResourceCreateResponsePipelineAdvisor<TEntity, TRequest, TDe
         CancellationToken                                     ct
     ) {
         var response = await next(ct);
-        ResourceDetailResponsePipelineAdvisor.Shape<TEntity, TDetail>(entityTags, ctx, response.Detail);
+        ResourceDetailResponsePipelineAdvisor.Shape<TEntity, TDetail>(ctx, response.Detail);
         return response;
     }
 

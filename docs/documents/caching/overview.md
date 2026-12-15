@@ -1,6 +1,15 @@
-# Caching Overview
+# Caching overview
 
 `ICacheProvider` is the single cache contract. It combines byte-array reads, writes and removal with conditional operations (insert-if-absent, compare-and-replace, compare-and-remove) and set membership operations. Every framework provider implements the full contract; conditional operations are atomic across every client sharing the provider's backing state.
+
+## Where the code lives
+
+| Contract or implementation | Source |
+| --- | --- |
+| Cache contract and outlet | `src/Schemata.Caching.Skeleton/ICacheProvider.cs`, `src/Schemata.Caching.Skeleton/CacheProvider.cs` |
+| Backend selection | `src/Schemata.Caching.Skeleton/CacheServiceCollectionExtensions.cs` |
+| Memory implementation | `src/Schemata.Caching.Memory/MemoryCacheBackend.cs` |
+| Redis implementation | `src/Schemata.Caching.Redis/RedisCacheBackend.cs` |
 
 ## Provider selection
 
@@ -28,7 +37,7 @@ using Microsoft.Extensions.DependencyInjection;
 using StackExchange.Redis;
 
 services.AddSingleton<IConnectionMultiplexer>(
-    ConnectionMultiplexer.Connect("localhost:6379"));
+    _ => ConnectionMultiplexer.Connect("localhost:6379"));
 services.AddRedisCache();
 ```
 
@@ -38,8 +47,10 @@ Both extensions call `AddCacheBackend`, which installs the backend under the key
 to the backend. A later explicit selection replaces the earlier backend; repeating the same
 selection keeps one singleton outlet. Third-party providers register through the same
 `AddCacheBackend` overloads. Independent extra backends resolve only through their own explicit
-keys and never enter the canonical outlet. Resolving the outlet without any backend registration
-throws at first resolution.
+keys and never enter the canonical outlet. Register a backend before resolving the outlet.
+
+The default normalizer leaves keys unchanged. Resolving `CacheServiceKeys.Backend` directly
+bypasses outlet normalization.
 
 ## Expiration and ownership
 
@@ -47,7 +58,9 @@ throws at first resolution.
 
 Memory uses the platform `MemoryCache` for expiration. It copies byte arrays on storage and retrieval so caller mutation cannot bypass conditional writes. Synchronization covers plain mutations, conditional operations and set membership on the owned cache.
 
-Redis stores serialized expiration options under a metadata key framed with the fixed `__meta__:` prefix, next to the value or set key framed with `__data__:`. Server-side scripts publish values or members, metadata and TTLs together. Conditional writes compare actual stored bytes. See [Redis](redis.md) for key-slot and deployment constraints.
+Memory stores a value or a set under one normalized key. Use different logical keys for the two
+entry kinds, regardless of backend. Redis applies separate physical prefixes for data and sliding
+metadata and gives the pair a shared cluster slot; see [Redis key framing](redis.md#key-framing-and-cluster-placement).
 
 ## Synchronous access
 
@@ -56,15 +69,14 @@ Redis stores serialized expiration options under a metadata key framed with the 
 implements it because its operations complete in process; `RedisCacheBackend` does not, because
 every operation is network I/O.
 
-## Source map
+`AddCacheBackend` exposes the asynchronous `ICacheProvider` outlet. It does not register a
+separate `ISynchronousCacheBackend` service.
 
-| Contract or implementation | Source |
-| --- | --- |
-| Full cache contract | `src/Schemata.Caching.Skeleton/ICacheProvider.cs` |
-| Synchronous backend capability | `src/Schemata.Caching.Skeleton/ISynchronousCacheBackend.cs` |
-| Registration composition | `src/Schemata.Caching.Skeleton/CacheServiceCollectionExtensions.cs`, `src/Schemata.Caching.Skeleton/CacheServiceKeys.cs`, `src/Schemata.Caching.Skeleton/CacheProvider.cs` |
-| Memory implementation | `src/Schemata.Caching.Memory/MemoryCacheBackend.cs` |
-| Redis implementation | `src/Schemata.Caching.Redis/RedisCacheBackend.cs` |
+## Extension points
+
+Use `AddCacheBackend` with a custom `ICacheBackend` when an application needs a different store.
+Keep conditional comparisons and updates atomic across clients sharing the store. Use an
+`ICacheKeyNormalizer` to give an application outlet its own key namespace.
 
 ## See also
 

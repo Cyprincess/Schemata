@@ -6,7 +6,7 @@ using Schemata.Abstractions.Advisors;
 using Schemata.Abstractions.Entities;
 using Schemata.Abstractions.Resource;
 using Schemata.Resource.Foundation.Advisors;
-using Schemata.Resource.Foundation.Commands;
+using Schemata.Resource.Skeleton.Commands;
 using Xunit;
 
 namespace Schemata.Resource.Tests.Advisors;

@@ -1,7 +1,12 @@
 using System;
+using System.Security.Claims;
+using System.Threading.RateLimiting;
+using Schemata.Abstractions.Errors;
 using System.Linq;
 using System.Text.Json;
 using System.Text.Json.Serialization;
+using Microsoft.AspNetCore.Authentication;
+using Microsoft.AspNetCore.Authorization.Policy;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Http;
@@ -10,8 +15,11 @@ using Microsoft.AspNetCore.Mvc.ApplicationParts;
 using Microsoft.AspNetCore.RateLimiting;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection.Extensions;
+using Schemata.Abstractions;
 using Schemata.Abstractions.Exceptions;
 using Schemata.Core;
+using Schemata.Core.Building;
+using Schemata.Core.Features;
 using Schemata.Core.Json;
 
 // ReSharper disable once CheckNamespace
@@ -105,30 +113,28 @@ public static class ServiceCollectionExtensions
 
         builder.Invoke(services);
 
+        ResourceRegistry.GetOrAdd(builder.Options, services);
+
         return services;
     }
 
     /// <summary>
     ///     Applies Schemata's JSON shape — snake_case names, string-number coercion, kebab-case enums,
-    ///     polymorphic type resolution — to the ambient serializer options and to minimal-API options,
-    ///     and to MVC options when <paramref name="mvc" /> is set.
+    ///     polymorphic type resolution — to the ambient serializer options, to minimal-API options,
+    ///     and to MVC options whenever MVC is part of the application.
     /// </summary>
     /// <param name="services">The service collection.</param>
     /// <param name="configure">Applied last, so a caller can override any of it.</param>
-    /// <param name="mvc">Whether MVC JSON options are present and should be configured too.</param>
     /// <returns>The service collection for chaining.</returns>
     public static IServiceCollection AddSchemataJsonSerializer(
-        this IServiceCollection       services,
-        Action<JsonSerializerOptions> configure,
-        bool                          mvc
+        this IServiceCollection             services,
+        Action<JsonSerializerOptions> configure
     ) {
         services.Configure<JsonSerializerOptions>(Apply);
 
         services.Configure<Microsoft.AspNetCore.Http.Json.JsonOptions>(options => { Apply(options.SerializerOptions); });
 
-        if (mvc) {
-            services.Configure<JsonOptions>(options => { Apply(options.JsonSerializerOptions); });
-        }
+        services.Configure<JsonOptions>(options => { Apply(options.JsonSerializerOptions); });
 
         return services;
 
@@ -150,8 +156,9 @@ public static class ServiceCollectionExtensions
     }
 
     /// <summary>
-    ///     Registers MVC controllers and drops the <c>Schemata.*</c> assembly parts MVC discovered on
-    ///     its own, so controllers arrive only through the application parts a feature declared.
+    ///     Registers MVC controllers and drops any assembly parts marked with
+    ///     <see cref="SchemataExtensionAssemblyAttribute" /> that MVC discovered on its own, so
+    ///     controllers arrive only through the application parts a feature declared.
     /// </summary>
     /// <param name="services">The service collection.</param>
     /// <param name="configure">MVC options configuration.</param>
@@ -166,8 +173,8 @@ public static class ServiceCollectionExtensions
 
         builder.ConfigureApplicationPartManager(manager => {
             var parts = manager.ApplicationParts.OfType<AssemblyPart>()
-                               .Where(p => p.Name.StartsWith(nameof(Schemata) + "."))
-                               .ToArray();
+                               .Where(p => p.Assembly.IsDefined(typeof(SchemataExtensionAssemblyAttribute), false))
+                               .ToList();
 
             foreach (var part in parts) {
                 manager.ApplicationParts.Remove(part);
@@ -197,7 +204,7 @@ public static class ServiceCollectionExtensions
             var rejected = options.OnRejected;
             options.OnRejected = async (ctx, ct) => {
                 if (rejected is null) {
-                    throw QuotaExceeded(ctx.HttpContext);
+                    throw QuotaExceeded(ctx);
                 }
 
                 await rejected(ctx, ct);
@@ -206,14 +213,79 @@ public static class ServiceCollectionExtensions
                     return;
                 }
 
-                throw QuotaExceeded(ctx.HttpContext);
+                throw QuotaExceeded(ctx);
             };
         });
 
         return services;
 
-        static QuotaExceededException QuotaExceeded(HttpContext context) {
-            return new([new() { Subject = $"client:{context.Connection.RemoteIpAddress}", }]);
+        static QuotaExceededException QuotaExceeded(OnRejectedContext rejected) {
+            var context = rejected.HttpContext;
+            var hasSubject = rejected.Lease.TryGetMetadata(RateLimitMetadata.Subject, out var supplied) && !string.IsNullOrWhiteSpace(supplied);
+            var subject = hasSubject ? supplied : null;
+            if (!hasSubject) {
+                foreach (var identity in context.User.Identities) {
+                    if (!identity.IsAuthenticated) continue;
+                    subject = identity.FindFirst("sub")?.Value;
+                    if (string.IsNullOrWhiteSpace(subject)) subject = identity.FindFirst(ClaimTypes.NameIdentifier)?.Value;
+                    if (string.IsNullOrWhiteSpace(subject)) subject = identity.Name;
+                    if (!string.IsNullOrWhiteSpace(subject)) break;
+                }
+            }
+            if (string.IsNullOrWhiteSpace(subject)) subject = $"client:{context.Connection.RemoteIpAddress}";
+            var error = new QuotaExceededException([new() { Subject = subject }]);
+            if (rejected.Lease.TryGetMetadata(MetadataName.RetryAfter, out var delay)) {
+                (error.Details ??= []).Add(new RetryInfoDetail { RetryDelay = delay });
+            }
+            return error;
         }
+    }
+
+    /// <summary>
+    ///     Registers the framework authentication service: the native <see cref="AuthenticationService" />
+    ///     and, as the public <see cref="IAuthenticationService" />, every registered
+    ///     <see cref="IDecorator{T}" /> composed over it.
+    /// </summary>
+    /// <param name="services">The service collection.</param>
+    /// <returns>The service collection for chaining.</returns>
+    public static IServiceCollection AddSchemataAuthenticationService(this IServiceCollection services) {
+        services.TryAddScoped<AuthenticationService>();
+        services.TryAddScoped<IAuthenticationService>(sp => {
+            IAuthenticationService service = sp.GetRequiredService<AuthenticationService>();
+            foreach (var decorator in sp.GetServices<IDecorator<IAuthenticationService>>()) {
+                service = decorator.Decorate(service);
+            }
+
+            return service;
+        });
+
+        return services;
+    }
+
+    /// <summary>
+    ///     Registers the framework policy evaluator: the native evaluator under
+    ///     <see cref="SchemataAuthenticationFeature.PolicyEvaluatorServiceKey" /> and, as the
+    ///     public <see cref="IPolicyEvaluator" />, every registered
+    ///     <see cref="IDecorator{T}" /> composed over it. The public composition is registered with
+    ///     <c>Add</c>, so it stays the last registration and owns resolution whether
+    ///     <c>AddAuthorization</c> ran before or after it.
+    /// </summary>
+    /// <param name="services">The service collection.</param>
+    /// <returns>The service collection for chaining.</returns>
+    public static IServiceCollection AddSchemataPolicyEvaluator(this IServiceCollection services) {
+        services.TryAddKeyedTransient<IPolicyEvaluator, PolicyEvaluator>(SchemataAuthenticationFeature.PolicyEvaluatorServiceKey);
+        services.AddTransient<IPolicyEvaluator>(sp => Compose<IPolicyEvaluator>(sp, SchemataAuthenticationFeature.PolicyEvaluatorServiceKey));
+
+        return services;
+    }
+
+    private static T Compose<T>(IServiceProvider services, object key)
+        where T : class {
+        var service = services.GetRequiredKeyedService<T>(key);
+        foreach (var decorator in services.GetServices<IDecorator<T>>()) {
+            service = decorator.Decorate(service);
+        }
+
+        return service;
     }
 }

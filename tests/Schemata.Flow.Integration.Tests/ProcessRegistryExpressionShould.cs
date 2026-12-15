@@ -1,4 +1,5 @@
 using System;
+using System.Linq;
 using System.Threading.Tasks;
 using Microsoft.Extensions.DependencyInjection;
 using Schemata.Abstractions.Exceptions;
@@ -31,6 +32,10 @@ public class ProcessRegistryExpressionShould : IClassFixture<EfCoreFlowFixture>
         var registration = await RegisterDecisionProcessAsync();
 
         Assert.True(registration.SourceTypes.ContainsKey("order"));
+        var guarded = registration.Definition.AllFlows.Single(flow => flow.Condition is SourceStringConditionExpression<Order>);
+        Assert.Throws<InvalidOperationException>(() => guarded.Condition = new LambdaConditionExpression {
+            Lambda = _ => new ValueTask<bool>(false),
+        });
 
         var snapshot = await AdvanceAsync(registration.Definition, order, "p1");
 
@@ -107,12 +112,12 @@ public class ProcessRegistryExpressionShould : IClassFixture<EfCoreFlowFixture>
             Name          = "a",
             CanonicalName = $"processes/{processName}/tokens/a",
             Process       = processName,
-            ScopeName     = processName,
+            ScopeName     = string.Empty,
             StateName     = "Review",
             State         = "Active",
         };
 
-        return await engine.AdvanceAsync(definition, process, [token], new(unitOfWork, services));
+        return await engine.AdvanceAsync(definition, process, [token], Schemata.Flow.Tests.FlowTestCreation.Context(unitOfWork, services));
     }
 
     private async Task SeedAsync(Order order, string processName) {
@@ -143,11 +148,11 @@ public class ProcessRegistryExpressionShould : IClassFixture<EfCoreFlowFixture>
             this.During(Rejected).End();
         }
 
-        public UserTask Review { get; } = null!;
+        public UserTask Review { get; init; } = null!;
 
-        public UserTask Paid { get; } = null!;
+        public UserTask Paid { get; init; } = null!;
 
-        public UserTask Rejected { get; } = null!;
+        public UserTask Rejected { get; init; } = null!;
     }
 
     private sealed class BrokenProcess : ProcessDefinition
@@ -161,8 +166,8 @@ public class ProcessRegistryExpressionShould : IClassFixture<EfCoreFlowFixture>
             this.During(Paid).End();
         }
 
-        public UserTask Review { get; } = null!;
+        public UserTask Review { get; init; } = null!;
 
-        public UserTask Paid { get; } = null!;
+        public UserTask Paid { get; init; } = null!;
     }
 }

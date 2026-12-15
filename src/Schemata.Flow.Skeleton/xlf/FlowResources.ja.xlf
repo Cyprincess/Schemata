@@ -1,0 +1,422 @@
+<?xml version="1.0" encoding="utf-8"?>
+<xliff xmlns="urn:oasis:names:tc:xliff:document:1.2" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" version="1.2" xsi:schemaLocation="urn:oasis:names:tc:xliff:document:1.2 xliff-core-1.2-transitional.xsd">
+  <file datatype="xml" source-language="en" target-language="ja" original="../FlowResources.resx">
+    <body>
+      <trans-unit id="INVALID_REFERENCE">
+        <source>'{value}' does not resolve to any registered resource type.</source>
+        <target state="translated">'{value}' は、登録されているどのリソース型にも解決されません。</target>
+        <note />
+      </trans-unit>
+      <trans-unit id="PROCESS_NAME_REQUIRED">
+        <source>Process name is required.</source>
+        <target state="translated">プロセス名が必要です。</target>
+        <note />
+      </trans-unit>
+      <trans-unit id="PROCESS_ALREADY_REGISTERED">
+        <source>Process definition '{name}' is already registered.</source>
+        <target state="translated">プロセス定義 '{name}' は既に登録されています。</target>
+        <note />
+      </trans-unit>
+      <trans-unit id="PROCESS_NOT_REGISTERED">
+        <source>Process definition '{name}' is not registered.</source>
+        <target state="translated">プロセス定義 '{name}' が登録されていません。</target>
+        <note />
+      </trans-unit>
+      <trans-unit id="FLOW_EFFECT_OUTCOME_UNKNOWN">
+        <source>The outcome of external effect '{request}' recorded by task '{task}' in process '{name}' is unknown: the external system supports neither result query nor idempotent re-issue, so the effect may or may not have happened.</source>
+        <target state="new">The outcome of external effect '{request}' recorded by task '{task}' in process '{name}' is unknown: the external system supports neither result query nor idempotent re-issue, so the effect may or may not have happened.</target>
+        <note />
+      </trans-unit>
+      <trans-unit id="FLOW_EXPRESSION_INVALID">
+        <source>Condition expression '{expression}' is invalid.</source>
+        <target state="translated">条件式 '{expression}' が無効です。</target>
+        <note />
+      </trans-unit>
+      <trans-unit id="FLOW_EXPRESSION_LANGUAGE_NOT_REGISTERED">
+        <source>Expression language '{language}' has no registered compiler.</source>
+        <target state="translated">式言語 '{language}' に登録されたコンパイラーがありません。</target>
+        <note />
+      </trans-unit>
+      <trans-unit id="FLOW_EXPRESSION_LANGUAGE_REQUIRED">
+        <source>Process '{name}' declares string condition expressions; set Language on its process configuration.</source>
+        <target state="translated">プロセス '{name}' は文字列の条件式を宣言しています。プロセス構成で Language を設定してください。</target>
+        <note />
+      </trans-unit>
+      <trans-unit id="FLOW_RUNTIME_NOT_REGISTERED">
+        <source>Flow runtime '{engine}' is not registered with the host.</source>
+        <target state="translated">フロー ランタイム '{engine}' がホストに登録されていません。</target>
+        <note />
+      </trans-unit>
+      <trans-unit id="PROCESS_MESSAGE_NOT_DEFINED">
+        <source>Message '{name}' is not defined on the process.</source>
+        <target state="translated">メッセージ '{name}' がプロセスで定義されていません。</target>
+        <note />
+      </trans-unit>
+      <trans-unit id="PROCESS_TOKEN_NOT_FOUND">
+        <source>Token '{token}' is not found on process '{process}'.</source>
+        <target state="translated">トークン '{token}' がプロセス '{process}' に見つかりません。</target>
+        <note />
+      </trans-unit>
+      <trans-unit id="PROCESS_TOKEN_NOT_READY">
+        <source>Token '{token}' is not in a ready state.</source>
+        <target state="translated">トークン '{token}' は準備完了状態ではありません。</target>
+        <note />
+      </trans-unit>
+      <trans-unit id="PROCESS_TOKEN_AMBIGUOUS">
+        <source>Multiple ready tokens are available; specify one of: {tokens}.</source>
+        <target state="translated">準備完了状態のトークンが複数あります。{tokens} のいずれかを指定してください。</target>
+        <note />
+      </trans-unit>
+      <trans-unit id="PROCESS_SOURCE_BINDING_AMBIGUOUS">
+        <source>Multiple source bindings match the supplied source type.</source>
+        <target state="translated">指定されたソース型に一致するソース バインドが複数あります。</target>
+        <note />
+      </trans-unit>
+      <trans-unit id="PROCESS_SOURCE_BINDING_DUPLICATE">
+        <source>A process source binding is declared more than once.</source>
+        <target state="translated">プロセス ソース バインドが複数回宣言されています。</target>
+        <note />
+      </trans-unit>
+      <trans-unit id="PROCESS_SOURCE_MEMBER_CONFLICT">
+        <source>Process source bindings target the same member.</source>
+        <target state="translated">プロセス ソース バインドが同じメンバーを対象としています。</target>
+        <note />
+      </trans-unit>
+      <trans-unit id="PROCESS_SOURCE_MEMBER_INVALID">
+        <source>A process source binding member must be a writable instance property.</source>
+        <target state="translated">プロセス ソース バインドのメンバーは、書き込み可能なインスタンス プロパティである必要があります。</target>
+        <note />
+      </trans-unit>
+      <trans-unit id="STATE_MACHINE_REQUIRES_BPMN_ENGINE">
+        <source>Element '{element}' (type '{type}') requires the BPMN engine; use UseBpmn() instead of UseStateMachine().</source>
+        <target state="translated">要素 '{element}' (型 '{type}') には BPMN エンジンが必要です。UseStateMachine() の代わりに UseBpmn() を使用してください。</target>
+        <note />
+      </trans-unit>
+      <trans-unit id="FLOW_SOURCE_MODIFIED_CONCURRENTLY">
+        <source>Source '{name}' was modified concurrently; the flow transition was aborted.</source>
+        <target state="translated">ソース '{name}' が同時に変更されたため、フロー遷移が中止されました。</target>
+        <note />
+      </trans-unit>
+      <trans-unit id="FLOW_TIMER_MISSING_VARIABLE">
+        <source>Flow timer job is missing the '{variable}' variable.</source>
+        <target state="translated">フロー タイマー ジョブに '{variable}' 変数がありません。</target>
+        <note />
+      </trans-unit>
+      <trans-unit id="FLOW_TIMER_REQUIRES_SCHEDULING">
+        <source>Process '{name}' reached a timer catch, which requires Scheduling.</source>
+        <target state="translated">プロセス '{name}' がタイマー キャッチに到達しました。これには Scheduling が必要です。</target>
+        <note />
+      </trans-unit>
+      <trans-unit id="FLOW_TIMER_STALE_FIRING">
+        <source>Timer firing for '{element}' in process '{name}' is stale: its registration was cancelled or replaced by a newer generation.</source>
+        <target state="new">Timer firing for '{element}' in process '{name}' is stale: its registration was cancelled or replaced by a newer generation.</target>
+        <note />
+      </trans-unit>
+      <trans-unit id="STATE_MACHINE_NO_START_EVENT">
+        <source>Process definition has no start event.</source>
+        <target state="translated">プロセス定義に開始イベントがありません。</target>
+        <note />
+      </trans-unit>
+      <trans-unit id="STATE_MACHINE_START_EVENT_OUTGOING">
+        <source>Start event must have exactly one outgoing sequence flow.</source>
+        <target state="translated">開始イベントには、送信シーケンス フローが 1 つだけ必要です。</target>
+        <note />
+      </trans-unit>
+      <trans-unit id="STATE_MACHINE_REQUIRES_ONE_START_EVENT">
+        <source>State machine requires exactly one start event.</source>
+        <target state="translated">ステート マシンには、開始イベントが 1 つだけ必要です。</target>
+        <note />
+      </trans-unit>
+      <trans-unit id="STATE_MACHINE_REQUIRES_END_EVENT">
+        <source>State machine requires at least one end event.</source>
+        <target state="translated">ステート マシンには、少なくとも 1 つの終了イベントが必要です。</target>
+        <note />
+      </trans-unit>
+      <trans-unit id="STATE_MACHINE_INVALID_TRIGGER">
+        <source>Trigger '{trigger}' is not valid from state '{state}'.</source>
+        <target state="translated">状態 '{state}' からトリガー '{trigger}' は無効です。</target>
+        <note />
+      </trans-unit>
+      <trans-unit id="STATE_MACHINE_UNKNOWN_CURRENT_STATE">
+        <source>Current state '{state}' is not defined on the process.</source>
+        <target state="translated">現在の状態 '{state}' はプロセスで定義されていません。</target>
+        <note />
+      </trans-unit>
+      <trans-unit id="STATE_MACHINE_CYCLIC_AUTO_FLOW">
+        <source>Cyclic auto-flow detected at element '{name}'; the process cannot reach a stable state.</source>
+        <target state="translated">要素 '{name}' で循環する自動フローが検出されました。プロセスが安定した状態に到達できません。</target>
+        <note />
+      </trans-unit>
+      <trans-unit id="STATE_MACHINE_UNKNOWN_TARGET">
+        <source>Unknown target element '{name}'.</source>
+        <target state="translated">不明なターゲット要素 '{name}' です。</target>
+        <note />
+      </trans-unit>
+      <trans-unit id="STATE_MACHINE_ELEMENT_UNREACHABLE">
+        <source>Element '{name}' is not reachable from the start event.</source>
+        <target state="translated">要素 '{name}' は開始イベントから到達できません。</target>
+        <note />
+      </trans-unit>
+      <trans-unit id="STATE_MACHINE_FLOW_NO_SOURCE">
+        <source>Sequence flow targeting '{target}' has no source element.</source>
+        <target state="translated">'{target}' をターゲットとするシーケンス フローには、ソース要素がありません。</target>
+        <note />
+      </trans-unit>
+      <trans-unit id="STATE_MACHINE_FLOW_NO_TARGET">
+        <source>Sequence flow from '{source}' has no target element.</source>
+        <target state="translated">'{source}' からのシーケンス フローには、ターゲット要素がありません。</target>
+        <note />
+      </trans-unit>
+      <trans-unit id="STATE_MACHINE_FLOW_UNKNOWN_SOURCE">
+        <source>Sequence flow references unknown source element '{source}'.</source>
+        <target state="translated">シーケンス フローが、不明なソース要素 '{source}' を参照しています。</target>
+        <note />
+      </trans-unit>
+      <trans-unit id="STATE_MACHINE_FLOW_UNKNOWN_TARGET">
+        <source>Sequence flow references unknown target element '{target}'.</source>
+        <target state="translated">シーケンス フローが、不明なターゲット要素 '{target}' を参照しています。</target>
+        <note />
+      </trans-unit>
+      <trans-unit id="STATE_MACHINE_ELEMENT_NAME_REQUIRED">
+        <source>Element of type '{type}' has no name. Every flow element requires a non-empty name.</source>
+        <target state="translated">型 '{type}' の要素に名前がありません。すべてのフロー要素には、空でない名前が必要です。</target>
+        <note />
+      </trans-unit>
+      <trans-unit id="STATE_MACHINE_DUPLICATE_ELEMENT_NAME">
+        <source>Element name '{name}' is used by more than one element. Element names must be unique within a process.</source>
+        <target state="translated">要素名 '{name}' が複数の要素で使用されています。要素名はプロセス内で一意である必要があります。</target>
+        <note />
+      </trans-unit>
+      <trans-unit id="STATE_MACHINE_END_EVENT_OUTGOING">
+        <source>End event '{name}' must not have outgoing flows.</source>
+        <target state="translated">終了イベント '{name}' には、送信フローを含めてはなりません。</target>
+        <note />
+      </trans-unit>
+      <trans-unit id="STATE_MACHINE_EVENT_GATEWAY_NO_OUTGOING">
+        <source>Event-based gateway '{name}' must have at least one outgoing flow.</source>
+        <target state="translated">イベント ベースのゲートウェイ '{name}' には、少なくとも 1 つの送信フローが必要です。</target>
+        <note />
+      </trans-unit>
+      <trans-unit id="STATE_MACHINE_EVENT_GATEWAY_TARGET">
+        <source>Event-based gateway '{name}' outgoing flow must target an IntermediateCatchEvent.</source>
+        <target state="translated">イベント ベースのゲートウェイ '{name}' の送信フローは、IntermediateCatchEvent をターゲットとする必要があります。</target>
+        <note />
+      </trans-unit>
+      <trans-unit id="STATE_MACHINE_EXCLUSIVE_GATEWAY_NO_OUTGOING">
+        <source>Exclusive gateway '{name}' must have at least one outgoing flow.</source>
+        <target state="translated">排他ゲートウェイ '{name}' には、少なくとも 1 つの送信フローが必要です。</target>
+        <note />
+      </trans-unit>
+      <trans-unit id="STATE_MACHINE_BOUNDARY_UNATTACHED">
+        <source>Boundary event '{name}' is not attached to any activity.</source>
+        <target state="translated">境界イベント '{name}' が、どのアクティビティにもアタッチされていません。</target>
+        <note />
+      </trans-unit>
+      <trans-unit id="STATE_MACHINE_BOUNDARY_UNKNOWN_ACTIVITY">
+        <source>Boundary event '{name}' is attached to unknown activity.</source>
+        <target state="translated">境界イベント '{name}' が、不明なアクティビティにアタッチされています。</target>
+        <note />
+      </trans-unit>
+      <trans-unit id="STATE_MACHINE_BOUNDARY_OUTGOING_REQUIRED">
+        <source>Boundary event '{name}' must have exactly one outgoing flow.</source>
+        <target state="translated">境界イベント '{name}' には、送信フローが 1 つだけ必要です。</target>
+        <note />
+      </trans-unit>
+      <trans-unit id="STATE_MACHINE_CANCEL_BOUNDARY_REQUIRES_TRANSACTION">
+        <source>Cancel boundary event '{name}' must be attached to a transaction sub-process.</source>
+        <target state="translated">キャンセル境界イベント '{name}' は、トランザクション サブプロセスにアタッチされている必要があります。</target>
+        <note />
+      </trans-unit>
+      <trans-unit id="STATE_MACHINE_TRANSACTION_REQUIRES_END_EVENT">
+        <source>Transaction sub-process '{name}' must contain at least one end event.</source>
+        <target state="translated">トランザクション サブプロセス '{name}' には、少なくとも 1 つの終了イベントが含まれている必要があります。</target>
+        <note />
+      </trans-unit>
+      <trans-unit id="STATE_MACHINE_CATCH_EVENT_NO_OUTGOING">
+        <source>Intermediate catch event '{name}' must have at least one outgoing flow.</source>
+        <target state="translated">中間キャッチ イベント '{name}' には、少なくとも 1 つの送信フローが必要です。</target>
+        <note />
+      </trans-unit>
+      <trans-unit id="STATE_MACHINE_CATCH_EVENT_GATEWAY_REQUIRED">
+        <source>Intermediate catch event '{name}' can only be reached from an EventBasedGateway.</source>
+        <target state="translated">中間キャッチ イベント '{name}' に到達できるのは、EventBasedGateway からのみです。</target>
+        <note />
+      </trans-unit>
+      <trans-unit id="STATE_MACHINE_ACTIVITY_NO_OUTGOING">
+        <source>Activity '{name}' has no outgoing flow and cannot proceed. Route it to an end event or another element.</source>
+        <target state="translated">アクティビティ '{name}' には送信フローがなく、先に進めることができません。終了イベントまたは別の要素にルーティングしてください。</target>
+        <note />
+      </trans-unit>
+      <trans-unit id="STATE_MACHINE_ACTIVITY_MIXED_GATEWAY">
+        <source>Activity '{name}' has mixed outgoing paths (direct and gateway). Each activity can have at most one outgoing path type.</source>
+        <target state="translated">アクティビティ '{name}' には、混在する送信パス (直接とゲートウェイ) があります。各アクティビティに設定できる送信パスの種類は 1 つだけです。</target>
+        <note />
+      </trans-unit>
+      <trans-unit id="STATE_MACHINE_ACTIVITY_MIXED_END">
+        <source>Activity '{name}' has mixed outgoing paths (end event and other). Each activity can have at most one outgoing path type.</source>
+        <target state="translated">アクティビティ '{name}' には、混在する送信パス (終了イベントとその他) があります。各アクティビティに設定できる送信パスの種類は 1 つだけです。</target>
+        <note />
+      </trans-unit>
+      <trans-unit id="STATE_MACHINE_ACTIVITY_MULTIPLE_DIRECT">
+        <source>Activity '{name}' has multiple direct outgoing flows to activities. An activity can have at most one direct outgoing flow.</source>
+        <target state="translated">アクティビティ '{name}' には、アクティビティへの直接の送信フローが複数あります。アクティビティに設定できる直接の送信フローは 1 つだけです。</target>
+        <note />
+      </trans-unit>
+      <trans-unit id="STATE_MACHINE_MULTI_INSTANCE_CARDINALITY_REQUIRED">
+        <source>Multi-instance activity '{name}' must define loop cardinality.</source>
+        <target state="translated">複数インスタンス アクティビティ '{name}' は、ループ カーディナリティを定義する必要があります。</target>
+        <note />
+      </trans-unit>
+      <trans-unit id="STATE_MACHINE_MULTI_INSTANCE_EVENT_BEHAVIOR_UNSUPPORTED">
+        <source>Multi-instance activity '{name}' uses a completion event behavior that is not supported by the BPMN engine.</source>
+        <target state="translated">複数インスタンス アクティビティ '{name}' は、BPMN エンジンでサポートされていない完了イベント動作を使用しています。</target>
+        <note />
+      </trans-unit>
+      <trans-unit id="STATE_MACHINE_CALL_ACTIVITY_CALLED_ELEMENT_REQUIRED">
+        <source>Call activity '{name}' must define calledElement.</source>
+        <target state="translated">呼び出しアクティビティ '{name}' は、calledElement を定義する必要があります。</target>
+        <note />
+      </trans-unit>
+      <trans-unit id="STATE_MACHINE_EVENT_SUBPROCESS_START_TRIGGER_REQUIRED">
+        <source>Event sub-process start event '{name}' must define a trigger event definition.</source>
+        <target state="translated">イベント サブプロセスの開始イベント '{name}' は、トリガー イベント定義を定義する必要があります。</target>
+        <note />
+      </trans-unit>
+      <trans-unit id="STATE_MACHINE_ESCALATION_NAME_REQUIRED">
+        <source>Escalation event '{name}' must define a non-empty escalation name.</source>
+        <target state="translated">エスカレーション イベント '{name}' は、空でないエスカレーション名を定義する必要があります。</target>
+        <note />
+      </trans-unit>
+      <trans-unit id="STATE_MACHINE_ENTER_TASK_BYPASSED">
+        <source>Activity '{name}' runs enter task '{enter}' on entry, but the flow from '{source}' targets the activity directly and bypasses it. Route inbound flows through the enter task.</source>
+        <target state="translated">アクティビティ '{name}' はエントリ時に enter タスク '{enter}' を実行しますが、'{source}' からのフローはアクティビティを直接ターゲットとし、それをバイパスします。受信フローは enter タスク経由でルーティングしてください。</target>
+        <note />
+      </trans-unit>
+      <trans-unit id="BPMN_CALL_ACTIVITY_REQUIRES_SERVICES">
+        <source>BPMN call activity '{name}' requires a service provider; register Schemata.Flow.Bpmn with a process registry.</source>
+        <target state="translated">BPMN 呼び出しアクティビティ '{name}' にはサービス プロバイダーが必要です。プロセス レジストリと共に Schemata.Flow.Bpmn を登録してください。</target>
+        <note />
+      </trans-unit>
+      <trans-unit id="BPMN_LOOP_NOT_IMPLEMENTED">
+        <source>BPMN activity '{name}' has loop characteristics of type '{type}' which are not yet implemented in this engine version.</source>
+        <target state="translated">BPMN アクティビティ '{name}' には、このエンジン バージョンにはまだ実装されていない型 '{type}' のループ特性があります。</target>
+        <note />
+      </trans-unit>
+      <trans-unit id="FLOW_TASK_LANGUAGE_REQUIRED">
+        <source>Flow task '{name}' declares no {kind} language; set the task language before execution.</source>
+        <target state="translated">フロータスク '{name}' は {kind} 言語を宣言していません。実行前にタスク言語を設定してください。</target>
+        <note />
+      </trans-unit>
+      <trans-unit id="FLOW_TASK_COMPILER_NOT_FOUND">
+        <source>No expression compiler is registered for language '{language}' used by flow task '{name}'.</source>
+        <target state="new">No expression compiler is registered for language '{language}' used by flow task '{name}'.</target>
+        <note />
+      </trans-unit>
+      <trans-unit id="FLOW_TASK_BINDING_REQUIRED">
+        <source>Flow task '{name}' requires binding '{binding}' before execution.</source>
+        <target state="new">Flow task '{name}' requires binding '{binding}' before execution.</target>
+        <note />
+      </trans-unit>
+      <trans-unit id="FLOW_TASK_HANDLER_NOT_FOUND">
+        <source>No business rule handler is registered for key '{binding}' and version '{version}' used by flow task '{name}'.</source>
+        <target state="new">No business rule handler is registered for key '{binding}' and version '{version}' used by flow task '{name}'.</target>
+        <note />
+      </trans-unit>
+      <trans-unit id="FLOW_TASK_INPUT_INVALID">
+        <source>Flow task '{name}' received an invalid input for binding '{binding}'.</source>
+        <target state="new">Flow task '{name}' received an invalid input for binding '{binding}'.</target>
+        <note />
+      </trans-unit>
+      <trans-unit id="FLOW_TASK_OUTPUT_INVALID">
+        <source>Flow task '{name}' produced an invalid output for binding '{binding}'.</source>
+        <target state="new">Flow task '{name}' produced an invalid output for binding '{binding}'.</target>
+        <note />
+      </trans-unit>
+      <trans-unit id="FLOW_TASK_EXPRESSION_INVALID">
+        <source>Flow task '{name}' could not compile or evaluate its '{language}' expression for binding '{binding}'.</source>
+        <target state="new">Flow task '{name}' could not compile or evaluate its '{language}' expression for binding '{binding}'.</target>
+        <note />
+      </trans-unit>
+      <trans-unit id="FLOW_RULE_NO_MATCH">
+        <source>Business rule task '{name}' matched no rule for decision '{decision}'.</source>
+        <target state="translated">ビジネスルールタスク '{name}' はデシジョン '{decision}' のどのルールにも一致しませんでした。</target>
+        <note />
+      </trans-unit>
+      <trans-unit id="BPMN_TRANSPARENT_GATEWAY_NOT_SUPPORTED">
+        <source>BPMN gateway '{type}' cannot be transparently resolved; route through AdvanceAsync to dispatch it.</source>
+        <target state="translated">BPMN ゲートウェイ '{type}' を透過的に解決することはできません。ディスパッチするには、AdvanceAsync を経由してルーティングしてください。</target>
+        <note />
+      </trans-unit>
+      <trans-unit id="BPMN_INVALID_TRIGGER">
+        <source>Trigger '{trigger}' is not valid from state '{state}'.</source>
+        <target state="translated">状態 '{state}' からトリガー '{trigger}' は無効です。</target>
+        <note />
+      </trans-unit>
+      <trans-unit id="FLOW_EVENT_SUBSCRIPTION_REQUIRES_UNIT_OF_WORK">
+        <source>Flow event subscriptions for token '{token}' require an active unit of work.</source>
+        <target state="new">Flow event subscriptions for token '{token}' require an active unit of work.</target>
+        <note />
+      </trans-unit>
+      <trans-unit id="FLOW_PROCESS_DEFINITION_TYPE_INVALID">
+        <source>Process definition type '{type}' must derive from ProcessDefinition.</source>
+        <target state="new">Process definition type '{type}' must derive from ProcessDefinition.</target>
+        <note />
+      </trans-unit>
+      <trans-unit id="FLOW_CATCH_HANDLER_NOT_REGISTERED">
+        <source>Flow catch '{name}' waits on a {kind} event, but no registered IFlowCatchHandler delivers that kind; the token would wait forever.</source>
+        <target state="new">Flow catch '{name}' waits on a {kind} event, but no registered IFlowCatchHandler delivers that kind; the token would wait forever.</target>
+        <note />
+      </trans-unit>
+      <trans-unit id="FLOW_PROCESS_SOURCE_NAME_REQUIRED">
+        <source>Process '{name}' source '{source}' has no canonical name; specify a source name.</source>
+        <target state="new">Process '{name}' source '{source}' has no canonical name; specify a source name.</target>
+        <note />
+      </trans-unit>
+      <trans-unit id="FLOW_PROCESS_SOURCE_AMBIGUOUS">
+        <source>Process '{name}' binds {count} source types; specify a source name.</source>
+        <target state="new">Process '{name}' binds {count} source types; specify a source name.</target>
+        <note />
+      </trans-unit>
+      <trans-unit id="FLOW_DEFINITION_VERSION_REQUIRED">
+        <source>An exact process definition version is required.</source>
+        <target state="new">An exact process definition version is required.</target>
+        <note />
+      </trans-unit>
+      <trans-unit id="FLOW_DEFINITION_VERSION_UNBOUND">
+        <source>The process has no exact definition version binding.</source>
+        <target state="new">The process has no exact definition version binding.</target>
+        <note />
+      </trans-unit>
+      <trans-unit id="FLOW_DEFINITION_VERSION_NOT_REGISTERED">
+        <source>Process definition '{name}@{version}' is not registered.</source>
+        <target state="new">Process definition '{name}@{version}' is not registered.</target>
+        <note />
+      </trans-unit>
+      <trans-unit id="FLOW_PARTICIPANT_INVALID">
+        <source>A participant subject and valid participation kind are required.</source>
+        <target state="new">A participant subject and valid participation kind are required.</target>
+        <note />
+      </trans-unit>
+      <trans-unit id="FLOW_PARTICIPATION_PROCESS_ONLY">
+        <source>Historical participation belongs to the process.</source>
+        <target state="new">Historical participation belongs to the process.</target>
+        <note />
+      </trans-unit>
+      <trans-unit id="FLOW_PROCESS_NOT_FOUND">
+        <source>Process '{name}' was not found.</source>
+        <target state="new">Process '{name}' was not found.</target>
+        <note />
+      </trans-unit>
+      <trans-unit id="FLOW_TOKEN_ASSIGNMENT_INELIGIBLE">
+        <source>Token '{token}' is not eligible for assignment.</source>
+        <target state="new">Token '{token}' is not eligible for assignment.</target>
+        <note />
+      </trans-unit>
+      <trans-unit id="FLOW_PARTICIPANT_NOT_FOUND">
+        <source>Participation '{uid}' was not found.</source>
+        <target state="new">Participation '{uid}' was not found.</target>
+        <note />
+      </trans-unit>
+    </body>
+  </file>
+</xliff>

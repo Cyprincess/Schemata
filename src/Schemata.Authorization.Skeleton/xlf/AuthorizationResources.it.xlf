@@ -1,0 +1,632 @@
+<?xml version="1.0" encoding="utf-8"?>
+<xliff xmlns="urn:oasis:names:tc:xliff:document:1.2" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" version="1.2" xsi:schemaLocation="urn:oasis:names:tc:xliff:document:1.2 xliff-core-1.2-transitional.xsd">
+  <file datatype="xml" source-language="en" target-language="it" original="../AuthorizationResources.resx">
+    <body>
+      <trans-unit id="UNSUPPORTED_ALGORITHM">
+        <source>Unsupported algorithm: {0}.</source>
+        <target state="translated">Algoritmo non supportato: {0}.</target>
+        <note />
+      </trans-unit>
+      <trans-unit id="NOT_SUPPORTED">
+        <source>'{0}' is not supported.</source>
+        <target state="translated">'{0}' non è supportato.</target>
+        <note />
+      </trans-unit>
+      <trans-unit id="NOT_SINGLE">
+        <source>The parameter '{0}' MUST NOT be included more than once.</source>
+        <target state="translated">Il parametro '{0}' NON DEVE essere incluso più di una volta.</target>
+        <note />
+      </trans-unit>
+      <trans-unit id="NOT_CONFIGURED">
+        <source>'{0}' is not configured.</source>
+        <target state="translated">'{0}' non è configurato.</target>
+        <note />
+      </trans-unit>
+      <trans-unit id="SECTOR_IDENTIFIER_URI_REQUIRED">
+        <source>Application has no sector identifier URI and no redirect URIs.</source>
+        <target state="translated">L'applicazione non ha un URI dell'identificatore di settore né URI di reindirizzamento.</target>
+        <note />
+      </trans-unit>
+      <trans-unit id="INVALID_CLIENT_CREDENTIALS">
+        <source>The client credentials are missing or invalid.</source>
+        <target state="translated">Le credenziali del client mancano o non sono valide.</target>
+        <note />
+      </trans-unit>
+      <trans-unit id="CLIENT_SECRET_REQUIRED">
+        <source>Client secret is required for confidential clients.</source>
+        <target state="translated">Il segreto client è necessario per i client riservati.</target>
+        <note />
+      </trans-unit>
+      <trans-unit id="MULTIPLE_CLIENT_AUTH_METHODS">
+        <source>The request uses more than one client authentication method.</source>
+        <target state="translated">La richiesta usa più di un metodo di autenticazione client.</target>
+        <note />
+      </trans-unit>
+      <trans-unit id="UNAUTHORIZED_CLIENT_AUTH_METHOD">
+        <source>The client is registered for a different client authentication method.</source>
+        <target state="translated">Il client è registrato per un metodo di autenticazione client diverso.</target>
+        <note />
+      </trans-unit>
+      <trans-unit id="INVALID_CLIENT_ASSERTION">
+        <source>The client assertion is not a well-formed JWT.</source>
+        <target state="translated">L'asserzione client non è un JWT ben formato.</target>
+        <note />
+      </trans-unit>
+      <trans-unit id="ASSERTION_ISSUER_MISMATCH">
+        <source>The client assertion issuer does not match the expected issuer.</source>
+        <target state="translated">L'emittente dell'asserzione client non corrisponde all'emittente previsto.</target>
+        <note />
+      </trans-unit>
+      <trans-unit id="ASSERTION_SUBJECT_MISMATCH">
+        <source>The client assertion subject must be the client identifier.</source>
+        <target state="translated">L'oggetto dell'asserzione client deve essere l'identificatore del client.</target>
+        <note />
+      </trans-unit>
+      <trans-unit id="ASSERTION_AUDIENCE_MISMATCH">
+        <source>The client assertion audience does not identify the authorization server.</source>
+        <target state="translated">I destinatari dell'asserzione client non identificano il server di autorizzazione.</target>
+        <note />
+      </trans-unit>
+      <trans-unit id="ASSERTION_EXPIRED">
+        <source>The client assertion is expired or has no expiration time.</source>
+        <target state="translated">L'asserzione client è scaduta o non ha un'ora di scadenza.</target>
+        <note />
+      </trans-unit>
+      <trans-unit id="ASSERTION_NOT_YET_VALID">
+        <source>The client assertion is not yet valid.</source>
+        <target state="translated">L'asserzione client non è ancora valida.</target>
+        <note />
+      </trans-unit>
+      <trans-unit id="ASSERTION_JTI_REQUIRED">
+        <source>The client assertion must contain a non-empty jti claim.</source>
+        <target state="translated">L'asserzione client deve contenere un'attestazione jti non vuota.</target>
+        <note />
+      </trans-unit>
+      <trans-unit id="ASSERTION_REPLAYED">
+        <source>The client assertion has already been used.</source>
+        <target state="translated">L'asserzione client è già stata usata.</target>
+        <note />
+      </trans-unit>
+      <trans-unit id="ASSERTION_ALGORITHM_REJECTED">
+        <source>The client assertion algorithm is missing, unsecured, or not allowed.</source>
+        <target state="translated">L'algoritmo dell'asserzione client manca, non è protetto o non è consentito.</target>
+        <note />
+      </trans-unit>
+      <trans-unit id="ASSERTION_CLIENT_ID_REQUIRED">
+        <source>The client identity must be provided by the client_id parameter or the client assertion subject.</source>
+        <target state="translated">L'identità del client deve essere fornita dal parametro client_id o dall'oggetto dell'asserzione client.</target>
+        <note />
+      </trans-unit>
+      <trans-unit id="ASSERTION_KEY_NOT_FOUND">
+        <source>No signing key registered for the client can verify the client assertion.</source>
+        <target state="translated">Nessuna chiave di firma registrata per il client può verificare l'asserzione client.</target>
+        <note />
+      </trans-unit>
+      <trans-unit id="ASSERTION_ISSUER_UNTRUSTED">
+        <source>The assertion issuer is not a trusted jwt-bearer issuer.</source>
+        <target state="translated">L'emittente dell'asserzione non è un'emittente jwt-bearer attendibile.</target>
+        <note />
+      </trans-unit>
+      <trans-unit id="ASSERTION_SIGNATURE_INVALID">
+        <source>The assertion signature could not be verified.</source>
+        <target state="translated">Non è stato possibile verificare la firma dell'asserzione.</target>
+        <note />
+      </trans-unit>
+      <trans-unit id="DPOP_PROOF_MALFORMED">
+        <source>The DPoP proof is not a single well-formed JWT.</source>
+        <target state="translated">La prova DPoP non è un singolo JWT ben formato.</target>
+        <note />
+      </trans-unit>
+      <trans-unit id="DPOP_PROOF_CLAIMS_REQUIRED">
+        <source>The DPoP proof must contain the jti, htm, htu, and iat claims.</source>
+        <target state="translated">La prova DPoP deve contenere le attestazioni jti, htm, htu e iat.</target>
+        <note />
+      </trans-unit>
+      <trans-unit id="DPOP_PROOF_TYPE_MISMATCH">
+        <source>The DPoP proof typ header must be dpop+jwt.</source>
+        <target state="translated">L'intestazione typ della prova DPoP deve essere dpop+jwt.</target>
+        <note />
+      </trans-unit>
+      <trans-unit id="DPOP_PROOF_ALGORITHM_REJECTED">
+        <source>The DPoP proof algorithm is missing, unsecured, or not allowed.</source>
+        <target state="translated">L'algoritmo della prova DPoP manca, non è protetto o non è consentito.</target>
+        <note />
+      </trans-unit>
+      <trans-unit id="DPOP_PROOF_JWK_REQUIRED">
+        <source>The DPoP proof must contain a jwk header parameter with the signing public key.</source>
+        <target state="translated">La prova DPoP deve contenere un parametro di intestazione jwk con la chiave pubblica di firma.</target>
+        <note />
+      </trans-unit>
+      <trans-unit id="DPOP_PROOF_PRIVATE_KEY">
+        <source>The DPoP proof jwk header parameter must not contain private key material.</source>
+        <target state="translated">Il parametro di intestazione jwk della prova DPoP non deve contenere materiale della chiave privata.</target>
+        <note />
+      </trans-unit>
+      <trans-unit id="DPOP_PROOF_SIGNATURE_INVALID">
+        <source>The DPoP proof signature does not verify with the public key in the jwk header parameter.</source>
+        <target state="translated">La firma della prova DPoP non può essere verificata con la chiave pubblica nel parametro di intestazione jwk.</target>
+        <note />
+      </trans-unit>
+      <trans-unit id="DPOP_PROOF_HTM_MISMATCH">
+        <source>The DPoP proof htm claim does not match the HTTP request method.</source>
+        <target state="translated">L'attestazione htm della prova DPoP non corrisponde al metodo della richiesta HTTP.</target>
+        <note />
+      </trans-unit>
+      <trans-unit id="DPOP_PROOF_HTU_MISMATCH">
+        <source>The DPoP proof htu claim does not match the HTTP request URI.</source>
+        <target state="translated">L'attestazione htu della prova DPoP non corrisponde all'URI della richiesta HTTP.</target>
+        <note />
+      </trans-unit>
+      <trans-unit id="DPOP_PROOF_NONCE_MISMATCH">
+        <source>The DPoP proof must carry the current server-provided nonce.</source>
+        <target state="translated">La prova DPoP deve riportare il nonce attuale fornito dal server.</target>
+        <note />
+      </trans-unit>
+      <trans-unit id="DPOP_PROOF_TIME_WINDOW">
+        <source>The DPoP proof creation time is outside the acceptable window.</source>
+        <target state="translated">L'ora di creazione della prova DPoP non rientra nell'intervallo accettabile.</target>
+        <note />
+      </trans-unit>
+      <trans-unit id="DPOP_PROOF_REQUIRED">
+        <source>The client is registered to always use DPoP and must send a DPoP proof header.</source>
+        <target state="translated">Il client è registrato per usare sempre DPoP e deve inviare un'intestazione di prova DPoP.</target>
+        <note />
+      </trans-unit>
+      <trans-unit id="DPOP_PROOF_REPLAYED">
+        <source>The DPoP proof has already been used.</source>
+        <target state="translated">La prova DPoP è già stata usata.</target>
+        <note />
+      </trans-unit>
+      <trans-unit id="DPOP_PROOF_ATH_MISMATCH">
+        <source>The DPoP proof ath claim does not match the presented access token.</source>
+        <target state="translated">L'attestazione ath della prova DPoP non corrisponde al token di accesso presentato.</target>
+        <note />
+      </trans-unit>
+      <trans-unit id="DPOP_JKT_MALFORMED">
+        <source>The dpop_jkt parameter is not a base64url-encoded SHA-256 JWK thumbprint.</source>
+        <target state="translated">Il parametro dpop_jkt non è un'identificazione personale JWK SHA-256 codificata in base64url.</target>
+        <note />
+      </trans-unit>
+      <trans-unit id="DPOP_JKT_MISMATCH">
+        <source>The DPoP proof key does not match the key bound to the authorization code.</source>
+        <target state="translated">La chiave della prova DPoP non corrisponde alla chiave associata al codice di autorizzazione.</target>
+        <note />
+      </trans-unit>
+      <trans-unit id="DPOP_REFRESH_PROOF_REQUIRED">
+        <source>The refresh token is bound to a DPoP key and must be presented with a matching DPoP proof.</source>
+        <target state="translated">Il token di aggiornamento è associato a una chiave DPoP e deve essere presentato con una prova DPoP corrispondente.</target>
+        <note />
+      </trans-unit>
+      <trans-unit id="INVALID_GRANT">
+        <source>The provided grant is invalid, expired, or revoked.</source>
+        <target state="translated">La concessione fornita non è valida, è scaduta o è stata revocata.</target>
+        <note />
+      </trans-unit>
+      <trans-unit id="PKCE_VERIFIER_MISMATCH">
+        <source>The code_verifier does not match the code_challenge.</source>
+        <target state="translated">Il code_verifier non corrisponde al code_challenge.</target>
+        <note />
+      </trans-unit>
+      <trans-unit id="PKCE_VERIFIER_REQUIRED">
+        <source>A code_verifier is required for this authorization code.</source>
+        <target state="new">A code_verifier is required for this authorization code.</target>
+        <note />
+      </trans-unit>
+      <trans-unit id="PKCE_VERIFIER_INVALID">
+        <source>The code_verifier must be 43 to 128 unreserved ASCII characters (ALPHA / DIGIT / '-' / '.' / '_' / '~').</source>
+        <target state="new">The code_verifier must be 43 to 128 unreserved ASCII characters (ALPHA / DIGIT / '-' / '.' / '_' / '~').</target>
+        <note />
+      </trans-unit>
+      <trans-unit id="PKCE_VERIFIER_UNEXPECTED">
+        <source>A code_verifier was sent but the authorization request carried no code_challenge.</source>
+        <target state="new">A code_verifier was sent but the authorization request carried no code_challenge.</target>
+        <note />
+      </trans-unit>
+      <trans-unit id="CODE_CHALLENGE_INVALID">
+        <source>The code_challenge must be 43 to 128 unreserved ASCII characters (ALPHA / DIGIT / '-' / '.' / '_' / '~').</source>
+        <target state="new">The code_challenge must be 43 to 128 unreserved ASCII characters (ALPHA / DIGIT / '-' / '.' / '_' / '~').</target>
+        <note />
+      </trans-unit>
+      <trans-unit id="CODE_CHALLENGE_METHOD_NOT_ALLOWED">
+        <source>The code_challenge_method '{value}' is not allowed; use 'S256'.</source>
+        <target state="new">The code_challenge_method '{value}' is not allowed; use 'S256'.</target>
+        <note />
+      </trans-unit>
+      <trans-unit id="INVALID_SCOPE">
+        <source>The requested scope is not allowed for this client.</source>
+        <target state="translated">L'ambito richiesto non è consentito per questo client.</target>
+        <note />
+      </trans-unit>
+      <trans-unit id="INVALID_TARGET">
+        <source>The requested resource is invalid, missing, unknown, or malformed.</source>
+        <target state="translated">La risorsa richiesta non è valida, manca, è sconosciuta o non è formata correttamente.</target>
+        <note />
+      </trans-unit>
+      <trans-unit id="UNAUTHORIZED_GRANT_TYPE">
+        <source>The client is not authorized to use this grant type.</source>
+        <target state="translated">Il client non è autorizzato a usare questo tipo di concessione.</target>
+        <note />
+      </trans-unit>
+      <trans-unit id="ACCESS_DENIED">
+        <source>The resource owner or authorization server denied the request.</source>
+        <target state="translated">Il proprietario della risorsa o il server di autorizzazione ha negato la richiesta.</target>
+        <note />
+      </trans-unit>
+      <trans-unit id="INVALID_REDIRECT_URI">
+        <source>The redirect_uri does not match any registered URI.</source>
+        <target state="translated">La redirect_uri non corrisponde a nessun URI registrato.</target>
+        <note />
+      </trans-unit>
+      <trans-unit id="USER_CONSENT_REQUIRED">
+        <source>User consent is required.</source>
+        <target state="translated">Il consenso dell'utente è necessario.</target>
+        <note />
+      </trans-unit>
+      <trans-unit id="USER_AUTHENTICATION_REQUIRED">
+        <source>User authentication is required.</source>
+        <target state="translated">L'autenticazione dell'utente è necessaria.</target>
+        <note />
+      </trans-unit>
+      <trans-unit id="AUTHORIZATION_PENDING">
+        <source>The authorization request is still pending.</source>
+        <target state="translated">La richiesta di autorizzazione è ancora in sospeso.</target>
+        <note />
+      </trans-unit>
+      <trans-unit id="SLOW_DOWN">
+        <source>The polling interval is too short. Increase the interval and retry.</source>
+        <target state="translated">L'intervallo di polling è troppo breve. Aumentare l'intervallo e riprovare.</target>
+        <note />
+      </trans-unit>
+      <trans-unit id="INVALID_PROMPT_COMBINATION">
+        <source>The '{0}' prompt value cannot be combined with other values.</source>
+        <target state="translated">Il valore di prompt '{0}' non può essere combinato con altri valori.</target>
+        <note />
+      </trans-unit>
+      <trans-unit id="UNSUPPORTED_PROMPT">
+        <source>The '{0}' prompt value is not supported for this client.</source>
+        <target state="translated">Il valore di prompt '{0}' non è supportato per questo client.</target>
+        <note />
+      </trans-unit>
+      <trans-unit id="USER_IDENTITY_REQUIRED">
+        <source>A valid user identity is required for this request.</source>
+        <target state="translated">Per questa richiesta è necessaria un'identità utente valida.</target>
+        <note />
+      </trans-unit>
+      <trans-unit id="INVALID_AUTHORIZATION_DETAILS_JSON">
+        <source>The authorization_details parameter is not a valid JSON document.</source>
+        <target state="translated">Il parametro authorization_details non è un documento JSON valido.</target>
+        <note />
+      </trans-unit>
+      <trans-unit id="INVALID_AUTHORIZATION_DETAILS_ARRAY">
+        <source>The authorization_details parameter must be a JSON array.</source>
+        <target state="translated">Il parametro authorization_details deve essere una matrice JSON.</target>
+        <note />
+      </trans-unit>
+      <trans-unit id="INVALID_AUTHORIZATION_DETAILS_OBJECT">
+        <source>Every authorization_details element must be a JSON object.</source>
+        <target state="translated">Ogni elemento authorization_details deve essere un oggetto JSON.</target>
+        <note />
+      </trans-unit>
+      <trans-unit id="INVALID_AUTHORIZATION_DETAILS_TYPE_MEMBER">
+        <source>Every authorization_details object must carry a string type member.</source>
+        <target state="translated">Ogni oggetto authorization_details deve includere un membro type di tipo stringa.</target>
+        <note />
+      </trans-unit>
+      <trans-unit id="INVALID_AUTHORIZATION_DETAILS_TYPE_UNSUPPORTED">
+        <source>The authorization details type '{0}' is not supported.</source>
+        <target state="translated">Il tipo di dettagli di autorizzazione '{0}' non è supportato.</target>
+        <note />
+      </trans-unit>
+      <trans-unit id="INVALID_AUTHORIZATION_DETAILS_NARROWING">
+        <source>The requested authorization details exceed the granted authorization details.</source>
+        <target state="new">The requested authorization details exceed the granted authorization details.</target>
+        <note />
+      </trans-unit>
+      <trans-unit id="REQUIRED_SETTING_MISSING">
+        <source>{0} is enabled but {1} is not set.</source>
+        <target state="translated">{0} è abilitato, ma {1} non è impostato.</target>
+        <note />
+      </trans-unit>
+      <trans-unit id="ABSOLUTE_URI_REQUIRED">
+        <source>{0} must be an absolute URI.</source>
+        <target state="translated">{0} deve essere un URI assoluto.</target>
+        <note />
+      </trans-unit>
+      <trans-unit id="MISSING_DEPENDENT_SETTING">
+        <source>{0} is set but {1} is not set.</source>
+        <target state="translated">{0} è impostato, ma {1} non lo è.</target>
+        <note />
+      </trans-unit>
+      <trans-unit id="BACK_CHANNEL_LOGOUT_REQUIRES_SCHEDULING">
+        <source>Back-channel logout requires Scheduling.</source>
+        <target state="translated">Il back-channel logout richiede Scheduling.</target>
+        <note />
+      </trans-unit>
+      <trans-unit id="INVALID_REQUEST">
+        <source>The request is malformed or missing a required parameter.</source>
+        <target state="translated">La richiesta non è formata correttamente oppure manca un parametro obbligatorio.</target>
+        <note />
+      </trans-unit>
+      <trans-unit id="INVALID_CLIENT">
+        <source>Client authentication failed.</source>
+        <target state="translated">Autenticazione del client non riuscita.</target>
+        <note />
+      </trans-unit>
+      <trans-unit id="CONSENT_REQUIRED">
+        <source>The authorization server requires end-user consent.</source>
+        <target state="translated">Il server di autorizzazione richiede il consenso dell'utente finale.</target>
+        <note />
+      </trans-unit>
+      <trans-unit id="LOGIN_REQUIRED">
+        <source>The authorization server requires end-user authentication.</source>
+        <target state="translated">Il server di autorizzazione richiede l'autenticazione dell'utente finale.</target>
+        <note />
+      </trans-unit>
+      <trans-unit id="EXPIRED_TOKEN">
+        <source>The provided token has expired.</source>
+        <target state="translated">Il token fornito è scaduto.</target>
+        <note />
+      </trans-unit>
+      <trans-unit id="INTERACTION_REQUIRED">
+        <source>The end-user must interact with the authorization server to continue.</source>
+        <target state="translated">L'utente finale deve interagire con il server di autorizzazione per continuare.</target>
+        <note />
+      </trans-unit>
+      <trans-unit id="ACCOUNT_SELECTION_REQUIRED">
+        <source>The end-user must select an account to continue.</source>
+        <target state="translated">L'utente finale deve selezionare un account per continuare.</target>
+        <note />
+      </trans-unit>
+      <trans-unit id="INVALID_AUTHORIZATION_DETAILS">
+        <source>The authorization_details parameter is invalid.</source>
+        <target state="translated">Il parametro authorization_details non è valido.</target>
+        <note />
+      </trans-unit>
+      <trans-unit id="INVALID_CLIENT_METADATA">
+        <source>The client registration metadata is invalid.</source>
+        <target state="translated">I metadati di registrazione del client non sono validi.</target>
+        <note />
+      </trans-unit>
+      <trans-unit id="INVALID_DPOP_PROOF">
+        <source>The DPoP proof JWT is invalid.</source>
+        <target state="translated">Il JWT della prova DPoP non è valido.</target>
+        <note />
+      </trans-unit>
+      <trans-unit id="INVALID_REQUEST_OBJECT">
+        <source>The request object is invalid.</source>
+        <target state="translated">L'oggetto richiesta non è valido.</target>
+        <note />
+      </trans-unit>
+      <trans-unit id="INVALID_REQUEST_URI">
+        <source>The request_uri does not resolve to a valid request object.</source>
+        <target state="translated">La request_uri non viene risolta in un oggetto richiesta valido.</target>
+        <note />
+      </trans-unit>
+      <trans-unit id="INVALID_SOFTWARE_STATEMENT">
+        <source>The software statement is invalid.</source>
+        <target state="translated">La dichiarazione software non è valida.</target>
+        <note />
+      </trans-unit>
+      <trans-unit id="UNAPPROVED_SOFTWARE_STATEMENT">
+        <source>The software statement is not approved for use.</source>
+        <target state="translated">La dichiarazione software non è approvata per l'uso.</target>
+        <note />
+      </trans-unit>
+      <trans-unit id="REGISTRATION_NOT_SUPPORTED">
+        <source>The authorization server does not support dynamic client registration.</source>
+        <target state="translated">Il server di autorizzazione non supporta la registrazione dinamica del client.</target>
+        <note />
+      </trans-unit>
+      <trans-unit id="REQUEST_NOT_SUPPORTED">
+        <source>The authorization server does not support the request parameter.</source>
+        <target state="translated">Il server di autorizzazione non supporta il parametro request.</target>
+        <note />
+      </trans-unit>
+      <trans-unit id="REQUEST_URI_NOT_SUPPORTED">
+        <source>The authorization server does not support the request_uri parameter.</source>
+        <target state="translated">Il server di autorizzazione non supporta il parametro request_uri.</target>
+        <note />
+      </trans-unit>
+      <trans-unit id="REGISTRATION_REDIRECT_URIS_REQUIRED">
+        <source>redirect_uris is required.</source>
+        <target state="new">redirect_uris is required.</target>
+        <note />
+      </trans-unit>
+      <trans-unit id="REGISTRATION_APPLICATION_TYPE_INVALID">
+        <source>application_type must be web or native, not '{value}'.</source>
+        <target state="new">application_type must be web or native, not '{value}'.</target>
+        <note />
+      </trans-unit>
+      <trans-unit id="REGISTRATION_REDIRECT_URI_NOT_ABSOLUTE">
+        <source>redirect_uris entry is not an absolute URI: '{value}'.</source>
+        <target state="new">redirect_uris entry is not an absolute URI: '{value}'.</target>
+        <note />
+      </trans-unit>
+      <trans-unit id="REGISTRATION_REDIRECT_URI_FRAGMENT">
+        <source>redirect_uris entry must not contain a fragment: '{value}'.</source>
+        <target state="new">redirect_uris entry must not contain a fragment: '{value}'.</target>
+        <note />
+      </trans-unit>
+      <trans-unit id="REGISTRATION_REDIRECT_URI_USERINFO">
+        <source>redirect_uris entry must not contain userinfo: '{value}'.</source>
+        <target state="new">redirect_uris entry must not contain userinfo: '{value}'.</target>
+        <note />
+      </trans-unit>
+      <trans-unit id="REGISTRATION_REDIRECT_URI_HTTPS_REQUIRED">
+        <source>web clients must register https redirect URIs: '{value}'.</source>
+        <target state="new">web clients must register https redirect URIs: '{value}'.</target>
+        <note />
+      </trans-unit>
+      <trans-unit id="REGISTRATION_REDIRECT_URI_LOOPBACK_FORBIDDEN">
+        <source>web clients must not register loopback redirect URIs.</source>
+        <target state="new">web clients must not register loopback redirect URIs.</target>
+        <note />
+      </trans-unit>
+      <trans-unit id="REGISTRATION_REDIRECT_URI_LOOPBACK_REQUIRED">
+        <source>native http redirect URIs must use loopback IP literals: '{value}'.</source>
+        <target state="new">native http redirect URIs must use loopback IP literals: '{value}'.</target>
+        <note />
+      </trans-unit>
+      <trans-unit id="REGISTRATION_REDIRECT_URI_LOCALHOST_FORBIDDEN">
+        <source>native private scheme redirect URIs must not use the localhost host: '{value}'.</source>
+        <target state="new">native private scheme redirect URIs must not use the localhost host: '{value}'.</target>
+        <note />
+      </trans-unit>
+      <trans-unit id="REGISTRATION_POST_LOGOUT_URI_INVALID">
+        <source>post_logout_redirect_uris entry is not an absolute fragment-free URI: '{value}'.</source>
+        <target state="new">post_logout_redirect_uris entry is not an absolute fragment-free URI: '{value}'.</target>
+        <note />
+      </trans-unit>
+      <trans-unit id="REGISTRATION_METADATA_URI_INVALID">
+        <source>'{name}' must be an absolute https URI without a fragment: '{value}'.</source>
+        <target state="new">'{name}' must be an absolute https URI without a fragment: '{value}'.</target>
+        <note />
+      </trans-unit>
+      <trans-unit id="REGISTRATION_RESPONSE_TYPE_UNSUPPORTED">
+        <source>unsupported response_type: '{value}'.</source>
+        <target state="new">unsupported response_type: '{value}'.</target>
+        <note />
+      </trans-unit>
+      <trans-unit id="REGISTRATION_RESPONSE_TYPE_GRANT_REQUIRED">
+        <source>response_type '{value}' requires grant_types '{required}'.</source>
+        <target state="new">response_type '{value}' requires grant_types '{required}'.</target>
+        <note />
+      </trans-unit>
+      <trans-unit id="REGISTRATION_TOKEN_AUTH_METHOD_NOT_ALLOWED">
+        <source>token_endpoint_auth_method '{value}' is not among the server's allowed methods.</source>
+        <target state="new">token_endpoint_auth_method '{value}' is not among the server's allowed methods.</target>
+        <note />
+      </trans-unit>
+      <trans-unit id="REGISTRATION_DEFAULT_MAX_AGE_INVALID">
+        <source>default_max_age must be an integer between 0 and 2147483647: '{value}'.</source>
+        <target state="new">default_max_age must be an integer between 0 and 2147483647: '{value}'.</target>
+        <note />
+      </trans-unit>
+      <trans-unit id="REGISTRATION_JWKS_EXCLUSIVE">
+        <source>jwks and jwks_uri are mutually exclusive.</source>
+        <target state="new">jwks and jwks_uri are mutually exclusive.</target>
+        <note />
+      </trans-unit>
+      <trans-unit id="REGISTRATION_JWKS_NOT_OBJECT">
+        <source>jwks must be a JSON Web Key Set document (a JSON object).</source>
+        <target state="new">jwks must be a JSON Web Key Set document (a JSON object).</target>
+        <note />
+      </trans-unit>
+      <trans-unit id="REGISTRATION_SECTOR_URI_INVALID">
+        <source>sector_identifier_uri must be an absolute https URI.</source>
+        <target state="new">sector_identifier_uri must be an absolute https URI.</target>
+        <note />
+      </trans-unit>
+      <trans-unit id="REGISTRATION_SECTOR_URI_FETCH_FAILED">
+        <source>sector_identifier_uri could not be fetched.</source>
+        <target state="new">sector_identifier_uri could not be fetched.</target>
+        <note />
+      </trans-unit>
+      <trans-unit id="REGISTRATION_SECTOR_URI_NOT_ARRAY">
+        <source>sector_identifier_uri returned a non-array document.</source>
+        <target state="new">sector_identifier_uri returned a non-array document.</target>
+        <note />
+      </trans-unit>
+      <trans-unit id="REGISTRATION_SECTOR_URI_EMPTY">
+        <source>sector_identifier_uri returned an empty redirect_uris array.</source>
+        <target state="new">sector_identifier_uri returned an empty redirect_uris array.</target>
+        <note />
+      </trans-unit>
+      <trans-unit id="REGISTRATION_SECTOR_URI_MEMBER_REQUIRED">
+        <source>redirect URI is not a member of the sector_identifier_uri document: '{value}'.</source>
+        <target state="new">redirect URI is not a member of the sector_identifier_uri document: '{value}'.</target>
+        <note />
+      </trans-unit>
+      <trans-unit id="REGISTRATION_URI_HOST_MISMATCH">
+        <source>'{name}' host does not match any redirect_uris host.</source>
+        <target state="new">'{name}' host does not match any redirect_uris host.</target>
+        <note />
+      </trans-unit>
+      <trans-unit id="CLAIMS_PARAMETER_NOT_VALID">
+        <source>The claims parameter is not a valid JSON object.</source>
+        <target state="new">The claims parameter is not a valid JSON object.</target>
+        <note />
+      </trans-unit>
+      <trans-unit id="REGISTRATION_INITIAL_ACCESS_TOKEN_INVALID">
+        <source>The initial access token is invalid or absent.</source>
+        <target state="new">The initial access token is invalid or absent.</target>
+        <note />
+      </trans-unit>
+      <trans-unit id="REGISTRATION_FIELDS_SERVER_MANAGED">
+        <source>registration_access_token, registration_client_uri, client_id_issued_at, and client_secret_expires_at are server-managed and must not be submitted.</source>
+        <target state="new">registration_access_token, registration_client_uri, client_id_issued_at, and client_secret_expires_at are server-managed and must not be submitted.</target>
+        <note />
+      </trans-unit>
+      <trans-unit id="REGISTRATION_CLIENT_ID_MISMATCH">
+        <source>client_id is required and must match the registered client.</source>
+        <target state="new">client_id is required and must match the registered client.</target>
+        <note />
+      </trans-unit>
+      <trans-unit id="REGISTRATION_CLIENT_SECRET_MISMATCH">
+        <source>client_secret does not match the registered credential.</source>
+        <target state="new">client_secret does not match the registered credential.</target>
+        <note />
+      </trans-unit>
+      <trans-unit id="SOFTWARE_STATEMENT_NOT_WELL_FORMED">
+        <source>software_statement is not a well-formed JWS.</source>
+        <target state="new">software_statement is not a well-formed JWS.</target>
+        <note />
+      </trans-unit>
+      <trans-unit id="SOFTWARE_STATEMENT_ISSUER_NOT_APPROVED">
+        <source>software_statement issuer is not approved.</source>
+        <target state="new">software_statement issuer is not approved.</target>
+        <note />
+      </trans-unit>
+      <trans-unit id="REQUEST_OBJECT_SIGNING_ALG_NOT_SUPPORTED">
+        <source>The request_object_signing_alg '{value}' is not supported by the authorization server.</source>
+        <target state="new">The request_object_signing_alg '{value}' is not supported by the authorization server.</target>
+        <note />
+      </trans-unit>
+      <trans-unit id="SERVER_ERROR">
+        <source>The authorization server encountered an unexpected condition.</source>
+        <target state="translated">Il server di autorizzazione ha rilevato una condizione imprevista.</target>
+        <note />
+      </trans-unit>
+      <trans-unit id="UNAUTHORIZED_CLIENT">
+        <source>The client is not authorized to use this method.</source>
+        <target state="translated">Il client non è autorizzato a usare questo metodo.</target>
+        <note />
+      </trans-unit>
+      <trans-unit id="UNSUPPORTED_GRANT_TYPE">
+        <source>The authorization grant type is not supported by the authorization server.</source>
+        <target state="translated">Il tipo di concessione di autorizzazione non è supportato dal server di autorizzazione.</target>
+        <note />
+      </trans-unit>
+      <trans-unit id="UNSUPPORTED_RESPONSE_TYPE">
+        <source>The authorization server does not support obtaining an authorization code using this method.</source>
+        <target state="translated">Il server di autorizzazione non supporta l'ottenimento di un codice di autorizzazione con questo metodo.</target>
+        <note />
+      </trans-unit>
+      <trans-unit id="UNSUPPORTED_TOKEN_TYPE">
+        <source>The requested token type is not supported.</source>
+        <target state="translated">Il tipo di token richiesto non è supportato.</target>
+        <note />
+      </trans-unit>
+      <trans-unit id="USE_DPOP_NONCE">
+        <source>The DPoP proof must carry the server-issued nonce.</source>
+        <target state="translated">La prova DPoP deve riportare il nonce rilasciato dal server.</target>
+        <note />
+      </trans-unit>
+      <trans-unit id="LOGOUT_PAGE_TITLE">
+        <source>Logging out</source>
+        <target state="translated">Disconnessione</target>
+        <note />
+      </trans-unit>
+      <trans-unit id="LOGOUT_PAGE_TEXT">
+        <source>Logging out…</source>
+        <target state="translated">Disconnessione in corso…</target>
+        <note />
+      </trans-unit>
+      <trans-unit id="LOGOUT_PAGE_CONTINUE">
+        <source>Continue</source>
+        <target state="translated">Continua</target>
+        <note />
+      </trans-unit>
+    </body>
+  </file>
+</xliff>

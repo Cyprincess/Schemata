@@ -3,6 +3,7 @@ using Microsoft.AspNetCore.WebUtilities;
 using Schemata.Abstractions.Advisors;
 using Schemata.Abstractions.Entities;
 using Schemata.Abstractions.Resource;
+using Schemata.Resource.Skeleton.Advisors;
 
 namespace Schemata.Resource.Foundation.Advisors;
 

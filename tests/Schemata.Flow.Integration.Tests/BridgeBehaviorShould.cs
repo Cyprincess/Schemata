@@ -33,8 +33,15 @@ public sealed class BridgeBehaviorShould : IClassFixture<EfCoreFlowFixture>
         var order   = await CreateOrderAsync();
         var process = await StartAsync(order);
         await CompleteAsync(process);
-        var token   = await ReadTokenAsync(process.Name!);
+        var token   = await ReadTokenAsync(process.CanonicalName!);
         Assert.Equal("Await_Review", token.WaitingAtName);
+
+        using (var scope = _fixture.CreateScope()) {
+            await scope.ServiceProvider.GetRequiredService<IProcessRegistry>()
+                .RegisterAsync<ProcessVersionShould.Original>(configure: c => {
+                    c.Name = nameof(ApprovalProcess); c.Version = "replacement"; c.IsLatest = true;
+                });
+        }
 
         var dispatch = new EventDispatchContext();
         dispatch.SetSubscriptions([
@@ -51,7 +58,7 @@ public sealed class BridgeBehaviorShould : IClassFixture<EfCoreFlowFixture>
             await handler.HandleAsync(new ApprovalPayload { Approved = true }, CancellationToken.None);
         }
 
-        var advanced = await ReadTokenAsync(process.Name!);
+        var advanced = await ReadTokenAsync(process.CanonicalName!);
         Assert.Equal("Approved", advanced.StateName);
         Assert.Null(advanced.WaitingAtName);
     }
@@ -92,6 +99,6 @@ public sealed class BridgeBehaviorShould : IClassFixture<EfCoreFlowFixture>
         var       repository = scope.ServiceProvider.GetRequiredService<IRepository<SchemataProcessToken>>();
         var token = await repository.FirstOrDefaultAsync(query => query.Where(current => current.Process == process));
         Assert.NotNull(token);
-        return token!;
+        return token;
     }
 }

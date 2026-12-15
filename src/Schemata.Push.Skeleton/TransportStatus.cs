@@ -14,4 +14,7 @@ public enum TransportStatus
 
     /// <summary>The transport attempted delivery and failed.</summary>
     Failed,
+
+    /// <summary>The push service reported the subscription is expired or gone.</summary>
+    Expired,
 }

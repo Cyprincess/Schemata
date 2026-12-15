@@ -3,7 +3,7 @@ namespace Schemata.Flow.Foundation;
 /// <summary>
 ///     AIP-136 custom-method verb constants for Flow process operations, matching the verbs declared
 ///     by the Flow resource registrations and carried by the
-///     <see cref="Schemata.Messaging.Skeleton.Commands.ResourceMethodRequest{TEntity,TRequest,TResponse}" />
+///     <see cref="Schemata.Resource.Skeleton.Commands.ResourceMethodRequest{TEntity,TRequest,TResponse}" />
 ///     envelopes.
 /// </summary>
 public static class FlowOperations

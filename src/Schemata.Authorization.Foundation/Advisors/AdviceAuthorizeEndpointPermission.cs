@@ -22,8 +22,10 @@ public static class AdviceAuthorizeEndpointPermission
 /// </summary>
 /// <typeparam name="TApp">The application entity type.</typeparam>
 /// <seealso cref="AdviceRequestEndpointPermission{TApp}" />
-public sealed class AdviceAuthorizeEndpointPermission<TApp>(IApplicationManager<TApp> manager) : IAuthorizeAdvisor<TApp>
+public sealed class AdviceAuthorizeEndpointPermission<TApp>(IApplicationManager<TApp> manager)
+    : IAuthorizeAdvisor<TApp>, IPushedAuthorizeAdvisor<TApp>
     where TApp : SchemataApplication
+
 {
     #region IAuthorizeAdvisor<TApp> Members
 
@@ -34,7 +36,7 @@ public sealed class AdviceAuthorizeEndpointPermission<TApp>(IApplicationManager<
         AuthorizeContext<TApp> authz,
         CancellationToken      ct = default
     ) {
-        await PermissionAdvice.RequireAsync(
+        await Permissions.RequireAsync(
             manager, authz.Application, PermissionPrefixes.Endpoint + Endpoints.Authorize, ct,
             code: 403,
             configure: exception => {

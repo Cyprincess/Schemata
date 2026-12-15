@@ -1,38 +1,43 @@
 using System;
+using System.Collections.Generic;
+using System.Threading;
+using System.Threading.Tasks;
+using Microsoft.AspNetCore.Http;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Options;
-using Schemata.Abstractions.Exceptions;
+using Schemata.Tenancy.Foundation.Middlewares;
 using Schemata.Tenancy.Skeleton;
 using Schemata.Tenancy.Skeleton.Entities;
+using Schemata.Tenancy.Skeleton.Tenancy;
 
 namespace Schemata.Tenancy.Foundation.Services;
 
 /// <summary>
-///     Per-tenant <see cref="IServiceProvider" /> factory that caches one provider per tenant
-///     holding tenant-specific singletons (tenant entity, accessor, registered overrides).
-///     Host services resolve through <see cref="TenantCompositeServiceProvider" />.
+///     Acquires version-keyed tenant providers after an authoritative lookup in a fresh host scope.
 /// </summary>
 /// <typeparam name="TTenant">The tenant entity type.</typeparam>
 /// <remarks>
 ///     <para>
-///         Tenant overrides must be Singleton; Scoped/Transient and open-generic descriptors are
-///         rejected while building the tenant container. Tenant singleton constructors may safely
-///         capture host singletons. A host Scoped or Transient service resolved through fallback is
-///         retained by the tenant singleton for the tenant provider's lifetime.
+///         Tenant registrations retain Singleton, Scoped or Transient lifetime across both closed
+///         and open-generic service descriptors. Tenant singleton dependencies resolve through the
+///         root composite; scoped and transient dependencies resolve through their paired
+///         tenant/host scope.
 ///     </para>
 ///     <para>
 ///         Overrides win for tenant-side top-level resolution. Host service constructors resolve
-///         from the host container, so their dependencies are not tenant-overridable. Tenant-aware
-///         host services should consult <see cref="ITenantContextAccessor{TTenant}" /> at call time.
+///         from the host container, so their dependencies are not tenant-overridable.
+///         Host singletons resolve TenantIdentity from the final invocation provider at call time.
 ///         <see cref="ITenantContextAccessor{TTenant}.GetBaseServiceProviderAsync" /> returns the
 ///         host root provider.
 ///     </para>
 ///     <para>
 ///         Keyed services resolve from tenant overrides before the host root. A keyed
-///         <see cref="System.Collections.Generic.IEnumerable{T}" /> resolves the tenant collection
-///         when it contains a matching key and otherwise resolves the host collection. Non-keyed
-///         <see cref="System.Collections.Generic.IEnumerable{T}" /> resolution keeps host-first
-///         concatenation with tenant additions after it.
+///         <see cref="IEnumerable{T}" /> resolves the tenant collection when it contains a matching
+///         key and otherwise resolves the host collection. Non-keyed <see cref="IEnumerable{T}" />
+///         resolution keeps host-first concatenation with tenant additions after it, except that
+///         a concrete implementation type resolved from both providers keeps only the tenant
+///         instance and the options families <c>IConfigureOptions&lt;&gt;</c> /
+///         <c>IPostConfigureOptions&lt;&gt;</c> / <c>IValidateOptions&lt;&gt;</c> always compose.
 ///     </para>
 /// </remarks>
 public class SchemataTenantServiceProviderFactory<TTenant> : ITenantServiceProviderFactory<TTenant>
@@ -55,14 +60,24 @@ public class SchemataTenantServiceProviderFactory<TTenant> : ITenantServiceProvi
 
     #region ITenantServiceProviderFactory<TTenant> Members
 
-    public ITenantProviderLease CreateServiceProvider(ITenantContextAccessor<TTenant> accessor) {
-        if (accessor.Tenant is not { } tenant) {
-            throw new TenantResolveException();
+    public async ValueTask<ITenantProviderLease> CreateServiceProviderAsync(Guid identifier, CancellationToken ct = default) {
+        var httpContext     = _root.GetService<IHttpContextAccessor>()?.HttpContext;
+        var requestServices = httpContext?.Features.Get<ITenantRequestBinding>()?.Original
+                           ?? httpContext?.RequestServices;
+        var requestManager  = requestServices?.GetService<ITenantManager<TTenant>>();
+
+        TTenant? tenant;
+        if (requestManager is not null) {
+            tenant = await requestManager.FindByTenantId(identifier, ct);
+        } else {
+            await using var bootstrap = _root.CreateAsyncScope();
+            var manager = bootstrap.ServiceProvider.GetRequiredService<ITenantManager<TTenant>>();
+            tenant = await manager.FindByTenantId(identifier, ct);
         }
 
+        if (tenant is null) throw new TenantResolveException();
         var id = tenant.Uid.ToString();
-
-        return _cache.Lease(id, () => Build(id, tenant));
+        return await _cache.LeaseVersionAsync(id, tenant.Timestamp, () => Build(id, tenant), ct);
     }
 
     #endregion
@@ -71,6 +86,7 @@ public class SchemataTenantServiceProviderFactory<TTenant> : ITenantServiceProvi
         IServiceCollection overrides = new ServiceCollection();
 
         overrides.AddSingleton(tenant);
+        overrides.AddScoped(typeof(TenantIdentity), _ => new TenantIdentity(tenant.Uid));
         overrides.AddSingleton<ITenantContextAccessor<TTenant>>(_ => new TenantBoundContextAccessor<TTenant>(_root, tenant));
 
         if (_options.TenantOverrides.TryGetValue(id, out var tenantOverrides)) {
@@ -83,79 +99,74 @@ public class SchemataTenantServiceProviderFactory<TTenant> : ITenantServiceProvi
             apply(id, overrides, _root);
         }
 
-        TenantCompositeServiceProvider composite = null!;
-        ValidateAndWrapOverrides(id, overrides, () => composite);
+        TenantCompositeServiceProvider? composite = null;
+        var closedServices = new TenantClosedServices();
+        var (closed, openGenerics) = PartitionAndWrapOverrides(id, overrides, closedServices);
+        closed.AddScoped(_ => {
+            var provider = composite
+                ?? throw new InvalidOperationException($"Tenant '{id}' resolved its overrides before the tenant provider was built.");
+            return new TenantResolutionContext(provider, provider.Disposal);
+        });
 
-        var container = overrides.BuildServiceProvider();
-        composite = new(container, _root);
+        var container = closed.BuildServiceProvider();
+        composite = new(container, _root, openGenerics, closedServices);
         return composite;
     }
 
-    private static void ValidateAndWrapOverrides(
-        string                 id,
-        IServiceCollection     overrides,
-        Func<IServiceProvider> composite
+    private static (IServiceCollection Closed, TenantOpenGenericRegistry OpenGenerics) PartitionAndWrapOverrides(
+        string               id,
+        IServiceCollection   overrides,
+        TenantClosedServices closedServices
     ) {
+        IServiceCollection closed = new ServiceCollection();
+        var openEntries  = new List<OpenGenericEntry>();
+        var closedOrders = new Dictionary<Type, List<int>>();
+        var keyedOrders  = new Dictionary<(Type ServiceType, object ServiceKey), List<int>>();
+
         for (var i = 0; i < overrides.Count; i++) {
             var descriptor = overrides[i];
-            ValidateDescriptor(id, descriptor);
-            overrides[i] = WrapDescriptor(descriptor, composite);
-        }
-    }
+            var implType = descriptor.IsKeyedService
+                ? descriptor.KeyedImplementationType
+                : descriptor.ImplementationType;
 
-    private static void ValidateDescriptor(string id, ServiceDescriptor descriptor) {
-        if (descriptor.Lifetime != ServiceLifetime.Singleton) {
-            throw new InvalidOperationException(
-                $"Tenant override for '{id}' registered '{descriptor.ServiceType}' as {descriptor.Lifetime}; "
-              + "tenant-specific registrations must be Singleton. Resolve Scoped/Transient services "
-              + "from the host scope instead.");
-        }
+            if (descriptor.ServiceType.IsGenericTypeDefinition) {
+                if (implType is null
+                 || !implType.IsGenericTypeDefinition
+                 || implType.IsAbstract
+                 || implType.IsInterface
+                 || implType.GetGenericArguments().Length != descriptor.ServiceType.GetGenericArguments().Length) {
+                    throw new InvalidOperationException(
+                        $"Tenant override for '{id}' registered invalid open-generic service '{descriptor.ServiceType}'.");
+                }
 
-        var implementationType = descriptor.IsKeyedService
-            ? descriptor.KeyedImplementationType
-            : descriptor.ImplementationType;
-        if (descriptor.ServiceType.ContainsGenericParameters || implementationType?.ContainsGenericParameters == true) {
-            throw new InvalidOperationException(
-                $"Tenant override for '{id}' registered open-generic service '{descriptor.ServiceType}'; "
-              + "tenant-specific registrations must be closed types.");
-        }
-    }
-
-    private static ServiceDescriptor WrapDescriptor(
-        ServiceDescriptor      descriptor,
-        Func<IServiceProvider> composite
-    ) {
-        if (descriptor.IsKeyedService) {
-            if (descriptor.KeyedImplementationType is { } implementationType) {
-                return ServiceDescriptor.KeyedSingleton(
-                    descriptor.ServiceType,
-                    descriptor.ServiceKey,
-                    (_, _) => ActivatorUtilities.CreateInstance(composite(), implementationType)
-                );
+                openEntries.Add(new(i, descriptor, implType));
+                continue;
             }
 
-            if (descriptor.KeyedImplementationFactory is { } factory) {
-                return ServiceDescriptor.KeyedSingleton(
-                    descriptor.ServiceType,
-                    descriptor.ServiceKey,
-                    (_, key) => factory(composite(), key)
-                );
+            if (descriptor.ServiceType.ContainsGenericParameters || implType?.ContainsGenericParameters == true) {
+                throw new InvalidOperationException(
+                    $"Tenant override for '{id}' registered open-generic service '{descriptor.ServiceType}' with unsupported generic parameters.");
             }
 
-            return descriptor;
+            if (descriptor.IsKeyedService) {
+                if (descriptor.ServiceKey is { } key) {
+                    if (!keyedOrders.TryGetValue((descriptor.ServiceType, key), out var list)) {
+                        list = [];
+                        keyedOrders[(descriptor.ServiceType, key)] = list;
+                    }
+                    list.Add(i);
+                }
+            } else {
+                if (!closedOrders.TryGetValue(descriptor.ServiceType, out var list)) {
+                    list = [];
+                    closedOrders[descriptor.ServiceType] = list;
+                }
+                list.Add(i);
+            }
+
+            closed.Add(closedServices.Wrap(descriptor));
         }
 
-        if (descriptor.ImplementationType is { } type) {
-            return ServiceDescriptor.Singleton(
-                descriptor.ServiceType,
-                _ => ActivatorUtilities.CreateInstance(composite(), type)
-            );
-        }
-
-        if (descriptor.ImplementationFactory is { } implementationFactory) {
-            return ServiceDescriptor.Singleton(descriptor.ServiceType, _ => implementationFactory(composite()));
-        }
-
-        return descriptor;
+        return (closed, new TenantOpenGenericRegistry(openEntries, closedOrders, keyedOrders));
     }
 }

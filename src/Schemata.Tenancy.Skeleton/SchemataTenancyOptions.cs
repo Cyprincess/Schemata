@@ -15,8 +15,24 @@ public sealed class SchemataTenancyOptions
     /// <summary>Default sliding expiration applied to cached per-tenant service providers.</summary>
     public static readonly TimeSpan DefaultSlidingExpiration = TimeSpan.FromMinutes(30);
 
+    /// <summary>
+    ///     Default expiration applied to shared cross-scope tenant lookup snapshots
+    ///     (<see cref="TimeSpan.Zero" /> keeps cross-node resolution authoritative while per-request
+    ///     scoped reuse stays active).
+    /// </summary>
+    public static readonly TimeSpan DefaultSnapshotCacheExpiration = TimeSpan.Zero;
+
     /// <summary>Gets or sets the sliding expiration applied to each cached per-tenant provider.</summary>
     public TimeSpan ProviderSlidingExpiration { get; set; } = DefaultSlidingExpiration;
+
+    /// <summary>
+    ///     Gets or sets the absolute expiration applied to process-local shared tenant lookup
+    ///     snapshots across scopes. Defaults to <see cref="TimeSpan.Zero" /> (disabled) so
+    ///     resolution remains authoritative across nodes; set a positive duration to enable
+    ///     short-TTL process-local cross-request snapshot caching with generation-fenced
+    ///     post-commit invalidation.
+    /// </summary>
+    public TimeSpan SnapshotCacheExpiration { get; set; } = DefaultSnapshotCacheExpiration;
 
     /// <summary>Gets or sets the maximum number of per-tenant providers retained in the cache.</summary>
     public int ProviderMaxCapacity { get; set; } = DefaultMaxCapacity;

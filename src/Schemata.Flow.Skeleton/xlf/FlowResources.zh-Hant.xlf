@@ -1,0 +1,422 @@
+<?xml version="1.0" encoding="utf-8"?>
+<xliff xmlns="urn:oasis:names:tc:xliff:document:1.2" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" version="1.2" xsi:schemaLocation="urn:oasis:names:tc:xliff:document:1.2 xliff-core-1.2-transitional.xsd">
+  <file datatype="xml" source-language="en" target-language="zh-Hant" original="../FlowResources.resx">
+    <body>
+      <trans-unit id="INVALID_REFERENCE">
+        <source>'{value}' does not resolve to any registered resource type.</source>
+        <target state="translated">'{value}' 未解析至任何已註冊的資源型別。</target>
+        <note />
+      </trans-unit>
+      <trans-unit id="PROCESS_NAME_REQUIRED">
+        <source>Process name is required.</source>
+        <target state="translated">必須提供流程名稱。</target>
+        <note />
+      </trans-unit>
+      <trans-unit id="PROCESS_ALREADY_REGISTERED">
+        <source>Process definition '{name}' is already registered.</source>
+        <target state="translated">流程定義 '{name}' 已註冊。</target>
+        <note />
+      </trans-unit>
+      <trans-unit id="PROCESS_NOT_REGISTERED">
+        <source>Process definition '{name}' is not registered.</source>
+        <target state="translated">流程定義 '{name}' 未註冊。</target>
+        <note />
+      </trans-unit>
+      <trans-unit id="FLOW_EFFECT_OUTCOME_UNKNOWN">
+        <source>The outcome of external effect '{request}' recorded by task '{task}' in process '{name}' is unknown: the external system supports neither result query nor idempotent re-issue, so the effect may or may not have happened.</source>
+        <target state="new">The outcome of external effect '{request}' recorded by task '{task}' in process '{name}' is unknown: the external system supports neither result query nor idempotent re-issue, so the effect may or may not have happened.</target>
+        <note />
+      </trans-unit>
+      <trans-unit id="FLOW_EXPRESSION_INVALID">
+        <source>Condition expression '{expression}' is invalid.</source>
+        <target state="translated">條件運算式 '{expression}' 無效。</target>
+        <note />
+      </trans-unit>
+      <trans-unit id="FLOW_EXPRESSION_LANGUAGE_NOT_REGISTERED">
+        <source>Expression language '{language}' has no registered compiler.</source>
+        <target state="translated">運算式語言 '{language}' 沒有已註冊的編譯器。</target>
+        <note />
+      </trans-unit>
+      <trans-unit id="FLOW_EXPRESSION_LANGUAGE_REQUIRED">
+        <source>Process '{name}' declares string condition expressions; set Language on its process configuration.</source>
+        <target state="translated">流程 '{name}' 宣告了字串條件運算式;請在其流程設定上設定 Language。</target>
+        <note />
+      </trans-unit>
+      <trans-unit id="FLOW_RUNTIME_NOT_REGISTERED">
+        <source>Flow runtime '{engine}' is not registered with the host.</source>
+        <target state="translated">流程執行階段 '{engine}' 未在主機中註冊。</target>
+        <note />
+      </trans-unit>
+      <trans-unit id="PROCESS_MESSAGE_NOT_DEFINED">
+        <source>Message '{name}' is not defined on the process.</source>
+        <target state="translated">訊息 '{name}' 未在流程上定義。</target>
+        <note />
+      </trans-unit>
+      <trans-unit id="PROCESS_TOKEN_NOT_FOUND">
+        <source>Token '{token}' is not found on process '{process}'.</source>
+        <target state="translated">在流程 '{process}' 上找不到記號 '{token}'。</target>
+        <note />
+      </trans-unit>
+      <trans-unit id="PROCESS_TOKEN_NOT_READY">
+        <source>Token '{token}' is not in a ready state.</source>
+        <target state="translated">記號 '{token}' 未處於就緒狀態。</target>
+        <note />
+      </trans-unit>
+      <trans-unit id="PROCESS_TOKEN_AMBIGUOUS">
+        <source>Multiple ready tokens are available; specify one of: {tokens}.</source>
+        <target state="translated">有多個就緒記號可用;請指定其中一個:{tokens}。</target>
+        <note />
+      </trans-unit>
+      <trans-unit id="PROCESS_SOURCE_BINDING_AMBIGUOUS">
+        <source>Multiple source bindings match the supplied source type.</source>
+        <target state="translated">多個來源繫結與所提供的來源型別相符。</target>
+        <note />
+      </trans-unit>
+      <trans-unit id="PROCESS_SOURCE_BINDING_DUPLICATE">
+        <source>A process source binding is declared more than once.</source>
+        <target state="translated">流程來源繫結被宣告了一次以上。</target>
+        <note />
+      </trans-unit>
+      <trans-unit id="PROCESS_SOURCE_MEMBER_CONFLICT">
+        <source>Process source bindings target the same member.</source>
+        <target state="translated">流程來源繫結以同一成員為目標。</target>
+        <note />
+      </trans-unit>
+      <trans-unit id="PROCESS_SOURCE_MEMBER_INVALID">
+        <source>A process source binding member must be a writable instance property.</source>
+        <target state="translated">流程來源繫結成員必須是可寫入的執行個體屬性。</target>
+        <note />
+      </trans-unit>
+      <trans-unit id="STATE_MACHINE_REQUIRES_BPMN_ENGINE">
+        <source>Element '{element}' (type '{type}') requires the BPMN engine; use UseBpmn() instead of UseStateMachine().</source>
+        <target state="translated">元素 '{element}'(型別 '{type}')需要 BPMN 引擎;請使用 UseBpmn() 而不是 UseStateMachine()。</target>
+        <note />
+      </trans-unit>
+      <trans-unit id="FLOW_SOURCE_MODIFIED_CONCURRENTLY">
+        <source>Source '{name}' was modified concurrently; the flow transition was aborted.</source>
+        <target state="translated">來源 '{name}' 已被並行修改;流程轉換已中止。</target>
+        <note />
+      </trans-unit>
+      <trans-unit id="FLOW_TIMER_MISSING_VARIABLE">
+        <source>Flow timer job is missing the '{variable}' variable.</source>
+        <target state="translated">流程計時器工作缺少 '{variable}' 變數。</target>
+        <note />
+      </trans-unit>
+      <trans-unit id="FLOW_TIMER_REQUIRES_SCHEDULING">
+        <source>Process '{name}' reached a timer catch, which requires Scheduling.</source>
+        <target state="translated">流程 '{name}' 到達了計時器攔截點,這需要 Scheduling。</target>
+        <note />
+      </trans-unit>
+      <trans-unit id="FLOW_TIMER_STALE_FIRING">
+        <source>Timer firing for '{element}' in process '{name}' is stale: its registration was cancelled or replaced by a newer generation.</source>
+        <target state="new">Timer firing for '{element}' in process '{name}' is stale: its registration was cancelled or replaced by a newer generation.</target>
+        <note />
+      </trans-unit>
+      <trans-unit id="STATE_MACHINE_NO_START_EVENT">
+        <source>Process definition has no start event.</source>
+        <target state="translated">流程定義沒有開始事件。</target>
+        <note />
+      </trans-unit>
+      <trans-unit id="STATE_MACHINE_START_EVENT_OUTGOING">
+        <source>Start event must have exactly one outgoing sequence flow.</source>
+        <target state="translated">開始事件必須恰好有一個傳出的順序流。</target>
+        <note />
+      </trans-unit>
+      <trans-unit id="STATE_MACHINE_REQUIRES_ONE_START_EVENT">
+        <source>State machine requires exactly one start event.</source>
+        <target state="translated">狀態機器必須恰好有一個開始事件。</target>
+        <note />
+      </trans-unit>
+      <trans-unit id="STATE_MACHINE_REQUIRES_END_EVENT">
+        <source>State machine requires at least one end event.</source>
+        <target state="translated">狀態機器至少需要一個結束事件。</target>
+        <note />
+      </trans-unit>
+      <trans-unit id="STATE_MACHINE_INVALID_TRIGGER">
+        <source>Trigger '{trigger}' is not valid from state '{state}'.</source>
+        <target state="translated">觸發器 '{trigger}' 在狀態 '{state}' 下無效。</target>
+        <note />
+      </trans-unit>
+      <trans-unit id="STATE_MACHINE_UNKNOWN_CURRENT_STATE">
+        <source>Current state '{state}' is not defined on the process.</source>
+        <target state="translated">目前狀態 '{state}' 未在流程上定義。</target>
+        <note />
+      </trans-unit>
+      <trans-unit id="STATE_MACHINE_CYCLIC_AUTO_FLOW">
+        <source>Cyclic auto-flow detected at element '{name}'; the process cannot reach a stable state.</source>
+        <target state="translated">在元素 '{name}' 處偵測到循環自動流轉;流程無法達到穩定狀態。</target>
+        <note />
+      </trans-unit>
+      <trans-unit id="STATE_MACHINE_UNKNOWN_TARGET">
+        <source>Unknown target element '{name}'.</source>
+        <target state="translated">未知的目標元素 '{name}'。</target>
+        <note />
+      </trans-unit>
+      <trans-unit id="STATE_MACHINE_ELEMENT_UNREACHABLE">
+        <source>Element '{name}' is not reachable from the start event.</source>
+        <target state="translated">無法從開始事件抵達元素 '{name}'。</target>
+        <note />
+      </trans-unit>
+      <trans-unit id="STATE_MACHINE_FLOW_NO_SOURCE">
+        <source>Sequence flow targeting '{target}' has no source element.</source>
+        <target state="translated">以 '{target}' 為目標的順序流沒有來源元素。</target>
+        <note />
+      </trans-unit>
+      <trans-unit id="STATE_MACHINE_FLOW_NO_TARGET">
+        <source>Sequence flow from '{source}' has no target element.</source>
+        <target state="translated">來自 '{source}' 的順序流沒有目標元素。</target>
+        <note />
+      </trans-unit>
+      <trans-unit id="STATE_MACHINE_FLOW_UNKNOWN_SOURCE">
+        <source>Sequence flow references unknown source element '{source}'.</source>
+        <target state="translated">順序流參考了未知的來源元素 '{source}'。</target>
+        <note />
+      </trans-unit>
+      <trans-unit id="STATE_MACHINE_FLOW_UNKNOWN_TARGET">
+        <source>Sequence flow references unknown target element '{target}'.</source>
+        <target state="translated">順序流參考了未知的目標元素 '{target}'。</target>
+        <note />
+      </trans-unit>
+      <trans-unit id="STATE_MACHINE_ELEMENT_NAME_REQUIRED">
+        <source>Element of type '{type}' has no name. Every flow element requires a non-empty name.</source>
+        <target state="translated">型別為 '{type}' 的元素沒有名稱。每個流程元素都必須具有非空白名稱。</target>
+        <note />
+      </trans-unit>
+      <trans-unit id="STATE_MACHINE_DUPLICATE_ELEMENT_NAME">
+        <source>Element name '{name}' is used by more than one element. Element names must be unique within a process.</source>
+        <target state="translated">元素名稱 '{name}' 被多個元素使用。元素名稱在一個流程內必須是唯一的。</target>
+        <note />
+      </trans-unit>
+      <trans-unit id="STATE_MACHINE_END_EVENT_OUTGOING">
+        <source>End event '{name}' must not have outgoing flows.</source>
+        <target state="translated">結束事件 '{name}' 不可有傳出的流。</target>
+        <note />
+      </trans-unit>
+      <trans-unit id="STATE_MACHINE_EVENT_GATEWAY_NO_OUTGOING">
+        <source>Event-based gateway '{name}' must have at least one outgoing flow.</source>
+        <target state="translated">事件型閘道 '{name}' 必須至少有一個傳出的流。</target>
+        <note />
+      </trans-unit>
+      <trans-unit id="STATE_MACHINE_EVENT_GATEWAY_TARGET">
+        <source>Event-based gateway '{name}' outgoing flow must target an IntermediateCatchEvent.</source>
+        <target state="translated">事件型閘道 '{name}' 的傳出流必須以 IntermediateCatchEvent 為目標。</target>
+        <note />
+      </trans-unit>
+      <trans-unit id="STATE_MACHINE_EXCLUSIVE_GATEWAY_NO_OUTGOING">
+        <source>Exclusive gateway '{name}' must have at least one outgoing flow.</source>
+        <target state="translated">互斥閘道 '{name}' 必須至少有一個傳出的流。</target>
+        <note />
+      </trans-unit>
+      <trans-unit id="STATE_MACHINE_BOUNDARY_UNATTACHED">
+        <source>Boundary event '{name}' is not attached to any activity.</source>
+        <target state="translated">界限事件 '{name}' 未附加至任何活動。</target>
+        <note />
+      </trans-unit>
+      <trans-unit id="STATE_MACHINE_BOUNDARY_UNKNOWN_ACTIVITY">
+        <source>Boundary event '{name}' is attached to unknown activity.</source>
+        <target state="translated">界限事件 '{name}' 附加至未知的活動。</target>
+        <note />
+      </trans-unit>
+      <trans-unit id="STATE_MACHINE_BOUNDARY_OUTGOING_REQUIRED">
+        <source>Boundary event '{name}' must have exactly one outgoing flow.</source>
+        <target state="translated">界限事件 '{name}' 必須恰好有一個傳出的流。</target>
+        <note />
+      </trans-unit>
+      <trans-unit id="STATE_MACHINE_CANCEL_BOUNDARY_REQUIRES_TRANSACTION">
+        <source>Cancel boundary event '{name}' must be attached to a transaction sub-process.</source>
+        <target state="translated">取消界限事件 '{name}' 必須附加至交易子流程。</target>
+        <note />
+      </trans-unit>
+      <trans-unit id="STATE_MACHINE_TRANSACTION_REQUIRES_END_EVENT">
+        <source>Transaction sub-process '{name}' must contain at least one end event.</source>
+        <target state="translated">交易子流程 '{name}' 必須至少包含一個結束事件。</target>
+        <note />
+      </trans-unit>
+      <trans-unit id="STATE_MACHINE_CATCH_EVENT_NO_OUTGOING">
+        <source>Intermediate catch event '{name}' must have at least one outgoing flow.</source>
+        <target state="translated">中間攔截事件 '{name}' 必須至少有一個傳出的流。</target>
+        <note />
+      </trans-unit>
+      <trans-unit id="STATE_MACHINE_CATCH_EVENT_GATEWAY_REQUIRED">
+        <source>Intermediate catch event '{name}' can only be reached from an EventBasedGateway.</source>
+        <target state="translated">中間攔截事件 '{name}' 只能從 EventBasedGateway 抵達。</target>
+        <note />
+      </trans-unit>
+      <trans-unit id="STATE_MACHINE_ACTIVITY_NO_OUTGOING">
+        <source>Activity '{name}' has no outgoing flow and cannot proceed. Route it to an end event or another element.</source>
+        <target state="translated">活動 '{name}' 沒有傳出的流,無法繼續。請將其路由至結束事件或其他元素。</target>
+        <note />
+      </trans-unit>
+      <trans-unit id="STATE_MACHINE_ACTIVITY_MIXED_GATEWAY">
+        <source>Activity '{name}' has mixed outgoing paths (direct and gateway). Each activity can have at most one outgoing path type.</source>
+        <target state="translated">活動 '{name}' 存在混合的傳出路徑(直接與閘道)。每個活動最多只能有一種傳出路徑類型。</target>
+        <note />
+      </trans-unit>
+      <trans-unit id="STATE_MACHINE_ACTIVITY_MIXED_END">
+        <source>Activity '{name}' has mixed outgoing paths (end event and other). Each activity can have at most one outgoing path type.</source>
+        <target state="translated">活動 '{name}' 存在混合的傳出路徑(結束事件與其他)。每個活動最多只能有一種傳出路徑類型。</target>
+        <note />
+      </trans-unit>
+      <trans-unit id="STATE_MACHINE_ACTIVITY_MULTIPLE_DIRECT">
+        <source>Activity '{name}' has multiple direct outgoing flows to activities. An activity can have at most one direct outgoing flow.</source>
+        <target state="translated">活動 '{name}' 有多條指向活動的直接傳出流。一個活動最多只能有一條直接傳出流。</target>
+        <note />
+      </trans-unit>
+      <trans-unit id="STATE_MACHINE_MULTI_INSTANCE_CARDINALITY_REQUIRED">
+        <source>Multi-instance activity '{name}' must define loop cardinality.</source>
+        <target state="translated">多重執行個體活動 '{name}' 必須定義迴圈基數。</target>
+        <note />
+      </trans-unit>
+      <trans-unit id="STATE_MACHINE_MULTI_INSTANCE_EVENT_BEHAVIOR_UNSUPPORTED">
+        <source>Multi-instance activity '{name}' uses a completion event behavior that is not supported by the BPMN engine.</source>
+        <target state="translated">多重執行個體活動 '{name}' 使用了 BPMN 引擎不支援的完成事件行為。</target>
+        <note />
+      </trans-unit>
+      <trans-unit id="STATE_MACHINE_CALL_ACTIVITY_CALLED_ELEMENT_REQUIRED">
+        <source>Call activity '{name}' must define calledElement.</source>
+        <target state="translated">呼叫活動 '{name}' 必須定義 calledElement。</target>
+        <note />
+      </trans-unit>
+      <trans-unit id="STATE_MACHINE_EVENT_SUBPROCESS_START_TRIGGER_REQUIRED">
+        <source>Event sub-process start event '{name}' must define a trigger event definition.</source>
+        <target state="translated">事件子流程的開始事件 '{name}' 必須定義觸發事件定義。</target>
+        <note />
+      </trans-unit>
+      <trans-unit id="STATE_MACHINE_ESCALATION_NAME_REQUIRED">
+        <source>Escalation event '{name}' must define a non-empty escalation name.</source>
+        <target state="translated">升級事件 '{name}' 必須定義非空白的升級名稱。</target>
+        <note />
+      </trans-unit>
+      <trans-unit id="STATE_MACHINE_ENTER_TASK_BYPASSED">
+        <source>Activity '{name}' runs enter task '{enter}' on entry, but the flow from '{source}' targets the activity directly and bypasses it. Route inbound flows through the enter task.</source>
+        <target state="translated">活動 '{name}' 在進入時執行 enter 工作 '{enter}',但來自 '{source}' 的流直接以該活動為目標而繞過了它。請將傳入流路由為經過 enter 工作。</target>
+        <note />
+      </trans-unit>
+      <trans-unit id="BPMN_CALL_ACTIVITY_REQUIRES_SERVICES">
+        <source>BPMN call activity '{name}' requires a service provider; register Schemata.Flow.Bpmn with a process registry.</source>
+        <target state="translated">BPMN 呼叫活動 '{name}' 需要服務提供者;請在流程登錄中註冊 Schemata.Flow.Bpmn。</target>
+        <note />
+      </trans-unit>
+      <trans-unit id="BPMN_LOOP_NOT_IMPLEMENTED">
+        <source>BPMN activity '{name}' has loop characteristics of type '{type}' which are not yet implemented in this engine version.</source>
+        <target state="translated">BPMN 活動 '{name}' 具有型別為 '{type}' 的迴圈特性,此引擎版本尚未實作該特性。</target>
+        <note />
+      </trans-unit>
+      <trans-unit id="FLOW_TASK_LANGUAGE_REQUIRED">
+        <source>Flow task '{name}' declares no {kind} language; set the task language before execution.</source>
+        <target state="translated">流程工作 '{name}' 未宣告 {kind} 語言;請在執行前設定工作語言。</target>
+        <note />
+      </trans-unit>
+      <trans-unit id="FLOW_TASK_COMPILER_NOT_FOUND">
+        <source>No expression compiler is registered for language '{language}' used by flow task '{name}'.</source>
+        <target state="new">No expression compiler is registered for language '{language}' used by flow task '{name}'.</target>
+        <note />
+      </trans-unit>
+      <trans-unit id="FLOW_TASK_BINDING_REQUIRED">
+        <source>Flow task '{name}' requires binding '{binding}' before execution.</source>
+        <target state="new">Flow task '{name}' requires binding '{binding}' before execution.</target>
+        <note />
+      </trans-unit>
+      <trans-unit id="FLOW_TASK_HANDLER_NOT_FOUND">
+        <source>No business rule handler is registered for key '{binding}' and version '{version}' used by flow task '{name}'.</source>
+        <target state="new">No business rule handler is registered for key '{binding}' and version '{version}' used by flow task '{name}'.</target>
+        <note />
+      </trans-unit>
+      <trans-unit id="FLOW_TASK_INPUT_INVALID">
+        <source>Flow task '{name}' received an invalid input for binding '{binding}'.</source>
+        <target state="new">Flow task '{name}' received an invalid input for binding '{binding}'.</target>
+        <note />
+      </trans-unit>
+      <trans-unit id="FLOW_TASK_OUTPUT_INVALID">
+        <source>Flow task '{name}' produced an invalid output for binding '{binding}'.</source>
+        <target state="new">Flow task '{name}' produced an invalid output for binding '{binding}'.</target>
+        <note />
+      </trans-unit>
+      <trans-unit id="FLOW_TASK_EXPRESSION_INVALID">
+        <source>Flow task '{name}' could not compile or evaluate its '{language}' expression for binding '{binding}'.</source>
+        <target state="new">Flow task '{name}' could not compile or evaluate its '{language}' expression for binding '{binding}'.</target>
+        <note />
+      </trans-unit>
+      <trans-unit id="FLOW_RULE_NO_MATCH">
+        <source>Business rule task '{name}' matched no rule for decision '{decision}'.</source>
+        <target state="translated">業務規則工作 '{name}' 未比對到決策 '{decision}' 的任何規則。</target>
+        <note />
+      </trans-unit>
+      <trans-unit id="BPMN_TRANSPARENT_GATEWAY_NOT_SUPPORTED">
+        <source>BPMN gateway '{type}' cannot be transparently resolved; route through AdvanceAsync to dispatch it.</source>
+        <target state="translated">BPMN 閘道 '{type}' 無法以透明方式解析;請透過 AdvanceAsync 路由以進行分派。</target>
+        <note />
+      </trans-unit>
+      <trans-unit id="BPMN_INVALID_TRIGGER">
+        <source>Trigger '{trigger}' is not valid from state '{state}'.</source>
+        <target state="translated">觸發器 '{trigger}' 在狀態 '{state}' 下無效。</target>
+        <note />
+      </trans-unit>
+      <trans-unit id="FLOW_EVENT_SUBSCRIPTION_REQUIRES_UNIT_OF_WORK">
+        <source>Flow event subscriptions for token '{token}' require an active unit of work.</source>
+        <target state="new">Flow event subscriptions for token '{token}' require an active unit of work.</target>
+        <note />
+      </trans-unit>
+      <trans-unit id="FLOW_PROCESS_DEFINITION_TYPE_INVALID">
+        <source>Process definition type '{type}' must derive from ProcessDefinition.</source>
+        <target state="new">Process definition type '{type}' must derive from ProcessDefinition.</target>
+        <note />
+      </trans-unit>
+      <trans-unit id="FLOW_CATCH_HANDLER_NOT_REGISTERED">
+        <source>Flow catch '{name}' waits on a {kind} event, but no registered IFlowCatchHandler delivers that kind; the token would wait forever.</source>
+        <target state="new">Flow catch '{name}' waits on a {kind} event, but no registered IFlowCatchHandler delivers that kind; the token would wait forever.</target>
+        <note />
+      </trans-unit>
+      <trans-unit id="FLOW_PROCESS_SOURCE_NAME_REQUIRED">
+        <source>Process '{name}' source '{source}' has no canonical name; specify a source name.</source>
+        <target state="new">Process '{name}' source '{source}' has no canonical name; specify a source name.</target>
+        <note />
+      </trans-unit>
+      <trans-unit id="FLOW_PROCESS_SOURCE_AMBIGUOUS">
+        <source>Process '{name}' binds {count} source types; specify a source name.</source>
+        <target state="new">Process '{name}' binds {count} source types; specify a source name.</target>
+        <note />
+      </trans-unit>
+      <trans-unit id="FLOW_DEFINITION_VERSION_REQUIRED">
+        <source>An exact process definition version is required.</source>
+        <target state="new">An exact process definition version is required.</target>
+        <note />
+      </trans-unit>
+      <trans-unit id="FLOW_DEFINITION_VERSION_UNBOUND">
+        <source>The process has no exact definition version binding.</source>
+        <target state="new">The process has no exact definition version binding.</target>
+        <note />
+      </trans-unit>
+      <trans-unit id="FLOW_DEFINITION_VERSION_NOT_REGISTERED">
+        <source>Process definition '{name}@{version}' is not registered.</source>
+        <target state="new">Process definition '{name}@{version}' is not registered.</target>
+        <note />
+      </trans-unit>
+      <trans-unit id="FLOW_PARTICIPANT_INVALID">
+        <source>A participant subject and valid participation kind are required.</source>
+        <target state="new">A participant subject and valid participation kind are required.</target>
+        <note />
+      </trans-unit>
+      <trans-unit id="FLOW_PARTICIPATION_PROCESS_ONLY">
+        <source>Historical participation belongs to the process.</source>
+        <target state="new">Historical participation belongs to the process.</target>
+        <note />
+      </trans-unit>
+      <trans-unit id="FLOW_PROCESS_NOT_FOUND">
+        <source>Process '{name}' was not found.</source>
+        <target state="new">Process '{name}' was not found.</target>
+        <note />
+      </trans-unit>
+      <trans-unit id="FLOW_TOKEN_ASSIGNMENT_INELIGIBLE">
+        <source>Token '{token}' is not eligible for assignment.</source>
+        <target state="new">Token '{token}' is not eligible for assignment.</target>
+        <note />
+      </trans-unit>
+      <trans-unit id="FLOW_PARTICIPANT_NOT_FOUND">
+        <source>Participation '{uid}' was not found.</source>
+        <target state="new">Participation '{uid}' was not found.</target>
+        <note />
+      </trans-unit>
+    </body>
+  </file>
+</xliff>

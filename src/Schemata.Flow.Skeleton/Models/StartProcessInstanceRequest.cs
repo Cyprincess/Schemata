@@ -11,7 +11,9 @@ namespace Schemata.Flow.Skeleton.Models;
 public sealed class StartProcessInstanceRequest : ICanonicalName, IRequestIdentification, ICommand<SchemataProcess>, IRequestPrincipal
 {
     /// <summary>The <see cref="Models.ProcessDefinition.Name" /> of the definition to instantiate.</summary>
-    public string DefinitionName { get; set; } = null!;
+    public string DefinitionName { get; set; } = null!; // Wire DTO: the caller or deserializer assigns the value before use.
+
+    public string DefinitionVersion { get; set; } = "1";
 
     /// <summary>Optional display name for the new process instance.</summary>
     public string? DisplayName { get; set; }

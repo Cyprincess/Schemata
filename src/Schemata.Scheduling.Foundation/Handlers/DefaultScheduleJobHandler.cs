@@ -1,5 +1,6 @@
-using System;
+﻿using System;
 using System.Collections.Generic;
+using System.Data;
 using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
@@ -8,133 +9,137 @@ using Schemata.Abstractions;
 using Schemata.Entity.Repository;
 using Schemata.Messaging.Skeleton;
 using Schemata.Scheduling.Foundation.Commands;
-using Schemata.Scheduling.Skeleton;
+using Schemata.Scheduling.Foundation.Settlement;
 using Schemata.Scheduling.Skeleton.Entities;
+using Schemata.Abstractions.Advisors;
 
 namespace Schemata.Scheduling.Foundation.Handlers;
 
-internal sealed class DefaultScheduleJobHandler(SchedulingHandlerSupport support)
-    : IRequestHandler<ScheduleJobRequest, Unit>
+internal sealed class DefaultScheduleJobHandler<TJob, TExecution>(SchedulingHandlerSupport<TJob, TExecution> support, IServiceProvider services)
+    : IRequestHandler<ScheduleJobRequest<TJob>, Unit>
+    where TJob : SchemataJob, new()
+    where TExecution : SchemataJobExecution, new()
 {
-    public async Task<Unit> HandleAsync(ScheduleJobRequest request, CancellationToken ct = default) {
+    public async Task<Unit> HandleAsync(ScheduleJobRequest<TJob> request, AdviceContext context, CancellationToken ct = default) {
+        request.Job.MessageContext = new((await MessageContexts.CaptureAsync(services, ct)).Items);
+        request.Job.ScheduleVersion = Guid.NewGuid();
         if (request.ReplaceVariables) {
             request.Job.Variables = request.Variables is null
                 ? null
                 : new Dictionary<string, string?>(request.Variables);
         }
 
-        await ScheduleCoreAsync(request.Job, ct);
+        await ScheduleCoreAsync(request.Job, ct, null, request.UnitOfWork);
         return Unit.Value;
     }
 
-    private async Task ScheduleCoreAsync(SchemataJob job, CancellationToken ct) {
+    internal async Task ScheduleCoreAsync(TJob job, CancellationToken ct, Guid? recoveryVersion, IUnitOfWork? outer = null) {
         var scheduler = support.Scheduler;
-        var key       = job.CanonicalName ?? job.Name;
-        if (string.IsNullOrWhiteSpace(key)) {
-            return;
+        var context = new MessageContext(job.MessageContext ?? new());
+        var runner = scheduler.Services.GetRequiredService<IMessageExecutionScopeRunner>();
+        var requestedDue = job.NextRunTime;
+        var replayedMisses = 0;
+
+        var scheduled = outer is not null
+            ? await WriteAsync(services, ct, null)
+            : await SchedulingRetry.WriteAsync(rolledBack => runner.RunAsync(context,
+                (provider, token) => WriteAsync(provider, token, rolledBack), ct).AsTask(),
+                                               scheduler.Time, scheduler.Options.Value.RetryJitterFactor, ct);
+        if (scheduled && outer is null) {
+            await support.RefreshTimerAsync(job, replayedMisses);
+            await support.NotifyScheduledAsync(job, ct);
         }
 
-        await support.WriteGate.Gate.WaitAsync(ct);
-        try {
-            var replayedMisses = 0;
-            await scheduler.Gate.WaitAsync(ct);
+        async ValueTask<bool> WriteAsync(IServiceProvider provider, CancellationToken token, Action? rolledBack) {
+            job.NextRunTime = requestedDue;
+            var jobs = provider.GetRequiredService<IRepository<TJob>>();
+            var executions = provider.GetRequiredService<IRepository<TExecution>>();
+            var name = job.CanonicalName ?? job.Name;
+            IUnitOfWork transaction;
+            IUnitOfWork? owned = null;
+            if (outer is not null) {
+                transaction = outer;
+                jobs.Join(outer);
+            } else {
+                var isolation = recoveryVersion is null && (job.Key is not null || !string.IsNullOrWhiteSpace(name))
+                    ? IsolationLevel.Serializable : (IsolationLevel?)null;
+                owned = SchedulingRetry.BeginWrite(jobs, isolation, rolledBack);
+                transaction = owned;
+            }
+            await using var ownedTransaction = owned;
+            if (owned is not null && rolledBack is not null) owned.AddRollbackSink(rolledBack);
+            executions.Join(transaction);
+            var persisted = job.Key is { } slot
+                ? await jobs.FirstOrDefaultAsync(query => query.Where(row => row.Key == slot), token, new(IgnoreCache: true))
+                : string.IsNullOrWhiteSpace(name)
+                    ? null
+                    : await jobs.FirstOrDefaultAsync(
+                        query => query.Where(row => row.CanonicalName == name || row.Name == name), token, new(IgnoreCache: true));
+            if (recoveryVersion is { } version
+                && (persisted is null || persisted.State != JobState.Active || persisted.ScheduleVersion != version
+                    || persisted.NextRunTime != requestedDue)) {
+                return false;
+            }
+            var key = persisted?.CanonicalName ?? name;
+            replayedMisses = 0;
+            await scheduler.Gate.WaitAsync(token);
             try {
                 if (scheduler.IsStopped) {
-                    return;
+                    return false;
                 }
 
-                if (scheduler.Entries.TryRemove(key, out var existing)) {
+                if (key is not null && scheduler.Entries.TryGetValue(key, out var existing)) {
                     replayedMisses = existing.ReplayedMisses;
-                    await existing.Cts.CancelAsync();
-                    existing.Cts.Dispose();
-                }
-
-                if (!job.NextRunTime.HasValue) {
-                    return;
-                }
-
-                var now = scheduler.Time.GetUtcNow().UtcDateTime;
-                if (scheduler.Options.Value.MissedFirePolicy == MissedFirePolicy.FireAll
-                 && job.NextRunTime <= now
-                 && replayedMisses >= scheduler.Options.Value.MaxMissedWalk - 1) {
-                    job.NextRunTime = support.AdvancePastMissedWindow(job, job.NextRunTime.Value, now);
-                } else {
-                    job.NextRunTime = AdjustForMissedWindow(job, now);
                 }
             } finally {
                 scheduler.Gate.Release();
             }
 
-            using (var scope = scheduler.Services.CreateScope()) {
-                var jobs = scope.ServiceProvider.GetRequiredService<IRepository<SchemataJob>>();
-                var persisted = await jobs.FirstOrDefaultAsync(
-                    query => query.Where(row => row.CanonicalName == key || row.Name == key), ct);
-                if (persisted is null) {
-                    await jobs.AddAsync(job, ct);
-                } else {
-                    // A reschedule rewrites the scheduling configuration and the requested State; the result fields
-                    // (RecentRunTime/RecentError) belong to the staging handler.
-                    persisted.JobKey         = job.JobKey;
-                    persisted.ArgsJson       = job.ArgsJson;
-                    persisted.ScheduleType   = job.ScheduleType;
-                    persisted.NextRunTime    = job.NextRunTime;
-                    persisted.IntervalTicks  = job.IntervalTicks;
-                    persisted.AnchorTime     = job.AnchorTime;
-                    persisted.CronExpression = job.CronExpression;
-                    persisted.Variables      = job.Variables;
-                    persisted.Replay         = job.Replay;
-                    persisted.State          = job.State;
-                    await jobs.UpdateAsync(persisted, ct);
-                }
-
-                await jobs.CommitAsync(ct);
+            if (job.NextRunTime is { } next) {
+                var options = scheduler.Options.Value;
+                job.NextRunTime = MissedFireWindow.Resolve(
+                    job, next, scheduler.Time.GetUtcNow().UtcDateTime, options.MissedFirePolicy, options.MaxMissedWalk, replayedMisses);
+            }
+            var mutation = provider.GetRequiredService<IResourceMutation<TJob>>();
+            if (persisted is null) {
+                if (await mutation.CreateAsync(job, transaction, token) != MutationResult.Applied) return false;
+            } else {
+                persisted.ScheduleVersion = job.ScheduleVersion;
+                // Execution result fields belong to the settlement owner.
+                persisted.Key          ??= job.Key;
+                persisted.JobKey         = job.JobKey;
+                persisted.ArgsJson       = job.ArgsJson;
+                persisted.Subject        = job.Subject;
+                persisted.ScheduleType   = job.ScheduleType;
+                persisted.NextRunTime    = job.NextRunTime;
+                persisted.IntervalTicks  = job.IntervalTicks;
+                persisted.AnchorTime     = job.AnchorTime;
+                persisted.CronExpression = job.CronExpression;
+                persisted.Variables      = job.Variables;
+                persisted.MessageContext = job.MessageContext;
+                persisted.Replay         = job.Replay;
+                persisted.State          = job.State;
+                if (await mutation.UpdateAsync(persisted, transaction, ct: token) != MutationResult.Applied) return false;
+                job.Uid           = persisted.Uid;
+                job.Name          = persisted.Name;
+                job.CanonicalName = persisted.CanonicalName;
+                // The rotated stamp is final only at the provider's write boundary; the preparation
+                // projects it onto the caller-held job after rotation, and rollback restores the
+                // staged value so a failed commit never surfaces an unpersisted stamp.
+                var staged = job.Timestamp;
+                transaction.AddSavePreparation(() => job.Timestamp = persisted.Timestamp);
+                transaction.AddRollbackSink(() => job.Timestamp = staged);
             }
 
-            await support.EnsurePendingExecutionAsync(job, ct);
-
-            await support.ArmOneShotTimerAsync(job, replayedMisses);
-        } finally {
-            support.WriteGate.Gate.Release();
-        }
-
-        await support.NotifyScheduledAsync(job, ct);
-    }
-
-    private DateTime AdjustForMissedWindow(SchemataJob job, DateTime now) {
-        var scheduler = support.Scheduler;
-        var next      = job.NextRunTime.GetValueOrDefault();
-        if (next > now || !job.Replay || job.ScheduleType is not (ScheduleType.Cron or ScheduleType.Periodic)) {
-            return next;
-        }
-
-        switch (scheduler.Options.Value.MissedFirePolicy) {
-            case MissedFirePolicy.Skip:
-                for (var i = 0; i < scheduler.Options.Value.MaxMissedWalk && next <= now; i++) {
-                    var advanced = SchedulingHandlerSupport.ComputeAfter(job, next);
-                    if (advanced <= next) {
-                        break;
-                    }
-
-                    next = advanced;
-                }
-
-                return next;
-
-            case MissedFirePolicy.FireOnce:
-                for (var i = 0; i < scheduler.Options.Value.MaxMissedWalk; i++) {
-                    var probe = SchedulingHandlerSupport.ComputeAfter(job, next);
-                    if (probe > now || probe <= next) {
-                        break;
-                    }
-
-                    next = probe;
-                }
-
-                return next;
-
-            case MissedFirePolicy.FireAll:
-            default:
-                return next;
+            await support.ReplacePendingExecutionAsync(job, executions, provider, transaction, token);
+            if (ownedTransaction is not null) {
+                await transaction.CommitAsync(token);
+            } else {
+                transaction.AddCommitSink(CommitOrders.Domain, _ => support.RefreshTimerAsync(job, replayedMisses));
+                transaction.AddCommitSink(CommitOrders.Domain, token => support.NotifyScheduledAsync(job, token));
+            }
+            return true;
         }
     }
+
 }

@@ -7,7 +7,7 @@ using Schemata.Abstractions.Entities;
 using Schemata.Abstractions.Resource;
 using Schemata.Common;
 using Schemata.Messaging.Skeleton.Advisors;
-using Schemata.Resource.Foundation.Commands;
+using Schemata.Resource.Skeleton.Commands;
 using Schemata.Security.Skeleton;
 
 namespace Schemata.Resource.Foundation.Advisors;

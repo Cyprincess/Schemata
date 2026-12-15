@@ -1,8 +1,12 @@
 using System.Threading;
 using System.Threading.Tasks;
 using Schemata.Abstractions.Entities;
+using Microsoft.Extensions.DependencyInjection;
 using Schemata.Messaging.Skeleton;
-using Schemata.Messaging.Skeleton.Commands;
+using Schemata.Resource.Skeleton.Advisors;
+using Schemata.Resource.Skeleton.Commands;
+
+using Schemata.Abstractions.Advisors;
 
 namespace Schemata.Resource.Foundation.Handlers;
 
@@ -22,9 +26,12 @@ public sealed class ResourceMethodDispatchHandler<TEntity, TRequest, TResponse>(
 {
     #region IRequestHandler<ResourceMethodRequest<TEntity,TRequest,TResponse>,TResponse> Members
 
-    public Task<TResponse> HandleAsync(ResourceMethodRequest<TEntity, TRequest, TResponse> request, CancellationToken ct = default) {
-        return operation.InvokeCoreAsync(request.Verb, request.Name, request.Request, request.Principal, ct);
+    public Task<TResponse> HandleAsync(ResourceMethodRequest<TEntity, TRequest, TResponse> request, AdviceContext context, CancellationToken ct = default) {
+        var execution = context.ServiceProvider.GetService<ResourceDispatchExecutionAccessor>()?.GetFor(request);
+        return operation.InvokeCoreAsync(request.Verb, request.Name, request.Request, request.Principal, context, ct, execution);
     }
+
+
 
     #endregion
 }

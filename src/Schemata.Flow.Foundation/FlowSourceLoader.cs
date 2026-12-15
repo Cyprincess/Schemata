@@ -15,6 +15,7 @@ using Schemata.Common.Errors;
 using Schemata.Entity.Repository;
 using Schemata.Flow.Foundation.Commands;
 using Schemata.Flow.Skeleton.Runtime;
+using Schemata.Flow.Skeleton;
 
 namespace Schemata.Flow.Foundation;
 
@@ -27,6 +28,10 @@ public sealed class FlowSourceLoader(
     IServiceProvider      services
 )
 {
+    static FlowSourceLoader() {
+        FlowLocalization.EnsureRegistered();
+    }
+
     private readonly ConcurrentDictionary<Type, ISourceLoadStrategy> _strategies = new();
 
     public ValueTask<StartProcessRequest> CreateRequestAsync(
@@ -36,10 +41,11 @@ public sealed class FlowSourceLoader(
         ClaimsPrincipal?    principal,
         CancellationToken   ct
     ) {
-        var reg = registry.GetRegistration(definitionName);
+        if (string.IsNullOrWhiteSpace(options.DefinitionVersion)) throw new InvalidArgumentException(FlowResources.FLOW_DEFINITION_VERSION_REQUIRED);
+        var reg = registry.GetRegistration(definitionName, options.DefinitionVersion);
         if (reg is null) {
             throw new NotFoundException(
-                SchemataResources.PROCESS_NOT_REGISTERED,
+                FlowResources.PROCESS_NOT_REGISTERED,
                 new Dictionary<string, string?> { ["name"] = definitionName }
             );
         }
@@ -47,7 +53,7 @@ public sealed class FlowSourceLoader(
         var type = resolver.Resolve(source);
         if (type is null) {
             throw new NotFoundException(
-                SchemataResources.INVALID_REFERENCE,
+                FlowResources.INVALID_REFERENCE,
                 new Dictionary<string, string?> { ["value"] = source }
             );
         }
@@ -57,7 +63,10 @@ public sealed class FlowSourceLoader(
         }
 
         var strategy = _strategies.GetOrAdd(type, CreateStrategy);
-        return strategy.CreateRequestAsync(services, definitionName, source, options, principal, ct);
+        return strategy.CreateRequestAsync(services, reg.Name, source, new StartProcessOptions {
+            DefinitionVersion = reg.Version, DisplayName = options.DisplayName,
+            Description = options.Description, IdempotencyKey = options.IdempotencyKey,
+        }, principal, ct);
     }
 
     private static ISourceLoadStrategy CreateStrategy(Type type) {
@@ -106,10 +115,8 @@ public sealed class FlowSourceLoader(
             var repository = services.GetRequiredService<IRepository<TSource>>();
             var container  = new ResourceRequestContainer<TSource>();
             Apply(container, source);
-            TSource? entity;
-            using (repository.SuppressQuerySoftDelete()) {
-                entity = await repository.SingleOrDefaultAsync(q => container.Query(q), ct);
-            }
+            var entity = await repository.SingleOrDefaultAsync(
+                q => container.Query(q), ct, new QueryOptions(IgnoreSoftDelete: true));
 
             if (entity is not null) {
                 return entity;

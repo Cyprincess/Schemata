@@ -5,43 +5,22 @@ single-source `SubPlan`, lowers the parts it understands into the backend, strea
 and returns a schema for those rows. `PlanExecutor` runs the stages the driver cannot own in the local
 pipeline.
 
-## ISourceDriver
+## Where the code lives
 
-```csharp
-public interface ISourceDriver
-{
-    string Name { get; }
+- `src/Schemata.Insight.Skeleton/Drivers/ISourceDriver.cs` and `ISourceResult.cs` define the driver contract.
+- `src/Schemata.Insight.Foundation/Drivers/RepositoryDriver.cs` and `RepositorySource.cs` execute repository-bound queries.
+- `src/Schemata.Insight.Foundation/Execution/PlanExecutor.cs` splits plans. `LocalPipelineExecutor.cs` and its stage partials execute the local suffix.
+- `src/Schemata.Insight.Foundation/Materialization/PublicModel.cs` and `RowMaterializer.cs` define and materialize source fields.
 
-    DriverCapabilities Capabilities { get; }
+## Driver contract
 
-    ValueTask<ISourceResult> ExecuteAsync(
-        SubPlan             subPlan,
-        QueryInsightRequest request,
-        ClaimsPrincipal?    principal,
-        CancellationToken   ct = default);
-}
-```
+`AddSourceDriver<TDriver>(name)` registers a keyed `ISourceDriver`; the executor resolves it by
+`SourceConfig.DriverName`. `ExecuteAsync` receives the source `SubPlan`, the original request, and
+the principal. Return an `ISourceResult` that owns its async row stream and field schema and releases
+resources on asynchronous disposal. Supply flat, snake_case row keys; the local executor wraps rows
+under their source alias.
 
-`Name` is the keyed DI name used by `AddSourceDriver<TDriver>(name)` and by `SourceConfig.DriverName`.
-`Capabilities` advertises the operators the driver can lower. `ExecuteAsync` receives the original
-request and principal because source-level security belongs inside the driver after it resolves the row
-type.
-
-## ISourceResult
-
-```csharp
-public interface ISourceResult : IAsyncDisposable
-{
-    IAsyncEnumerable<IReadOnlyDictionary<string, object?>> Rows { get; }
-
-    IReadOnlyList<FieldDescriptor> Schema { get; }
-}
-```
-
-Rows use snake_case string keys. A driver may stream flat rows for a single source. When local stages
-run, `LocalPipelineExecutor` wraps those rows under the source alias before evaluating expressions.
-
-## DriverCapabilities
+## Driver capabilities
 
 | Flag      | Meaning                                     |
 | --------- | ------------------------------------------- |
@@ -50,30 +29,25 @@ run, `LocalPipelineExecutor` wraps those rows under the source alias before eval
 | `Project` | driver can apply `SelectionNode` fields     |
 | `Order`   | driver can apply `OrderNode`                |
 | `Group`   | driver can apply `GroupNode`                |
-| `Limit`   | driver can apply `LimitNode`                |
-| `Join`    | driver can join sources in the same backend; the current executor evaluates joins locally |
+| `Limit`   | declared capability; the splitter keeps limit stages local |
+| `Join`    | declared capability; the executor evaluates joins across sources locally |
 | `Nested`  | driver can materialize child collections for local nested projection |
 
-`DriverCapabilities.All` is the union of all flags. The current splitter uses the plan shape and the
-built-in barriers described below; custom drivers should still report accurate flags because the flags
-are part of the public contract.
+`DriverCapabilities.All` combines the flags. The splitter uses the advertised capabilities
+subject to the execution barriers below.
 
 ## Pushable and local stages
 
-`PlanExecutor.Split` walks the single-source chain from the root toward `SourceNode`. It leaves a
-top-level `LimitNode` local and stops before any other stage the driver does not advertise. Computed
-selections run locally. A selection containing nested items also runs locally so the child pipeline can
-filter, order, limit, compute, group, and project its collection.
+`PlanExecutor` removes the top-level paging limit first. For a single source, it walks from the
+source outward, pushing a contiguous prefix up to the first unsupported stage. Computed selections
+and nested child pipelines run locally. A fully pushed repository plan can apply the outer page
+in the backend; otherwise the executor pages the resulting stream.
 
 When a driver advertises `Nested`, the splitter also sends a nested-only selection in the pushed prefix
 so the driver can materialize the child collection. A driver without `Nested` leaves the terminal
 selection local and supplies a child collection in its raw parent rows when it supports nested data.
 
 ## Local pipeline
-
-Local filters, joins, computed fields and projected expressions use
-`ExpressionCache.GetOrAddDelegate` to reuse compiled delegates. This cache holds executable
-expressions, not the rows returned by a query.
 
 `LocalPipelineExecutor` works over alias-nested dictionaries:
 
@@ -84,27 +58,37 @@ expressions, not the rows returned by a query.
 It supports filter, compute, group, order, limit, selection, and join stages. Computed values and group
 aggregates become root scalar keys. Terminal selection flattens the response shape.
 
-Local `Min` and `Max` use one comparer. Values of the same CLR type use `IComparable`; mixed numeric
-types are converted through `double` before comparison.
+Local `Min` and `Max` use `IComparable` for values of the same comparable CLR type and convert
+mixed numeric values to `double` for comparison. `Sum` and `Avg` also operate on values converted
+to `double`, so those aggregates do not preserve decimal or large-integer precision.
 
-Joins are local nested-loop joins over compiled predicates. The buffered side is capped by
-`SchemataInsightOptions.MaxResidualScanRows` (default 10,000).
+Joins evaluate a compiled predicate over each candidate pair. When the compiler implements
+`IEquiJoinKeyProvider` and supplies compatible qualified equality keys, the executor can index
+the buffered side to narrow the candidates. It evaluates the predicate even for indexed candidates,
+and falls back to scanning candidates when indexing is unsuitable. Both inputs are subject to the
+join language's [scan limit](planning.md#bounded-execution-and-continuation).
 
-## RepositoryDriver
+Filter predicates, Compute expressions, computed selections, and join predicates retrieve delegates
+from `src/Schemata.Expressions.Skeleton/ExpressionCache.cs`. The bounded cache keys on the returned
+lambda instance, not expression text. Built-in compilers can return the same cached lambda for
+repeated input. That avoids delegate compilation on a cache hit; a fresh lambda, eviction, or a
+concurrent miss can still cause compilation. The cache stores executable delegates, not source rows
+or access decisions.
+
+## Repository driver
 
 `RepositoryDriver` is the built-in driver for Schemata repositories. Sources register it with the keyed
 name `RepositoryDriver.DriverName`, whose value is `"repository"`:
 
-```csharp
-schema.UseInsight(i => {
-    i.AddRepositorySource("students", "students")
-     .AddSourceDriver<RepositoryDriver>(RepositoryDriver.DriverName);
-});
-```
+[Register a repository source](../../guides/insight.md#enable-insight) for a minimal configuration.
 
-`AddRepositorySource(name, resource)` stores `Params["resource"] = resource`. At execution time the
-driver resolves the resource collection back to an entity type by scanning `ICanonicalName` types and
-comparing `ResourceNameDescriptor.ForType(type).Collection`.
+`AddRepositorySource<TEntity, TPublic>(name, projection)` registers a keyed
+`RepositorySource<TEntity, TPublic>` under `name` and stores `Params["binding"] = name`. At execution
+time the driver resolves the binding back to the closed `RepositorySource<TEntity, TPublic>` through
+`GetKeyedService<RepositorySource>(binding)` rather than scanning `ICanonicalName` types or matching
+`ResourceNameDescriptor.ForType(type).Collection` against a string. Each source's `TPublic`
+properties are the field set the public-shape validator, filter pushdown, ordering, and row
+materializer see. `TEntity` still backs the repository query and entitlement check.
 
 ### Capabilities
 
@@ -116,62 +100,40 @@ comparing `ResourceNameDescriptor.ForType(type).Collection`.
 - `Nested`
 
 It does not report `Compute`, `Group`, `Limit`, or `Join`; those stages can span heterogeneous
-providers or need local execution. Its `Nested` capability eager-loads navigation collections and
-passes child rows into the local nested selection pipeline.
+providers or need local execution. The supplied projection selects navigation collections into
+declared public child models for the local nested selection pipeline.
 
 ### Query lowering
 
-For each source, `RepositoryDriver` builds an `IQueryable<TEntity>` callback for
-`IRepository<TEntity>.ListAsync`:
+For each source, the closed repository binding supplies a projected query to
+`IRepository<TEntity>.ListAsync<TPublic>`:
 
-1. `InsightSecurityGate.AuthorizeAsync` returns a row entitlement expression, when one is registered.
-2. The entitlement expression is applied with `Where`.
-3. Each pushed `FilterNode` is planned through the keyed `IExpressionPushdownPlanner`.
-4. The pushed part is compiled through the keyed `IExpressionCompiler` and applied to the query.
-5. The residual part is compiled to `Func<TEntity, bool>` and stored for post-query filtering.
-6. `OrderNode` is compiled through `IOrderCompiler.CompileOrder<TEntity>`.
-7. Nested selections are converted to PascalCase navigation names and passed through EF Core `Include`
-   by reflection when the extension method is available.
+1. `InsightSecurityGate.AuthorizeAsync<TEntity>` obtains entity row entitlement.
+2. The entity query applies entitlement with `Where`, then the registered `Select` projection.
+3. Pushed filters compile against `TPublic` and remain in the backend query.
+4. Residual filters compile against the validated public model and run on projected rows.
+5. Ordering compiles against `TPublic`; the projection supplies nested navigation data.
+6. `RowMaterializer` recursively converts only declared public members into rows.
 
-The driver then streams repository entities, applies every residual predicate, and calls
-`RowMaterializer.ToRow`.
+### Nested selections
 
-### Nested selections and EF Include
+A nested `SelectionSpec` produces child rows from the public shape, not from the entity navigation
+graph. The projection supplies the child collection as a list of public-shaped values. The
+[federated query recipe](../../cookbook/federated-query.md#step-6-query-nested-order-details) shows a nested selection.
 
-Nested selections need the parent navigation collection loaded before the local child pipeline runs.
-`RepositoryDriver` receives the nested-only push selection, and `RepositoryDriver.NavigationNames`
-strips the parent alias and Pascalizes each segment:
-
-```text
-c.orders -> Orders
-c.orders.items -> Orders.Items
-```
-
-`Include(query, navigation)` binds `Microsoft.EntityFrameworkCore.EntityFrameworkQueryableExtensions`
-reflectively. EF Core providers receive the string include. Providers without that extension continue
-without include support, so navigation loading follows the provider's own behavior.
-
-`RowMaterializer` converts each child object in the navigation collection into a snake_case dictionary.
-The local fallback anchors a nested path to its owning source dictionary, accepts dictionary or CLR
-child values, and applies the child pipeline. A missing child collection raises `UNIMPLEMENTED`; a
-non-collection value raises `INVALID_ARGUMENT`.
+`RepositorySource<TEntity, TPublic>` supplies the registered projection to
+`IRepository<TEntity>.ListAsync<TPublic>`. `RowMaterializer` converts the declared public child
+collection into snake_case dictionaries before local evaluation. A present null collection becomes
+an empty list; an absent collection is an error, and a non-collection value raises `INVALID_ARGUMENT`.
+Ordinary map-valued fields support key access, but a map is not itself a nested collection selection.
+Custom drivers may supply CLR child values; repository-backed rows remain restricted to their
+registered declared public types throughout nested evaluation.
 
 ### Schema materialization
 
-`SchemaBuilder.For` maps selected entity properties to `FieldDescriptor` values:
-
-| CLR type                     | FieldType   |
-| ---------------------------- | ----------- |
-| `string`, `Guid`             | `String`    |
-| integral types               | `Int64`     |
-| `float`, `double`, `decimal` | `Double`    |
-| `bool`                       | `Bool`      |
-| `DateTime`, `DateTimeOffset` | `Timestamp` |
-| `TimeSpan`                   | `Duration`  |
-| `byte[]`                     | `Bytes`     |
-| other types                  | `Object`    |
-
-Computed selections currently report `FieldType.Object` because the expression result type is dynamic.
+`SchemaBuilder` describes selected public properties through `InsightValueModel`. It preserves
+distinct kinds for values such as `Guid`, `Decimal`, `UInt64`, and `DateTimeOffset`. Expression-derived
+values without a known scalar kind use `FieldType.Dynamic`; see the [wire value table](transports.md#dynamic-value-table).
 
 ### Multi-source schema
 
@@ -179,21 +141,56 @@ Multi-source plans run their joins and terminal selection locally. `PlanExecutor
 schema from that local selection output rather than returning a driver schema, preserving selected
 field aliases, computed fields, and nested descriptors.
 
-## Source-level security
+## Public shape contract
 
-`RepositoryDriver` calls `InsightSecurityGate.AuthorizeAsync<TEntity>(request, principal, …)`
-before the repository query runs. The gate resolves Security providers for the entity type and
-`QueryInsightRequest`:
+`PublicModel` caches the field map for a CLR type under snake_case names. It admits instance
+properties with public getters and excludes indexers and `[JsonIgnore]` properties. Use the
+registered public projection, rather than the entity type, when choosing query fields.
 
-```csharp
-IAccessProvider<TEntity, QueryInsightRequest>
-IEntitlementProvider<TEntity, QueryInsightRequest>
-```
+The public type appears as the row type in every query path that the driver exposes:
 
-An access provider can reject the whole source. An entitlement provider can return an expression that
-becomes part of the backend query.
+| Path | Public-type member used |
+| --- | --- |
+| Filter pushdown | `IExpressionCompiler.Compile<TPublic, bool>` against the projected row |
+| Filter residual | `Func<TPublic, bool>` evaluated after materialization |
+| Order compiler | `IOrderCompiler.CompileOrder<TPublic>` against the projected row |
+| Nested push | `SchemaBuilder.For(typeof(TPublic), …)` and `RowMaterializer.ToRow` over projected rows |
+| Public-shape validation | `PublicModel.For(typeof(TPublic)).Declares(name)` for every referenced path |
+| Schema output | `SchemaBuilder.For(typeof(TPublic), …)` selecting properties from `TPublic` |
 
-## Author a custom driver
+A reference to a property that exists on `TEntity` but is not projected into `TPublic` fails
+validation with reason `INVALID_ARGUMENT`. Reference a property on `TPublic` (or extend the
+projection) instead of switching back to the entity type.
+
+### Expression reference providers
+
+`PublicPlanValidator` resolves the public shape of sources with known row models. It uses the
+language's keyed `IExpressionReferenceProvider` to analyze both references and the result shape
+of each expression.
+
+`References` enumerates the source-rooted accesses the expression reads; each `ExpressionReference`
+carries the dotted path, whether it is dynamic, whether it may be a literal, and whether the path is
+repeated. `Result` carries the structural provenance of the expression's value through the
+`ExpressionShape` hierarchy (`Scalar`, `Null`, `MapValues`, `Reference`, `Sequence`, `Map`,
+`Alternatives`).
+
+`PublicPlanValidator.Analyze` resolves the provider through
+`GetKeyedService<IExpressionReferenceProvider>(expression.Language)` and rejects languages that do
+not provide one. The validator then walks `analysis.References` to confirm every path resolves
+against the source's public shape, and binds `analysis.Result` to the plan environment so the
+computed selection can use the expression's structural shape.
+
+Built-in reference providers:
+
+| Language | Type | Returns |
+| --- | --- | --- |
+| `aip` | `AipReferenceProvider` | `ExpressionReferences(references, Scalar)` |
+| `cel` | `CelReferenceProvider` | `ExpressionReferences(references, result)` where `result` is the structural provenance computed by visiting the CEL node |
+
+A custom language registers a reference provider alongside its compiler and pushdown planner so the
+public-shape validator can run against the language's expressions.
+
+## Extension points
 
 1. Choose a stable driver name.
 2. Implement `ISourceDriver` and return the operators your backend can lower through `Capabilities`.
@@ -201,16 +198,7 @@ becomes part of the backend query.
 4. Run source access checks before opening the backend connection.
 5. Lower the `SubPlan.Root` stages your driver accepts.
 6. Return rows with string keys and a `FieldDescriptor` schema.
-7. Register the driver and source bindings:
-
-```csharp
-schema.UseInsight(i => {
-    i.AddSource("warehouse_orders", "warehouse", new Dictionary<string, object?> {
-        ["view"] = "sales.orders"
-    });
-    i.AddSourceDriver<WarehouseInsightDriver>("warehouse");
-});
-```
+7. Register the driver with `AddSourceDriver<TDriver>(name)` and configure the source with `AddSource(source, name, parameters)`.
 
 A custom driver can reject unsupported nodes with `InsightValidationException` and reason
 `UNIMPLEMENTED`. Use `INVALID_ARGUMENT` for malformed source parameters.

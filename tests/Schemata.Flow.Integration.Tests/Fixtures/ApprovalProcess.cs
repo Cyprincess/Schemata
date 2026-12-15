@@ -16,11 +16,11 @@ public sealed class ApprovalProcess : ProcessDefinition
         this.During(Rejected).End();
     }
 
-    public NoneTask Review { get; } = null!;
+    public NoneTask Review { get; init; } = null!;
 
-    public UserTask Approved { get; } = null!;
+    public UserTask Approved { get; init; } = null!;
 
-    public UserTask Rejected { get; } = null!;
+    public UserTask Rejected { get; init; } = null!;
 
-    public Message<ApprovalPayload> Payment { get; } = null!;
+    public Message<ApprovalPayload> Payment { get; init; } = null!;
 }

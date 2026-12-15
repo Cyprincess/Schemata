@@ -4,6 +4,12 @@
 source names, folds joins, applies the ordered transformation pipeline, compiles expression slots, adds
 a terminal selection, and wraps the plan in a top-level `LimitNode` for request paging.
 
+## Where the code lives
+
+- `src/Schemata.Insight.Foundation/Planning/InsightPlanBuilder.cs` and `PublicPlanValidator.cs` build and validate plans.
+- `src/Schemata.Insight.Foundation/InsightLanguagePolicy.cs` resolves expression admission and scan limits.
+- `src/Schemata.Insight.Foundation/Execution/PlanExecutor.cs` executes plans; `InsightPageToken.cs` binds continuations.
+
 ## Build order
 
 `BuildAsync` runs in this order:
@@ -14,12 +20,20 @@ a terminal selection, and wraps the plan in a top-level `LimitNode` for request 
 4. Fold `JoinSpec` entries into `JoinNode` trees.
 5. Apply top-level transformations in request order.
 6. Build terminal `SelectionItem` entries from `SelectionSpec`.
-7. Return `LimitNode(selection, request.Skip, request.PageSize)`.
+7. Validate the complete public field contract, then return `LimitNode(selection, request.Skip, request.PageSize)`.
 
 Each node carries `SourceSet`, the aliases referenced by its subtree. `PlanExecutor` uses it to choose
 single-source driver execution or multi-source local execution.
 
-## SourceNode
+Repository sources explicitly bind an entity to a public query type and projection. The validator
+derives admitted fields from that public type, recursively excluding `JsonIgnore` members. It checks
+selection, filtering, ordering, joins, grouping, aggregation, computed aliases and nested pipelines
+before source execution. Both execution entry points validate plans again after plan advisors have
+run. `MaterializeAsync` can skip the driver's built-in source security through its explicit
+`enforceSecurity` argument; public field validation still runs. Language-owned
+`IExpressionReferenceProvider` analysis records source references and the shape of computed outputs.
+
+## Source nodes
 
 `SourceNode(string Alias, SourceConfig Config)` is a leaf. `Alias` is the request alias (`s`, `b`,
 `p`), and `Config` is the catalog result that names the driver and its parameters.
@@ -27,7 +41,7 @@ single-source driver execution or multi-source local execution.
 Unknown source names throw `InsightValidationException` with reason `UNKNOWN_SOURCE_NAME` and metadata
 `name`.
 
-## JoinNode
+## Join nodes
 
 `JoinNode(PlanNode Left, PlanNode Right, JoinKind Kind, ParsedExpression On)` combines two source
 subtrees. The join predicate is parsed as `ExpressionKind.Predicate` against the merged alias-nested row.
@@ -59,7 +73,7 @@ Validation rules:
 | joining aliases that are already in the same subtree | `INVALID_ARGUMENT` |
 | unconnected sources after all joins fold             | `INVALID_ARGUMENT` |
 
-## FilterNode
+## Filter nodes
 
 `FilterNode(Input, Predicate)` comes from `TransformationSpec.Filter`. The predicate slot is parsed as
 `ExpressionKind.Predicate`:
@@ -71,7 +85,7 @@ Validation rules:
 A single-source filter can be pushed into a driver when that driver and expression pushdown planner can
 lower it. Multi-source filters run locally over alias-nested dictionaries.
 
-## ComputeNode
+## Compute nodes
 
 `ComputeNode(Input, Fields)` comes from `TransformationSpec.Compute`. Each `ComputedFieldSpec` parses
 its expression as `ExpressionKind.Value` and stores the result under `Alias`:
@@ -92,7 +106,7 @@ its expression as `ExpressionKind.Value` and stores the result under `Alias`:
 Value slots require an `ExpressionLanguageDescriptor` for the resolved language with `SupportsValues`.
 A missing or non-value-capable descriptor throws `EXPRESSION_LANGUAGE_NOT_VALUE_CAPABLE`.
 
-## GroupNode
+## Group nodes
 
 `GroupNode(Input, Keys, Aggregations)` comes from `TransformationSpec.GroupBy`. Keys are string paths,
 and each `AggregationSpec` becomes an `Aggregation(alias, function, field)`:
@@ -111,7 +125,7 @@ and each `AggregationSpec` becomes an `Aggregation(alias, function, field)`:
 The local executor groups by resolved key values, writes group keys under their last path segment, and
 supports `Sum`, `Avg`, `Min`, `Max`, `Count`, and `CountDistinct`.
 
-## OrderNode
+## Order nodes
 
 `OrderNode(Input, OrderBy)` comes from `TransformationSpec.OrderBy`. Order syntax is parsed by
 `IOrderCompiler`, not by the request expression language:
@@ -122,7 +136,7 @@ supports `Sum`, `Avg`, `Min`, `Max`, `Count`, and `CountDistinct`.
 
 Invalid order syntax is reported as `INVALID_ARGUMENT`.
 
-## LimitNode
+## Limit nodes
 
 `LimitNode(Input, Skip, Take)` has two roles:
 
@@ -134,7 +148,7 @@ Invalid order syntax is reported as `INVALID_ARGUMENT`.
 Top-level `TopTransform` and `SkipTransform` are rejected with `UNIMPLEMENTED`. Use request paging
 fields instead.
 
-## SelectionNode
+## Selection nodes
 
 `SelectionNode(Input, Items)` projects the final row shape. An empty `Selections` list means every
 field from the source row is returned. A flat field selection records `SelectionKind.Field` and the
@@ -196,7 +210,11 @@ language in this order:
 
 1. `InsightExpression.Language`
 2. `QueryInsightRequest.Language`
-3. `SchemataInsightOptions.DefaultLanguage`
+3. The first enabled language in `SchemataInsightOptions.Expressions.Languages`
+
+The requested language must be enabled in the module's `Expressions` profile. The profile and its
+per-language entries supply filtering-mode and residual-scan overrides through the shared
+`ExpressionLanguageResolver`.
 
 The resolved language must have a keyed `IExpressionCompiler`. Missing compilers throw
 `UNKNOWN_EXPRESSION_LANGUAGE` with metadata `language`. Parser failures from `ExpressionException` or
@@ -214,16 +232,68 @@ The resolved language must have a keyed `IExpressionCompiler`. Missing compilers
 Predicate slots compile to boolean tests. Value slots compile to scalar values and require a
 value-capable language descriptor.
 
+## Bounded execution and continuation
+
+The effective `MaxResidualScanRows` from `SchemataInsightOptions.Expressions` bounds residual
+execution and local materialization. Fully pushed repository queries have no residual scan cap.
+Repository residuals count every backend row before testing the predicate, including nonmatches.
+A local single-source stage chain uses the strictest cap of its local expression languages, or the
+module cap if no stage supplies a language. A local join caps both inputs using its predicate
+language's effective cap. These policies are resolved in `InsightLanguagePolicy.cs` and applied by
+`Execution/PlanExecutor.cs`, `Execution/LocalPipelineExecutor.cs` and `Drivers/RepositorySource.cs`.
+An overflowing scan reads at most the configured cap plus one row, then disposes the source enumerator
+and reports `INVALID_ARGUMENT` with reason `INSIGHT_SCAN_LIMIT_EXCEEDED`.
+
+Group keys compare public values structurally. Scalar type and value both participate; null, NUL
+strings, separator-containing strings and numeric/string values form distinct groups. Lists compare
+ordered members, byte arrays compare bytes, and string-keyed maps compare their entries independently
+of insertion order. Grouping uses equality as well as hashes, so hash collisions preserve distinct
+groups. These boundaries live in `Drivers/RepositorySource.cs` and `Execution/LocalPipelineExecutor.*`
+under `src/Schemata.Insight.Foundation/`.
+
+### Continuation tokens
+
+`PlanExecutor` defaults absent, zero, or negative page sizes to 25 and clamps sizes above 100. The
+opaque token binds the ordered sources, joins, transformations, selections, request language,
+normalized initial skip and page size, configured total-size mode and expression profile, and caller.
+Send it unchanged as `page_token` with the same effective inputs. The token restores the current
+offset; it does not add a new `skip` to that offset or capture a consistent view of the source data.
+
+`ProtectedContinuationCaller` in `src/Schemata.Common/ProtectedContinuationCaller.cs` binds the
+default identity's authentication type and the first usable identifier in this order: name-identifier
+claim, `sub`, then `Identity.Name` with its claim type. Anonymous callers share an anonymous
+binding. An authenticated caller without a usable identifier can receive a terminal page but cannot
+issue or resume a continuation.
+
+`src/Schemata.Common/ProtectedContinuation.cs` compresses the internal JSON, protects it with
+DataProtection, then encodes it as a URL-safe string. The Insight service registration calls
+`AddDataProtection()`. Resumption requires a compatible protector and key ring. For requests that
+can land on different hosts, configure the same application discriminator and shared persistent keys.
+Token validation precedes driver execution; invalid binding, corrupt input, and invalid or
+overflowing offsets return `INVALID_ARGUMENT`. Each accepted page re-executes the plan and its
+source policy. Tokens have no explicit expiry or single-use tracking, so the same token can be
+submitted again in the same context.
+
+`MaterializeAsync`, used by Report, strips the top-level paging limit and does not decode page tokens.
+Nested limits still apply.
+
 ## Validation reasons
 
 | Reason                                  | Raised when                                                                                    |
 | --------------------------------------- | ---------------------------------------------------------------------------------------------- |
-| `UNKNOWN_SOURCE_NAME`                   | no catalog resolves a source name, or `RepositoryDriver` cannot resolve a resource collection  |
+| `UNKNOWN_SOURCE_NAME`                   | no catalog resolves a source name, or `RepositoryDriver` cannot resolve the binding name to a registered `RepositorySource` |
 | `UNKNOWN_EXPRESSION_LANGUAGE`           | no keyed `IExpressionCompiler` exists for the resolved language                                |
 | `INVALID_EXPRESSION`                    | expression parsing fails                                                                       |
 | `INVALID_ARGUMENT`                      | malformed source aliases, joins, selections, order syntax, page token, or transformation shape |
-| `UNIMPLEMENTED`                         | a requested plan shape has no implementation in the current phase                              |
+| `UNIMPLEMENTED`                         | no driver is registered for the source, or the requested plan shape is unsupported             |
 | `EXPRESSION_LANGUAGE_NOT_VALUE_CAPABLE` | a value expression uses a predicate-only language                                              |
+
+`InsightValidationException(reason, resourceKey, metadata, innerException)` carries canonical
+`Code`/`Status` and an `ErrorInfo` with the Insight reason, `schemata.insight` domain and structured
+metadata. The resource key supplies the invariant and localized message template; descriptions
+from expression failures remain in the inner diagnostic cause. HTTP and gRPC use the shared
+exception boundary. See [Transports](transports.md#dynamic-value-table) for schema-guided dynamic
+value encodings.
 
 ## See also
 

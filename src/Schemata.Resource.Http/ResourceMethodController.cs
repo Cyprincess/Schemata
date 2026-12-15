@@ -8,7 +8,7 @@ using Microsoft.Extensions.Options;
 using Schemata.Abstractions.Entities;
 using Schemata.Messaging.Skeleton;
 using Schemata.Common;
-using Schemata.Resource.Foundation;
+using Schemata.Resource.Skeleton.Commands;
 using Schemata.Resource.Http.Runtime;
 using HttpResourceIdentifiers = Schemata.Resource.Http.Runtime.ResourceIdentifiers;
 
@@ -29,16 +29,16 @@ public class ResourceMethodController<TEntity, TRequest, TResponse> : Controller
 {
 
     /// <summary>
-    ///     Invokes the custom-method advisor pipeline.
+    ///     Dispatches the custom-method request envelope.
     /// </summary>
-    protected readonly ResourceMethodOperationHandler<TEntity, TRequest, TResponse> Operation;
+    protected readonly IRequestDispatcher Dispatcher;
 
-    /// <summary>Initializes the controller with its operation pipeline and JSON options.</summary>
+    /// <summary>Initializes the controller with its request dispatcher and JSON options.</summary>
     public ResourceMethodController(
-        ResourceMethodOperationHandler<TEntity, TRequest, TResponse> operation,
-        IOptions<JsonSerializerOptions>                              json
+        IRequestDispatcher              dispatcher,
+        IOptions<JsonSerializerOptions> json
     ) {
-        Operation   = operation;
+        Dispatcher  = dispatcher;
         JsonOptions = json.Value;
     }
 
@@ -48,8 +48,8 @@ public class ResourceMethodController<TEntity, TRequest, TResponse> : Controller
     protected JsonSerializerOptions JsonOptions { get; }
 
     /// <summary>
-    ///     Invokes the AIP-136 custom method, routing the verb through the
-    ///     <see cref="ResourceMethodOperationHandler{TEntity,TRequest,TResponse}" /> advisor pipeline.
+    ///     Invokes the AIP-136 custom method by dispatching a
+    ///     <see cref="ResourceMethodRequest{TEntity,TRequest,TResponse}" /> through <see cref="Dispatcher" />.
     /// </summary>
     /// <param name="name">Optional resource-relative name segment; <see langword="null" /> for collection-scoped verbs.</param>
     /// <param name="request">The request DTO.</param>
@@ -71,7 +71,13 @@ public class ResourceMethodController<TEntity, TRequest, TResponse> : Controller
 
         var fullName = string.IsNullOrEmpty(name) ? null : BuildFullName(name);
 
-        var response = await Operation.InvokeAsync(verb, fullName, request, HttpContext.User, ct);
+        var response = await Dispatcher.SendAsync<ResourceMethodRequest<TEntity, TRequest, TResponse>, TResponse>(
+            new(verb, fullName, request, HttpContext.User), ct);
+        if (response is null) {
+            // The handler reported no written resource; an absent response carries that
+            // disposition instead of an empty body.
+            return NoContent();
+        }
 
         return new JsonResult(response, JsonOptions);
     }

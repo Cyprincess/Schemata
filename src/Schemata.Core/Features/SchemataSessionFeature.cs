@@ -8,9 +8,10 @@ using Microsoft.Extensions.DependencyInjection.Extensions;
 namespace Schemata.Core.Features;
 
 /// <summary>
-///     Configures session middleware with a pluggable <typeparamref name="T" />
-///     session store. Depends on <see cref="SchemataCookiePolicyFeature" /> because
-///     session typically requires cookies.
+///     Configures session services with a pluggable <typeparamref name="T" />
+///     session store and adds native session middleware. Depends on
+///     <see cref="SchemataCookiePolicyFeature" /> because session typically
+///     requires cookies.
 /// </summary>
 /// <typeparam name="T">A concrete <see cref="ISessionStore" /> implementation.</typeparam>
 [DependsOn<SchemataCookiePolicyFeature>]
@@ -41,6 +42,11 @@ public sealed class SchemataSessionFeature<T> : FeatureBase
         IConfiguration      configuration,
         IWebHostEnvironment environment
     ) {
+        if (app.ApplicationServices.GetService<IStatePipelineBranchProvider>() is { } branches
+         && branches.TryUseBranch(app, "Session", static branch => branch.UseSession())) {
+            return;
+        }
+
         app.UseSession();
     }
 }

@@ -4,12 +4,15 @@ using System.Threading;
 using System.Threading.Tasks;
 using Microsoft.Extensions.DependencyInjection;
 using Schemata.Abstractions.Entities;
+using Schemata.Abstractions.Errors;
+using Schemata.Abstractions.Exceptions;
 using Schemata.Abstractions.Resource;
 using Schemata.Common;
 using Schemata.Messaging.Skeleton;
-using Schemata.Resource.Foundation.Commands;
+using Schemata.Resource.Skeleton.Commands;
 using Schemata.Scheduling.Skeleton;
 using static Schemata.Abstractions.SchemataConstants;
+using Schemata.Abstractions.Advisors;
 
 namespace Schemata.Resource.Foundation;
 
@@ -32,13 +35,20 @@ public sealed class PurgeHandler<TEntity> : IRequestHandler<PurgeResourceRequest
 
     public async Task<Operation> HandleAsync(
         PurgeResourceRequest<TEntity> request,
+        AdviceContext                 advice,
         CancellationToken             ct = default
     ) {
         _ = PurgeFilter.Compile<TEntity>(_services, request.Filter, request.Language);
 
         var scheduler = _services.GetService<IScheduler>();
         if (scheduler is null) {
-            throw new InvalidOperationException("Purge requires a scheduler.");
+            throw new FailedPreconditionException([
+                new PreconditionViolation {
+                    Type        = "SCHEDULER",
+                    Subject     = nameof(IScheduler),
+                    Description = "Purge requires a scheduler.",
+                },
+            ]);
         }
 
         var uid = Guid.NewGuid();

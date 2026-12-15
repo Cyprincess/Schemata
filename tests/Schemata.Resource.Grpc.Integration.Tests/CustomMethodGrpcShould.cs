@@ -9,7 +9,7 @@ using Schemata.Abstractions.Resource;
 using Schemata.Common;
 using Schemata.Entity.Repository;
 using Schemata.Resource.Foundation;
-using Schemata.Resource.Foundation.Commands;
+using Schemata.Resource.Skeleton.Commands;
 using Schemata.Resource.Grpc.Integration.Tests.Fixtures;
 using Schemata.Resource.Grpc.Runtime;
 using Schemata.Scheduling.Foundation.Commands;
@@ -51,6 +51,14 @@ public class CustomMethodGrpcShould : IClassFixture<WebAppFactory>
     }
 
     [Fact]
+    public async Task Announce_Without_Name_Returns_InvalidArgument_Before_Handler() {
+        var error = await Assert.ThrowsAsync<RpcException>(() =>
+            Call<LockedStudent, LockedAnnounceRequest, LockedStudent>("announce", new()));
+
+        Assert.Equal(StatusCode.InvalidArgument, error.StatusCode);
+    }
+
+    [Fact]
     public async Task CancelOperation_And_WaitOperation_Return_Expected_Envelopes() {
         var pending = Execution(ExecutionState.Pending, DateTime.UtcNow.AddHours(1));
         var done    = Execution(ExecutionState.Succeeded, DateTime.UtcNow.AddHours(-1));
@@ -64,7 +72,8 @@ public class CustomMethodGrpcShould : IClassFixture<WebAppFactory>
             "wait", new() { CanonicalName = done.CanonicalName, Timeout = TimeSpan.FromMilliseconds(50) });
 
         Assert.True(cancelled.Done);
-        Assert.Equal(1, cancelled.Error!.Code);
+        Assert.NotNull(cancelled.Error);
+        Assert.Equal(1, cancelled.Error.Code);
         Assert.True(waited.Done);
     }
 
@@ -113,6 +122,26 @@ public class CustomMethodGrpcShould : IClassFixture<WebAppFactory>
     }
 
     [Fact]
+    public async Task Undelete_NoWrite_Returns_Empty_Grpc_Response_Without_Faulting() {
+        var row = TrashRow(deleted: true);
+        row.FullName = "NoWrite";
+        using (var scope = _factory.Services.CreateScope()) {
+            var dbFactory = scope.ServiceProvider.GetRequiredService<Microsoft.EntityFrameworkCore.IDbContextFactory<TestDbContext>>();
+            await using var db = await dbFactory.CreateDbContextAsync();
+            db.Trashes.Add(row);
+            await db.SaveChangesAsync();
+        }
+
+        var response = await Call<Trash, UndeleteResourceRequest<Trash, Trash>, Trash>(
+            "undelete", new() { CanonicalName = row.CanonicalName });
+
+        Assert.NotNull(response);
+        Assert.Null(response.CanonicalName);
+        Assert.Null(response.FullName);
+        Assert.Null(response.DeleteTime);
+    }
+
+    [Fact]
     public async Task Purge_Preview_Returns_Operation_And_Stages_Request() {
         var operation = await Call<Trash, PurgeResourceRequest<Trash>, Operation>(
             "purge", new() { Filter = "*", Language = "aip", Force = false });
@@ -121,7 +150,8 @@ public class CustomMethodGrpcShould : IClassFixture<WebAppFactory>
         var execution = await executions.FirstOrDefaultAsync(query => query.Where(row => row.Method == "purge"));
         Assert.NotNull(execution);
         Assert.Equal(execution.CanonicalName, operation.Name ?? operation.CanonicalName);
-        var args = System.Text.Json.JsonSerializer.Deserialize<PurgeOperationArgs>(execution.ArgsJson!, SchemataJson.Default);
+        Assert.NotNull(execution.ArgsJson);
+        var args = System.Text.Json.JsonSerializer.Deserialize<PurgeOperationArgs>(execution.ArgsJson, SchemataJson.Default);
         Assert.NotNull(args);
         Assert.False(args.Force);
     }

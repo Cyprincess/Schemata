@@ -6,7 +6,7 @@ using Schemata.Abstractions.Resource;
 using Schemata.Core;
 using Schemata.Core.Features;
 using Schemata.Messaging.Skeleton;
-using Schemata.Push.Foundation.Commands;
+using Schemata.Push.Scheduling.Commands;
 using Schemata.Push.Foundation.Features;
 using Schemata.Push.Scheduling.Handlers;
 using Schemata.Push.Scheduling.Runtime;
@@ -21,7 +21,7 @@ namespace Schemata.Push.Scheduling.Features;
 ///     <c>operations/{operation}</c> long-running operation. Immediate dispatch stays on the
 ///     broadcast <c>IPushService</c>.
 /// </summary>
-[DependsOn<SchemataPushFeature>]
+[DependsOn(typeof(SchemataPushFeature<>))]
 [DependsOn<SchemataSchedulingFeature>]
 public sealed class SchemataPushSchedulingFeature : FeatureBase
 {

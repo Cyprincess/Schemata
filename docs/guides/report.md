@@ -1,96 +1,116 @@
 # Reports
 
-Add a Student report that generates a persisted snapshot and reads its rows back through paged HTTP requests.
+Generate a persisted Student roster and read its snapshot rows over HTTP. Start with the Student app
+from [Getting Started](getting-started.md) and the `students` source from [Insight](insight.md).
+Use a development database with at least three students so you can verify a continuation.
 
-## Prerequisites
-
-- The Student CRUD application from [Getting Started](getting-started.md), including its EF Core
-  repository setup.
-- [Insight](insight.md), guide #17, because reports execute Insight queries. Readers who skipped it
-  add `Schemata.Insight.Foundation`, `Schemata.Expressions.Aip`, `Schemata.Expressions.Cel`, and
-  `Schemata.Expressions.Order`, then register the `students` repository source in Step 3.
-- [Scheduling](scheduling.md), guide #15, because asynchronous generation and periodic reports use
-  the scheduler. Readers who skipped it add `Schemata.Scheduling.Foundation`, persist
-  `SchemataJob` and `SchemataJobExecution`, register their repositories, and add the scheduling
-  cache services before Step 3.
-
-## Step 1: Add the Report packages
+## Add the packages
 
 ```shell
 dotnet add package --prerelease Schemata.Report.Foundation
 dotnet add package --prerelease Schemata.Report.Http
-dotnet add package --prerelease Schemata.Report.Scheduling
+dotnet add package --prerelease Schemata.Scheduling.Foundation
+dotnet add package --prerelease Schemata.Scheduling.Http
 ```
 
-The Foundation package runs definitions and writes snapshots. The HTTP package exposes report and
-snapshot routes. The Scheduling bridge synchronizes periodic definitions after the host enables the
-Scheduling Foundation package.
+Report writes the snapshot. Scheduling provides the operation returned by generation, including
+when the request runs synchronously.
 
-## Step 2: Add Report storage
+## Map the persisted entities
 
-Add the Report entity sets and mappings to `AppDbContext`. Keep the base class the earlier guides
-gave it — [Identity](identity.md) changes it to `IdentityDbContext<...>`, and this step only adds
-entity sets and an `OnModelCreating` override:
+Extend the existing `AppDbContext`. Retain your Student mapping and add these mappings in
+`OnModelCreating(ModelBuilder modelBuilder)`, after the call to `base.OnModelCreating(modelBuilder)`:
 
 ```csharp
-using Microsoft.EntityFrameworkCore;
-using Schemata.Report.Skeleton;
+using Schemata.Report.Skeleton.Entities;
+using Schemata.Scheduling.Skeleton.Entities;
 
-public class AppDbContext(DbContextOptions<AppDbContext> options) : DbContext(options)
+// Inside OnModelCreating:
+modelBuilder.Entity<SchemataReport>(report => {
+    report.HasKey(row => row.Uid);
+    report.OwnsOne(row => row.Retention);
+});
+modelBuilder.Entity<SchemataReportSnapshot>().HasKey(row => row.Uid);
+modelBuilder.Entity<SchemataReportSnapshotChunk>().HasKey(row => row.Uid);
+modelBuilder.Entity<SchemataJob>().HasKey(row => row.Uid);
+modelBuilder.Entity<SchemataJobExecution>().HasKey(row => row.Uid);
+```
+
+Apply a migration that adds the tables. If you use `EnsureCreated` from Getting Started, point the
+app at a new development database instead and seed its Student rows again; that startup path creates
+an empty database rather than migrating an existing one.
+
+## Register repositories and naming
+
+Add the following to the existing `schema.ConfigureServices(services => { … })` callback. Keep the
+existing context factory and Student repository. If you already followed [Scheduling](scheduling.md),
+reuse its repositories, store, and naming registrations rather than registering them a second time.
+
+```csharp
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.DependencyInjection.Extensions;
+using Schemata.Entity.EntityFrameworkCore;
+using Schemata.Entity.Repository.Advisors;
+using Schemata.Report.Skeleton.Entities;
+using Schemata.Scheduling.Skeleton.Entities;
+
+services.AddRepository<SchemataReport, EfCoreRepository<AppDbContext, SchemataReport>>();
+services.AddRepository<SchemataReportSnapshot, EfCoreRepository<AppDbContext, SchemataReportSnapshot>>();
+services.AddRepository<SchemataReportSnapshotChunk, EfCoreRepository<AppDbContext, SchemataReportSnapshotChunk>>();
+services.AddRepository<SchemataJob, EfCoreRepository<AppDbContext, SchemataJob>>();
+services.AddRepository<SchemataJobExecution, EfCoreRepository<AppDbContext, SchemataJobExecution>>();
+services.AddSchemataSchedulingRepositoryStore();
+
+services.TryAddEnumerable(ServiceDescriptor.Scoped<IRepositoryAddAdvisor<SchemataReport>, ReportStorageNames<SchemataReport>>());
+services.TryAddEnumerable(ServiceDescriptor.Scoped<IRepositoryAddAdvisor<SchemataReportSnapshot>, ReportStorageNames<SchemataReportSnapshot>>());
+services.TryAddEnumerable(ServiceDescriptor.Scoped<IRepositoryAddAdvisor<SchemataReportSnapshotChunk>, ReportStorageNames<SchemataReportSnapshotChunk>>());
+services.TryAddEnumerable(ServiceDescriptor.Scoped<IRepositoryAddAdvisor<SchemataJob>, ReportStorageNames<SchemataJob>>());
+services.TryAddEnumerable(ServiceDescriptor.Scoped<IRepositoryAddAdvisor<SchemataJobExecution>, ReportStorageNames<SchemataJobExecution>>());
+```
+
+Add the naming advisor in `ReportStorageNames.cs`. This example assigns an ID only when the caller
+or another advisor has not set one. Its order precedes canonical-name derivation.
+
+```csharp
+using System;
+using System.Threading;
+using System.Threading.Tasks;
+using Schemata.Abstractions.Advisors;
+using Schemata.Abstractions.Entities;
+using Schemata.Entity.Repository;
+using Schemata.Entity.Repository.Advisors;
+
+public sealed class ReportStorageNames<TEntity> : IRepositoryAddAdvisor<TEntity>
+    where TEntity : class, ICanonicalName
 {
-    public DbSet<Student>                     Students             => Set<Student>();
-    public DbSet<SchemataReport>              Reports              => Set<SchemataReport>();
-    public DbSet<SchemataReportSnapshot>      ReportSnapshots      => Set<SchemataReportSnapshot>();
-    public DbSet<SchemataReportSnapshotChunk> ReportSnapshotChunks => Set<SchemataReportSnapshotChunk>();
+    public int Order => 0;
 
-    protected override void OnModelCreating(ModelBuilder modelBuilder)
+    public Task<AdviseResult> AdviseAsync(
+        AdviceContext context, IRepository<TEntity> repository, TEntity entity,
+        MutationOptions options, CancellationToken ct)
     {
-        base.OnModelCreating(modelBuilder);
+        if (string.IsNullOrWhiteSpace(entity.Name))
+            entity.Name = Guid.NewGuid().ToString("N");
 
-        modelBuilder.Entity<SchemataReport>(entity => {
-            entity.HasKey(report => report.Uid);
-            entity.OwnsOne(report => report.Retention);
-        });
-        modelBuilder.Entity<SchemataReportSnapshot>().HasKey(snapshot => snapshot.Uid);
-        modelBuilder.Entity<SchemataReportSnapshotChunk>().HasKey(chunk => chunk.Uid);
+        return Task.FromResult(AdviseResult.Continue);
     }
 }
 ```
 
-The snapshot writer resolves `IRepository<SchemataReportSnapshot>` for headers and
-`IRepository<SchemataReportSnapshotChunk>` for row chunks. The Report resource uses
-`IRepository<SchemataReport>` for definition CRUD.
+## Define and expose the report
 
-## Step 3: Register the source, Report repositories, and endpoints
+Keep `using Schemata.Report.Skeleton.Entities;` in the host file for the two resource types.
 
-Add the Report repositories to the existing `schema.ConfigureServices` callback. Retain the
-`Student` repository registration from Getting Started.
-
-```csharp
-using Schemata.Entity.EntityFrameworkCore;
-using Schemata.Entity.Repository;
-using Schemata.Report.Skeleton;
-
-schema.ConfigureServices(services => {
-    services.AddRepository<SchemataReport, EfCoreRepository<AppDbContext, SchemataReport>>();
-    services.AddRepository<SchemataReportSnapshot, EfCoreRepository<AppDbContext, SchemataReportSnapshot>>();
-    services.AddRepository<SchemataReportSnapshotChunk, EfCoreRepository<AppDbContext, SchemataReportSnapshotChunk>>();
-});
-```
-
-Configure the application features inside the existing `UseSchemata` callback. Replace an earlier
-Insight registration with this one, or add only the calls that are absent.
+Keep your existing `UseInsight` source registration. Add the following to the `UseSchemata`
+callback. Put the `Map` calls on your existing Mapster builder if it is already configured.
+If Scheduling is enabled, add `MapHttp()` to that existing builder.
 
 ```csharp
 using Microsoft.AspNetCore.Builder;
-using Microsoft.Extensions.DependencyInjection;
-using Schemata.Insight.Foundation;
 
-schema.UseInsight(insight => {
-    insight.UseAip().UseCel().UseOrdering();
-    insight.AddRepositorySource("students", "students");
-    insight.AddSourceDriver<RepositoryDriver>(RepositoryDriver.DriverName);
-});
+var mapper = schema.UseMapster();
+mapper.Map<SchemataReport, SchemataReport>();
+mapper.Map<SchemataReportSnapshot, SchemataReportSnapshot>();
 
 schema.UseScheduling().MapHttp();
 
@@ -99,68 +119,56 @@ reports.Define("student-roster", definition => definition
     .From("students", alias: "student")
     .Select("full_name")
     .Select("age"));
-reports.MapHttp().UseScheduling();
+reports.MapHttp();
 ```
 
-`UseScheduling().MapHttp()` registers the scheduler and the HTTP operation polling route. The
-Report-builder `UseScheduling()` activates periodic Report support; the definition in this guide can
-run on demand before it receives a periodic schedule.
-
-## Step 4: Start the application
-
-```shell
-dotnet run
-```
-
-The `student-roster` definition resolves the `students` Insight source and projects each student's
-`full_name` and `age` fields.
+Use the definition's registered name `student-roster` for generation. The snapshot's stored resource
+name begins with `reports/student-roster/snapshots/`. Periodic scheduling is optional and remains
+disabled in this walkthrough.
 
 ## Verify
 
-Generate a synchronous persisted snapshot. The integration route is collection-scoped, so its path is
-`/v1/reports:generate`.
+Start the app with `dotnet run`. Substitute the URL your host prints if it differs from the example.
+Generate a persisted snapshot synchronously:
 
 ```shell
 curl -X POST http://localhost:5000/v1/reports:generate \
-     -H "Content-Type: application/json" \
+     -H 'Content-Type: application/json' \
      -d '{"name":"student-roster","persist":true,"sync":true}'
 ```
 
-The response is a terminal operation with a `name` such as `operations/<operation>`. Poll that name:
+Check that `done` is `true` and the operation has a response rather than an error. Poll using the
+returned operation `name`. Set `operation_name` and `snapshot_name` to the names returned by your
+host, rather than the placeholders below. On a fresh database, the list contains the header from the
+run you just generated; otherwise match its `operation` to the operation you received.
 
 ```shell
-curl http://localhost:5000/v1/operations/<operation>
-```
-
-List snapshot headers for the report and copy the returned `snapshots[0].name` value into
-`snapshot_name`:
-
-```shell
+operation_name='operations/<operation>'
+curl "http://localhost:5000/v1/${operation_name}"
 curl http://localhost:5000/v1/reports/student-roster/snapshots
 
 snapshot_name='reports/student-roster/snapshots/<snapshot>'
 curl --get "http://localhost:5000/v1/${snapshot_name}:read" \
-     --data-urlencode "page_size=2"
+     --data-urlencode 'page_size=2'
 ```
 
-When the response contains `next_page_token`, pass it unchanged to retrieve the next page:
+Check that the rows contain `full_name` and `age`. Copy the returned `next_page_token` and send it
+with the same page size. The final page of the completed snapshot omits the token.
 
 ```shell
+page_token='<next_page_token>'
 curl --get "http://localhost:5000/v1/${snapshot_name}:read" \
-     --data-urlencode "page_size=2" \
-     --data-urlencode "page_token=<next_page_token>"
+     --data-urlencode 'page_size=2' \
+     --data-urlencode "page_token=${page_token}"
 ```
-
-The final page has no continuation token. The page responses contain rows with `full_name` and `age`.
 
 ## Next steps
 
-- [Scheduled Report](../cookbook/scheduled-report.md) — materialize the Student report on a cron schedule and retain snapshots
-- [Scheduling](scheduling.md) — review cron and periodic job setup
-- [Insight](insight.md) — add filters, computed fields, and nested selections to the query
+- [Scheduled report](../cookbook/scheduled-report.md): run this definition periodically and retain snapshots.
+- [Federated query](../cookbook/federated-query.md): build a joined and aggregated Insight query.
 
 ## See also
 
-- [Report overview](../documents/report/overview.md) — feature registration and persistence boundaries
-- [Report definitions](../documents/report/definitions.md) — configuration, DSL, and database definitions
-- [Report transports](../documents/report/transports.md) — HTTP routes, gRPC services, and operations
+- [Report definitions](../documents/report/definitions.md)
+- [Report snapshots](../documents/report/snapshots.md)
+- [Report transports](../documents/report/transports.md)

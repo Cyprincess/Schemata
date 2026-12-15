@@ -1,4 +1,4 @@
-# Flow Engine
+# Flow engine
 
 `StateMachineEngine` is the single-token BPMN runtime that implements `IFlowRuntime`. It traverses a
 `ProcessDefinition` AST using object references, tracks explicit waiting states through
@@ -36,48 +36,10 @@ guards against them at runtime, throwing `FailedPreconditionException` if one is
 
 ## IFlowRuntime
 
-```csharp
-public interface IFlowRuntime
-{
-    string EngineName { get; }
-
-    ValueTask<ProcessSnapshot> StartAsync(
-        ProcessDefinition    definition,
-        SchemataProcess      process,
-        FlowExecutionContext context,
-        CancellationToken    ct = default
-    );
-
-    ValueTask<ProcessSnapshot> TriggerAsync(
-        ProcessDefinition                   definition,
-        SchemataProcess                     process,
-        IReadOnlyList<SchemataProcessToken> tokens,
-        FlowExecutionContext                context,
-        IEventDefinition                    trigger,
-        object?                             payload,
-        string?                             tokenName = null,
-        CancellationToken                   ct        = default
-    );
-
-    ValueTask<ProcessSnapshot> AdvanceAsync(
-        ProcessDefinition                   definition,
-        SchemataProcess                     process,
-        IReadOnlyList<SchemataProcessToken> tokens,
-        FlowExecutionContext                context,
-        string?                             tokenName = null,
-        CancellationToken                   ct        = default
-    );
-
-    ValueTask<IReadOnlyList<string>> FindTriggerTargetsAsync(
-        ProcessDefinition                   definition,
-        SchemataProcess                     process,
-        IReadOnlyList<SchemataProcessToken> tokens,
-        FlowExecutionContext                context,
-        IEventDefinition                    trigger,
-        CancellationToken                   ct = default
-    );
-}
-```
+`IFlowRuntime` exposes engine identity and advertised capabilities. Its typed companion,
+`IFlowRuntime<TProcess, TToken, TTransition>`, handles the state-changing and target-discovery
+operations below. The registry checks the engine-neutral key during registration; execution
+resolves the corresponding closed runtime for the host's persisted entity types.
 
 `StateMachineEngine.EngineName` returns `FlowConstants.Engines.StateMachine` (`"statemachine"`).
 
@@ -130,9 +92,7 @@ Resolving a flow's target walks forward until it reaches a stable state. The out
 
 | Target                                                    | StateName / State                                                             | WaitingAtName       | IsComplete          |
 | --------------------------------------------------------- | ----------------------------------------------------------------------------- | ------------------- | ------------------- |
-| `NoneTask` (single outgoing flow to an event-based gateway) | the task name                                                               | the gateway name    | `false`             |
-| `NoneTask` (single outgoing flow to an end event)         | the task name                                                                 | cleared             | `true`              |
-| `Activity` (any other shape)                              | the activity name                                                             | cleared             | `false`             |
+| `NoneTask` or other non-procedure `Activity` on arrival | the activity name | cleared | `false` |
 | `FlowEvent` (`End`)                                       | the event name                                                                | cleared             | `true`              |
 | `FlowEvent` (`IntermediateCatch`)                         | the event name                                                                | the event name      | `false`             |
 | `EventBasedGateway`                                       | the gateway name                                                              | the gateway name    | `false`             |
@@ -176,8 +136,8 @@ gateway as its `Previous`, the same value the BPMN engine records.
 
 ## Extension points
 
-- Implement `IFlowRuntime` and register it as a keyed singleton to provide an engine that executes
-  more of the AST (parallel flow, sub-processes, compensation).
+- Implement `IFlowRuntime<TProcess, TToken, TTransition>` and register the engine under the same key
+  for the typed and engine-neutral contracts.
 - Implement `IFlowEngineValidator` and register via `TryAddEnumerable` to add engine-specific
   validation.
 

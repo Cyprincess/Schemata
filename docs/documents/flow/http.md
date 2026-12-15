@@ -1,4 +1,4 @@
-# Flow HTTP Transport
+# Flow HTTP transport
 
 `Schemata.Flow.Http` exposes process execution over HTTP. Its `MapHttp()` extension activates `SchemataFlowHttpFeature`; the feature's dependencies provide the shared Resource HTTP transport. Process verbs use `ResourceMethodRequest` envelopes, so dispatcher-wrap authentication and coarse authorization run before their Resource handler stages.
 
@@ -15,19 +15,20 @@
 `MapHttp()` chains off the `SchemataFlowBuilder` that `UseFlow` returns:
 
 ```csharp
+using Microsoft.AspNetCore.Builder;
+using Schemata.Flow.StateMachine.Extensions;
+
 builder.UseSchemata(schema => {
-    schema.UseLogging();
-    schema.UseRouting();
-    schema.UseControllers();
     schema.UseFlow()
+          .UseStateMachine()
           .MapHttp()
           .Use<OrderProcess>();
 });
 ```
 
 `SchemataFlowHttpFeature` declares `[DependsOn<SchemataFlowFeature>]` and
-`[DependsOn<SchemataHttpResourceFeature>]`, so the flow runtime and the HTTP resource transport
-(canonical-name wire rewrites, ETag projection, JSON traits) are pulled in when missing.
+`[DependsOn<SchemataHttpResourceFeature>]`. The Resource feature provides the HTTP endpoints and
+wire traits. Select and install the Flow engine independently of `MapHttp()`.
 
 ## Feature registration
 
@@ -70,30 +71,32 @@ resource.Methods = [
 
 ### Process operations
 
-The custom methods follow the AIP-136 colon convention. Collection-scoped verbs bind to the
-collection; instance-scoped verbs bind to `{name}`:
+Collection-scoped verbs bind to the collection; instance-scoped verbs bind to `{name}`.
+Each `{name}` segment is a resource ID, not a URL-encoded canonical name. The controller
+constructs the canonical name from the route values. See [transport requirements](grpc.md#transport-requirements)
+for the distinction from AIP resource-name bindings.
 
-| Method      | HTTP                                   | Handler                       | Runtime call                  |
-| ----------- | -------------------------------------- | ----------------------------- | ----------------------------- |
-| `start`     | `POST ~/v1/processes:start`            | `FlowStartProcessHandler`     | `FlowRunner.StartAsync`       |
-| `complete`  | `POST ~/v1/processes/{name}:complete`  | `CompleteActivityHandler`     | `FlowRunner.CompleteAsync`    |
-| `correlate` | `POST ~/v1/processes/{name}:correlate` | `CorrelateMessageHandler` | `FlowRunner.CorrelateAsync`   |
-| `signal`    | `POST ~/v1/processes:signal`           | `ThrowSignalHandler`      | `FlowRunner.ThrowSignalAsync` |
-| `terminate` | `POST ~/v1/processes/{name}:terminate` | `TerminateProcessHandler`     | `FlowRunner.TerminateAsync`   |
+| Method | HTTP | Flow command |
+| --- | --- | --- |
+| `start` | `POST ~/v1/processes:start` | `StartProcessRequest` |
+| `complete` | `POST ~/v1/processes/{name}:complete` | `CompleteActivityRequest` |
+| `correlate` | `POST ~/v1/processes/{name}:correlate` | `CorrelateMessageRequest` |
+| `signal` | `POST ~/v1/processes:signal` | `ThrowSignalRequest` |
+| `terminate` | `POST ~/v1/processes/{name}:terminate` | `TerminateProcessRequest` |
 
 Each handler implements `IRequestHandler<TRequest,TResponse>` for its dedicated wire request. `ResourceMethodOperationHandler` constructs the method envelope with the route target and `HttpContext.User`, then sends it through `IRequestDispatcher`. The Flow handler translates the inner request into the runner command.
 
 `FlowStartProcessHandler` delegates source loading to `FlowSourceLoader`: the loader resolves the
 optional `Source` canonical name through `IResourceTypeResolver`, checks the resolved type against
 `IProcessRegistry.SourceTypes`, loads the entity through the registered `IRepository<TSource>`,
-and calls `FlowRunner.StartAsync` with the typed source. When `Source` is empty, the handler calls
-the no-source `StartAsync` overload.
+and constructs the `StartProcessRequest` command. When `Source` is empty, the handler dispatches
+a start command without a source binding.
 
 ### Token operations
 
-| Method   | HTTP                                               | Handler              | Runtime call                  |
-| -------- | -------------------------------------------------- | -------------------- | ----------------------------- |
-| `cancel` | `POST ~/v1/processes/{name}/tokens/{token}:cancel` | `CancelTokenHandler` | `FlowRunner.CancelTokenAsync` |
+| Method | HTTP | Flow command |
+| --- | --- | --- |
+| `cancel` | `POST ~/v1/processes/{name}/tokens/{token}:cancel` | `CancelTokenRequest` |
 
 `CancelTokenHandler` accepts `CancelTokenResourceRequest`, whose canonical name comes from the
 route, and returns the post-cancel snapshot.
@@ -114,11 +117,11 @@ The `Get` and `List` operations come from the resource registration, not a hand-
 ### Definitions endpoint
 
 `ProcessDefinitionsController` is the only hand-written controller. Mounted at
-`~/v1/processes:definitions`, its single `GET` dispatches a
-`ListProcessDefinitionsQuery` through `IQueryDispatcher` and returns the result unchanged. The
-internal `DefaultListProcessDefinitionsHandler` reads the registry and projects the rows. Each row carries
-`CanonicalName`, the four `IDescriptive` label fields, `messages` (declared message names with
-their labels), and the definition graph:
+`~/v1/processes:definitions`, its single `GET` binds optional `definitionName` and
+`definitionVersion` query fields to `ListProcessDefinitionsQuery`. The Foundation handler
+filters registration names and versions using ordinal comparisons; omitting both returns all
+registrations. Each row carries `CanonicalName`, the four `IDescriptive` label fields,
+`messages` (declared message names with their labels), and the definition graph:
 
 - `elements` — `name`, shape `kind`, `scope` (enclosing sub-process, absent at the top level),
   event `position`, `trigger` and `trigger_kind` (the event definition's name and shape),
@@ -128,6 +131,15 @@ their labels), and the definition graph:
 
 Together the fields carry enough structure to rebuild the BPMN diagram from one list call.
 The gRPC path exposes the same rows.
+
+Process responses expose a `related` definitions link with the process's `definitionName` and
+`definitionVersion` query inputs. Following it replays the same filtered list. Token and
+transition `process` fields contain the full canonical owner name, and association links target
+that name directly. Token spawner and transition token links also use canonical names.
+`Flow.Foundation/Linking/FlowLinkContributor.cs` owns these relations; HTTP projects them only
+when the destination operation is registered. Standard child, self, and pagination links remain
+owned by the Resource link semantics. Definition GET, catch, and parent/child process-operation
+links are not emitted.
 
 ### Which messages a token accepts
 
@@ -151,9 +163,11 @@ using Schemata.Abstractions.Resource;
 public sealed class StartProcessInstanceRequest : ICanonicalName, IRequestIdentification
 {
     public string  DefinitionName { get; set; } = null!;
+    public string  DefinitionVersion { get; set; } = "1";
     public string? DisplayName    { get; set; }
     public string? Description    { get; set; }
     public string? Source         { get; set; }
+    public string? IdempotencyKey { get; set; }
     public string? Name           { get; set; }   // ICanonicalName
     public string? CanonicalName  { get; set; }   // ICanonicalName
     public string? RequestId      { get; set; }   // IRequestIdentification
@@ -195,7 +209,8 @@ a signal name that maps to more than one payload type.
 ## Error mapping
 
 The Resource HTTP transport's `UseExceptionHandler` covers every flow endpoint. Runtime errors
-surface as the canonical AIP error model: `NotFoundException` for missing instances, definitions,
+map through the [shared HTTP error adapter](../resource/http-transport.md#error-mapping):
+`NotFoundException` for missing instances, definitions,
 or tokens; `FailedPreconditionException` for state-machine violations; `InvalidArgumentException`
 for malformed `Payload` JSON or when a signal name has multiple payload types registered across
 processes; and `Internal` for unmapped exceptions.
@@ -217,6 +232,9 @@ runtime catalog of registered process definitions; there is no separate reflecti
 - The definition graph describes the declared process. Boundary and event-sub-process
   subscriptions armed while a token is active are visible as elements but are not implied by the
   token's current wait.
+- Response links cover the process, its definition, tokens, and transitions. A catch link is
+  deferred until a catch resource endpoint exists: catches are graph elements, and the framework
+  serves no catch resource to link to.
 
 ## See also
 

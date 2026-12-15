@@ -1,23 +1,13 @@
 # Concurrency and Freshness
 
-Add optimistic concurrency control to the `Student` entity and see how ETags flow through the resource pipeline. This guide builds on [Object Mapping](object-mapping.md).
+Add optimistic concurrency to the `Student` API from [Object Mapping](object-mapping.md). The repository's version check protects the database write; the Resource `etag` lets a client make a request conditional on the version it read.
 
-## Two interfaces, two layers
+## Add a version to the entity and detail
 
-Schemata separates concurrency into two complementary interfaces:
-
-| Interface      | Applied to           | Purpose                                                                                                                                                                                                                  |
-| -------------- | -------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `IConcurrency` | Entity               | Adds a non-nullable `Guid Timestamp`. `AdviceAddConcurrency` mints a new GUID on create; the database guards the update when `Timestamp` carries `[ConcurrencyCheck]`.                                                   |
-| `IFreshness`   | Request/response DTO | Adds `string? EntityTag`. The resource pipeline derives a weak ETag from the entity's `Timestamp` and writes it to the response. On update it reads the ETag from the request and compares it to the stored `Timestamp`. |
-
-`StudentDetail` and `StudentRequest` already implement `IFreshness` from [Object Mapping](object-mapping.md). The only entity change is adding `IConcurrency`.
-
-## Add IConcurrency to Student
-
-In `Student.cs`, add the interface and annotate the property with `[ConcurrencyCheck]` so the database enforces the version on update:
+Replace `Student.cs` with the versioned entity:
 
 ```csharp
+using System;
 using System.ComponentModel.DataAnnotations;
 using Microsoft.EntityFrameworkCore;
 using Schemata.Abstractions.Entities;
@@ -27,80 +17,81 @@ using Schemata.Abstractions.Entities;
 public class Student : IIdentifier, ICanonicalName, ITimestamp, ISoftDelete, IConcurrency
 {
     public string? FullName { get; set; }
-    public int     Age      { get; set; }
+    public int Age { get; set; }
+    public Guid Uid { get; set; }
+    public string? Name { get; set; }
+    public string? CanonicalName { get; set; }
+    public DateTime? CreateTime { get; set; }
+    public DateTime? UpdateTime { get; set; }
+    public DateTime? DeleteTime { get; set; }
+    public DateTime? PurgeTime { get; set; }
 
-    public Guid      Uid           { get; set; }
-    public string?   Name          { get; set; }
-    public string?   CanonicalName { get; set; }
-    public DateTime? CreateTime    { get; set; }
-    public DateTime? UpdateTime    { get; set; }
-    public DateTime? DeleteTime    { get; set; }
-    public DateTime? PurgeTime     { get; set; }
-
-    // IConcurrency
     [ConcurrencyCheck]
     public Guid Timestamp { get; set; }
 }
 ```
 
-After adding this, delete `app.db` and let EF Core recreate the schema with the new `Timestamp` column.
+Replace `StudentDetail.cs` so the default tag provider can read the version from the mapped detail. `[JsonIgnore]` keeps the stamp internal on the generated JSON and gRPC surfaces; the Resource wrapper publishes the derived tag instead.
 
-Three things now happen without further code:
+```csharp
+using System;
+using System.Text.Json.Serialization;
+using Schemata.Abstractions.Entities;
+using Schemata.Abstractions.Resource;
 
-1. A fresh `Timestamp` is minted on create.
-2. The database guards every update against the stored `Timestamp` and bumps it on success; a stale write fails with HTTP 409.
-3. The resource pipeline surfaces `Timestamp` as a weak ETag (`W/"..."`) on responses and checks the ETag a request carries before writing.
-
-Without `[ConcurrencyCheck]`, the token is still minted but updates write unconditionally, so concurrent writers can lose updates. The advisor-by-advisor mechanics are in [Update Pipeline](../documents/resource/update-pipeline.md) and [Traits](../documents/entity/traits.md).
-
-## Verify
-
-```shell
-dotnet run
-```
-
-Create a student and observe the non-null `entity_tag`:
-
-```shell
-curl -X POST http://localhost:5000/v1/students \
-     -H "Content-Type: application/json" \
-     -d '{"full_name":"Alice","age":20}'
-```
-
-```json
+public record StudentDetail : ICanonicalName, IFreshness, ITimestamp, IConcurrency
 {
-  "full_name": "Alice",
-  "age": 20,
-  "name": "students/a1b2c3d4e5f6a7b8",
-  "entity_tag": "W/\"dGVzdC10aW1lc3RhbXA\"",
-  "create_time": "2026-06-04T12:00:00Z",
-  "update_time": "2026-06-04T12:00:00Z"
+    public string? FullName { get; set; }
+    public int Age { get; set; }
+    public string? Name { get; set; }
+    public string? CanonicalName { get; set; }
+    public string? EntityTag { get; set; }
+    public DateTime? CreateTime { get; set; }
+    public DateTime? UpdateTime { get; set; }
+
+    [JsonIgnore]
+    public Guid Timestamp { get; set; }
 }
 ```
 
-`create_time` and `update_time` are equal on create — `AdviceAddTimestamp` reads the clock once and assigns both.
+Keep the `Student` to `StudentDetail` mapping and the `IFreshness` implementation on `StudentRequest`. Use a new SQLite file for this tutorial so `EnsureCreatedAsync()` creates the schema with the new column. For an existing database, apply your application's schema change instead.
 
-Conditional update using `If-Match`:
+## Use the tag on a write
+
+Start the app with `dotnet run`. In a shell with `curl` and `jq`, create a student and capture the values returned by the server:
 
 ```shell
-curl -X PATCH "http://localhost:5000/v1/students/a1b2c3d4e5f6a7b8" \
-     -H "Content-Type: application/json" \
-     -H 'If-Match: W/"dGVzdC10aW1lc3RhbXA"' \
-     -d '{"age":21}'
+base=http://localhost:5000/v1
+student=$(curl -fsS "$base/students" \
+  -H 'Content-Type: application/json' \
+  -d '{"full_name":"Alice","age":20}')
+name=$(printf '%s\n' "$student" | jq -er '.name')
+etag=$(printf '%s\n' "$student" | jq -er '.etag')
 ```
 
-A stale `If-Match` value is rejected before the write with HTTP 409 (`AbortedException`, reason
-`CONCURRENCY_MISMATCH`). When the tags match but another writer swaps the row between the
-comparison and the write, the database guard fires instead and the server also responds with HTTP
-409. Sending the current ETag (from the last read) lets the conditional update succeed.
+Send the exact tag in the JSON body or use the `etag` query parameter. The `update_mask` keeps this example from replacing other fields when the DTO omits them:
+
+```shell
+patch=$(jq -cn --arg tag "$etag" '{age:21,update_mask:"age",etag:$tag}')
+curl -fsS -X PATCH "$base/$name" \
+  -H 'Content-Type: application/json' \
+  -d "$patch"
+```
+
+## Verify
+
+The successful PATCH should return age `21` and a new `etag`. Send the same body with the original tag again and inspect the status; it should be HTTP `409` (`ABORTED`, reason `CONCURRENCY_MISMATCH`). Use the current tag from the response or a fresh Get for later updates.
+
+The tag check runs before writing. EF Core independently compares the loaded concurrency version at save, when `[ConcurrencyCheck]` is configured. The repository rotates the token and a competing write rejected by the database also surfaces as `409`.
+
+The generated controller also accepts `If-Match` as a fallback tag input. Schemata compares its raw value to the weak resource tag (`W/"..."`). This is not [RFC 9110 conditional-request evaluation](https://www.rfc-editor.org/rfc/rfc9110#section-13.1.1), which uses strong comparison for `If-Match`. Prefer the resource `etag` input for this API. If you omit the tag, the default advisor skips the client precondition; the database guard still protects the read-to-write interval.
 
 ## Next steps
 
-- [Filtering and Pagination](filtering-and-pagination.md) — query the student list with AIP-160 filter
-- [Query Caching](query-caching.md) — committed-pipeline eviction reuses the same advisor family
-- [Validation](validation.md) — `StudentRequest` already implements `IValidation`
+- [Filtering and pagination](filtering-and-pagination.md) for collection reads.
+- [Validation](validation.md) to add checks to the request DTO.
 
 ## See also
 
-- [Traits](../documents/entity/traits.md) — complete trait interface reference
-- [Update Pipeline](../documents/resource/update-pipeline.md) — advisor execution order for updates
+- [Update pipeline](../documents/resource/update-pipeline.md) for masks, validation-only requests and write ordering.
+- [Traits](../documents/entity/traits.md) for the entity contracts.

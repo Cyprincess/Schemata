@@ -2,6 +2,8 @@ using Microsoft.AspNetCore.Hosting;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
+using Schemata.Abstractions.Errors;
+using Schemata.Flow.Skeleton;
 using Schemata.Core;
 using Schemata.Core.Features;
 using Schemata.Event.Foundation.Features;
@@ -32,9 +34,10 @@ public sealed class SchemataFlowEventFeature : FeatureBase
         IConfiguration      configuration,
         IWebHostEnvironment environment
     ) {
+        LocalizedMessageFormatter.Register(FlowResources.ResourceManager);
         services.TryAddEnumerable(ServiceDescriptor.Scoped<IFlowCatchHandler, FlowEventCatchHandler>());
         services.TryAddEnumerable(ServiceDescriptor.Scoped<IProcessLifecycleObserver, ProcessEventLifecycleObserver>());
-        services.TryAddScoped<IEventHandler<IEvent>, FlowEventHandler>();
+        services.TryAddEnumerable(ServiceDescriptor.Scoped<IEventHandler<IEvent>, FlowEventHandler>());
 
         services.Configure<EventTypeRegistryConfiguration>(options => {
             options.Registrations.Add((typeof(ProcessStartedEvent), "schemata/flow/process.started"));

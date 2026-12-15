@@ -1,0 +1,134 @@
+<?xml version="1.0" encoding="utf-8"?>
+
+<root>
+  <xsd:schema xmlns:xsd="http://www.w3.org/2001/XMLSchema" xmlns:msdata="urn:schemas-microsoft-com:xml-msdata" id="root"
+              xmlns="">
+    <xsd:element name="root" msdata:IsDataSet="true">
+
+    </xsd:element>
+  </xsd:schema>
+  <resheader name="resmimetype">
+    <value>text/microsoft-resx</value>
+  </resheader>
+  <resheader name="version">
+    <value>1.3</value>
+  </resheader>
+  <resheader name="reader">
+    <value>System.Resources.ResXResourceReader, System.Windows.Forms, Version=2.0.0.0, Culture=neutral,
+      PublicKeyToken=b77a5c561934e089
+    </value>
+  </resheader>
+  <resheader name="writer">
+    <value>System.Resources.ResXResourceWriter, System.Windows.Forms, Version=2.0.0.0, Culture=neutral,
+      PublicKeyToken=b77a5c561934e089
+    </value>
+  </resheader>
+    <data name="INSIGHT_ACCESS_DENIED" xml:space="preserve">
+        <value>Access to source '{name}' is denied.</value>
+    </data>
+  <data name="INSIGHT_SOURCE_REQUIRES_RESOURCE" xml:space="preserve">
+        <value>A repository source requires a resource parameter.</value>
+    </data>
+  <data name="INSIGHT_UNKNOWN_SOURCE" xml:space="preserve">
+        <value>Unknown resource '{name}'.</value>
+    </data>
+  <data name="INSIGHT_NODE_UNSUPPORTED" xml:space="preserve">
+        <value>Plan node '{node}' is not supported by the repository driver.</value>
+    </data>
+  <data name="INSIGHT_NESTED_STAGE_REQUIRED" xml:space="preserve">
+        <value>Plan node '{node}' is not a nested stage.</value>
+    </data>
+  <data name="INSIGHT_NESTED_COLLECTION_MISSING" xml:space="preserve">
+        <value>Driver '{driver}' returned no child collection for nested selection '{alias}' (path '{field}'); declare Nested or include the child collection in raw rows.</value>
+    </data>
+  <data name="INSIGHT_NESTED_ANCHOR_INVALID" xml:space="preserve">
+        <value>Nested selection '{alias}' (path '{field}') cannot be anchored to a single source.</value>
+    </data>
+  <data name="INSIGHT_NESTED_NOT_COLLECTION" xml:space="preserve">
+        <value>Nested selection '{alias}' (path '{field}') targets a non-collection value.</value>
+    </data>
+  <data name="INSIGHT_LOCAL_STAGE_REQUIRED" xml:space="preserve">
+        <value>Plan node '{stage}' is not a local stage.</value>
+    </data>
+  <data name="INSIGHT_AGGREGATION_UNSUPPORTED" xml:space="preserve">
+        <value>Unsupported aggregation '{function}'.</value>
+    </data>
+  <data name="INSIGHT_SOURCE_REQUIRED" xml:space="preserve">
+        <value>The plan has no source.</value>
+    </data>
+  <data name="INSIGHT_JOIN_SOURCE_REQUIRED" xml:space="preserve">
+        <value>A join input has no source.</value>
+    </data>
+  <data name="INSIGHT_DRIVER_UNREGISTERED" xml:space="preserve">
+        <value>No driver '{driver}' is registered.</value>
+    </data>
+  <data name="INSIGHT_SINGLE_SOURCE_STAGE_REQUIRED" xml:space="preserve">
+        <value>Plan node '{stage}' is not a single-source stage.</value>
+    </data>
+  <data name="INSIGHT_AT_LEAST_ONE_SOURCE" xml:space="preserve">
+        <value>At least one source is required.</value>
+    </data>
+  <data name="INSIGHT_ALIAS_DUPLICATE" xml:space="preserve">
+        <value>Duplicate source alias '{alias}'.</value>
+    </data>
+  <data name="INSIGHT_JOIN_KIND_REQUIRED" xml:space="preserve">
+        <value>A join must specify a kind.</value>
+    </data>
+  <data name="INSIGHT_JOIN_ALREADY_JOINED" xml:space="preserve">
+        <value>Join aliases '{left}' and '{right}' are already joined.</value>
+    </data>
+  <data name="INSIGHT_JOIN_ALL_CONNECTED" xml:space="preserve">
+        <value>All sources must be connected by joins.</value>
+    </data>
+  <data name="INSIGHT_JOIN_ALIAS_UNKNOWN" xml:space="preserve">
+        <value>Join references unknown alias '{alias}'.</value>
+    </data>
+  <data name="INSIGHT_TOP_SKIP_UNSUPPORTED" xml:space="preserve">
+        <value>Mid-pipeline top/skip is not supported at the top level; use top-level page_size/skip.</value>
+    </data>
+  <data name="INSIGHT_TRANSFORM_ONE_OPERATION" xml:space="preserve">
+        <value>A transformation must set exactly one operation.</value>
+    </data>
+  <data name="INSIGHT_EXPRESSION_LANGUAGE_UNKNOWN" xml:space="preserve">
+        <value>Unknown expression language '{language}'.</value>
+    </data>
+  <data name="INSIGHT_EXPRESSION_NOT_VALUE_CAPABLE" xml:space="preserve">
+        <value>Language '{language}' cannot compile value expressions.</value>
+    </data>
+  <data name="INSIGHT_EXPRESSION_INVALID" xml:space="preserve">
+        <value>Invalid expression '{expression}'.</value>
+    </data>
+  <data name="INSIGHT_FLAT_SELECTION_TRANSFORMATIONS" xml:space="preserve">
+        <value>A flat selection cannot carry transformations.</value>
+    </data>
+  <data name="INSIGHT_SELECTION_ALIAS_REQUIRED" xml:space="preserve">
+        <value>A computed selection requires an alias.</value>
+    </data>
+  <data name="INSIGHT_SELECTION_FIELD_REQUIRED" xml:space="preserve">
+        <value>A selection must specify a field.</value>
+    </data>
+  <data name="INSIGHT_NESTED_FIELD_REQUIRED" xml:space="preserve">
+        <value>A nested selection must name its navigation field.</value>
+    </data>
+  <data name="INSIGHT_NESTED_ALIAS_UNKNOWN" xml:space="preserve">
+        <value>A nested selection '{field}' must name an existing source alias.</value>
+    </data>
+  <data name="INSIGHT_PUBLIC_FIELD_INVALID" xml:space="preserve">
+    <value>Field '{field}' is not part of the public query model.</value>
+  </data>
+  <data name="INSIGHT_NESTED_PUBLIC_MODEL_REQUIRED" xml:space="preserve">
+    <value>Nested query rows must use their declared public model.</value>
+  </data>
+  <data name="INSIGHT_REFERENCE_PROVIDER_REQUIRED" xml:space="preserve">
+    <value>Language '{language}' does not provide query field references.</value>
+  </data>
+  <data name="INSIGHT_VALUE_TYPE_UNSUPPORTED" xml:space="preserve">
+    <value>Type '{type}' cannot be represented as a public Insight value.</value>
+  </data>
+  <data name="INSIGHT_SCAN_LIMIT_EXCEEDED" xml:space="preserve">
+    <value>Insight source scan exceeded the maximum of {cap} rows.</value>
+  </data>
+  <data name="INSIGHT_REFERENCE_ANALYSIS_FAILED" xml:space="preserve">
+    <value>Query field reference analysis failed for language '{language}'.</value>
+  </data>
+</root>

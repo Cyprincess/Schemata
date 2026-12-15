@@ -1,14 +1,19 @@
+using System;
 using System.Reflection;
+using System.Runtime.CompilerServices;
 using System.Threading.Tasks;
 using Grpc.AspNetCore.Server.Model;
 using Grpc.Core;
+using Microsoft.AspNetCore.Authorization;
 using Microsoft.Extensions.DependencyInjection;
 using Schemata.Abstractions.Entities;
 using Schemata.Common;
 using Schemata.Core.Building;
-using Schemata.Resource.Foundation;
+using Schemata.Resource.Skeleton;
+using Schemata.Resource.Skeleton.Commands;
 using Schemata.Messaging.Skeleton;
 using Schemata.Resource.Grpc.Runtime;
+using Schemata.Security.Skeleton;
 using Schemata.Transport.Grpc;
 
 namespace Schemata.Resource.Grpc;
@@ -86,8 +91,13 @@ internal static class ResourceCustomMethod
             rpcName,
             GrpcMarshallers.Create<TRequest>(config.Model),
             GrpcMarshallers.Create<TResponse>(config.Model));
+        config.Record(rpc);
 
-        context.AddUnaryMethod(rpc, [], (_, request, callContext) => InvokeAsync<TEntity, TRequest, TResponse>(request, callContext, verb));
+        // [Anonymous] operations keep their exemption at the transport boundary; the
+        // service-level scheme policy short-circuits for endpoints carrying IAllowAnonymous.
+        object[] metadata = AnonymousAccess.IsAnonymous(typeof(TEntity), verb) ? [new AllowAnonymousAttribute()] : [];
+
+        context.AddUnaryMethod(rpc, metadata, (_, request, callContext) => InvokeAsync<TEntity, TRequest, TResponse>(request, callContext, verb));
     }
 
     private static async Task<TResponse> InvokeAsync<TEntity, TRequest, TResponse>(
@@ -98,11 +108,25 @@ internal static class ResourceCustomMethod
         where TEntity : class, ICanonicalName
         where TRequest : class, IRequest<TResponse>, IRequestPrincipal
         where TResponse : class, ICanonicalName {
-        var http      = ctx.GetHttpContext();
-        var sp        = http.RequestServices;
-        var operation = sp.GetRequiredService<ResourceMethodOperationHandler<TEntity, TRequest, TResponse>>();
-        var name      = (request as ICanonicalName)?.CanonicalName;
+        var http       = ctx.GetHttpContext();
+        var dispatcher = http.RequestServices.GetRequiredService<IRequestDispatcher>();
+        var name       = request is ICanonicalName canonical ? canonical.CanonicalName : null;
 
-        return await operation.InvokeAsync(verb, name, request, http.User, ctx.CancellationToken);
+        var response = await dispatcher.SendAsync<ResourceMethodRequest<TEntity, TRequest, TResponse>, TResponse>(
+            new(verb, name, request, http.User), ctx.CancellationToken);
+        return response ?? CreateEmptyResponse<TResponse>();
+    }
+
+    private static TResponse CreateEmptyResponse<TResponse>() where TResponse : class {
+        if (typeof(TResponse).GetConstructor(BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic, null, Type.EmptyTypes, null) is { } ctor
+         && ctor.Invoke(null) is TResponse instance) {
+            return instance;
+        }
+
+        if (RuntimeHelpers.GetUninitializedObject(typeof(TResponse)) is TResponse fallback) {
+            return fallback;
+        }
+
+        throw new InvalidOperationException($"Unable to create empty response instance of '{typeof(TResponse).FullName}'.");
     }
 }

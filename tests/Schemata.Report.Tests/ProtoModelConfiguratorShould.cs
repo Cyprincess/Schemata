@@ -1,3 +1,4 @@
+using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
 using ProtoBuf;
@@ -41,14 +42,6 @@ public class ProtoModelConfiguratorShould
         using var ready = new CountdownEvent(2);
         using var start = new ManualResetEventSlim();
 
-        Task Configure() {
-            return Task.Run(() => {
-                ready.Signal();
-                start.Wait();
-                SchemataProtoModelConfigurator.ConfigureType(model, typeof(QueryInsightRequest));
-            });
-        }
-
         var first  = Configure();
         var second = Configure();
         ready.Wait();
@@ -57,5 +50,47 @@ public class ProtoModelConfiguratorShould
 
         Assert.True(model.IsDefined(typeof(QueryInsightRequest)));
         Assert.True(model.IsDefined(typeof(SelectionSpec)));
+        return;
+
+        Task Configure() {
+            return Task.Run(() => {
+                ready.Signal();
+                start.Wait();
+                SchemataProtoModelConfigurator.ConfigureType(model, typeof(QueryInsightRequest));
+            });
+        }
+    }
+
+    [Fact]
+    public void Allocates_Base_Class_Tags_Before_Derived_Properties_And_Honors_Explicit_ProtoMember() {
+        var baseModel = RuntimeTypeModel.Create();
+        baseModel.DefaultCompatibilityLevel = CompatibilityLevel.Level300;
+        SchemataProtoModelConfigurator.ConfigureType(baseModel, typeof(BaseWireDto));
+
+        var derivedModel = RuntimeTypeModel.Create();
+        derivedModel.DefaultCompatibilityLevel = CompatibilityLevel.Level300;
+        SchemataProtoModelConfigurator.ConfigureType(derivedModel, typeof(DerivedWireDto));
+
+        var baseFields    = baseModel[typeof(BaseWireDto)].GetFields().ToDictionary(f => f.Member.Name, f => f.FieldNumber);
+        var derivedFields = derivedModel[typeof(DerivedWireDto)].GetFields().ToDictionary(f => f.Member.Name, f => f.FieldNumber);
+
+        Assert.Equal(baseFields[nameof(BaseWireDto.Zeta)], derivedFields[nameof(BaseWireDto.Zeta)]);
+        Assert.Equal(baseFields[nameof(BaseWireDto.Alpha)], derivedFields[nameof(BaseWireDto.Alpha)]);
+        Assert.Equal(10, derivedFields[nameof(DerivedWireDto.Pinned)]);
+        Assert.True(derivedFields[nameof(DerivedWireDto.AaaExtra)] > baseFields.Values.Max());
+    }
+
+    private class BaseWireDto
+    {
+        public string? Zeta { get; set; }
+        public int Alpha { get; set; }
+    }
+
+    private sealed class DerivedWireDto : BaseWireDto
+    {
+        public string? AaaExtra { get; set; }
+
+        [ProtoMember(10)]
+        public string? Pinned { get; set; }
     }
 }

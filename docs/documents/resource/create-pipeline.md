@@ -1,40 +1,38 @@
-# Create Pipeline
+﻿# Create Pipeline
 
-A Create request enters the dispatcher as `CreateResourceRequest<TEntity,TRequest,TDetail>` and returns `CreateResultBase<TDetail>`. The dispatcher wraps the Resource handler, so envelope-wide policy runs before handler-stage entity work.
+Create dispatches `CreateResourceRequest<TEntity,TRequest,TDetail>` and returns `CreateResultBase<TDetail>` internally. The [HTTP](http-transport.md) and [gRPC](grpc-transport.md) adapters unwrap the detail.
 
-## Wrap stages
+## Where the code lives
 
-The ordered wrap chain performs these steps:
+- Create and validate-only: `src/Schemata.Resource.Foundation/ResourceOperationHandler.Create.cs`, `src/Schemata.Resource.Foundation/ResourceOperationHandler.cs`.
+- Request shaping and replay: `src/Schemata.Resource.Foundation/Advisors/ResourceCreateSanitizePipelineAdvisor.cs`, `src/Schemata.Resource.Foundation/Advisors/ResourceIdempotencyPipelineAdvisor.cs`.
+- Repository mutation owner: `src/Schemata.Entity.Repository/ResourceMutation.cs`.
 
-1. Authentication checks a non-anonymous caller when `WithAuthentication()` registered the closed advisor.
-2. Coarse authorization checks the Create permission when `WithAuthorization()` registered it.
-3. The sanitize wrap clears server-managed fields from `TRequest`.
-4. The validation wrap runs `IValidationAdvisor<TRequest>` unless `CreateRequestValidationSuppressed` is present.
-5. The idempotency wrap replays a finalized AIP-155 result or reserves its key.
-6. The handler maps, persists, and returns its result.
-7. The detail-response wrap derives a child parent and obtains an ETag.
-8. The idempotency wrap commits the shaped detail.
+## Request and handler stages
 
-The sanitizer clears `Name`, `CanonicalName`, `Timestamp`, `EntityTag`, `Uid`, `Owner`, `State`, `CreateTime`, `UpdateTime`, `DeleteTime`, and `PurgeTime` when the request exposes those properties. The request reference reaches the handler after sanitization.
+1. Authentication and coarse authorization run first when activated. The sanitize wrap clears server-managed names, timestamps, `etag`, `uid`, owner and state fields from the request. A child Create over HTTP receives its structural parent from route values before dispatch.
+2. The Create validation wrap calls `ValidationHelper` for request validation. `WithoutCreateValidation()` excludes this wrap, not the handler's validate-only branch. The idempotency wrap runs after validation when installed.
+3. The request-container stage runs before mapping. The handler maps `TRequest` into `TEntity`, applies the requested parent to structural fields, then runs entity advisors. Instance access sees the mapped entity. Create has no target-row query for entitlements to filter.
+4. For a live request, the handler opens a unit of work and calls `IResourceMutation<TEntity>.CreateAsync` with it. The default owner joins a repository to the transaction and stages an add; an application add advisor supplies the resource's leaf `Name`, and repository advisors derive `CanonicalName` and check repository-key uniqueness. The handler maps the detail before commit. Save preparation copies any updated concurrency stamp to a detail implementing `IConcurrency`.
+5. `MutationResult.NoWrite` returns an empty result. An advisor returning `Handle` can also supply its own result through `HandledResponse`; this is distinct from a repository staging outcome. The response wrap derives the output parent and applies the configured detail tag before the idempotency wrap settles.
 
-## Handler stages
+`IValidation.ValidateOnly` takes the configured repository add advisors in order, supplying the canonical-name, validation and uniqueness advisors if absent. The checks use the candidate entity and current repository state. This branch returns an empty result before calling the mutation owner or starting its transaction. It does not exercise database constraints at commit or checks registered only in an alternate mutation owner. Keep dry-run advisors free of external effects.
 
-The handler maps `TRequest` to `TEntity`; a null mapping throws `ValidationException` with `INVALID_PAYLOAD`. `IResourceCreateAdvisor<TEntity,TRequest>` runs after mapping. `AdviceApplyChildParent` derives a mode-A parent field from the request parent when applicable. The repository adds and commits the entity, then the handler maps it to `TDetail`.
-
-Instance access receives the mapped entity and the Create request so an overridden access provider can evaluate both. Create has no row query to which entitlement can apply.
 ## Idempotency
 
-The idempotency wrap derives its key from `IRequestIdentification.RequestId`, `Create`, entity type, principal, target, and payload hash. A finalized matching record returns `CreateResultBase<TDetail>` without invoking the handler. A pending record waits for completion or throws `AbortedException`. Reservation data is local to the wrap invocation; the ambient context carries only pipeline markers such as suppression.
+With the wrap enabled and an `ICacheProvider` available, Create, Update and eligible custom methods accept a nonempty `IRequestIdentification.RequestId`. Within the selected cache namespace, the reservation key partitions by entity type, operation, caller, target and ID. Create reads the request name after sanitization, so its target is normally empty; parent and other inputs still participate in the payload hash. Update uses the addressed name. Custom methods use their envelope name or request name.
+
+The wrap hashes the serialized request DTO after outer sanitization and validation, not the raw HTTP or protobuf payload. A matching finalized entry replays the shaped result, bypassing handler stages; authentication, coarse authorization and other outer wraps still run. A changed hash for a live pending or finalized entry returns a `request_id` violation with `REQUEST_ID_PAYLOAD_MISMATCH`. An identical pending request waits up to `IdempotencyPendingWait` (5 seconds by default), then fails with `ABORTED` if it cannot reserve or replay.
+
+Create and Update record completion through the unit of work. Requests that never reach mutation, report no write, or roll back with confirmation release their reservation. A committed response with an extractable detail replaces the reservation. Unknown outcomes, failure after commit, and commits without a replayable detail can leave a pending entry until expiration. The retention window is `IdempotencyRetention` (24 hours by default); this is cache-based deduplication, not permanent or transactional exactly-once delivery. IDs are compared as strings. See [custom method settlement](custom-methods.md#dispatch-path) for handlers that own their own commits.
 
 ## Extension points
 
-- Implement `IRequestPipelineAdvisor<CreateResourceRequest<TEntity,TRequest,TDetail>,CreateResultBase<TDetail>>` for envelope-wide behavior.
-- Implement `IResourceCreateAdvisor<TEntity,TRequest>` for policy requiring the mapped entity.
-- Implement `IValidationAdvisor<TRequest>` for validation collection.
-- Register advisors with `TryAddEnumerable`.
+- Add a closed `IRequestPipelineAdvisor<CreateResourceRequest<TEntity,TRequest,TDetail>,CreateResultBase<TDetail>>` for request-wide policy.
+- Add `IResourceCreateRequestAdvisor<TEntity,TRequest,TDetail>` for pre-mapping policy or `IResourceCreateAdvisor<TEntity,TRequest,TDetail>` for policy that needs the mapped entity. Set the supplied handled result before returning `AdviseResult.Handle`.
+- Register application validation and repository advisors through the enumerable registrations. See [Update Pipeline](update-pipeline.md) for the update-side checks.
 
 ## See also
 
-- [Resource overview](overview.md)
-- [Update pipeline](update-pipeline.md)
-- [Security](../security.md)
+- [Mutation pipeline](../repository/mutation-pipeline.md)
+- [Create and update wire requirements](aip-interactions.md#create-update-and-delete)

@@ -220,6 +220,8 @@
   href: identity.md
 - name: Authorization
   href: authorization.md
+- name: Authorization Token Lifecycle
+  href: authorization-token-lifecycle.md
 - name: Tenancy
   href: tenancy.md
 - name: Modules

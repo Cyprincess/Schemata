@@ -29,4 +29,20 @@ public class SchemataSchedulingOptions
 
     /// <summary>Interval between persisted operation state reads while waiting in-process.</summary>
     public TimeSpan OperationPollInterval { get; set; } = TimeSpan.FromMilliseconds(500);
+
+    /// <summary>
+    ///     Default renewable ownership lease for scheduled claims and inline operations.
+    ///     A job registration overrides scheduled execution duration with <see cref="JobRegistration.Lease" />.
+    ///     Defaults to 5 minutes.
+    /// </summary>
+    public TimeSpan ExecutionLease { get; set; } = TimeSpan.FromMinutes(5);
+
+    /// <summary>Maximum number of durable executions processed concurrently in a dispatch pass.</summary>
+    public int MaxConcurrentExecutions { get; set; } = 4;
+
+    /// <summary>Number of attempts made to load and arm durable schedules during startup.</summary>
+    public int StartupRetryAttempts { get; set; } = 4;
+
+    /// <summary>Maximum fractional variation of retry delays, between zero and one.</summary>
+    public double RetryJitterFactor { get; set; } = 0.2;
 }

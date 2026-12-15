@@ -1,4 +1,5 @@
 using System;
+using System.Linq;
 using System.Threading.Tasks;
 using Microsoft.Extensions.DependencyInjection;
 using Schemata.Entity.Repository;
@@ -16,28 +17,30 @@ public sealed class LinqToDbProcessIndexShould : IClassFixture<LinqToDbFlowFixtu
     public LinqToDbProcessIndexShould(LinqToDbFlowFixture fixture) { _fixture = fixture; }
 
     [Fact]
-    public async Task Reject_Duplicate_Definition_And_Idempotency_Key() {
+    public async Task DirectWrites_CanShareAnIdempotencyKey_WhileTheOwnerGuardsIt() {
         var key = Guid.NewGuid().ToString("n");
         using (var scope = _fixture.CreateScope()) {
             var processes = scope.ServiceProvider.GetRequiredService<IRepository<SchemataProcess>>();
             await processes.AddAsync(Process(key));
+            await processes.AddAsync(Process(key));
             await processes.CommitAsync();
         }
 
-        using var duplicateScope = _fixture.CreateScope();
-        var       duplicate      = duplicateScope.ServiceProvider.GetRequiredService<IRepository<SchemataProcess>>();
-        var       error          = await Assert.ThrowsAnyAsync<Exception>(() => duplicate.AddAsync(Process(key)));
-        Assert.Contains("UNIQUE", error.ToString(), StringComparison.OrdinalIgnoreCase);
+        using var verifyScope = _fixture.CreateScope();
+        var       verify      = verifyScope.ServiceProvider.GetRequiredService<IRepository<SchemataProcess>>();
+        Assert.Equal(2, await verify.CountAsync(query => query.Where(row =>
+            row.DefinitionName == nameof(IdempotencyProcess) && row.IdempotencyKey == key)));
     }
 
     private static SchemataProcess Process(string key) {
         var name = Guid.NewGuid().ToString("n");
         return new() {
-            Name           = name,
-            CanonicalName  = $"processes/{name}",
-            DefinitionName = nameof(IdempotencyProcess),
-            IdempotencyKey = key,
-            State          = "Waiting",
+            Name              = name,
+            CanonicalName     = $"processes/{name}",
+            DefinitionName    = nameof(IdempotencyProcess),
+            DefinitionVersion = "1",
+            IdempotencyKey    = key,
+            State             = "Waiting",
         };
     }
 }

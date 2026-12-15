@@ -1,5 +1,8 @@
+using Microsoft.Extensions.DependencyInjection;
+using Schemata.Abstractions.Resource;
 using Schemata.Core.Building;
 using Schemata.Resource.Foundation;
+using Schemata.Scheduling.Skeleton;
 using Schemata.Resource.Tests.Fixtures;
 using Xunit;
 
@@ -36,6 +39,25 @@ public class PurgeJobKeyResolverShould
     [Fact]
     public void ResolveKey_ReturnsNull_ForNonPurgeJobType() {
         Assert.Null(Resolver().ResolveKey(typeof(string)));
+    }
+
+    [Trait("Layer", "Integration")]
+    [Fact]
+    public void AddSchemataResources_Standalone_ResolvesJobKeyResolver_And_TypeResolver() {
+        var registry = new ResourceRegistry();
+        registry.Add(new(typeof(TrashStudent)), []);
+
+        var services = new ServiceCollection();
+        services.AddSingleton(registry);
+        services.AddSchemataResources();
+
+        using var provider = services.BuildServiceProvider();
+        var typeResolver = provider.GetRequiredService<IResourceTypeResolver>();
+        var jobKeyResolvers = provider.GetServices<IScheduledJobKeyResolver>();
+
+        Assert.IsType<DefaultResourceTypeResolver>(typeResolver);
+        var purgeResolver = Assert.Single(jobKeyResolvers, r => r is PurgeJobKeyResolver);
+        Assert.Equal(typeof(PurgeJob<TrashStudent>), purgeResolver.ResolveType("purge:trashStudents"));
     }
 
     private static PurgeJobKeyResolver Resolver() {

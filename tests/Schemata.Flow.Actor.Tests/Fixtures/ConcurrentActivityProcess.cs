@@ -24,7 +24,7 @@ public sealed class ConcurrentActivityProcess : ProcessDefinition
         this.During(Done).End();
     }
 
-    public UserTask Doing    { get; } = null!;
-    public UserTask Done     { get; } = null!;
-    public Message  Approved { get; } = null!;
+    public UserTask Doing    { get; init; } = null!;
+    public UserTask Done     { get; init; } = null!;
+    public Message  Approved { get; init; } = null!;
 }

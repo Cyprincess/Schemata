@@ -1,169 +1,134 @@
-# Event Bus
+# Event bus
 
-Add an in-process event bus to the Student CRUD app: register an event type, wire a producer and
-consumer, and handle the event with a typed handler. This is an event-driven branch after
-[Flow](flow.md) and only requires the Student repository from [Getting Started](getting-started.md).
+Publish a typed event in process and observe its handler and audit row. Start with the EF Core [Student application](getting-started.md).
 
 ## Add the package
-
-The event bus ships outside the meta target packages, so add it explicitly:
 
 ```shell
 dotnet add package --prerelease Schemata.Event.Foundation
 ```
 
-## Enable the event bus
+## Define the event and handler
 
-`UseEvent()` takes no delegate and returns an `EventBuilder`. Chain the configuration:
-
-```csharp
-schema.UseEvent()
-      .RegisterEvent<StudentEnrolled>("students/student-enrolled")
-      .UseProducer(p => p.UseInProcess())
-      .UseConsumer(c => c.UseInProcess())
-      .UseHandler<StudentEnrolled, StudentEnrolledHandler>();
-```
-
-Each `EventBuilder` method returns the same builder.
-
-## Define the event
-
-Create `StudentEnrolled.cs`. Event types implement `IEvent`:
+Add these types to the application:
 
 ```csharp
+using System.Threading;
+using System.Threading.Tasks;
+using Microsoft.Extensions.Logging;
 using Schemata.Event.Skeleton;
 
-public sealed class StudentEnrolled : IEvent
+public sealed record StudentEnrolled(string StudentName, int Age) : IEvent;
+
+public sealed class StudentEnrolledHandler(ILogger<StudentEnrolledHandler> logger)
+    : IEventHandler<StudentEnrolled>
 {
-    public string? StudentName { get; set; }
-    public int     Age         { get; set; }
-}
-```
-
-## Register the event
-
-`RegisterEvent<TEvent>(string name)` maps the CLR type to a wire name — the routing string that
-publishers and consumers share. The wire name lands in `EventContext.EventType` and the
-`SchemataEvent.EventType` audit column, the same string everywhere. An unregistered type throws when
-you publish it:
-
-```csharp
-.RegisterEvent<StudentEnrolled>("students/student-enrolled")
-```
-
-## Configure producer and consumer
-
-`UseProducer(p => p.UseInProcess())` registers `InProcessEventBus` as `IEventBus`.
-`UseConsumer(c => c.UseInProcess())` registers the subscription store, handler resolver, and dispatch
-context for in-process delivery:
-
-```csharp
-.UseProducer(p => p.UseInProcess())
-.UseConsumer(c => c.UseInProcess())
-```
-
-The in-process consumer persists subscriptions through `IRepository<SchemataEventSubscription>`, so a
-persistence provider (the EF Core setup from Getting Started) must be configured. For RabbitMQ in
-production, see the [RabbitMQ Event Bus](../cookbook/rabbitmq-event-bus.md) recipe.
-
-## Create the handler
-
-Create `StudentEnrolledHandler.cs`. Implement `IEventHandler<TEvent>`:
-
-```csharp
-using Schemata.Event.Skeleton;
-
-public sealed class StudentEnrolledHandler : IEventHandler<StudentEnrolled>
-{
-    public Task HandleAsync(StudentEnrolled @event, CancellationToken ct)
+    public Task HandleAsync(StudentEnrolled message, CancellationToken ct = default)
     {
-        Console.WriteLine($"Student enrolled: {@event.StudentName}, age {@event.Age}");
+        logger.LogInformation("Student enrolled: {Name}, age {Age}", message.StudentName, message.Age);
         return Task.CompletedTask;
     }
 }
 ```
 
-Register it with `UseHandler<TEvent, THandler>()`:
+## Prepare audit storage
+
+Add these sets to the existing `AppDbContext`:
 
 ```csharp
-.UseHandler<StudentEnrolled, StudentEnrolledHandler>()
+using Microsoft.EntityFrameworkCore;
+using Schemata.Event.Skeleton.Entities;
+
+// Inside AppDbContext.
+public DbSet<SchemataEvent> Events => Set<SchemataEvent>();
+public DbSet<SchemataEventSubscription> EventSubscriptions => Set<SchemataEventSubscription>();
 ```
 
-The handler is registered as scoped through `TryAddEnumerable`, so calling `UseHandler` again with
-a different handler for the same event adds it rather than replacing the first — every matching
-handler runs on dispatch.
+Update the database schema. In the local SQLite exercise, use a new database with the guide's `EnsureCreatedAsync` step or apply a migration to your existing database. The subscription table can remain empty for in-process dispatch, but it must exist.
 
-## Publish after the student commit
-
-Publish from a committed advisor so the event is recorded only after the Student transaction succeeds:
+Add an advisor to name new audit rows independently of the event wire name:
 
 ```csharp
-using Microsoft.Extensions.DependencyInjection;
-using Microsoft.Extensions.DependencyInjection.Extensions;
+using System;
+using System.Threading;
+using System.Threading.Tasks;
 using Schemata.Abstractions.Advisors;
 using Schemata.Entity.Repository;
 using Schemata.Entity.Repository.Advisors;
-using Schemata.Event.Skeleton;
+using Schemata.Event.Skeleton.Entities;
 
-public sealed class PublishStudentEnrolledAdvisor(IEventBus bus)
-    : IRepositoryCommittedAdvisor<Student>
+public sealed class EventAuditNameAdvisor : IRepositoryAddAdvisor<SchemataEvent>
 {
     public int Order => 0;
 
-    public async Task<AdviseResult> AdviseAsync(
-        AdviceContext        ctx,
-        IRepository<Student> repository,
-        CommitChanges<Student> changes,
-        CancellationToken    ct = default)
+    public Task<AdviseResult> AdviseAsync(
+        AdviceContext context,
+        IRepository<SchemataEvent> repository,
+        SchemataEvent entity,
+        MutationOptions options,
+        CancellationToken ct)
     {
-        foreach (var student in changes.Added)
+        if (string.IsNullOrWhiteSpace(entity.Name))
         {
-            await bus.PublishAsync(new StudentEnrolled {
-                StudentName = student.FullName,
-                Age         = student.Age,
-            }, ct);
+            entity.Name = Guid.NewGuid().ToString("N");
         }
 
-        return AdviseResult.Continue;
+        return Task.FromResult(AdviseResult.Continue);
     }
 }
+```
+
+## Configure the in-process bus
+
+Inside the existing `UseSchemata` callback, register the event and its persistence:
+
+```csharp
+using Microsoft.AspNetCore.Builder;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.DependencyInjection.Extensions;
+using Schemata.Entity.EntityFrameworkCore;
+using Schemata.Entity.Repository.Advisors;
+using Schemata.Event.Skeleton.Entities;
+
+schema.UseEvent()
+      .RegisterEvent<StudentEnrolled>("students/student-enrolled")
+      .UseProducer(p => p.UseInProcess())
+      .UseHandler<StudentEnrolled, StudentEnrolledHandler>();
 
 schema.ConfigureServices(services => {
-    services.TryAddEnumerable(
-        ServiceDescriptor.Scoped<IRepositoryCommittedAdvisor<Student>, PublishStudentEnrolledAdvisor>());
+    services.AddRepository<SchemataEvent, EfCoreRepository<AppDbContext, SchemataEvent>>();
+    services.AddRepository<SchemataEventSubscription, EfCoreRepository<AppDbContext, SchemataEventSubscription>>();
+    services.TryAddEnumerable(ServiceDescriptor.Scoped<
+        IRepositoryAddAdvisor<SchemataEvent>, EventAuditNameAdvisor>());
 });
 ```
 
-`PublishAsync` records the event in a durable outbox and returns immediately — it does not run the
-handler inline. A background dispatcher drains the outbox and invokes `StudentEnrolledHandler` a
-moment later. The handler can run after the HTTP response returns, so write handlers to be idempotent.
+The in-process producer also registers the local dispatch context. The handler is scoped and the wire name stays stable if the CLR type's name changes.
 
 ## Verify
 
-```shell
-dotnet run
+For a local check, add a temporary POST endpoint before `app.Run()`, after database initialization:
+
+```csharp
+using Microsoft.AspNetCore.Builder;
+using Microsoft.AspNetCore.Http;
+using Microsoft.Extensions.DependencyInjection;
+using Schemata.Event.Skeleton;
+
+app.MapPost("/event-check", async (HttpContext http) => {
+    var bus = http.RequestServices.GetRequiredService<IEventBus>();
+    await bus.PublishAsync(new StudentEnrolled("Alice", 20), http.RequestAborted);
+    http.Response.StatusCode = StatusCodes.Status204NoContent;
+});
 ```
 
-```shell
-curl -X POST http://localhost:5000/v1/students \
-     -H "Content-Type: application/json" \
-     -d '{"full_name":"Alice","age":20}'
-```
-
-The committed advisor publishes `StudentEnrolled` after the Student create commits. The console prints,
-shortly after the response, once the outbox dispatcher drains the row:
-
-```text
-Student enrolled: Alice, age 20
-```
+Send `POST /event-check`. Expect the Information-level handler log for Alice before the response and an audit row with `EventType = "students/student-enrolled"` and `State = Succeeded`. Remove the development endpoint after checking. This exercise publishes a notification only; it does not create a Student row.
 
 ## Next steps
 
-- [Scheduling](scheduling.md) — scheduled jobs publish lifecycle events through this bus
-- [Flow](flow.md) — BPMN `Message`/`Signal` catches correlate against the same bus
-- [Modular](modular.md) — package the handler in a self-contained module
+Use the [domain events recipe](../cookbook/domain-events.md) to publish when a Student create commits. Use the [RabbitMQ recipe](../cookbook/rabbitmq-event-bus.md) when consumers need to run outside the producer process.
 
 ## See also
 
-- [Event Overview](../documents/event/overview.md) — wire names, the outbox, `IEventTypeRegistry`
-- [Domain Events](../cookbook/domain-events.md) — publish an event after a repository commit
+- [Event reference](../documents/event/overview.md)
+- [Event dispatch pipeline](../documents/event/dispatch-pipeline.md)

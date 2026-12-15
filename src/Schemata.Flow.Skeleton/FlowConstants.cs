@@ -21,6 +21,29 @@ public static class FlowConstants
 
     #endregion
 
+    #region Nested type: ErrorReasons
+
+    /// <summary>Flow-specific AIP-193 error reason identifiers.</summary>
+    public static class ErrorReasons
+    {
+        /// <summary>The named token does not exist on the addressed process (Status NOT_FOUND).</summary>
+        public const string ProcessTokenNotFound = "PROCESS_TOKEN_NOT_FOUND";
+
+        /// <summary>The addressed token is suspended, terminal, or otherwise not ready to receive the operation (Status FAILED_PRECONDITION).</summary>
+        public const string ProcessTokenNotReady = "PROCESS_TOKEN_NOT_READY";
+
+        /// <summary>The process has more than one ready token and the caller did not disambiguate (Status FAILED_PRECONDITION).</summary>
+        public const string ProcessTokenAmbiguous = "PROCESS_TOKEN_AMBIGUOUS";
+
+        /// <summary>A registered process references a BPMN-only AST node that the state-machine engine cannot run (Status FAILED_PRECONDITION).</summary>
+        public const string StateMachineRequiresBpmnEngine = "STATE_MACHINE_REQUIRES_BPMN_ENGINE";
+
+        /// <summary>The outcome of a recorded external effect is indeterminate and the receiver supports neither query nor dedupe (Status INTERNAL).</summary>
+        public const string FlowEffectOutcomeUnknown = "FLOW_EFFECT_OUTCOME_UNKNOWN";
+    }
+
+    #endregion
+
     #region Nested type: Handlers
 
     /// <summary>Well-known keys for Flow request-handler registrations.</summary>
@@ -28,6 +51,38 @@ public static class FlowConstants
     {
         /// <summary>The Foundation handler used when no optional wrapper replaces the unkeyed alias.</summary>
         public const string Default = "default";
+    }
+
+    #endregion
+
+    #region Nested type: Routes
+
+    /// <summary>
+    ///     HTTP paths owned by the Flow management surface.
+    /// </summary>
+    public static class Routes
+    {
+        /// <summary>The definitions collection path.</summary>
+        public const string Definitions = "/v1/processes:definitions";
+    }
+
+    #endregion
+
+    public static class LinkOperations
+    {
+        public const string Definitions = "flow.definitions";
+    }
+
+    #region Nested type: Effects
+
+    /// <summary>Well-known names for external-effect intent recording.</summary>
+    public static class Effects
+    {
+        /// <summary>Token bookkeeping key holding the per-token in-transition effect sequence.</summary>
+        public const string SequenceKey = "effectSequence";
+
+        /// <summary>Request id path segment separating the token canonical name from the effect ordinal.</summary>
+        public const string RequestIdSegment = "effects";
     }
 
     #endregion

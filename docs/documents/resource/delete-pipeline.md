@@ -1,37 +1,32 @@
 # Delete Pipeline
 
-A Delete request enters the dispatcher as `DeleteResourceRequest<TEntity,TDetail>` and returns `DeleteResultBase<TDetail>`. Authentication and coarse authorization wrap the handler; entity-dependent checks stay inside it.
+Delete dispatches `DeleteResourceRequest<TEntity,TDetail>` and returns `DeleteResultBase<TDetail>` internally. The request carries the canonical target, optional `etag` and `allow_missing`.
 
-## Request and entity stages
+## Where the code lives
 
-The handler binds the URI name into a `ResourceRequestContainer<TEntity>`. Handler-stage entitlement adds a predicate. It loads the target under soft-delete suppression. A missing target throws `ResourceNotFound` unless `AllowMissing` is true.
+- Target load, freshness and mutation: `src/Schemata.Resource.Foundation/ResourceOperationHandler.Delete.cs`, `src/Schemata.Resource.Foundation/Advisors/AdviceDeleteFreshness.cs`, `src/Schemata.Entity.Repository/ResourceMutation.cs`.
+- Soft delete and action registration: `src/Schemata.Entity.Repository/Advisors/AdviceRemoveSoftDelete.cs`, `src/Schemata.Resource.Foundation/Extensions/ServiceCollectionExtensions.cs`.
 
-After the load, the instance access advisor evaluates `IAccessProvider<TEntity,TRequest>` with the entity. `AdviceDeleteFreshness` validates an ETag when the request supplies one. A mismatch throws `AbortedException` with `CONCURRENCY_MISMATCH`.
+## Target and entity stages
 
-The handler removes and commits the entity. A soft-delete repository advisor writes `DeleteTime`; a hard delete has no detail. The detail response wrap shapes a soft-delete detail by deriving `IChild.Parent` and creating an ETag when the response implements the corresponding traits.
+1. Activated authentication and coarse authorization wrap the handler. The handler applies name predicates, runs request-container advisors, and loads the row with `QueryOptions(IgnoreSoftDelete: true)`. Entitlement predicates still apply.
+2. An absent row goes through the [missing-target policy](read-pipeline.md#access-and-missing-targets) when authorization is active. An authorized missing request returns empty success if `allow_missing` is true, otherwise not found.
+3. A loaded row goes through entity advisors, including instance access and freshness when active. With the default freshness advisor, a supplied tag that differs from the stored tag fails with `ABORTED`. After these checks, an existing tombstone is treated as absent for `allow_missing`; otherwise it returns not found. The original `DeleteTime` stays unchanged.
+4. The handler owns the unit of work and invokes `IResourceMutation<TEntity>.DeleteAsync`. The default repository advisor implements soft delete by staging an update to `DeleteTime`. A soft delete maps the detail before commit; save preparation copies the concurrency stamp if both types implement the trait. Hard delete and a mutation with `MutationResult.NoWrite` produce an empty result. The detail wrap applies parent and freshness shaping when present.
 
-## Authorization
-
-Authentication and coarse authorization are dispatcher-wrap advisors. They run before name lookup. The coarse Delete probe follows the same AIP-211 parent-read behavior as Get and Update. The handler-stage access check remains after the load because a provider may inspect the concrete entity.
+The transport references describe the [HTTP status](http-transport.md#routing-and-method-mapping) and [gRPC result type](grpc-transport.md#routing-and-method-mapping). The generic Delete request has no `force` cascade. Applications must supply child-resource checks and any explicit cascade behavior.
 
 ## Built-in soft-delete methods
 
-`SchemataResourceFeature.RegisterResource` adds `undelete`, `expunge`, and `purge` custom methods for an `ISoftDelete` resource when its operation list permits them. Each method dispatches through the method envelope, so its verb is visible to wrap security and idempotency policy.
-
-| Method | Route |
-| --- | --- |
-| `undelete` | `POST /v1/{collection}/{name}:undelete` |
-| `expunge` | `POST /v1/{collection}/{name}:expunge` |
-| `purge` | `POST /v1/{collection}:purge` |
+For an `ISoftDelete` entity, an unrestricted operation list includes `undelete`, `expunge` and `purge`. A restricted list must explicitly include each built-in operation. Use [Custom Methods](custom-methods.md#built-in-actions-and-operations) for their request, authorization, scheduler and result contracts.
 
 ## Extension points
 
-- Implement `IResourceDeleteRequestAdvisor<TEntity>` for query-container policy.
-- Implement `IResourceDeleteAdvisor<TEntity>` for loaded entity behavior.
-- Implement a closed `IRequestPipelineAdvisor<DeleteResourceRequest<TEntity,TDetail>,DeleteResultBase<TDetail>>` for envelope-wide policy.
+- Add `IResourceDeleteRequestAdvisor<TEntity,TDetail>` for query-container policy.
+- Add `IResourceDeleteAdvisor<TEntity,TDetail>` for policy that needs the loaded row.
+- Add a closed `IRequestPipelineAdvisor<DeleteResourceRequest<TEntity,TDetail>,DeleteResultBase<TDetail>>` for envelope-wide policy.
 
 ## See also
 
-- [Resource overview](overview.md)
-- [Update pipeline](update-pipeline.md)
-- [Custom methods](custom-methods.md)
+- [Mutation pipeline](../repository/mutation-pipeline.md)
+- [Delete wire requirements](aip-interactions.md#create-update-and-delete)

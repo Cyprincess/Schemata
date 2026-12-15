@@ -13,7 +13,7 @@ namespace Schemata.Flow.Skeleton.Entities;
 [PrimaryKey(nameof(Uid))]
 public class SchemataProcessTransition : IIdentifier, ICanonicalName, IConcurrency, ITransition, ITimestamp
 {
-    /// <summary>The parent process's <see cref="ICanonicalName.Name" />.</summary>
+    [ResourceReference(typeof(SchemataProcess))]
     public virtual string? Process { get; set; }
 
     /// <summary>
@@ -38,6 +38,13 @@ public class SchemataProcessTransition : IIdentifier, ICanonicalName, IConcurren
 
     /// <summary>The posterior element <see cref="FlowElement.Name" /> after the transition.</summary>
     public virtual string? Posterior { get; set; }
+
+    /// <summary>
+    ///     Call activation this spawn belongs to: one invocation of a call activity. Set only on
+    ///     <see cref="TransitionKind.Spawn" /> rows written by a call activity; scope and gateway
+    ///     activation counters are separate state.
+    /// </summary>
+    public virtual string? Activation { get; set; }
 
     #region ICanonicalName Members
 
@@ -69,7 +76,7 @@ public class SchemataProcessTransition : IIdentifier, ICanonicalName, IConcurren
 
     #region ITransition Members
 
-    public virtual string Event { get; set; } = null!;
+    public virtual string Event { get; set; } = null!; // EF Core materializes this required column.
 
     public virtual string? Note { get; set; }
 

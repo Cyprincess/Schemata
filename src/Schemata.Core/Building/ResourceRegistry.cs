@@ -1,209 +1,318 @@
 using System;
 using System.Collections.Generic;
+using System.Linq;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.DependencyInjection.Extensions;
+using Schemata.Abstractions.Entities;
 using Schemata.Abstractions.Resource;
+using Schemata.Common;
 
 namespace Schemata.Core.Building;
 
-/// <summary>
-///     Default <see cref="ResourceRegistry" />. Written through <see cref="Add" /> while services are
-///     being registered; the first read seals it, so a resource cannot appear after the container is
-///     built and every consumer observes the same set. Security activations recorded before the
-///     resource package attaches its wiring are replayed when it does, so activation and registration
-///     produce the same outcome in any order.
-/// </summary>
 public sealed class ResourceRegistry
 {
-    private readonly Dictionary<RuntimeTypeHandle, List<ResourceMethodAttribute>> _methods = [];
-    private readonly List<ResourceAttribute>                                      _ordered = [];
-    private readonly Dictionary<RuntimeTypeHandle, ResourceAttribute>             _resources = [];
-
-    private readonly List<(IServiceCollection Services, ResourceAttribute Resource, IReadOnlyList<ResourceMethodAttribute> Methods)> _pending = [];
-
-    private IServiceCollection? _services;
-
-    private ResourcePipelineWiring? _wiring;
-
+    private const string RegistryKey = "Schemata.Resource.Registry";
+    private static readonly IReadOnlyList<ResourceMethodRegistration> EmptyMethods = Array.AsReadOnly(Array.Empty<ResourceMethodRegistration>());
+    private readonly Dictionary<RuntimeTypeHandle, Entry> _resources = [];
+    private readonly List<Entry> _ordered = [];
+    // Canonical-name matching compares literal segments with OrdinalIgnoreCase.
+    private readonly Dictionary<string, Type> _patterns = new(StringComparer.OrdinalIgnoreCase);
+    // ResolveCollection looks up bare collection names ordinally.
+    private readonly Dictionary<string, Type> _collections = new(StringComparer.Ordinal);
+    private readonly HashSet<Type> _authorizedEntities = [];
+    private IReadOnlyList<ResourceRegistration>? _snapshot;
+    private bool _emitted;
     private bool _authentication;
     private bool _authorization;
 
-    private bool _sealed;
+    public static ResourceRegistry GetOrAdd(SchemataOptions schemata, IServiceCollection services) {
+        var registry = schemata.Get<ResourceRegistry>(RegistryKey);
+        if (registry is null) {
+            registry = new();
+            schemata.Set(RegistryKey, registry);
+        }
+        services.TryAddSingleton(registry);
+        services.TryAddSingleton<IResourceTypeResolver, DefaultResourceTypeResolver>();
+        return registry;
+    }
 
-    public IReadOnlyList<ResourceAttribute> Resources {
+    public ResourcePipelineStageOptions Stages { get; } = new();
+
+    public IReadOnlyList<ResourceRegistration> Resources {
         get {
-            _sealed = true;
-            return _ordered;
+            Seal();
+            return _snapshot!;
         }
     }
 
-    public ResourceAttribute? GetResource(Type entity) {
-        _sealed = true;
-        return _resources.GetValueOrDefault(entity.TypeHandle);
+    public ResourceRegistration? GetResource(Type entity) {
+        Seal();
+        return _resources.GetValueOrDefault(entity.TypeHandle)?.Registration;
     }
 
-    public IReadOnlyList<ResourceMethodAttribute> GetMethods(Type entity) {
-        _sealed = true;
-        return _methods.TryGetValue(entity.TypeHandle, out var methods) ? methods : [];
-    }
+    public IReadOnlyList<ResourceMethodRegistration> GetMethods(Type entity) => GetResource(entity)?.Methods
+        ?? EmptyMethods;
 
+    public void Add(ResourceAttribute resource, IReadOnlyList<ResourceMethodAttribute> methods) => Merge(resource, methods);
 
+    public void Register(ResourceAttribute resource, IReadOnlyList<ResourceMethodAttribute> methods) => Merge(resource, methods);
 
-    /// <summary>
-    ///     Attaches the resource package's wiring and hands it everything recorded before it existed.
-    ///     Called once, from the resource package's registration entry points.
-    /// </summary>
-    /// <param name="wiring">The callbacks the resource package supplies.</param>
-    public void Attach(ResourcePipelineWiring wiring) {
-        if (_wiring is not null) {
+    public void Emit(IServiceCollection services, ResourcePipelineWiring wiring) {
+        if (_emitted) {
             return;
         }
 
-        _wiring = wiring;
-
-        foreach (var (services, resource, methods) in _pending) {
-            wiring.RegisterResource(services, resource, methods);
-            ApplySecurity(services, resource, methods);
+        EnsureMutable();
+        foreach (var entry in _ordered) {
+            entry.Registration = Prepare(entry.Input, wiring);
         }
 
-        _pending.Clear();
-
-        if (_authentication) {
-            ReplayAuthentication(wiring, _services!);
-        }
-
-        if (_authorization) {
-            ReplayAuthorization(wiring, _services!);
+        _emitted = true;
+        Seal();
+        foreach (var entry in _ordered) {
+            entry.Emitted = true;
+            EmitEntry(services, entry.Registration, wiring);
         }
     }
 
-    /// <summary>
-    ///     Registers <paramref name="resource" /> and its custom methods. Registering the same entity
-    ///     again merges instead of replacing: a <see langword="null" /> endpoint list on either side
-    ///     means "every endpoint" and wins, otherwise the lists union; methods merge by verb.
-    /// </summary>
-    public void Add(ResourceAttribute resource, IReadOnlyList<ResourceMethodAttribute> methods) {
-        if (_sealed) {
-            throw new InvalidOperationException(
-                $"Resource '{resource.Entity.FullName}' cannot be registered after the registry has been read. "
-                + "Register every resource while configuring services.");
+    public void EmitResource(
+        IServiceCollection                     services,
+        ResourceAttribute                      resource,
+        IReadOnlyList<ResourceMethodAttribute> methods,
+        ResourcePipelineWiring                 wiring
+    ) {
+        EnsureMutable(resource.Entity);
+        var incoming = new ResourceRegistration(resource, methods);
+        var handle   = incoming.Entity.TypeHandle;
+        var existing = _resources.GetValueOrDefault(handle);
+        var input = existing is not null
+            ? Merge(existing.Input, incoming)
+            : incoming.WithMethods(MergeMethods([], incoming.Methods, incoming.Entity));
+        var prepared = Prepare(input, wiring);
+        if (existing is { Emitted: true }) {
+            EnsureEmittedCompatible(existing.Registration, prepared, requireAllCurrentMethods: true);
         }
 
-        var handle = resource.Entity.TypeHandle;
-        if (!_resources.TryGetValue(handle, out var existing)) {
-            _resources[handle] = resource;
-            _ordered.Add(resource);
-        } else if (existing.Endpoints is null || resource.Endpoints is null) {
-            existing.Endpoints = null;
+        if (existing is null) {
+            ClaimResourceNames(input.Entity);
+            var entry = new Entry(input, prepared) { Emitted = true };
+            _resources.Add(handle, entry);
+            _ordered.Add(entry);
         } else {
-            foreach (var endpoint in resource.Endpoints) {
-                if (!existing.Endpoints.Contains(endpoint)) {
-                    existing.Endpoints.Add(endpoint);
-                }
+            existing.Input        = input;
+            existing.Registration = prepared;
+            existing.Emitted      = true;
+        }
+
+        EmitEntry(services, prepared, wiring);
+    }
+
+    private static void EnsureEmittedCompatible(
+        ResourceRegistration current,
+        ResourceRegistration next,
+        bool                 requireAllCurrentMethods
+    ) {
+        if (!string.Equals(current.AuthenticationScheme, next.AuthenticationScheme, StringComparison.Ordinal)) {
+            throw Conflict(current.Entity, "authentication scheme");
+        }
+
+        if (!OperationsEqual(current.Operations, next.Operations)) {
+            throw Conflict(current.Entity, "operations");
+        }
+
+        var currentMethods = current.Methods.ToDictionary(m => m.Verb, StringComparer.Ordinal);
+        foreach (var candidate in next.Methods) {
+            if (!currentMethods.TryGetValue(candidate.Verb, out var method)) {
+                throw Conflict(current.Entity, $"method '{candidate.Verb}'");
+            }
+
+            if (candidate.Handler != method.Handler
+             || candidate.Scope != method.Scope
+             || candidate.Method != method.Method) {
+                throw Conflict(current.Entity, $"method '{candidate.Verb}'");
             }
         }
 
-        if (methods.Count == 0) {
-            return;
+        if (requireAllCurrentMethods) {
+            var nextMethods = next.Methods.ToDictionary(m => m.Verb, StringComparer.Ordinal);
+            foreach (var method in current.Methods) {
+                if (!nextMethods.ContainsKey(method.Verb)) {
+                    throw Conflict(current.Entity, $"method '{method.Verb}'");
+                }
+            }
         }
-
-        if (!_methods.TryGetValue(handle, out var declared)) {
-            _methods[handle] = [..methods];
-            return;
-        }
-
-        var byVerb = new Dictionary<string, ResourceMethodAttribute>(StringComparer.Ordinal);
-        foreach (var method in declared) {
-            byVerb[method.Verb] = method;
-        }
-
-        foreach (var method in methods) {
-            byVerb[method.Verb] = method;
-        }
-
-        declared.Clear();
-        declared.AddRange(byVerb.Values);
     }
 
-    /// <summary>
-    ///     Registers one resource and its custom methods, applying the resource package's wiring for
-    ///     it: the handler and advisor registration, and the activated security stages. Resources
-    ///     registered before the wiring attaches are held and applied when it does.
-    /// </summary>
-    /// <param name="services">The service collection receiving the registrations.</param>
-    /// <param name="resource">The resource descriptor.</param>
-    /// <param name="methods">The custom methods declared for the resource.</param>
-    public void Register(IServiceCollection services, ResourceAttribute resource, IReadOnlyList<ResourceMethodAttribute> methods) {
-        _services = services;
-        Add(resource, methods);
-
-        if (_wiring is not null) {
-            _wiring.RegisterResource(services, resource, methods);
-        } else {
-            _pending.Add((services, resource, methods));
+    private static bool OperationsEqual(IReadOnlyList<Operations>? current, IReadOnlyList<Operations>? next) {
+        if (current is null && next is null) {
+            return true;
         }
 
-        ApplySecurity(services, resource, methods);
+        if (current is null || next is null) {
+            return false;
+        }
+
+        return current.ToHashSet().SetEquals(next);
     }
 
-    /// <summary>
-    ///     Activates the authentication security stage for every resource, registered before or after
-    ///     this call.
-    /// </summary>
-    /// <param name="services">The service collection receiving the advisor registrations.</param>
-    public void ActivateAuthentication(IServiceCollection services) {
-        if (_authentication) {
-            return;
-        }
-
+    public void ActivateAuthentication() {
+        EnsureMutable();
         _authentication = true;
-        _services = services;
-        if (_wiring is not null) {
-            ReplayAuthentication(_wiring, services);
-        }
     }
 
-    /// <summary>
-    ///     Activates the authorization security stage for every resource, registered before or after
-    ///     this call.
-    /// </summary>
-    /// <param name="services">The service collection receiving the advisor registrations.</param>
-    public void ActivateAuthorization(IServiceCollection services) {
-        if (_authorization) {
-            return;
-        }
-
+    public void ActivateAuthorization() {
+        EnsureMutable();
         _authorization = true;
-        _services = services;
-        if (_wiring is not null) {
-            ReplayAuthorization(_wiring, services);
-        }
     }
 
-    private void ApplySecurity(IServiceCollection services, ResourceAttribute resource, IReadOnlyList<ResourceMethodAttribute> methods) {
-        if (_wiring is null) {
-            return;
-        }
-
-        if (_authentication) {
-            _wiring.RegisterAuthentication(services, resource, methods);
-        }
-
-        if (_authorization) {
-            _wiring.RegisterAuthorization(services, resource, methods);
-        }
+    public void ActivateAuthorization(Type entity) {
+        EnsureMutable(entity);
+        _authorizedEntities.Add(entity);
     }
 
-    private void ReplayAuthentication(ResourcePipelineWiring wiring, IServiceCollection services) {
-        foreach (var resource in _ordered) {
-            wiring.RegisterAuthentication(services, resource, _methods.GetValueOrDefault(resource.Entity.TypeHandle, []));
-        }
+    public void Exclude(ResourcePipelineStage stage) {
+        EnsureMutable();
+        Stages.Exclude(stage);
     }
 
-    private void ReplayAuthorization(ResourcePipelineWiring wiring, IServiceCollection services) {
-        foreach (var resource in _ordered) {
-            wiring.RegisterAuthorization(services, resource, _methods.GetValueOrDefault(resource.Entity.TypeHandle, []));
+    private Entry Merge(ResourceAttribute resource, IReadOnlyList<ResourceMethodAttribute> methods) {
+        EnsureMutable(resource.Entity);
+        var incoming = new ResourceRegistration(resource, methods);
+        var handle = incoming.Entity.TypeHandle;
+        var existing = _resources.GetValueOrDefault(handle);
+        var input = existing is not null
+            ? Merge(existing.Input, incoming)
+            : incoming.WithMethods(MergeMethods([], incoming.Methods, incoming.Entity));
+
+        if (existing is { Emitted: true }) {
+            EnsureEmittedCompatible(existing.Registration, input, requireAllCurrentMethods: false);
+            var mergedRegistration = new ResourceRegistration(
+                existing.Registration,
+                input.AuthenticationScheme,
+                input.DefaultPageSize,
+                input.MaxPageSize,
+                input.ConfiguredTotalSize,
+                input.Endpoints,
+                input.Operations,
+                MergeMethods(existing.Registration.Methods, input.Methods, input.Entity));
+            existing.Input        = input;
+            existing.Registration = mergedRegistration;
+            return existing;
         }
 
-        wiring.RegisterAuthorizationAdvisors(services);
+        var entry = existing ?? new Entry(input, input);
+        entry.Input = input;
+        entry.Registration = input;
+        if (existing is null) {
+            ClaimResourceNames(input.Entity);
+            _resources.Add(handle, entry);
+            _ordered.Add(entry);
+        }
+
+        return entry;
+    }
+
+    private void EmitEntry(IServiceCollection services, ResourceRegistration resource, ResourcePipelineWiring wiring) {
+        wiring.RegisterResource(services, resource, Stages);
+        foreach (var method in resource.Methods) {
+            wiring.RegisterMethod(services, resource, method, Stages);
+        }
+
+        var authentication = _authentication || resource.AuthenticationScheme is not null;
+        var authorization = _authorization || _authorizedEntities.Contains(resource.Entity);
+        if (authentication) wiring.RegisterAuthentication(services, resource, resource.Methods);
+        if (authorization) wiring.RegisterAuthorization(services, resource, resource.Methods);
+    }
+
+    private static ResourceRegistration Prepare(ResourceRegistration input, ResourcePipelineWiring wiring) =>
+        input.WithMethods(MergeMethods([], wiring.PrepareMethods(input), input.Entity));
+
+    private static ResourceRegistration Merge(ResourceRegistration current, ResourceRegistration incoming) {
+        if (current.Request != incoming.Request || current.Detail != incoming.Detail || current.Summary != incoming.Summary) {
+            throw Conflict(current.Entity, "type roles");
+        }
+        var scheme = MergeValue(current.AuthenticationScheme, incoming.AuthenticationScheme, current.Entity, "authentication scheme");
+        var defaultPage = MergeValue(current.DefaultPageSize == 0 ? null : (int?)current.DefaultPageSize,
+            incoming.DefaultPageSize == 0 ? null : (int?)incoming.DefaultPageSize, current.Entity, "default page size") ?? 0;
+        var maxPage = MergeValue(current.MaxPageSize == 0 ? null : (int?)current.MaxPageSize,
+            incoming.MaxPageSize == 0 ? null : (int?)incoming.MaxPageSize, current.Entity, "maximum page size") ?? 0;
+        var total = MergeValue(current.ConfiguredTotalSize, incoming.ConfiguredTotalSize, current.Entity, "total size policy");
+        var operations = current.Operations ?? incoming.Operations;
+        if (current.Operations is not null && incoming.Operations is not null
+            && !current.Operations.ToHashSet().SetEquals(incoming.Operations)) {
+            throw Conflict(current.Entity, "operations");
+        }
+        IReadOnlyList<string>? endpoints = current.Endpoints is null || incoming.Endpoints is null ? null
+            : Array.AsReadOnly(current.Endpoints.Concat(incoming.Endpoints).Distinct(StringComparer.Ordinal).ToArray());
+        return new(current, scheme, defaultPage, maxPage, total, endpoints, operations,
+            MergeMethods(current.Methods, incoming.Methods, current.Entity));
+    }
+
+    private static T? MergeValue<T>(T? current, T? incoming, Type entity, string field) where T : struct {
+        if (current is not null && incoming is not null && !EqualityComparer<T>.Default.Equals(current.Value, incoming.Value)) {
+            throw Conflict(entity, field);
+        }
+        return current ?? incoming;
+    }
+
+    private static string? MergeValue(string? current, string? incoming, Type entity, string field) {
+        if (current is not null && incoming is not null && !string.Equals(current, incoming, StringComparison.Ordinal)) {
+            throw Conflict(entity, field);
+        }
+        return current ?? incoming;
+    }
+
+    private static IReadOnlyList<ResourceMethodRegistration> MergeMethods(IReadOnlyList<ResourceMethodRegistration> current,
+        IReadOnlyList<ResourceMethodRegistration> incoming, Type entity) {
+        var methods = new Dictionary<string, ResourceMethodRegistration>(StringComparer.Ordinal);
+        foreach (var method in current.Concat(incoming)) {
+            if (methods.TryGetValue(method.Verb, out var existing)) {
+                if (existing.Handler != method.Handler || existing.Scope != method.Scope || existing.Method != method.Method) {
+                    throw Conflict(entity, $"method '{method.Verb}'");
+                }
+            } else methods.Add(method.Verb, method);
+        }
+        return Array.AsReadOnly(methods.Values.ToArray());
+    }
+
+    private void ClaimResourceNames(Type entity) {
+        var descriptor      = ResourceNameDescriptor.ForType(entity);
+        var pattern         = descriptor.Pattern is { } declared ? ResourceNameDescriptor.NormalizePattern(declared) : null;
+        var collection      = descriptor.Collection;
+        var patternOwner    = pattern is null ? null : _patterns.GetValueOrDefault(pattern);
+        var collectionOwner = collection.Length == 0 ? null : _collections.GetValueOrDefault(collection);
+        if (patternOwner is not null) {
+            throw Conflict(entity, "canonical pattern", descriptor.Pattern!, patternOwner);
+        }
+        if (collectionOwner is not null) {
+            throw Conflict(entity, "collection name", collection, collectionOwner);
+        }
+        if (pattern is not null) _patterns.Add(pattern, entity);
+        if (collection.Length > 0) _collections.Add(collection, entity);
+    }
+
+    private static InvalidOperationException Conflict(Type entity, string field) =>
+        new($"Resource '{entity.FullName}' has conflicting {field} registrations.");
+
+    private static InvalidOperationException Conflict(Type entity, string field, string value, Type existing) {
+        var pattern = ResourceNameDescriptor.ForType(existing).Pattern;
+        return new($"Resource '{entity.FullName}' has conflicting {field} '{value}' registrations; "
+                 + $"'{existing.FullName}' already registers '{pattern}'.");
+    }
+
+    private void EnsureMutable(Type? entity = null) {
+        if (_snapshot is not null) throw new InvalidOperationException(
+            $"Resource '{entity?.FullName ?? "registry"}' cannot be configured after the registry has been read. Register every resource while configuring services.");
+    }
+
+    private void Seal() {
+        _snapshot ??= Array.AsReadOnly(_ordered.Select(entry => entry.Registration).ToArray());
+    }
+
+    private sealed class Entry(ResourceRegistration input, ResourceRegistration registration)
+    {
+        public ResourceRegistration Input = input;
+        public ResourceRegistration Registration = registration;
+        public bool Emitted;
     }
 }

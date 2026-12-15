@@ -3,7 +3,7 @@ using System.Collections.Generic;
 using System.Linq;
 using Schemata.Abstractions.Exceptions;
 using Schemata.Flow.Skeleton.Models;
-using static Schemata.Abstractions.SchemataResources;
+using static Schemata.Flow.Skeleton.FlowResources;
 
 namespace Schemata.Flow.Skeleton.Utilities;
 
@@ -14,6 +14,10 @@ namespace Schemata.Flow.Skeleton.Utilities;
 /// </summary>
 public static class ProcessDefinitionExtensions
 {
+    static ProcessDefinitionExtensions() {
+        FlowLocalization.EnsureRegistered();
+    }
+
     /// <summary>
     ///     Returns the sequence flows that originate from <paramref name="element" />, or an
     ///     empty list when the element has no outgoing flows. The result is backed by the

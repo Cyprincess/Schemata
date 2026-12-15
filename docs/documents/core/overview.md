@@ -1,108 +1,60 @@
-# Core Overview
+# Core overview
 
-`Schemata.Core` is the foundation package. It owns the startup sequence, the feature
-registration model, the three-bucket builder, and the shared options store. Every Foundation-tier
-package depends on it. Its own dependencies stay within the abstractions tier —
-`Schemata.Abstractions` and `Schemata.Common`.
+`Schemata.Core` assembles application features and connects them to ASP.NET Core startup. The
+builder stages service registrations and option callbacks, then the startup filter runs the
+application and endpoint phases against the resulting host.
 
 ## Where the code lives
 
-| Package                 | Key files                                                                                                                               |
-| ----------------------- | --------------------------------------------------------------------------------------------------------------------------------------- |
-| `Schemata.Core`         | `SchemataBuilder.cs`, `SchemataOptions.cs`, `Configurators.cs`, `Services.cs`, `SchemataStartup.cs`                                     |
-| `Schemata.Core`         | `Extensions/WebApplicationBuilderExtensions.cs`, `Extensions/ServiceCollectionExtensions.cs`, `Extensions/SchemataOptionsExtensions.cs` |
-| `Schemata.Core`         | `Features/ISimpleFeature.cs`, `Features/FeatureBase.cs`, `Features/DependsOnAttribute.cs`                                               |
-| `Schemata.Abstractions` | `SchemataConstants.cs` (`Orders`), `IFeature.cs`, `Advisors/IAdvisor.cs`                                                                |
+| Concern | Source |
+| --- | --- |
+| Host entry point | `src/Schemata.Core/Extensions/WebApplicationBuilderExtensions.cs`, `Extensions/ServiceCollectionExtensions.cs` |
+| Staging and service composition | `src/Schemata.Core/SchemataBuilder.cs`, `SchemataOptions.cs`, `Configurators.cs`, `Services.cs` |
+| Middleware and endpoints | `src/Schemata.Core/SchemataStartup.cs`, `Extensions/ApplicationBuilderExtensions.cs`, `Extensions/EndpointBuilderExtensions.cs` |
+| Feature contract | `src/Schemata.Core/Features/ISimpleFeature.cs`, `FeatureBase.cs`, `IFeatureFinalizer.cs`; `src/Schemata.Abstractions/IFeature.cs` |
 
 ## Startup sequence
 
-The entry point is `Microsoft.AspNetCore.Builder.WebApplicationBuilder.UseSchemata(schema, configure)`,
-defined in `WebApplicationBuilderExtensions.cs`. It delegates to
-`services.AddSchemata(configuration, environment, schema, configure)` in `ServiceCollectionExtensions.cs`.
+`WebApplicationBuilder.UseSchemata(schema, configure)` delegates to `AddSchemata` with the host
+service collection, configuration and environment. `AddSchemata` creates a staging builder,
+uses `TryAdd` registrations for the startup filter, the options singleton and
+`TimeProvider.System`, invokes the schema callback and then the optional options callback.
+`SchemataBuilder.Invoke` flushes staged services, runs service hooks and finalizers, and applies
+remaining configurators. `AddSchemata` also makes the resource registry available to the host.
 
-`AddSchemata` runs in order:
-
-1. Constructs a `Schemata.Core.SchemataBuilder` from the application `IConfiguration` and
-   `IWebHostEnvironment`.
-2. Registers `Schemata.Core.SchemataStartup` as an `IStartupFilter` via `TryAddEnumerable`
-   (transient).
-3. Registers `builder.Options` (`SchemataOptions`) and `TimeProvider.System` as singletons.
-4. Invokes `schema(builder)` — the user callback that calls `UseLogging()`, `UseRouting()`,
-   `UseControllers()`, and so on. Each `Use*` call writes to the builder's three buckets and
-   registers a feature type.
-5. Invokes `configure(builder.Options)` — the optional direct-mutation callback.
-6. Calls `builder.Invoke(services)`, which flushes staged services into the host container and
-   runs feature `ConfigureServices` in `Order` sequence.
-
-At host startup, `SchemataStartup.Configure(next)` runs as an `IStartupFilter`:
-
-1. `app.UseSchemata(configuration, environment)` — sorts features by `Priority` and calls
-   `ConfigureApplication` on each.
-2. When an `EndpointDataSource` is registered, `app.UseEndpoints(ep => ep.UseSchemata(...))` —
-   sorts features by `Priority` and calls `ConfigureEndpoints` on each.
-3. `app.CleanSchemata()` — removes the features dictionary from `SchemataOptions` so it can be
-   collected.
-4. `next(app)` continues the filter chain.
+`SchemataStartup` invokes application hooks by `Priority`. When the host has an
+`EndpointDataSource`, the filter also invokes endpoint hooks through `UseEndpoints`. The
+filter then removes the `Features` entry from the shared options and calls the next startup
+filter or application configuration. See [Feature system](feature-system.md#lifecycle) for
+ordering and for the snapshots taken by each phase.
 
 ## The three buckets
 
-`SchemataBuilder` exposes three staging areas:
+| Bucket | What it holds and when it is applied |
+| --- | --- |
+| `Services` | A staging `IServiceCollection`. Direct additions and `ConfigureServices(...)` entries are copied to the host in insertion order before feature service hooks. The staging collection is then cleared. |
+| `Configurators` | Deferred delegates keyed by the configured type or type pair. Feature hooks can consume them. Remaining single-parameter options are registered with the host's options system. |
+| `Options` | The shared named options store, the build-time logger factory and the startup feature dictionary. The store remains registered after startup discards the feature dictionary. |
 
-- **`Services`** (`Services.cs`) — an in-memory `IServiceCollection`. `Use*` extensions and
-  `builder.ConfigureServices(...)` write here. `Invoke` copies each entry into the host container,
-  preserving insertion order, then clears the buffer.
-- **`Configurators`** (`Configurators.cs`) — a `Type`-keyed registry of deferred `Action<T>`
-  options delegates. `Set<T>(action)` chains a new delegate after any existing one for the same
-  type. Features consume entries via `Pop<T>()` or `PopOrDefault<T>()`. Entries left after all
-  features run are wrapped as `IConfigureOptions<T>` singletons.
-- **`Options`** (`SchemataOptions.cs`) — a `string`-keyed `object` bag plus the build-time
-  `ILoggerFactory`. Registered as a singleton; lives for the application lifetime. Its
-  `"Features"` entry is removed by `CleanSchemata()` after middleware configuration completes.
-
-A `Use*` extension touches only these three buckets; it adds nothing to the host container
-directly.
+A `Use*` method can register a feature, stage a callback, add descriptors or record options. A
+feature's service hook receives the host collection, not `builder.Services`, so it can act on
+registrations already flushed or added by other service hooks.
 
 ## Package structure
 
-| Package                     | Role                                                                                               |
-| --------------------------- | -------------------------------------------------------------------------------------------------- |
-| `Schemata.Core`             | Builder, startup, built-in features                                                                |
-| `Schemata.Abstractions`     | Contracts: `IFeature`, `IAdvisor`, `AdviceContext`, `SchemataConstants`, error and exception types |
-| `Schemata.Advice`           | Runtime: the `AdviceRunner` family, `AdvicePipeline<TAdvisor>`, the `Advisor` entry point          |
-| `Schemata.Advice.Generator` | Roslyn source generator emitting `RunAsync` extension methods                                      |
-
-`Schemata.Core` references `Schemata.Abstractions`. `Schemata.Advice` references
-`Schemata.Abstractions`. The generator references only `Microsoft.CodeAnalysis.CSharp` and is
-consumed as an analyzer by every `src/` project.
+Core references `Schemata.Abstractions` and `Schemata.Common` plus the Security and Expressions
+skeleton packages. The independent `Schemata.Advice` runtime combines the abstraction contracts
+with the generated advisor runners. Start with [Packages](../packages.md) to select a host
+package, then opt into the required features.
 
 ## Extension points
 
-- Add a feature: implement `ISimpleFeature` (or extend `FeatureBase`) and call
-  `builder.AddFeature<T>()`.
-- Add a `Use*` extension method on `SchemataBuilder` in the `Microsoft.AspNetCore.Builder`
-  namespace, so it surfaces alongside the built-in methods.
-- Replace the build-time logger factory via `builder.ReplaceLoggerFactory(factory)`.
-
-## Design rationale
-
-The three-bucket pattern decouples the fluent API from the DI container. Because `Use*` writes to
-a staging collection, features can inspect and rewrite each other's pending registrations during
-`ConfigureServices` before anything reaches the live container. The deferred `Configurators`
-registry lets independent `Use*` calls compose options delegates for the same type, and lets a
-feature claim a delegate via `Pop` so it applies exactly once.
-
-## Caveats
-
-- `Invoke` clears `builder.Services` after flushing. A service added to `builder.Services` after
-  `Invoke` runs is dropped.
-- `SchemataOptions` outlives the build, but its `"Features"` entry is removed by `CleanSchemata()`.
-  Reading features from `SchemataOptions` after the pipeline is built yields nothing.
-- A feature added during another feature's `ConfigureServices` reaches `ConfigureApplication` and
-  `ConfigureEndpoints` only if it entered the dictionary before `Invoke` snapshotted the sorted
-  list. It misses `ConfigureServices`.
+- Extend `FeatureBase` and register it with `AddFeature<T>()` to participate in startup.
+- Use `ConfigureServices(...)` for service registration without a feature lifecycle.
+- Call `ReplaceLoggerFactory(...)` to change the factory used for build-time feature diagnostics.
 
 ## See also
 
-- [Feature System](feature-system.md) — lifecycle, `DependsOn`, `Order` vs `Priority`
-- [Built-in Features](built-in-features.md) — the authoritative priority table
-- [Advice Pipeline](advice-pipeline.md) — `IAdvisor`, `AdviceContext`, `AdviseResult`
+- [Feature system](feature-system.md) covers lifecycle, dependencies and deferred options.
+- [Built-in features](built-in-features.md) lists activation methods and priority values.
+- [Advice pipeline](advice-pipeline.md) describes runtime operation hooks rather than host startup.

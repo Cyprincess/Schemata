@@ -1,16 +1,10 @@
 # Insight
 
-Add federated read queries to the Student CRUD app. This guide follows [Push](push.md), but is a
-read-model branch that only requires the Student repository from [Getting Started](getting-started.md).
-It registers that repository as an Insight source, queries it over HTTP, adds a computed column, and
-projects a nested child list.
-
-Insight reads named sources rather than exposing connection strings to callers. The caller binds a
-source name to an alias, then uses that alias in filters, joins, selections, and computed expressions.
+Query Student rows through a named public projection, then add a computed column. Start with
+[Getting Started](getting-started.md) and its Student repository. Put a few Students into the
+development database, with at least one aged 18 or older.
 
 ## Add the packages
-
-Add Insight Foundation, HTTP transport, and the expression packages used by the examples:
 
 ```shell
 dotnet add package --prerelease Schemata.Insight.Foundation
@@ -20,47 +14,44 @@ dotnet add package --prerelease Schemata.Expressions.Cel
 dotnet add package --prerelease Schemata.Expressions.Order
 ```
 
-The repository driver reads through the repository provider configured in
-[Getting Started](getting-started.md).
-
 ## Enable Insight
 
-Register the `students` resource collection as a repository-backed source inside the existing
-`UseSchemata` callback:
+Add these imports to `Program.cs` and put the registration inside the existing `UseSchemata`
+callback. Reuse the existing `AppDbContext` factory and Student repository.
 
 ```csharp
 using Microsoft.AspNetCore.Builder;
-using Microsoft.Extensions.DependencyInjection;
-using Schemata.Abstractions.Resource;
-using Schemata.Insight.Foundation;
+using Schemata.Expressions.Aip;
+using Schemata.Expressions.Cel;
+using Schemata.Expressions.Order;
+using Schemata.Insight.Foundation.Drivers;
 
 var insight = schema.UseInsight(i => {
-    i.WithTotalSize(TotalSizeMode.Exact);
-    i.AddRepositorySource("students", "students")
-     .AddSourceDriver<RepositoryDriver>(RepositoryDriver.DriverName);
+    i.UseAip().UseCel().UseOrdering();
+    i.AddRepositorySource<Student, StudentRow>("students",
+        student => new StudentRow { FullName = student.FullName, Age = student.Age });
+    i.AddSourceDriver<RepositoryDriver>(RepositoryDriver.DriverName);
 });
-
-insight.UseAip().UseCel().UseOrdering();
 insight.MapHttp();
 ```
 
-`AddRepositorySource("students", "students")` stores a source named `students` whose repository
-resource collection is also `students`. `MapHttp()` exposes `POST /v1/insight:query`. The guide
-reuses the existing `AppDbContext` factory and `IRepository<Student>` registration; do not register
-them a second time.
+Add the public row type in `StudentRow.cs`. The registered projection supplies the two queryable
+fields; it does not expose the rest of the Student entity.
 
-## Run a filter and order query
-
-Start the app:
-
-```shell
-dotnet run
+```csharp
+public sealed class StudentRow
+{
+    public string? FullName { get; set; }
+    public int Age { get; set; }
+}
 ```
 
-Send a query that filters adult students, orders by age, and projects names:
+## Filter and order rows
+
+Start the app with `dotnet run`. Send this request to the address printed by your host:
 
 ```http
-POST http://localhost:5000/v1/insight:query
+POST /v1/insight:query
 Content-Type: application/json
 
 {
@@ -77,40 +68,13 @@ Content-Type: application/json
 }
 ```
 
-The response contains rows, schema, and paging metadata:
-
-```json
-{
-  "rows": [
-    { "full_name": "Ada", "age": 36 },
-    { "full_name": "Cleo", "age": 24 }
-  ],
-  "schema": [
-    {
-      "name": "full_name",
-      "type": "string",
-      "source_alias": "s",
-      "is_list": false,
-      "children": []
-    },
-    {
-      "name": "age",
-      "type": "int64",
-      "source_alias": "s",
-      "is_list": false,
-      "children": []
-    }
-  ],
-  "next_page_token": null,
-  "total_size": 2,
-  "unreachable": []
-}
-```
+`students` selects the registered source and `s` is its alias within this request. The query uses
+the first enabled expression language for the filter and the order compiler for `age desc`.
 
 ## Add a computed column
 
-A computed field uses a value-capable expression language. CEL is value-capable, so set the expression
-language on the slot:
+Send a new request to the same endpoint. Set the expression slot's language to CEL, which can
+return a value rather than a predicate:
 
 ```json
 {
@@ -118,12 +82,10 @@ language on the slot:
   "transformations": [
     {
       "compute": {
-        "fields": [
-          {
-            "alias": "age_next_year",
-            "expression": { "source": "double(s.age) + 1", "language": "cel" }
-          }
-        ]
+        "fields": [{
+          "alias": "age_next_year",
+          "expression": { "source": "double(s.age) + 1.0", "language": "cel" }
+        }]
       }
     }
   ],
@@ -134,87 +96,24 @@ language on the slot:
 }
 ```
 
-The compute stage runs after source rows are loaded. The response row includes the computed
-`age_next_year` key.
-
-## Add a nested selection
-
-Add a child collection to the existing `Student` model:
-
-```csharp
-using System.Collections.Generic;
-using Microsoft.EntityFrameworkCore;
-
-// Add this member inside the existing Student class.
-public List<Enrollment> Enrollments { get; set; } = [];
-
-[PrimaryKey(nameof(Uid))]
-public class Enrollment
-{
-    public Guid    Uid    { get; set; }
-    public string? Course { get; set; }
-    public int     Score  { get; set; }
-}
-```
-
-Add the DbSet if your context does not discover it through the navigation:
-
-```csharp
-using Microsoft.EntityFrameworkCore;
-
-// Add this member inside AppDbContext.
-public DbSet<Enrollment> Enrollments { get; set; } = null!;
-```
-
-Query the nested list with its own filter, order, and projection:
-
-```json
-{
-  "sources": [{ "alias": "s", "name": "students" }],
-  "selections": [
-    { "field": "s.full_name", "alias": "full_name" },
-    {
-      "field": "s.enrollments",
-      "alias": "passing_courses",
-      "transformations": [
-        { "filter": { "predicate": { "source": "e.score >= 60" } } },
-        { "order_by": { "order_by": "e.score desc" } }
-      ],
-      "selections": [
-        { "field": "e.course", "alias": "course" },
-        { "field": "e.score", "alias": "score" }
-      ]
-    }
-  ]
-}
-```
-
-`RepositoryDriver` eager-loads the `Enrollments` navigation when EF Core is available. The child
-pipeline then filters and orders the materialized child rows.
-
 ## Verify
 
-A successful nested response has each parent row with a list under `passing_courses`:
+For the first query, check that `rows` contains only students aged at least 18, in descending age
+order, and that `schema` describes `full_name` and `age`. `total_size` counts the matching rows with
+the default total-size mode. If the response contains `next_page_token`, resend the same request
+with that value in its `page_token` field.
 
-```json
-{
-  "full_name": "Ada",
-  "passing_courses": [
-    { "course": "Math", "score": 95 },
-    { "course": "History", "score": 82 }
-  ]
-}
-```
+For the computed query, check that each `age_next_year` payload represents the student's age plus
+one. The value is dynamic: JSON carries its kind and value together, as in
+`{"kind":"double","value":"37"}` for a student aged 36.
 
 ## Next steps
 
-- [Reports](report.md) — persist an Insight query as a snapshot and page its rows back
-- [Modular](modular.md) — extract the accumulated Student feature into a module
-- [Federated Query](../cookbook/federated-query.md) — join two sources and aggregate the result
-- [gRPC Transport](grpc-transport.md) — add gRPC beside HTTP
+- [Federated query](../cookbook/federated-query.md): join two sources and project a nested collection.
+- [Reports](report.md): persist an Insight result and page its snapshot rows.
 
 ## See also
 
-- [Insight Overview](../documents/insight/overview.md) — packages, startup, and the service model
-- [Insight Planning](../documents/insight/planning.md) — transformations, selections, and validation
-- [Insight Drivers](../documents/insight/drivers.md) — repository driver and custom drivers
+- [Insight planning](../documents/insight/planning.md)
+- [Insight drivers](../documents/insight/drivers.md)
+- [Insight transports](../documents/insight/transports.md)

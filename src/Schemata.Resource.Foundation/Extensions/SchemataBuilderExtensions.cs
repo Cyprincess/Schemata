@@ -1,4 +1,3 @@
-using Microsoft.Extensions.DependencyInjection;
 using Schemata.Core;
 using Schemata.Core.Building;
 using Schemata.Resource.Foundation.Features;
@@ -20,7 +19,7 @@ public static class SchemataBuilderExtensions
     public static SchemataResourceBuilder UseResource(this SchemataBuilder builder) {
         builder.AddFeature<SchemataResourceFeature>();
 
-        builder.Services.AddSchemataResources(builder.Options);
+        ResourceRegistry.GetOrAdd(builder.Options, builder.Services);
 
         return new(builder.Options, builder.Services);
     }

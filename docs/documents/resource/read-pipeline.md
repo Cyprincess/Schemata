@@ -1,32 +1,33 @@
 # Read Pipeline
 
-List and Get requests enter the dispatcher as `ListResourceQueryRequest<TEntity,TSummary>` and `GetResourceQueryRequest<TEntity,TDetail>`. The dispatcher wraps each handler with the registered Resource and Security advisors.
+List and Get dispatch `ListResourceQueryRequest<TEntity,TSummary>` and `GetResourceQueryRequest<TEntity,TDetail>`. Authentication and coarse authorization wrap the handler when the resource builder enables them. Entitlement and access checks that need a query container or entity run inside the handler.
 
-Authentication and coarse authorization execute before a handler runs when their domain builder enabled the corresponding shared extension. A denied Get returns `NOT_FOUND`; List returns `PERMISSION_DENIED` on a coarse denial.
+## Where the code lives
 
-
-Handler stages retain data-dependent work. Entitlement advisors apply expressions to a `ResourceRequestContainer<TEntity>`. Get access checks run after the target entity is loaded; List access has no entity and uses the request and a null entity. Anonymous operations skip authentication and access checks while entitlement filtering still applies.
+- Standard read handlers: `src/Schemata.Resource.Foundation/ResourceOperationHandler.List.cs`, `src/Schemata.Resource.Foundation/ResourceOperationHandler.Get.cs`.
+- Coarse authorization and missing-target policy: `src/Schemata.Security.Skeleton/Advisors/AuthorizationPipelineAdvisor.cs`, `src/Schemata.Resource.Foundation/Advisors/ResourceAccessStage.cs`, `src/Schemata.Resource.Foundation/Advisors/AuthorizeHelper.cs`.
 
 ## List
 
-The handler applies parent scoping, page-token validation, filters, ordering, and total-size selection to its container. It fetches one extra row to compute `next_page_token`, maps summaries, and returns `ListResultBase<TSummary>`.
+Request advisors receive the container before parent, filter, order and page inputs are applied. List access receives the request with a null entity. The handler queries the scoped collection, maps eligible rows to summaries, and returns `ListResultBase<TEntity,TSummary>`. The response wrap derives the output parent on each summary implementing `IChild`. Use [Filtering](filtering.md#pagination) for token scope, continuation rules, ordering and count modes.
 
-The list response wrap then derives `IChild.Parent` from each summary canonical name. Schemata returns complete summaries and has no partial-response trimming stage.
+Null summary mappings are skipped; look-ahead and advancement count source rows before summary mapping, or residual-matching rows when a residual predicate is active. Clients must follow `next_page_token` rather than infer completion from the number of mapped summaries. The static summary DTO is the List result schema; there is no per-request response trimming stage.
 
 ## Get
 
-The handler binds the request name, loads under soft-delete suppression, and throws `ResourceNotFound` when absent. It maps the entity to `TDetail` and returns `GetResultBase<TDetail>`.
+The handler uses `GetRequest.CanonicalName ?? GetRequest.Name` to build name predicates, applies request-container advisors, and loads with `QueryOptions(IgnoreSoftDelete: true)`. It can return a soft-deleted resource if the configured access policy allows it. Entity advisors inspect the loaded row before the mapper produces the detail. After mapping, `IEntityTagProvider` can shape `IFreshness.EntityTag`. The default provider needs a detail that also implements `IConcurrency` and carries a nonempty stamp. `WithoutFreshness()` omits the default provider and freshness advisors.
 
-The detail response wrap derives `IChild.Parent` from the mapped detail and sets `IFreshness.EntityTag` through `IEntityTagProvider` unless freshness is suppressed. It operates after the handler maps the detail, so the provider reads the detail rather than requiring the entity.
+## Access and missing targets
+
+Coarse denial returns `PERMISSION_DENIED` for Get and List as well as Update and Delete. A query returning no row can mean absence or entitlement filtering. With the access stage installed and the operation not marked anonymous, the handler asks the access provider for a `Target` decision without an entity. `Allowed` permits the operation's missing outcome. `Indeterminate` triggers a `Missing` decision with the canonical target and derived parent, when available. Anything other than an allowed final decision returns `PERMISSION_DENIED`. The provider can implement parent-read fallback there; the generic stage does not substitute Get permission for the active operation. The same policy guards `allow_missing` and instance custom methods. Anonymous exemptions skip access checks but do not themselves remove query entitlement policy.
 
 ## Extension points
 
-- Implement `IResourceListRequestAdvisor<TEntity>` or `IResourceGetRequestAdvisor<TEntity>` to add container predicates.
-- Implement `IResourceGetAdvisor<TEntity>` for post-load Get policy.
-- Implement a closed `IRequestPipelineAdvisor<...>` to wrap the complete List or Get envelope.
+- Add `IResourceListRequestAdvisor<TEntity,TSummary>` or `IResourceGetRequestAdvisor<TEntity,TDetail>` to shape the container.
+- Add `IResourceGetAdvisor<TEntity,TDetail>` for post-load policy.
+- Add a closed `IRequestPipelineAdvisor<...>` for the complete List or Get envelope.
 
 ## See also
 
 - [Resource overview](overview.md)
-- [Filtering](filtering.md)
 - [Security](../security.md)

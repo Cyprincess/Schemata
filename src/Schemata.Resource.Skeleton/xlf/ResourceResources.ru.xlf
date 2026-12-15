@@ -1,0 +1,27 @@
+<?xml version="1.0" encoding="utf-8"?>
+<xliff xmlns="urn:oasis:names:tc:xliff:document:1.2" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" version="1.2" xsi:schemaLocation="urn:oasis:names:tc:xliff:document:1.2 xliff-core-1.2-transitional.xsd">
+  <file datatype="xml" source-language="en" target-language="ru" original="../ResourceResources.resx">
+    <body>
+      <trans-unit id="INVALID_PAGE_SIZE">
+        <source>The page_size must not be negative.</source>
+        <target state="translated">Значение page_size не должно быть отрицательным.</target>
+        <note />
+      </trans-unit>
+      <trans-unit id="INVALID_FILTER">
+        <source>The filter expression is invalid.</source>
+        <target state="translated">Недопустимое выражение фильтра.</target>
+        <note />
+      </trans-unit>
+      <trans-unit id="INVALID_UPDATE_MASK">
+        <source>The update_mask path '{path}' is invalid: {reason}.</source>
+        <target state="translated">Путь update_mask '{path}' недопустим: {reason}.</target>
+        <note />
+      </trans-unit>
+      <trans-unit id="REQUEST_FIELD_REQUIRED">
+        <source>{field} is required.</source>
+        <target state="new">{field} is required.</target>
+        <note />
+      </trans-unit>
+    </body>
+  </file>
+</xliff>

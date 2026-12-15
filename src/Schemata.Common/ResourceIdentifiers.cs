@@ -1,5 +1,4 @@
 using System.Collections.Generic;
-using System.Linq;
 using Humanizer;
 using Schemata.Abstractions;
 using Schemata.Abstractions.Entities;
@@ -33,8 +32,10 @@ public static class ResourceIdentifiers
         }
 
         var (parents, leaf) = parsed.Value;
+
+        var parentPredicate = descriptor.BuildParentPredicate<TEntity>(parents, nameof(name), name);
         container.ApplyWhere(entity => entity.Name == leaf);
-        container.ApplyWhere(descriptor.BuildParentPredicate<TEntity>(parents));
+        container.ApplyWhere(parentPredicate);
     }
 
     /// <summary>Applies a parent-scope predicate for an optional resource parent path.</summary>
@@ -54,14 +55,6 @@ public static class ResourceIdentifiers
             }]);
         }
 
-        if (!descriptor.SupportsReadAcross && parsed.Any(pair => pair.Value == "-")) {
-            throw new ValidationException([new() {
-                Field       = "parent",
-                Description = LocalizedMessageFormatter.FormatInvariant(SchemataResources.CROSS_PARENT_UNSUPPORTED, new Dictionary<string, string?> { ["parent"] = parent }),
-                Reason      = SchemataResources.CROSS_PARENT_UNSUPPORTED,
-            }]);
-        }
-
-        container.ApplyWhere(descriptor.BuildParentPredicate<TEntity>(parsed));
+        container.ApplyWhere(descriptor.BuildParentPredicate<TEntity>(parsed, nameof(parent), parent));
     }
 }

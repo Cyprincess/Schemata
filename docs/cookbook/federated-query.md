@@ -1,4 +1,4 @@
-# Federated Query
+# Federated query
 
 ## What you'll build
 
@@ -11,22 +11,20 @@ uses those aliases in expressions and selections.
 
 ## Prerequisites
 
-- The Student CRUD setup from [Getting Started](../guides/getting-started.md).
-- EF Core repository configured as in the repository guides.
-- Packages: `Schemata.Insight.Foundation`, `Schemata.Insight.Http`, `Schemata.Expressions.Aip`,
-  `Schemata.Expressions.Cel`, and `Schemata.Expressions.Order`.
+- The EF Core Student app from [Getting Started](../guides/getting-started.md).
+- The packages and existing `UseInsight()` registration from [Insight](../guides/insight.md).
+- A fresh development database or a migration that adds the three entities below.
 
 ## Step 1: Add the entities
 
 ```csharp
 using System;
 using System.Collections.Generic;
-using Microsoft.EntityFrameworkCore;
 using Schemata.Abstractions.Entities;
-using Schemata.Abstractions.Resource;
+using EfPrimaryKey = Microsoft.EntityFrameworkCore.PrimaryKeyAttribute;
 
 [CanonicalName("customers/{customer}")]
-[PrimaryKey(nameof(Uid))]
+[EfPrimaryKey(nameof(Uid))]
 public class Customer : IIdentifier, ICanonicalName
 {
     public Guid        Uid           { get; set; }
@@ -37,7 +35,7 @@ public class Customer : IIdentifier, ICanonicalName
     public List<Order> Orders        { get; set; } = [];
 }
 
-[PrimaryKey(nameof(Uid))]
+[EfPrimaryKey(nameof(Uid))]
 public class Order
 {
     public Guid    Uid    { get; set; }
@@ -48,7 +46,7 @@ public class Order
 }
 
 [CanonicalName("purchases/{purchase}")]
-[PrimaryKey(nameof(Uid))]
+[EfPrimaryKey(nameof(Uid))]
 public class Purchase : IIdentifier, ICanonicalName
 {
     public Guid    Uid           { get; set; }
@@ -60,69 +58,85 @@ public class Purchase : IIdentifier, ICanonicalName
 }
 ```
 
-**Assertion:** the project builds with `Customer`, `Order`, and `Purchase` in the application assembly.
+## Step 2: Extend the context
 
-## Step 2: Add DbSet properties
+Add these properties to the existing `AppDbContext` so you can seed both query sources. Keep the
+Student set and the context's existing configuration. The `Customer.Orders` navigation includes
+`Order` in the EF model as a related entity, not an owned value.
 
 ```csharp
-using Microsoft.EntityFrameworkCore;
-
-public class AppDbContext : DbContext
-{
-    public AppDbContext(DbContextOptions<AppDbContext> options) : base(options) { }
-
-    public DbSet<Customer> Customers { get; set; } = null!;
-
-    public DbSet<Purchase> Purchases { get; set; } = null!;
-}
+public DbSet<Customer> Customers => Set<Customer>();
+public DbSet<Purchase> Purchases => Set<Purchase>();
 ```
 
-**Assertion:** EF Core can create the model with `Customers`, owned `Orders` navigation rows, and
-`Purchases`.
+Import `Microsoft.EntityFrameworkCore` in the context file. Apply the migration or use a fresh
+database for the startup `EnsureCreated` call.
 
 ## Step 3: Register Insight sources
 
+Add the source calls inside your existing `UseInsight(i => { … })` callback. Keep the original
+driver and language registrations. Add the repository registrations inside the existing
+`schema.ConfigureServices(services => { … })` callback so both reuse the same context factory.
+
 ```csharp
-using Microsoft.AspNetCore.Builder;
-using Microsoft.EntityFrameworkCore;
+using System.Linq;
 using Microsoft.Extensions.DependencyInjection;
-using Schemata.Abstractions.Resource;
 using Schemata.Entity.EntityFrameworkCore;
-using Schemata.Expressions.Aip;
-using Schemata.Expressions.Cel;
-using Schemata.Expressions.Order;
-using Schemata.Insight.Foundation;
 
-builder.UseSchemata(schema => {
-    var insight = schema.UseInsight(i => {
-        i.WithTotalSize(TotalSizeMode.Exact);
-        i.AddRepositorySource("customers", "customers")
-         .AddRepositorySource("purchases", "purchases")
-         .AddSourceDriver<RepositoryDriver>(RepositoryDriver.DriverName);
+i.AddRepositorySource<Customer, CustomerRow>("customers",
+    c => new CustomerRow {
+        FullName = c.FullName,
+        Id = c.Id,
+        Orders = c.Orders.Select(o => new OrderRow {
+            Number = o.Number, Status = o.Status, Amount = o.Amount, Placed = o.Placed
+        }).ToList(),
     });
+i.AddRepositorySource<Purchase, PurchaseRow>("purchases",
+    p => new PurchaseRow { CustomerId = p.CustomerId, Amount = p.Amount, Status = p.Status });
 
-    insight.UseAip().UseCel().UseOrdering();
-    insight.MapHttp();
-
-    schema.Services.AddDbContextFactory<AppDbContext>(opts => opts.UseSqlite(connectionString));
-    schema.Services.AddRepository<Customer, EfCoreRepository<AppDbContext, Customer>>();
-    schema.Services.AddRepository<Purchase, EfCoreRepository<AppDbContext, Purchase>>();
-});
+// In ConfigureServices:
+services.AddRepository<Customer, EfCoreRepository<AppDbContext, Customer>>();
+services.AddRepository<Purchase, EfCoreRepository<AppDbContext, Purchase>>();
 ```
 
-**Assertion:** the application starts and `POST /v1/insight:query` is available.
+Declare the public row types in a separate file:
+
+```csharp
+using System.Collections.Generic;
+
+public sealed class CustomerRow
+{
+    public string? FullName { get; set; }
+    public int     Id       { get; set; }
+    public List<OrderRow> Orders { get; set; } = [];
+}
+
+public sealed class OrderRow
+{
+    public int Number { get; set; }
+    public string? Status { get; set; }
+    public int Amount { get; set; }
+    public int Placed { get; set; }
+}
+
+public sealed class PurchaseRow
+{
+    public int     CustomerId { get; set; }
+    public int     Amount     { get; set; }
+    public string? Status     { get; set; }
+}
+```
+
+These projections expose the join keys and public fields while keeping the repository types
+independent of the query schema.
 
 ## Step 4: Seed a small data set
 
+In the existing database setup scope, run the seed once after database creation and before
+`app.Run()`. Here `db` is your `AppDbContext`; import `System` in the host file for `Guid`.
+The sample seeds through the context, not the resource API.
+
 ```csharp
-using System;
-using Microsoft.EntityFrameworkCore;
-using Microsoft.Extensions.DependencyInjection;
-
-using var scope = app.Services.CreateScope();
-var factory = scope.ServiceProvider.GetRequiredService<IDbContextFactory<AppDbContext>>();
-using var db = factory.CreateDbContext();
-
 db.Customers.AddRange(
     new Customer {
         Uid = Guid.NewGuid(), Id = 1, Name = "ada", FullName = "Ada",
@@ -146,15 +160,13 @@ db.Purchases.AddRange(
 db.SaveChanges();
 ```
 
-**Assertion:** the database contains two customers and three purchases.
-
 ## Step 5: Query joined sales totals
 
-Send a joined query that filters paid purchases, computes tax-inclusive amount, groups by customer, and
-orders by total:
+Start the app at the address printed by `dotnet run`. Send a joined query that filters paid purchases,
+computes a tax-inclusive amount, groups by customer, and orders by total:
 
 ```http
-POST http://localhost:5000/v1/insight:query
+POST /v1/insight:query
 Content-Type: application/json
 
 {
@@ -163,14 +175,14 @@ Content-Type: application/json
     { "alias": "p", "name": "purchases" }
   ],
   "joins": [
-    { "left": "c", "right": "p", "kind": 1, "on": { "source": "c.id == p.customer_id", "language": "cel" } }
+    { "left": "c", "right": "p", "kind": "inner", "on": { "source": "c.id == p.customer_id", "language": "cel" } }
   ],
   "transformations": [
     { "filter": { "predicate": { "source": "p.status == 'paid'", "language": "cel" } } },
     {
       "compute": {
         "fields": [
-          { "alias": "gross", "expression": { "source": "double(p.amount) * 1.1", "language": "cel" } }
+          { "alias": "gross", "expression": { "source": "double(p.amount) * 11.0 / 10.0", "language": "cel" } }
         ]
       }
     },
@@ -178,8 +190,8 @@ Content-Type: application/json
       "group_by": {
         "keys": ["c.full_name"],
         "aggregations": [
-          { "field": "gross", "function": 1, "alias": "gross_total" },
-          { "field": "p.amount", "function": 5, "alias": "purchase_count" }
+          { "field": "gross", "function": "sum", "alias": "gross_total" },
+          { "field": "p.amount", "function": "count", "alias": "purchase_count" }
         ]
       }
     },
@@ -188,8 +200,9 @@ Content-Type: application/json
 }
 ```
 
-**Assertion:** the response has one row for Bob with `gross_total` 220 and one row for Ada with
-`gross_total` 110. `purchase_count` is 1 for each row.
+Check that the first row is Bob with `gross_total` 220, followed by Ada with `gross_total` 110.
+Each group has `purchase_count` 1. Dynamic fields can carry a typed JSON payload; use its `value`
+when inspecting a scalar.
 
 ## Step 6: Query nested order details
 
@@ -197,7 +210,7 @@ Run a second query for the customer drill-down. Nested selections run against th
 source and can have their own child pipeline:
 
 ```http
-POST http://localhost:5000/v1/insight:query
+POST /v1/insight:query
 Content-Type: application/json
 
 {
@@ -221,12 +234,20 @@ Content-Type: application/json
 }
 ```
 
-**Assertion:** Ada's `paid_orders` list contains order 1, and Bob's list contains order 3.
+Check that Ada's `paid_orders` list contains only order 1 and Bob's contains only order 3.
 
 ## Common pitfalls
 
 **Forgetting the driver registration.** `AddRepositorySource` creates a source binding, but the keyed
 `RepositoryDriver` must also be registered with `AddSourceDriver<RepositoryDriver>`.
+
+**Filtering on the public shape, not the entity.** `TPublic` properties are the field set for the
+source. `RepositoryDriver` compiles pushed filters against `TPublic`, so a filter on an
+`ICanonicalName` property that the public row does not project is rejected.
+
+**Referencing a property the public shape hides with `[JsonIgnore]`.** `PublicModel` reads only
+public instance properties without a `JsonIgnoreAttribute`. Filtering or ordering a `[JsonIgnore]`
+property fails public-shape validation.
 
 **Using value expressions with AIP only.** Compute fields need a value-capable language. Use CEL for
 computed values or set another value-capable language on the expression slot.
@@ -234,9 +255,8 @@ computed values or set another value-capable language on the expression slot.
 **Adding top or skip as top-level transformations.** Top-level `top` and `skip` transformations are
 rejected. Use `page_size`, `skip`, and `page_token` on the request.
 
-**Expecting nested selections after a joined result.** Nested child lists are loaded by the source
-driver. Run nested drill-downs against the parent source, and use joined queries for cross-source
-summaries.
+**Omitting the child projection.** The child pipeline operates on the list returned by the
+parent source. Include the collection and its public child fields in `CustomerRow`.
 
 ## See also
 

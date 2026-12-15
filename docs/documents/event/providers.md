@@ -1,192 +1,53 @@
-# Event Providers
+# Event providers
 
-Two transport backends ship: an in-process bus for single-process deployments and testing, and a
-RabbitMQ bus for multi-process or distributed scenarios. Both enforce the `IEventTypeRegistry`
-wire-name contract and both drive the same outbox dispatcher; they differ in how a published row
-reaches handlers.
+Choose an in-process bus for local handler execution within a publish call, or RabbitMQ for delivery across processes. The provider choice changes which operation reports success and which failures the publisher can observe.
 
 ## Where the code lives
 
-| Package                     | Key files                                                                                                                                                                                                                                                                                   |
-| --------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `Schemata.Event.Foundation` | `Internal/InProcessEventBus.cs`, `Internal/InProcessEventOutboxPublisher.cs`, `SchemataEventSubscriptionExtensions.cs`, `EventOutboxDispatcher.cs`, `Builders/EventProducerBuilder.cs`, `Builders/EventConsumerBuilder.cs`                                                                  |
-| `Schemata.Event.RabbitMq`   | `RabbitMqEventOptions.cs`, `Internal/RabbitMqEventBus.cs`, `Internal/RabbitMqConsumerHost.cs`, `Internal/RabbitMqEventOutboxPublisher.cs`, `Extensions/EventProducerBuilderRabbitMqExtensions.cs`, `Extensions/EventConsumerBuilderRabbitMqExtensions.cs` |
-| `Schemata.Transport.RabbitMq` | `RabbitMqConnectionOptions.cs`, `IRabbitMqConnectionProvider.cs`, `CorrelationTracker.cs`, `Internal/RabbitMqConnectionProvider.cs`, `Extensions/ServiceCollectionExtensions.cs` |
+- `src/Schemata.Event.Foundation/Builders/EventProducerBuilder.cs` and `Runtime/InProcessEventBus.cs`: local producer and dispatcher.
+- `src/Schemata.Event.RabbitMq/Extensions/`, `RabbitMqEventOptions.cs` and `Runtime/`: broker registration, publish and receipt.
+- `src/Schemata.Transport.RabbitMq/RabbitMqConnectionOptions.cs` and `Runtime/RabbitMqConnectionProvider.cs`: shared connection ownership.
 
 ## In-process provider
 
-Suitable for single-process applications and tests. Handlers run on the same host that published,
-driven by the outbox dispatcher rather than inline.
-
-### Registration
-
-```csharp
-schema.UseEvent()
-      .RegisterEvent<OrderPlaced>("orders/order-placed")
-      .UseProducer(p => p.UseInProcess())
-      .UseConsumer(c => c.UseInProcess())
-      .UseHandler<OrderPlaced, OrderPlacedHandler>();
-```
-
-`UseProducer(p => p.UseInProcess())` registers `InProcessEventBus` as a scoped `IEventBus`
-(`TryAdd`).
-
-`UseConsumer(c => c.UseInProcess())` registers, all scoped (`TryAdd`):
-
-- `HandlerResolver`
-- `EventDispatchContext` as `IEventDispatchContext`
-
-Subscriptions are persisted through `IRepository<SchemataEventSubscription>`, which a persistence
-provider (EF Core or LinqToDB) must register for the in-process consumer to resolve.
-
-### Behavior
-
-`InProcessEventBus.PublishAsync` records a `Pending` outbox row and returns (see
-[Dispatch Pipeline](dispatch-pipeline.md)). The `EventOutboxDispatcher` claims the row and calls the
-default `InProcessEventOutboxPublisher`, which deserializes the payload, loads subscriptions, runs
-handlers, then the consume advisors and lifecycle observers. It returns `EventOutboxDelivery.Consumed`
-because the consume path already owns the terminal `Succeeded`/`Failed` state.
-
-### Subscription persistence
-
-`SchemataEventSubscription` rows persist through `IRepository<SchemataEventSubscription>`, so
-subscriptions survive restarts. `SchemataEventSubscriptionExtensions.ListMatchingAsync(eventType,
-correlationKey)` is the read-side helper the in-process publisher and the RabbitMQ consumer use to
-resolve matching subscriptions during dispatch.
+Use `UseProducer(p => p.UseInProcess())`. It registers a scoped `IEventBus` and `IEventDispatchContext`. `UseConsumer(c => c.UseInProcess())` also registers the dispatch context and starts no background service. Configure repositories and tables for `SchemataEvent` (audit) and `SchemataEventSubscription` (lookup), plus the event audit name advisor. The local provider can invoke handlers without subscription rows, but it still resolves and queries the subscription repository.
 
 ## RabbitMQ provider
 
-Bridges the bus to a RabbitMQ broker over a topic exchange. Topology is configured via
-`RabbitMqEventOptions`; the broker connection itself is configured via `RabbitMqConnectionOptions`
-and owned by `Schemata.Transport.RabbitMq`.
+Use `UseProducer(p => p.UseRabbitMq(...))` to register the producer and `UseConsumer(c => c.UseInProcess().UseRabbitMq(...))` on the receiver. The receiver's `UseInProcess()` registers its dispatch context. Both producer and consumer need the same event wire-name contract; install audit storage where the built-in observer is active. The receiving host also needs its subscription repository and matching persisted rows. Use one intended `IEventBus` registration per host: provider registrations fill the interface with `TryAdd`.
 
-### Registration
+### Connection and channel ownership
 
-```csharp
-schema.UseEvent()
-      .RegisterEvent<OrderPlaced>("orders/order-placed")
-      .UseProducer(p => p.UseRabbitMq())
-      .UseConsumer(c => c.UseRabbitMq());
-```
+Event and request/reply services in the same host share the transport's singleton `IRabbitMqConnectionProvider`. It opens a connection on demand and replaces a closed connection when next requested. Each event publication opens its own confirm channel; a consumer session owns its separate receive channel and retries broken sessions with backoff. The shared connection provider is disposed with the host. Connection loss does not replay a failed producer call.
 
-`UseRabbitMq()` on the producer registers `RabbitMqEventBus` as a scoped `IEventBus` and
-`RabbitMqEventOutboxPublisher` as the `IEventOutboxPublisher` singleton. On the consumer it registers
-`RabbitMqConsumerHost` as a hosted service. Both call `AddRabbitMqTransport()`, which contributes the
-shared `IRabbitMqConnectionProvider` and `CorrelationTracker` singletons; calling it from both sides
-is idempotent, which is what keeps one connection per process.
+### Event options
 
-### Connection lifecycle
+| Option | Default | Use |
+| --- | --- | --- |
+| `ExchangeName` | `schemata.events` | Durable event exchange. |
+| `ExchangeType` | `topic` | The consumer binds with `#`. Keep a topic exchange for wildcard delivery. |
+| `QueueName` | `schemata.consumer` | Durable consumer queue. Replicas with the same queue name share deliveries; use separate queues for independent subscriptions across applications. |
+| `PrefetchCount` | `16` | Unacknowledged deliveries allowed per consumer. |
+| `DeadLetterExchange` | `schemata.events.dlx` | Durable topic dead-letter exchange; an empty value omits the built-in declaration and queue argument. |
+| `DeadLetterRoutingKey` | empty | Replacement dead-letter routing key when configured. |
+| `ReconnectInitialDelayMs` / `ReconnectMaxDelayMs` | `1000` / `30000` | Consumer session reconnect delays. |
 
-The broker connection belongs to `IRabbitMqConnectionProvider` in `Schemata.Transport.RabbitMq`, and
-every client in the process shares that one `IConnection`. It is not opened in any constructor: the
-provider connects lazily on the first `GetConnectionAsync` call, guarded by a `SemaphoreSlim(1, 1)`
-so concurrent first callers share one connection attempt. A failed attempt leaves the field null so
-the next call retries cleanly. A host with an unreachable broker starts normally; only the first
-publish or consume observes the failure.
+The transport accepts `RabbitMqConnectionOptions` for host name, port, credentials, virtual host, connection timeout, heartbeat and client network recovery. Defaults are `localhost:5672`, `guest/guest`, virtual host `/`, 30,000 ms connection timeout, 60 seconds heartbeat and 5,000 ms recovery interval. These are connection settings, not the event dispatch retry policy.
 
-Channels remain per-client and are disposed by their owner: the bus keeps its reply channel, the
-consumer host its consume channel, and the outbox publisher opens a publisher-confirm channel per
-publish. None of them closes the shared connection.
+### Publisher confirms and consumer acknowledgements
 
-### RabbitMqEventOptions
+The producer sends persistent JSON with the event wire name as the routing key and requests mandatory routing. It awaits the [publisher confirm](https://www.rabbitmq.com/tutorials/tutorial-seven-dotnet#strategy-1-publishing-messages-individually), then its producer-side observers. This is separate from [consumer acknowledgement](https://www.rabbitmq.com/docs/confirms#are-publisher-confirms-related-to-consumer-delivery-acknowledgements). The consumer acknowledges after successful dispatch and scope cleanup, or acknowledges and drops a known event without a matching subscription. It negatively acknowledges unknown event types and processing failures without requeueing. See [the dispatch pipeline](dispatch-pipeline.md#consume-path) for the conditions.
 
-```csharp
-public class RabbitMqEventOptions
-{
-    public string ExchangeName         { get; set; } = "schemata.events";
-    public string ExchangeType         { get; set; } = "topic";
-    public string QueueName            { get; set; } = "schemata.consumer";
-    public int    RequestTimeoutMs     { get; set; } = 30000;
-    public ushort PrefetchCount        { get; set; } = 16;
-    public string DeadLetterExchange   { get; set; } = "schemata.events.dlx";
-    public string DeadLetterRoutingKey { get; set; } = string.Empty;
-}
-```
+### Dead-letter routing
 
-Configure via the `UseRabbitMq(o => ...)` delegate, `services.Configure<RabbitMqEventOptions>(...)`,
-or `appsettings.json`.
+The consumer declares the configured dead-letter exchange and sets `x-dead-letter-exchange` on the source queue. Supply a receiving queue and binding for the exchange if dead letters must be retained. A rejection without requeue is [dead-lettered only when configured](https://www.rabbitmq.com/docs/dlx#routing-dead-lettered-messages). The broker uses the original key unless a replacement is set. Plan topology changes deliberately: a [queue redeclaration with incompatible properties](https://www.rabbitmq.com/docs/queues#declaration-and-property-equivalence) fails instead of changing the live queue.
 
-### RabbitMqConnectionOptions
+## Caveats
 
-Declared in `Schemata.Transport.RabbitMq` and shared by every RabbitMQ client in the process.
-
-```csharp
-public class RabbitMqConnectionOptions
-{
-    public string HostName            { get; set; } = "localhost";
-    public int    Port                { get; set; } = 5672;
-    public string UserName            { get; set; } = "guest";
-    public string Password            { get; set; } = "guest";
-    public string VirtualHost         { get; set; } = "/";
-    public int    ConnectionTimeoutMs { get; set; } = 30000;
-}
-```
-
-Configure via the second `UseRabbitMq(null, c => ...)` delegate, a direct
-`services.AddRabbitMqTransport(c => ...)`, `services.Configure<RabbitMqConnectionOptions>(...)`, or
-`appsettings.json`.
-
-### Routing key
-
-The wire name is the RabbitMQ routing key. `"orders/order-placed"` becomes the routing key on the
-topic exchange. `RabbitMqConsumerHost` binds the queue with `#`, receiving every routing key and
-resolving each back to a CLR type through the registry.
-
-### Outbox and confirms
-
-`RabbitMqEventBus.PublishAsync` records the `Pending` outbox row through the audit observer, exactly
-as the in-process bus does. The `EventOutboxDispatcher` replays the row through
-`RabbitMqEventOutboxPublisher`, which opens a publisher-confirm channel
-(`CreateChannelOptions(publisherConfirmations: true, publisherConfirmationTracking: true)`),
-publishes with `DeliveryModes.Persistent`, and completes only on broker confirmation. It returns
-`EventOutboxDelivery.Delivered`, so a downstream `RabbitMqConsumerHost` records the terminal state on
-consume.
-
-### Dead-letter exchange
-
-`RabbitMqConsumerHost` declares the queue with `x-dead-letter-exchange` set to `DeadLetterExchange`
-(default `schemata.events.dlx`, a topic exchange). A message is rejected with `BasicNackAsync(requeue: false)`
-— and so dead-lettered — when the handler throws, the routing key resolves to an unregistered type,
-or deserialization returns null. Setting `DeadLetterExchange = string.Empty` skips the DLX
-declaration; poison messages are then rejected without requeue and dropped.
-
-### Backpressure
-
-`PrefetchCount` bounds the unacknowledged window per consumer (`BasicQosAsync`), so a slow handler
-stops the broker from sending more work rather than starving other consumers.
-
-### Request/reply lives elsewhere
-
-The event bus is broadcast-only. Cross-process request/reply is `Schemata.Messaging.RabbitMq`, which
-registers its own `IRequestDispatcher` through `AddRabbitMqRequestDispatcher(...)` and owns its reply
-queue and correlation handling. Both packages share the one `IConnection` and the
-`CorrelationTracker` from `Schemata.Transport.RabbitMq`. See [Messaging](../messaging/overview.md).
-
-## Caveats (RabbitMQ)
-
-- `RabbitMqEventBus` is registered scoped but opens a broker connection in its constructor using
-  synchronous waits on async connection open (`GetAwaiter().GetResult()`). Inject `IEventBus` into
-  long-lived services; many short-lived scopes each open a connection.
-- `IEventHandler<IEvent>` is a fallback path: with no more specific handler for a wire name, the
-  fallback handler receives the message.
-
-## Extension points
-
-- Implement `IEventBus` (scoped) to replace the transport.
-- Implement `IEventOutboxPublisher` (singleton) to replay outbox rows over a custom broker.
-- Implement `IEventPublishAdvisor` or `IEventConsumeAdvisor` to add cross-cutting behavior without
-  touching the transport.
+A restored consumer session is not an automatic publish retry. Neither a confirmed publish nor a recorded audit row means a handler ran, and broker interruptions can leave an outcome ambiguous. Make business handlers idempotent where deliveries may repeat. Messaging request/reply shares the connection but uses separate exchanges, queue bindings, wire-name registry and correlation state.
 
 ## See also
 
-- [Overview](overview.md)
-- [Dispatch Pipeline](dispatch-pipeline.md)
-- [Cookbook: RabbitMQ Event Bus](../../cookbook/rabbitmq-event-bus.md)
-
-## Connection lifetime
-
-`RabbitMqConnectionProvider.GetConnectionAsync` reuses the open connection. On reconnect it
-serializes replacement with disposal and releases the stale connection before creating its
-replacement. Calls after provider disposal throw `ObjectDisposedException`.
-
-Source: `src/Schemata.Transport.RabbitMq/Runtime/RabbitMqConnectionProvider.cs`.
+- [Event dispatch pipeline](dispatch-pipeline.md)
+- [RabbitMQ event bus recipe](../../cookbook/rabbitmq-event-bus.md)
+- [Messaging request/reply](../messaging/overview.md#rabbitmq)

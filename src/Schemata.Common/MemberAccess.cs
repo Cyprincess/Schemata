@@ -1,4 +1,3 @@
-using System.Linq;
 using System.Linq.Expressions;
 using System.Reflection;
 using Humanizer;
@@ -18,9 +17,7 @@ public static class MemberAccess
     /// <param name="segment">The wire-format segment naming the member.</param>
     /// <returns>The member access, or <see langword="null" /> when no public instance member matches.</returns>
     public static Expression? Resolve(Expression source, string segment) {
-        var member = source.Type.GetMember(segment.Pascalize(), BindingFlags.Instance | BindingFlags.Public)
-                           .FirstOrDefault();
-        return member switch {
+        return AppDomainTypeCache.GetMember(source.Type, segment.Pascalize()) switch {
             PropertyInfo property => Expression.Property(source, property),
             FieldInfo field       => Expression.Field(source, field),
             var _                 => null,

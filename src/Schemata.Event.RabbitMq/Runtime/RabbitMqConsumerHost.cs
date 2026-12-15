@@ -1,3 +1,4 @@
+using Schemata.Messaging.Skeleton;
 using System;
 using System.Collections.Generic;
 using System.Linq;
@@ -18,7 +19,6 @@ using Schemata.Advice;
 using Schemata.Entity.Repository;
 using Schemata.Event.Foundation;
 using Schemata.Event.Foundation.Runtime;
-using Schemata.Event.Foundation.Observers;
 using Schemata.Event.Skeleton;
 using Schemata.Event.Skeleton.Advisors;
 using Schemata.Event.Skeleton.Entities;
@@ -52,91 +52,169 @@ public sealed class RabbitMqConsumerHost : BackgroundService
     }
 
     protected override async Task ExecuteAsync(CancellationToken ct) {
-        // The connection is owned by the shared provider and outlives this host; only the channel
-        // is ours to dispose.
-        var connection = await _connections.GetConnectionAsync(ct);
-        await using var channel = await connection.CreateChannelAsync(cancellationToken: ct);
-
-        var exchange = _options.Value.ExchangeName;
-        var queue    = _options.Value.QueueName;
-        var dlx      = _options.Value.DeadLetterExchange;
-
-        await channel.ExchangeDeclareAsync(exchange, _options.Value.ExchangeType, true, cancellationToken: ct);
-
-        // Declare the dead-letter exchange and bind the queue's x-dead-letter-exchange so the
-        // broker fans out rejected messages (handler throw, unknown type, deserialization error)
-        // into a topology operators can drain or replay from.
-        var args = new Dictionary<string, object?>();
-        if (!string.IsNullOrWhiteSpace(dlx)) {
-            await channel.ExchangeDeclareAsync(dlx, "topic", true, cancellationToken: ct);
-            args["x-dead-letter-exchange"] = dlx;
-            if (!string.IsNullOrWhiteSpace(_options.Value.DeadLetterRoutingKey)) {
-                args["x-dead-letter-routing-key"] = _options.Value.DeadLetterRoutingKey;
-            }
+        var initialDelay = TimeSpan.FromMilliseconds(Math.Max(1, _options.Value.ReconnectInitialDelayMs));
+        var maxDelay     = TimeSpan.FromMilliseconds(Math.Max(1, _options.Value.ReconnectMaxDelayMs));
+        if (maxDelay < initialDelay) {
+            maxDelay = initialDelay;
         }
 
-        await channel.QueueDeclareAsync(queue, true, false, false, args, cancellationToken: ct);
-        await channel.QueueBindAsync(queue, exchange, "#", cancellationToken: ct);
-
-        // Bounded prefetch: the broker stops sending new messages once the unacknowledged
-        // window reaches PrefetchCount, providing per-consumer backpressure.
-        await channel.BasicQosAsync(0, _options.Value.PrefetchCount, false, ct);
-
-        var consumer = new AsyncEventingBasicConsumer(channel);
-        consumer.ReceivedAsync += async (_, ea) => {
-            var deliveryTag = ea.DeliveryTag;
-
-            // Handler failures decide ack vs. nack; broker acknowledgement failures are transport
-            // errors outside handler control.
-            bool handled;
+        var delay = initialDelay;
+        while (!ct.IsCancellationRequested) {
             try {
-                handled = await HandleMessageAsync(channel, ea, ct);
+                await RunSessionAsync(() => delay = initialDelay, ct);
+            } catch (OperationCanceledException) when (ct.IsCancellationRequested) {
+                break;
             } catch (Exception ex) {
-                _logger?.LogError(ex, "Handler threw for routing key '{RoutingKey}', dead-lettering.", ea.RoutingKey);
-                handled = false;
+                _logger?.LogWarning(ex, "RabbitMQ event consumer session ended; reconnecting in {DelayMs}ms.", (int)delay.TotalMilliseconds);
             }
 
-            await _channelLock.WaitAsync(ct);
+            if (ct.IsCancellationRequested) {
+                break;
+            }
+
             try {
-                if (handled) {
-                    await channel.BasicAckAsync(deliveryTag, false, ct);
-                } else {
-                    await channel.BasicNackAsync(deliveryTag, false, false, ct);
+                await Task.Delay(delay, ct);
+            } catch (OperationCanceledException) when (ct.IsCancellationRequested) {
+                break;
+            }
+
+            var nextMs = Math.Min(delay.TotalMilliseconds * 2, maxDelay.TotalMilliseconds);
+            delay = TimeSpan.FromMilliseconds(nextMs);
+        }
+    }
+
+    private async Task RunSessionAsync(Action onConnected, CancellationToken ct) {
+        using var sessionCts   = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        var       sessionToken = sessionCts.Token;
+        var       sessionEnded = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        IConnection?                              connection           = null;
+        IChannel?                                 channel              = null;
+        AsyncEventingBasicConsumer?               consumer             = null;
+        AsyncEventHandler<BasicDeliverEventArgs>? onReceived           = null;
+        AsyncEventHandler<ShutdownEventArgs>?     onChannelShutdown    = null;
+        AsyncEventHandler<ShutdownEventArgs>?     onConnectionShutdown = null;
+
+        try {
+            // The connection is owned by the shared provider and outlives this host; only the channel
+            // is ours to dispose.
+            connection = await _connections.GetConnectionAsync(sessionToken);
+            onConnectionShutdown = (_, args) => {
+                sessionEnded.TrySetException(new InvalidOperationException($"RabbitMQ connection closed: {args.ReplyText}"));
+                return Task.CompletedTask;
+            };
+            connection.ConnectionShutdownAsync += onConnectionShutdown;
+
+            channel = await connection.CreateChannelAsync(cancellationToken: sessionToken);
+            onChannelShutdown = (_, args) => {
+                sessionEnded.TrySetException(new InvalidOperationException($"RabbitMQ channel closed: {args.ReplyText}"));
+                return Task.CompletedTask;
+            };
+            channel.ChannelShutdownAsync += onChannelShutdown;
+
+            var exchange = _options.Value.ExchangeName;
+            var queue    = _options.Value.QueueName;
+            var dlx      = _options.Value.DeadLetterExchange;
+
+            await channel.ExchangeDeclareAsync(exchange, _options.Value.ExchangeType, true, cancellationToken: sessionToken);
+
+            // Declare the dead-letter exchange and bind the queue's x-dead-letter-exchange so the
+            // broker fans out rejected messages (handler throw, unknown type, deserialization error)
+            // into a topology operators can drain or replay from.
+            var args = new Dictionary<string, object?>();
+            if (!string.IsNullOrWhiteSpace(dlx)) {
+                await channel.ExchangeDeclareAsync(dlx, "topic", true, cancellationToken: sessionToken);
+                args["x-dead-letter-exchange"] = dlx;
+                if (!string.IsNullOrWhiteSpace(_options.Value.DeadLetterRoutingKey)) {
+                    args["x-dead-letter-routing-key"] = _options.Value.DeadLetterRoutingKey;
                 }
-            } catch (Exception ex) {
-                _logger?.LogError(ex, "Failed to acknowledge delivery '{DeliveryTag}' on the broker.", deliveryTag);
-            } finally {
-                _channelLock.Release();
             }
-        };
 
-        await channel.BasicConsumeAsync(queue, false, consumer, ct);
+            await channel.QueueDeclareAsync(queue, true, false, false, args, cancellationToken: sessionToken);
+            await channel.QueueBindAsync(queue, exchange, "#", cancellationToken: sessionToken);
 
-        await Task.Delay(Timeout.Infinite, ct);
+            // Bounded prefetch: the broker stops sending new messages once the unacknowledged
+            // window reaches PrefetchCount, providing per-consumer backpressure.
+            await channel.BasicQosAsync(0, _options.Value.PrefetchCount, false, sessionToken);
+
+            consumer = new AsyncEventingBasicConsumer(channel);
+            onReceived = async (_, ea) => {
+                var deliveryTag = ea.DeliveryTag;
+
+                // Handler failures decide ack vs. nack; broker acknowledgement failures are transport
+                // errors outside handler control.
+                bool handled;
+                try {
+                    handled = await HandleMessageAsync(channel, ea, sessionToken);
+                } catch (Exception ex) {
+                    _logger?.LogError(ex, "Handler threw for routing key '{RoutingKey}', dead-lettering.", ea.RoutingKey);
+                    handled = false;
+                }
+
+                await _channelLock.WaitAsync(sessionToken);
+                try {
+                    if (handled) {
+                        await channel.BasicAckAsync(deliveryTag, false, sessionToken);
+                    } else {
+                        await channel.BasicNackAsync(deliveryTag, false, false, sessionToken);
+                    }
+                } catch (Exception ex) {
+                    sessionEnded.TrySetException(ex);
+                    throw;
+                } finally {
+                    _channelLock.Release();
+                }
+            };
+            consumer.ReceivedAsync += onReceived;
+
+            await channel.BasicConsumeAsync(queue, false, consumer, sessionToken);
+            onConnected();
+
+            await sessionEnded.Task.WaitAsync(ct);
+        } finally {
+            sessionCts.Cancel();
+
+            if (consumer is not null && onReceived is not null) {
+                consumer.ReceivedAsync -= onReceived;
+            }
+
+            if (channel is not null && onChannelShutdown is not null) {
+                channel.ChannelShutdownAsync -= onChannelShutdown;
+            }
+
+            if (connection is not null && onConnectionShutdown is not null) {
+                connection.ConnectionShutdownAsync -= onConnectionShutdown;
+            }
+
+            if (channel is not null) {
+                await _channelLock.WaitAsync(CancellationToken.None);
+                try {
+                    try {
+                        await channel.DisposeAsync();
+                    } catch (Exception ex) {
+                        _logger?.LogDebug(ex, "Failed to dispose RabbitMQ event consumer channel.");
+                    }
+                } finally {
+                    _channelLock.Release();
+                }
+            }
+        }
     }
 
     private async Task<bool> HandleMessageAsync(IChannel channel, BasicDeliverEventArgs ea, CancellationToken ct) {
         var eventTypeName = ea.RoutingKey;
         var correlationId = ea.BasicProperties.CorrelationId;
-        var replyTo       = ea.BasicProperties.ReplyTo;
         var body          = Encoding.UTF8.GetString(ea.Body.Span);
 
-        using var scope         = _services.CreateScope();
-        var       subscriptions = scope.ServiceProvider.GetRequiredService<IRepository<SchemataEventSubscription>>();
-        var       resolver      = scope.ServiceProvider.GetRequiredService<HandlerResolver>();
-        var       registry      = scope.ServiceProvider.GetRequiredService<IEventTypeRegistry>();
-        var       tracker       = scope.ServiceProvider.GetService<CorrelationTracker>();
+        var message = new MessageContext(MessageContextHeaders.Read(ea.BasicProperties.Headers));
+        var runner = _services.GetRequiredService<IMessageExecutionScopeRunner>();
+        return await runner.RunAsync(message, async (provider, token) => {
+        var       subscriptions = provider.GetRequiredService<IRepository<SchemataEventSubscription>>();
+        var       resolver      = new HandlerResolver(provider);
+        var       registry      = provider.GetRequiredService<IEventTypeRegistry>();
 
-        // Reply correlation comes first because reply payloads bypass subscription matching.
-        if (!string.IsNullOrEmpty(correlationId) && tracker != null) {
-            var responseType = registry.Resolve(eventTypeName);
-            if (responseType != null) {
-                var response = JsonSerializer.Deserialize(body, responseType, _json);
-                if (tracker.Complete(correlationId, response)) {
-                    return true;
-                }
-            }
-        }
+        // Request replies settle on Messaging's reply queue, never here: the event consumer treats a
+        // correlation id as ordinary event metadata and keeps matching subscriptions.
 
         // Routing-key -> registered Type. Unregistered names are poison messages.
         var eventType = registry.Resolve(eventTypeName);
@@ -147,8 +225,9 @@ public sealed class RabbitMqConsumerHost : BackgroundService
             return false;
         }
 
-        var matched = new List<SchemataEventSubscription>();
-        await foreach (var sub in subscriptions.ListMatchingAsync(eventTypeName, ct: ct)) {
+        var correlation = EventCorrelationHeaders.Read(ea.BasicProperties.Headers);
+        var matched     = new List<SchemataEventSubscription>();
+        await foreach (var sub in subscriptions.ListMatchingAsync(eventTypeName, correlation, ct)) {
             matched.Add(sub);
         }
 
@@ -158,7 +237,7 @@ public sealed class RabbitMqConsumerHost : BackgroundService
             return true;
         }
 
-        var context = scope.ServiceProvider.GetRequiredService<IEventDispatchContext>();
+        var context = provider.GetRequiredService<IEventDispatchContext>();
         context.SetSubscriptions(matched);
 
         var eventInstance = JsonSerializer.Deserialize(body, eventType, _json);
@@ -166,15 +245,19 @@ public sealed class RabbitMqConsumerHost : BackgroundService
             return false;
         }
 
-        var method        = typeof(HandlerResolver).GetMethod(nameof(HandlerResolver.InvokeEventHandlersAsync))!;
+        var method = typeof(HandlerResolver).GetMethods()
+                                            .Single(candidate => candidate.Name == nameof(HandlerResolver.InvokeEventHandlersAsync)
+                                                              && candidate.GetParameters().Length == 3);
+
         var genericMethod = method.MakeGenericMethod(eventType);
 
         var routing = registry.GetRouting(eventType);
 
         var eventForCtx = (IEvent)eventInstance;
         var eventCtx = new EventContext(eventForCtx, eventTypeName) {
-            Payload = body,
+            Payload       = body,
             CorrelationId = correlationId ?? Guid.NewGuid().ToString("n"),
+            Correlation   = correlation,
         };
 
         try {
@@ -197,22 +280,32 @@ public sealed class RabbitMqConsumerHost : BackgroundService
             eventCtx.Exception = ex;
             throw;
         } finally {
-            var consumeAdviceCtx = new AdviceContext(scope.ServiceProvider);
-            using var _ = AdviceContext.Establish(consumeAdviceCtx);
-            switch (await Advisor.For<IEventConsumeAdvisor>()
-                                 .RunAsync(consumeAdviceCtx, eventCtx, ct)) {
-                case AdviseResult.Continue:
-                case AdviseResult.Handle:
-                case AdviseResult.Block:
-                default:
-                    break;
+            // The outcome advisors and observers see is the failure recorded by handler dispatch, if
+            // any; later finalize failures attach to it instead of replacing it.
+            var outcome = eventCtx.Exception;
+            Exception? advisorFailure = null;
+            var consumeAdviceCtx = new AdviceContext(provider);
+            try {
+                switch (await Advisor.For<IEventConsumeAdvisor>()
+                                     .RunAsync(consumeAdviceCtx, eventCtx, ct)) {
+                    case AdviseResult.Continue:
+                    case AdviseResult.Handle:
+                    case AdviseResult.Block:
+                    default:
+                        break;
+                }
+            } catch (Exception ex) {
+                // A throwing advisor joins finalization: every observer still runs, and when the
+                // handler succeeded the advisor failure becomes the recorded outcome.
+                advisorFailure = ex;
+                eventCtx.Exception ??= ex;
             }
 
             Exception? observerFailure = null;
             // Audit-last ordering is enforced here regardless of DI registration order: application
             // observers run before SchemataEventAuditObserver so the audit record sees their outcome.
-            var observers = scope.ServiceProvider.GetServices<IEventLifecycleObserver>()
-                                 .OrderBy(observer => observer is SchemataEventAuditObserver);
+            var observers = provider.GetServices<IEventLifecycleObserver>()
+                                .OrderBy(observer => observer.Order);
             foreach (var observer in observers) {
                 try {
                     await observer.OnConsumedAsync(eventCtx, ct);
@@ -226,11 +319,24 @@ public sealed class RabbitMqConsumerHost : BackgroundService
                 }
             }
 
-            if (observerFailure is not null) {
-                ExceptionDispatchInfo.Capture(observerFailure).Throw();
+            // Finalize failures escape without swallowing each other or the original outcome.
+            List<Exception>? finalize = null;
+            if (advisorFailure is not null) (finalize ??= []).Add(advisorFailure);
+            if (observerFailure is not null) (finalize ??= []).Add(observerFailure);
+            if (finalize is not null) {
+                Exception escaped;
+                if (outcome is null) {
+                    escaped = finalize.Count == 1 ? finalize[0] : new AggregateException(finalize);
+                } else {
+                    finalize.Insert(0, outcome);
+                    escaped = new AggregateException(finalize);
+                }
+
+                ExceptionDispatchInfo.Capture(escaped).Throw();
             }
         }
 
         return true;
+        }, ct);
     }
 }

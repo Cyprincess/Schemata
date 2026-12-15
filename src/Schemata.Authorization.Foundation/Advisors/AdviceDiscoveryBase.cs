@@ -1,6 +1,8 @@
 using System.Threading;
 using System.Threading.Tasks;
+using Microsoft.Extensions.DependencyInjection;
 using Schemata.Abstractions.Advisors;
+using Schemata.Authorization.Skeleton;
 using Schemata.Authorization.Skeleton.Advisors;
 using Schemata.Authorization.Skeleton.Contexts;
 using static Schemata.Abstractions.SchemataConstants;
@@ -34,9 +36,18 @@ public sealed class AdviceDiscoveryBase : IDiscoveryAdvisor
     ) {
         var issuer = discovery.Issuer;
 
-        discovery.Document               ??= new();
-        discovery.Document.TokenEndpoint =   $"{issuer}{Endpoints.Token}";
-        discovery.Document.JwksUri       =   $"{issuer}/.well-known/{Endpoints.Jwks}";
+        var capabilities = ctx.ServiceProvider.GetService<AuthorizationCapabilityRegistry>();
+
+        discovery.Document             ??= new();
+        discovery.Document.TokenEndpoint = capabilities is not null && capabilities.Has(AuthorizationCapabilities.Token)
+                                               ? CanonicalIssuer.Combine(issuer, Endpoints.Token)
+                                               : null;
+        discovery.Document.JwksUri       =   CanonicalIssuer.Combine(issuer, Endpoints.Jwks);
+        if (capabilities is null || !capabilities.Has(AuthorizationCapabilities.Authorize)) {
+            discovery.Document.ResponseTypesSupported = null;
+            discovery.Document.ResponseModesSupported = null;
+            discovery.Document.AuthorizationResponseIssParameterSupported = null;
+        }
 
         return Task.FromResult(AdviseResult.Continue);
     }

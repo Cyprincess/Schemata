@@ -47,15 +47,21 @@ public static class SchemataMessagingRabbitMqServiceCollectionExtensions
     ) {
         services.Configure(configure);
 
+        services.TryAddSingleton<RabbitMqRequestTransport>();
         services.TryAddScoped<RabbitMqRequestDispatcher>();
         services.TryAddScoped<IRequestDispatcher>(sp => sp.GetRequiredService<RabbitMqRequestDispatcher>());
         services.TryAddScoped<ICommandDispatcher>(sp => sp.GetRequiredService<RabbitMqRequestDispatcher>());
         services.TryAddScoped<IQueryDispatcher>(sp => sp.GetRequiredService<RabbitMqRequestDispatcher>());
+        services.TryAddEnumerable(ServiceDescriptor.Singleton<IRequestDispatcherScopeFactory, RabbitMqRequestDispatcherScopeFactory>());
 
         // The consumer host resolves this concrete type directly (never the interfaces above) to
         // run a consumed request's local pipeline; self-register it so a standalone configuration
         // (RabbitMQ transport with no domain module) still has it available.
+        services.AddSchemataMessageScopeRoot();
         services.TryAddScoped<InProcessRequestDispatcher>();
+        services.TryAddSingleton<IMessageExecutionScopeFactory, MessageExecutionScopeFactory>();
+        services.TryAddSingleton<IMessageExecutionScopeRunner, MessageExecutionScopeRunner>();
+
 
         services.AddHostedService<RabbitMqRequestConsumerHost>();
 

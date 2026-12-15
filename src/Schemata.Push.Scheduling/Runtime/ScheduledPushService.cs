@@ -4,7 +4,7 @@ using System.Threading;
 using System.Threading.Tasks;
 using Schemata.Abstractions.Resource;
 using Schemata.Messaging.Skeleton;
-using Schemata.Push.Foundation.Commands;
+using Schemata.Push.Scheduling.Commands;
 using Schemata.Push.Skeleton;
 
 namespace Schemata.Push.Scheduling.Runtime;

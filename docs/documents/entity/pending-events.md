@@ -1,106 +1,58 @@
-# Pending Events
+# Pending events
 
-`Schemata.Entity.Event` publishes the events an entity collected during a transaction, once that
-transaction has committed.
+`Schemata.Entity.Event` publishes events buffered by an entity after the entity's resource mutation commits. Use it when a consumer should receive an event only after the underlying data is durable.
 
-## The problem it solves
+## Where the code lives
 
-An entity that publishes an event the moment it changes state announces something that has not
-happened yet. If the surrounding unit of work later rolls back, subscribers have already acted on a
-fact the database never recorded.
-
-The fix is to buffer: the entity records what it did, and something else publishes once the commit
-is real.
-
-## The contract
-
-`IHasPendingEvents` lives in `Schemata.Event.Skeleton`:
-
-```csharp
-public interface IHasPendingEvents
-{
-    IReadOnlyList<IEvent> DequeuePendingEvents();
-}
-```
-
-Two deliberate choices:
-
-- **It is not in the Domain package**, so an ordinary entity can use the flush mechanism without
-  adopting DDD vocabulary.
-- **The element type is `IEvent`, not `IDomainEvent`**, for the same reason.
-
-`Dequeue` both returns and clears. Draining is the caller's signal that it has taken ownership, so a
-second commit of the same instance republishes nothing.
+| Item | Path |
+| --- | --- |
+| Entity buffer contract | `src/Schemata.Event.Skeleton/IHasPendingEvents.cs` |
+| Aggregate implementation | `src/Schemata.Domain.Skeleton/AggregateBase.cs` |
+| Advisor registration | `src/Schemata.Entity.Event/Extensions/SchemataRepositoryBuilderEventExtensions.cs` |
+| Publication callback | `src/Schemata.Entity.Event/Advisors/AdviceCommittedPendingEvents.cs` |
+| Staging and callback enlistment | `src/Schemata.Entity.Repository/ResourceMutation.cs` |
 
 ## Wiring
 
-```csharp
-services.AddRepository(typeof(Repository<>))
-        .UseEntityFrameworkCore<MyDbContext>()
-        .UseEvent();
-```
+Append `.UseEvent()` to the existing repository builder chain. Register an `IEventBus` in the same application. The advisor resolves its bus when a resource mutation that stages a write prepares committed callbacks, before the unit can commit.
 
-**The container must already hold an `IEventBus` implementation.** `Schemata.Event.Foundation`
-provides one, but this package depends on the contract, not that implementation — a consumer with
-its own bus works too. Because the package is usable without the Schemata feature pipeline, there is
-no startup-time check; the advisor takes `IEventBus` as a constructor dependency, so a missing
-registration fails DI resolution on the first commit instead of quietly dropping events.
+Direct repository writes do not use this bridge. Stage through `IResourceMutation<TEntity>` to publish the entity buffer; standard resource mutations use that path. Creates, updates and deletes can all have pending events.
 
 ## Writing an entity that participates
 
-Any entity may implement the interface directly:
+Implement `IHasPendingEvents` with a buffer that `DequeuePendingEvents()` returns and clears, or derive from `AggregateBase` to use its implementation:
 
 ```csharp
-public sealed class Invoice : IHasPendingEvents
-{
-    private readonly List<IEvent> _pending = [];
+using Schemata.Domain.Skeleton;
+using Schemata.Event.Skeleton;
 
-    public void Settle() {
-        State = InvoiceState.Settled;
-        _pending.Add(new InvoiceSettled(CanonicalName));
-    }
-
-    public IReadOnlyList<IEvent> DequeuePendingEvents() {
-        var snapshot = _pending.ToArray();
-        _pending.Clear();
-        return snapshot;
-    }
-}
-```
-
-If you are modelling aggregates, `Schemata.Domain.Skeleton.AggregateBase` already carries that
-buffer plus the identity and concurrency traits:
-
-```csharp
 public sealed class Invoice : AggregateBase
 {
-    public void Settle() {
-        State = InvoiceState.Settled;
-        Raise(new InvoiceSettled(CanonicalName));
+    public bool Settled { get; private set; }
+
+    public void Settle()
+    {
+        Settled = true;
+        Raise(new InvoiceSettled(Uid));
     }
 }
+
+public sealed record InvoiceSettled(System.Guid InvoiceUid) : IEvent;
 ```
 
-Deriving from `AggregateBase` is optional and changes nothing about publication — the bridge reacts
-to `IHasPendingEvents`, which both shapes satisfy.
+The application calls `Settle()` on a persisted invoice, then stages the containing change through its resource mutation owner. The example uses the persisted invoice's `Uid` in the event payload; it does not define the invoice's repository or resource registration.
 
-## Semantics
+## Publication order and failure
 
-| Aspect | Behaviour |
-|---|---|
-| When | After the unit of work commits. Committed advisors run from the commit sink; rollback runs a separate sink and never reaches this advisor. |
-| What | Every entity in `Added`, `Updated` **and** `Removed`. A deleted aggregate can have raised events before it was removed. |
-| Order | `Orders.Max - 1_000` — just before `Schemata.Entity.Cache` evicts at `Orders.Max`. |
-| Failure | An exception from `IEventBus.PublishAsync` propagates. The commit has already landed, so a failed publish does not roll the data back. |
+For `MutationResult.Applied`, the advisor's `Prepare` captures the entity and returns a callback. It does not dequeue or publish while staging. The unit of work runs the callback in the resource segment, after repository notifications such as query-cache generation publication. Within the resource segment, advisor order is `Orders.Max - 1_000`. If several callbacks capture one entity, the first callback drains the current buffer.
 
-## Common pitfalls
+## Caveats
 
-- **Publishing from a mutation advisor.** `IRepositoryAddAdvisor` and friends run *before* the
-  commit. Events raised there escape even when the transaction rolls back. Use this bridge instead.
-- **Expecting the commit to roll back when a subscriber throws.** It cannot: the data is already
-  committed by the time the advisor runs. Treat delivery as at-most-once unless you pair it with the
-  event outbox.
-- **Registering the advisor by hand with `AddScoped(typeof(...))`.** That replaces the advisor chain
-  rather than joining it, silently disabling every other committed advisor. Call `UseEvent()`.
-- **Reusing an entity instance across two commits and expecting the events twice.** The buffer is
-  drained on the first commit by design.
+- Rollback and unknown completion do not run committed callbacks. The bridge does not clear the entity's buffer on rollback; do not reuse a failed operation's buffered entity as if it were freshly loaded.
+- The data commit precedes publication. If publishing one event fails, the callback stops, but the entire buffer was dequeued before that point. The commit remains durable, and the bridge supplies neither a persistent outbox nor an automatic retry.
+
+## See also
+
+- [Unit of work](../repository/unit-of-work.md#committed-notifications)
+- [Mutation pipeline](../repository/mutation-pipeline.md#resource-mutation-owner)
+- [Event providers](../event/providers.md)

@@ -4,6 +4,7 @@ using System.Linq;
 using System.Reflection;
 using System.Text.Json.Serialization;
 using Humanizer;
+using ProtoBuf;
 using ProtoBuf.Meta;
 using Schemata.Abstractions.Resource;
 using Schemata.Common;
@@ -57,7 +58,10 @@ public static class SchemataProtoModelConfigurator
         }
 
         try {
-            var properties            = AppDomainTypeCache.GetWritableProperties(type).ToList();
+            var properties = AppDomainTypeCache.GetWritableProperties(type)
+                .OrderBy(static p => GetInheritanceDepth(GetIntroducingDeclaringType(p)))
+                .ThenBy(static p => p.MetadataToken)
+                .ToList();
             var applyDefaultBehaviour = !typeof(IRequestPrincipal).IsAssignableFrom(type);
 
             MetaType meta;
@@ -67,7 +71,19 @@ public static class SchemataProtoModelConfigurator
                 return true;
             }
 
-            var number = 1;
+            var existingFields = meta.GetFields();
+            var definedNames = new HashSet<string>(StringComparer.Ordinal);
+            var usedNumbers  = new HashSet<int>();
+            foreach (var existing in existingFields) {
+                usedNumbers.Add(existing.FieldNumber);
+                if (existing.Member?.Name is { } memberName) {
+                    definedNames.Add(memberName);
+                }
+
+                definedNames.Add(existing.Name);
+            }
+
+            var candidates = new List<(PropertyInfo Property, string WireName, int? ExplicitTag)>(properties.Count);
             foreach (var property in properties) {
                 if (IsAlwaysIgnored(property)) {
                     continue;
@@ -78,26 +94,77 @@ public static class SchemataProtoModelConfigurator
                     continue;
                 }
 
-                if (meta.GetFields().Any(f => f.Name == property.Name)) {
+                var explicitTag = property.GetCustomAttribute<ProtoMemberAttribute>() is { Tag: > 0 } attr
+                    ? attr.Tag
+                    : (int?)null;
+                if (explicitTag is { } tag) {
+                    usedNumbers.Add(tag);
+                }
+
+                candidates.Add((property, resolved, explicitTag));
+            }
+
+            foreach (var (property, resolved, explicitTag) in candidates) {
+                if (explicitTag is not { } tag || definedNames.Contains(property.Name)) {
                     continue;
                 }
 
-                var underlying = Nullable.GetUnderlyingType(property.PropertyType) ?? property.PropertyType;
-                ConfigureDependencies(model, underlying, configuring);
+                AddPropertyField(model, meta, property, resolved, tag, configuring);
+                definedNames.Add(property.Name);
+            }
 
-                var field = meta.AddField(number++, property.Name);
-                field.Name = resolved.Underscore();
-
-                var key = GetDictionaryKeyType(property.PropertyType);
-                if (key is not null && IsScalarMapKey(key)) {
-                    field.IsMap = true;
+            var number = 1;
+            foreach (var (property, resolved, explicitTag) in candidates) {
+                if (explicitTag.HasValue || definedNames.Contains(property.Name)) {
+                    continue;
                 }
+
+                while (!usedNumbers.Add(number)) {
+                    number++;
+                }
+
+                AddPropertyField(model, meta, property, resolved, number, configuring);
+                definedNames.Add(property.Name);
             }
 
             return true;
         } finally {
             configuring.Remove(type);
         }
+    }
+
+    private static void AddPropertyField(
+        RuntimeTypeModel model,
+        MetaType         meta,
+        PropertyInfo     property,
+        string           resolved,
+        int              fieldNumber,
+        HashSet<Type>    configuring
+    ) {
+        var underlying = Nullable.GetUnderlyingType(property.PropertyType) ?? property.PropertyType;
+        ConfigureDependencies(model, underlying, configuring);
+
+        var field = meta.AddField(fieldNumber, property.Name);
+        field.Name = resolved.Underscore();
+
+        var key = GetDictionaryKeyType(property.PropertyType);
+        if (key is not null && IsScalarMapKey(key)) {
+            field.IsMap = true;
+        }
+    }
+
+    private static Type? GetIntroducingDeclaringType(PropertyInfo property) {
+        var accessor = property.GetMethod ?? property.SetMethod;
+        return accessor?.GetBaseDefinition().DeclaringType ?? property.DeclaringType;
+    }
+
+    private static int GetInheritanceDepth(Type? type) {
+        var depth = 0;
+        for (var current = type; current is not null; current = current.BaseType) {
+            depth++;
+        }
+
+        return depth;
     }
 
     private static bool IsAlwaysIgnored(PropertyInfo property) {
@@ -153,22 +220,23 @@ public static class SchemataProtoModelConfigurator
     }
 
     /// <summary>
-    ///     Registers <see cref="ListResultBase{TSummary}" /> for the given
-    ///     <paramref name="summary" /> on <paramref name="model" />.
+    ///     Registers <see cref="ListResultBase{TEntity,TSummary}" /> for the given identity
+    ///     and item on <paramref name="model" />.
     /// </summary>
-    public static void ConfigureListResultType(RuntimeTypeModel model, Type summary) {
-        var response = typeof(ListResultBase<>).MakeGenericType(summary);
+    public static void ConfigureListResultType(RuntimeTypeModel model, Type identity, Type item) {
+        var response = typeof(ListResultBase<,>).MakeGenericType(identity, item);
         ConfigureType(model, response);
     }
 
     /// <summary>
-    ///     Registers each summary type and its <see cref="ListResultBase{TSummary}" />
+    ///     Registers each item type and its <see cref="ListResultBase{TEntity,TSummary}" />
     ///     wrapper on <paramref name="model" />.
     /// </summary>
-    public static void ConfigureSummaryTypes(RuntimeTypeModel model, IEnumerable<Type> summaryTypes) {
-        foreach (var type in summaryTypes) {
-            ConfigureType(model, type);
-            ConfigureListResultType(model, type);
+    public static void ConfigureListTypes(RuntimeTypeModel model, IEnumerable<(Type Identity, Type Item)> listTypes) {
+        foreach (var (identity, item) in listTypes) {
+            ConfigureType(model, item);
+            ConfigureListResultType(model, identity, item);
         }
     }
+
 }

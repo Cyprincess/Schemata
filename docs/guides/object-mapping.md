@@ -1,22 +1,14 @@
-# Object Mapping
+# Object mapping
 
-Split the API surface from the stored entity. Introduce a request DTO and two response DTOs so
-clients see only the fields they need, while the `Student` entity stays the database shape. This
-guide follows [Unit of Work](unit-of-work.md), but changes only the resource contracts, so it also
-works from [Getting Started](getting-started.md) when you skip Unit of Work.
-
-## What you have
-
-The `Student` from [Getting Started](getting-started.md) uses the entity type for all four resource
-type parameters. This guide replaces three of them with dedicated DTOs and maps between them.
+Give the Student API separate input, detail and list-item DTOs while keeping `Student` as the
+database type. Start with the working HTTP application in [Getting Started](getting-started.md).
 
 ## Add the mapping package
 
-`Schemata.Application.Complex.Targets` already pulls in `Schemata.Mapping.Mapster`. To compose
-packages by hand:
+`Schemata.Application.Complex.Targets` includes `Schemata.Mapping.Mapster`. If you composed the
+application without that target package, add the Mapster adapter:
 
 ```shell
-dotnet add package --prerelease Schemata.Mapping.Foundation
 dotnet add package --prerelease Schemata.Mapping.Mapster
 ```
 
@@ -32,7 +24,7 @@ using Schemata.Abstractions.Resource;
 public record StudentRequest : ICanonicalName, IFreshness, IUpdateMask, IValidation
 {
     public string? FullName { get; set; }
-    public int     Age      { get; set; }
+    public int?    Age      { get; set; }
 
     public string? Name          { get; set; }
     public string? CanonicalName { get; set; }
@@ -42,13 +34,15 @@ public record StudentRequest : ICanonicalName, IFreshness, IUpdateMask, IValidat
 }
 ```
 
-`StudentDetail.cs` is the output for single-entity responses:
+`StudentDetail.cs` is the output for single-entity responses. Keep the soft-delete fields
+if clients should see tombstone metadata:
 
 ```csharp
+using System;
 using Schemata.Abstractions.Entities;
 using Schemata.Abstractions.Resource;
 
-public record StudentDetail : ICanonicalName, IFreshness, ITimestamp
+public record StudentDetail : ICanonicalName, IFreshness, ITimestamp, ISoftDelete
 {
     public string? FullName { get; set; }
     public int     Age      { get; set; }
@@ -58,6 +52,8 @@ public record StudentDetail : ICanonicalName, IFreshness, ITimestamp
     public string?   EntityTag     { get; set; }
     public DateTime? CreateTime    { get; set; }
     public DateTime? UpdateTime    { get; set; }
+    public DateTime? DeleteTime    { get; set; }
+    public DateTime? PurgeTime     { get; set; }
 }
 ```
 
@@ -77,26 +73,15 @@ public record StudentSummary : ICanonicalName
 
 ## Configure mappings
 
-`UseMapping()` returns a `SchemataMappingBuilder`. Chain `UseMapster()` to select the engine, then
-register each pair with `Map<TSource, TDestination>()`. Same-named, same-typed properties map
-automatically:
+In `Program.cs`, replace the existing `schema.UseMapster()` call with the following chain.
+A field rule registers each pair for the selected engine. Other matching members can follow
+the engine's conventions.
 
 ```csharp
-schema.UseMapping()
-      .UseMapster()
-      .Map<Student, StudentDetail>()
-      .Map<Student, StudentSummary>()
-      .Map<StudentRequest, Student>();
-```
-
-For a field whose names differ, pass a configure action and pair `For` with `From`:
-
-```csharp
-schema.UseMapping()
-      .UseMapster()
-      .Map<StudentRequest, Student>(map => {
-          map.For(d => d.FullName).From(s => s.FullName);
-      });
+schema.UseMapster()
+      .Map<Student, StudentDetail>(map => map.For(d => d.FullName).From(s => s.FullName))
+      .Map<Student, StudentSummary>(map => map.For(d => d.FullName).From(s => s.FullName))
+      .Map<StudentRequest, Student>(map => map.For(d => d.FullName).From(s => s.FullName));
 ```
 
 ## Update the resource registration
@@ -116,25 +101,13 @@ schema.UseResource()
 | `TDetail`  | `StudentDetail`  | Output DTO for single-entity responses   |
 | `TSummary` | `StudentSummary` | Output DTO for list responses            |
 
-## How UpdateMask works
+## Select the fields to update
 
-A `PATCH` request maps through `ISimpleMapper`. The update handler reads `IUpdateMask.UpdateMask`:
-
-- An omitted mask, or the `*` wildcard, maps with `ISimpleMapper.Map(request, entity)` — a merge that keeps
-  the destination value for any null or blank source field.
-- A mask resolves its `snake_case` paths to CLR property paths, then maps with
-  `ISimpleMapper.Map(request, entity, fields)`. Listed fields are written authoritatively;
-  everything else keeps its current value.
-
-```shell
-curl -X PATCH http://localhost:5000/v1/students/<name> \
-     -H "Content-Type: application/json" \
-     -d '{"age":21,"update_mask":"age"}'
-```
-
-Only `age` changes; `full_name` keeps its previous value. A masked field is authoritative, so
-masking `full_name` with a null body value clears it. The mask is a comma-separated list of
-`snake_case` field names.
+Pass comma-separated `snake_case` paths in `update_mask` to select the business fields a PATCH
+overwrites. A selected nullable field can be cleared. Omit the mask for a merge: a matching
+source member that is null or blank keeps its destination value. `StudentRequest.Age` is nullable
+so an omitted age stays distinguishable from an explicitly supplied zero. Use `*` to select all
+writable fields; the handler still preserves its system-managed fields.
 
 ## Verify
 
@@ -148,20 +121,17 @@ curl -X POST http://localhost:5000/v1/students \
      -d '{"full_name":"Alice","age":20}'
 ```
 
-The response is a `StudentDetail`:
+The create response should contain the detail fields, including the canonical `name` and
+timestamps. Set `student_url` to the new instance's URL, then patch only `age`:
 
-```json
-{
-  "full_name": "Alice",
-  "age": 20,
-  "name": "students/a1b2c3d4e5f6a7b8",
-  "entity_tag": null,
-  "create_time": "2026-06-04T12:00:00Z",
-  "update_time": "2026-06-04T12:00:00Z"
-}
+```shell
+curl -X PATCH "$student_url" -H 'Content-Type: application/json' -d '{"age":21,"update_mask":"age"}'
+curl "$student_url"
+curl http://localhost:5000/v1/students
 ```
 
-List responses return `StudentSummary` items; its contract omits timestamps and ETags.
+The instance should keep `full_name` as `Alice` and return age `21`. The list returns summary items,
+which omit timestamps and ETags.
 
 ## Next steps
 

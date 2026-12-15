@@ -1,3 +1,4 @@
+using System.Threading;
 using System.Threading.Tasks;
 using Schemata.Flow.Skeleton.Builders;
 using Schemata.Flow.Skeleton.Models;
@@ -14,10 +15,11 @@ public sealed class BranchWriteProcess : ProcessDefinition
         this.During(Apply).OnEnter<Order>(Mutate).End();
     }
 
-    public UserTask Review { get; } = null!;
-    public UserTask Apply  { get; } = null!;
+    public UserTask Review { get; init; } = null!;
+    public UserTask Apply  { get; init; } = null!;
 
-    private static ValueTask Mutate(FlowTaskContext _, Order order) {
+    private static ValueTask Mutate(FlowTaskContext _, Order order, CancellationToken ct) {
+        ct.ThrowIfCancellationRequested();
         order.TaskValue = "branch-written";
         return ValueTask.CompletedTask;
     }

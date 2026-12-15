@@ -1,9 +1,15 @@
+using System;
+using System.Collections.Generic;
+using System.Text;
+using System.Threading;
 using System.Threading.Tasks;
 using Microsoft.Extensions.DependencyInjection;
-using Microsoft.Extensions.DependencyInjection.Extensions;
+using Moq;
+using RabbitMQ.Client;
 using Schemata.Messaging.RabbitMq.Runtime;
 using Schemata.Messaging.Skeleton;
 using Schemata.Messaging.Skeleton.Runtime;
+using Schemata.Transport.RabbitMq;
 using Xunit;
 
 namespace Schemata.Messaging.RabbitMq.Tests;
@@ -41,8 +47,6 @@ public class DispatcherRegistrationShould
         services.AddRabbitMqTransport();
         services.AddRabbitMqRequestDispatcher(_ => { });
 
-        // The four-line block every module capability extension (AddSchemataFlow and friends)
-        // adds. TryAdd means the RabbitMQ registration staged above wins.
         AddModuleInProcessDispatcherBlock(services);
 
         await using var provider = services.BuildServiceProvider();
@@ -66,10 +70,106 @@ public class DispatcherRegistrationShould
         Assert.IsType<InProcessRequestDispatcher>(scope.ServiceProvider.GetRequiredService<IQueryDispatcher>());
     }
 
+    [Fact]
+    [Trait("Layer", "Unit")]
+    public async Task Propagate_Caller_Scoped_Context_Per_Scope_While_Sharing_Singleton_Transport() {
+        var replyChannel = new Mock<IChannel>();
+        replyChannel.SetupGet(c => c.IsOpen).Returns(true);
+        replyChannel.Setup(c => c.QueueDeclareAsync(
+            It.IsAny<string>(), It.IsAny<bool>(), It.IsAny<bool>(), It.IsAny<bool>(),
+            It.IsAny<IDictionary<string, object?>?>(), It.IsAny<bool>(), It.IsAny<bool>(),
+            It.IsAny<CancellationToken>())).ReturnsAsync(new QueueDeclareOk("reply", 0, 0));
+        replyChannel.Setup(c => c.BasicConsumeAsync(
+            It.IsAny<string>(), It.IsAny<bool>(), It.IsAny<string>(), It.IsAny<bool>(),
+            It.IsAny<bool>(), It.IsAny<IDictionary<string, object?>?>(),
+            It.IsAny<IAsyncBasicConsumer>(), It.IsAny<CancellationToken>())).ReturnsAsync("tag");
+
+        var publishChannel = new Mock<IChannel>();
+        publishChannel.SetupGet(c => c.IsOpen).Returns(true);
+        publishChannel.Setup(c => c.ExchangeDeclareAsync(
+            It.IsAny<string>(), It.IsAny<string>(), It.IsAny<bool>(), It.IsAny<bool>(),
+            It.IsAny<IDictionary<string, object?>?>(), It.IsAny<bool>(), It.IsAny<bool>(),
+            It.IsAny<CancellationToken>())).Returns(Task.CompletedTask);
+
+        var connection = new Mock<IConnection>();
+        connection.SetupGet(c => c.IsOpen).Returns(true);
+        connection.SetupSequence(c => c.CreateChannelAsync(It.IsAny<CreateChannelOptions>(), It.IsAny<CancellationToken>()))
+                  .ReturnsAsync(replyChannel.Object)
+                  .ReturnsAsync(publishChannel.Object);
+
+        var connections = new Mock<IRabbitMqConnectionProvider>();
+        connections.Setup(p => p.GetConnectionAsync(It.IsAny<CancellationToken>()))
+                   .ReturnsAsync(connection.Object);
+
+        var services = new ServiceCollection();
+        services.AddSingleton(connections.Object);
+        services.AddRabbitMqTransport();
+        services.AddRabbitMqRequestDispatcher(options => options.Register<ProbeRequest, string>("probe"));
+        services.AddScoped<ScopedContextDependency>();
+        services.AddSingleton<IMessageContextPropagator, ScopedPropagator>();
+
+        await using var provider = services.BuildServiceProvider(new ServiceProviderOptions {
+            ValidateScopes  = true,
+            ValidateOnBuild = true,
+        });
+
+        var capturedHeaders = new List<string>();
+        var replyTos        = new List<string>();
+        publishChannel.Setup(c => c.BasicPublishAsync(
+                          It.IsAny<string>(), It.IsAny<string>(), It.IsAny<bool>(),
+                          It.IsAny<BasicProperties>(), It.IsAny<ReadOnlyMemory<byte>>(), It.IsAny<CancellationToken>()))
+                      .Callback<string, string, bool, BasicProperties, ReadOnlyMemory<byte>, CancellationToken>(
+                          (_, _, _, props, _, _) => {
+                              var raw = props.Headers![MessageContextHeaders.Prefix + "probe"] as byte[];
+                              capturedHeaders.Add(Encoding.UTF8.GetString(raw!));
+                              replyTos.Add(props.ReplyTo!);
+                              provider.GetRequiredService<CorrelationTracker>().Complete(props.CorrelationId!, "ok");
+                          })
+                      .Returns(ValueTask.CompletedTask);
+
+        await using var scopeA = provider.CreateAsyncScope();
+        await using var scopeB = provider.CreateAsyncScope();
+
+        scopeA.ServiceProvider.GetRequiredService<ScopedContextDependency>().Value = "tenant-a";
+        scopeB.ServiceProvider.GetRequiredService<ScopedContextDependency>().Value = "tenant-b";
+
+        var fromA = scopeA.ServiceProvider.GetRequiredService<IRequestDispatcher>();
+        var fromB = scopeB.ServiceProvider.GetRequiredService<IRequestDispatcher>();
+        Assert.NotSame(fromA, fromB);
+        Assert.Same(
+            scopeA.ServiceProvider.GetRequiredService<RabbitMqRequestTransport>(),
+            scopeB.ServiceProvider.GetRequiredService<RabbitMqRequestTransport>());
+
+        Assert.Equal("ok", await fromA.SendAsync<ProbeRequest, string>(new()));
+        Assert.Equal("ok", await fromB.SendAsync<ProbeRequest, string>(new()));
+
+        Assert.Equal(["tenant-a", "tenant-b"], capturedHeaders);
+        Assert.Equal(replyTos[0], replyTos[1]);
+        connection.Verify(c => c.CreateChannelAsync(It.IsAny<CreateChannelOptions>(), It.IsAny<CancellationToken>()), Times.Exactly(2));
+    }
+
     private static void AddModuleInProcessDispatcherBlock(IServiceCollection services) {
-        services.TryAddScoped<InProcessRequestDispatcher>();
-        services.TryAddScoped<IRequestDispatcher>(sp => sp.GetRequiredService<InProcessRequestDispatcher>());
-        services.TryAddScoped<ICommandDispatcher>(sp => sp.GetRequiredService<InProcessRequestDispatcher>());
-        services.TryAddScoped<IQueryDispatcher>(sp => sp.GetRequiredService<InProcessRequestDispatcher>());
+        // The registration every module capability extension (AddSchemataFlow and friends) shares.
+        // TryAdd inside means the RabbitMQ registration staged above wins.
+        services.AddInProcessRequestDispatcher();
+    }
+
+    private sealed record ProbeRequest : IRequest<string>;
+
+    private sealed class ScopedContextDependency
+    {
+        public string Value { get; set; } = "host";
+    }
+
+    private sealed class ScopedPropagator : IMessageContextPropagator
+    {
+        public void Capture(IDictionary<string, string?> items, IServiceProvider source) {
+            items["probe"] = source.GetRequiredService<ScopedContextDependency>().Value;
+        }
+
+        public ValueTask RestoreAsync(
+            IReadOnlyDictionary<string, string?> items,
+            IServiceProvider                     target,
+            CancellationToken                    ct = default) => ValueTask.CompletedTask;
     }
 }

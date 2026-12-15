@@ -10,5 +10,5 @@ public sealed class IdempotencyProcess : ProcessDefinition
         this.During(Review).End();
     }
 
-    public UserTask Review { get; } = null!;
+    public UserTask Review { get; init; } = null!;
 }

@@ -1,44 +1,46 @@
-# Messaging
+﻿# Messaging
 
-This guide shows how an application defines a request, registers its one handler, and uses the dispatcher wrap pipeline for request-wide behavior.
+Send a query to one in-process handler and add logging around its execution. Start with the application host from [Getting started](getting-started.md), or add `Schemata.Messaging.Skeleton` to an existing host.
 
-## Define a command
+## Define a query
+
+Add these types to your application. `IQuery<decimal>` opts the request into the ordinary wrap pipeline.
 
 ```csharp
 using System.Threading;
 using System.Threading.Tasks;
+using Schemata.Abstractions.Advisors;
 using Schemata.Messaging.Skeleton;
 
 public sealed record PriceQuery(string Product) : IQuery<decimal>;
 
 public sealed class PriceQueryHandler : IRequestHandler<PriceQuery, decimal>
 {
-    public Task<decimal> HandleAsync(PriceQuery request, CancellationToken ct = default)
+    public Task<decimal> HandleAsync(PriceQuery request, AdviceContext context, CancellationToken ct = default)
         => Task.FromResult(9.99m);
 }
 ```
 
-Register the handler and dispatch the request:
+## Register the handler
+
+In `Program.cs`, before building the host:
 
 ```csharp
 using Microsoft.Extensions.DependencyInjection;
 using Schemata.Messaging.Skeleton;
 
-services.AddScoped<IRequestHandler<PriceQuery, decimal>, PriceQueryHandler>();
-var price = await dispatcher.SendAsync<PriceQuery, decimal>(new PriceQuery("widget"), ct);
+// Add before builder.Build().
+builder.Services.AddInProcessRequestDispatcher();
+builder.Services.AddScoped<IRequestHandler<PriceQuery, decimal>, PriceQueryHandler>();
 ```
 
-`InProcessRequestDispatcher` requires exactly one handler for each dispatched request closure.
+Register one handler for the exact request/response pair. Inject `IRequestDispatcher` into a scoped application service or endpoint; it uses the provider from which it was resolved.
 
 ## Add a wrap advisor
-
-`IRequestPipelineAdvisor<TRequest,TResponse>` surrounds the handler. Code before `await next(ct)` runs before the handler; code after it runs as the response unwinds.
 
 ```csharp
 using System.Threading;
 using System.Threading.Tasks;
-using Microsoft.Extensions.DependencyInjection;
-using Microsoft.Extensions.DependencyInjection.Extensions;
 using Microsoft.Extensions.Logging;
 using Schemata.Abstractions.Advisors;
 using Schemata.Messaging.Skeleton.Advisors;
@@ -48,35 +50,47 @@ public sealed class LoggingPriceQueryAdvisor(ILogger<LoggingPriceQueryAdvisor> l
 {
     public int Order => 0;
 
-    public async Task<decimal> AdviseAsync(
-        AdviceContext ctx,
+    public Task<decimal> AdviseAsync(
+        AdviceContext context,
         PriceQuery request,
         RequestHandlerContinuation<decimal> next,
-        CancellationToken ct = default) {
+        CancellationToken ct = default)
+    {
         logger.LogInformation("Dispatching {Product}", request.Product);
-        return await next(ct);
+        return next(ct);
     }
 }
-
-services.TryAddEnumerable(ServiceDescriptor.Scoped<
-    IRequestPipelineAdvisor<PriceQuery, decimal>,
-    LoggingPriceQueryAdvisor>());
 ```
 
-The dispatcher sorts registered wraps by `Order`. A wrap can return a response without calling its continuation or throw an exception to terminate the request. Plain `IRequest<TResponse>` requests invoke their handler without a wrap chain.
+Add the advisor to the same service collection before building the host:
 
-## Ambient context
+```csharp
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.DependencyInjection.Extensions;
+using Schemata.Messaging.Skeleton.Advisors;
 
-The dispatcher establishes `AdviceContext` for one in-process dispatch. Wrap advisors and the handler share it. Use it for pipeline coordination markers; keep request and response business data in typed envelopes or local variables.
+builder.Services.TryAddEnumerable(ServiceDescriptor.Scoped<
+    IRequestPipelineAdvisor<PriceQuery, decimal>, LoggingPriceQueryAdvisor>());
+```
 
-Nested dispatch restores the outer ambient context after the inner request returns. A handler-stage advisor reads the existing context with `AdviceContext.Require()`.
+The dispatcher sorts wraps by `Order`. A wrap can return a response without calling `next`. A plain `IRequest<TResponse>` does not run these unkeyed wraps; it still runs an explicitly installed keyed validation stage.
 
-## RabbitMQ dispatch
+## Verify
 
-`AddRabbitMqRequestDispatcher` replaces the dispatcher interfaces for outbound requests. The RabbitMQ consumer host resolves a handler for a delivered request. Put policy that must run on every delivery in the receiving handler when the same request can also arrive through the broker.
+From a call site with an injected `IRequestDispatcher dispatcher` and the caller's cancellation token `ct`, send a query:
+
+```csharp
+var price = await dispatcher.SendAsync<PriceQuery, decimal>(new PriceQuery("widget"), ct);
+```
+
+Expect `price` to be `9.99m` and an Information-level log containing `Dispatching widget` when that log level is enabled. If the dispatcher reports multiple handlers, remove the duplicate registration for this pair.
 
 ## Next steps
 
-- [Messaging overview](../documents/messaging/overview.md)
-- [Resource overview](../documents/resource/overview.md)
-- [Flow](flow.md)
+Use [scoped streams](../documents/messaging/streams.md) for a result that remains active across enumeration. For a command that crosses processes, use the [RabbitMQ request/reply recipe](../cookbook/rabbitmq-event-bus.md#step-6-perform-a-requestreply-call).
+
+## See also
+
+- [Messaging reference](../documents/messaging/overview.md)
+- [Validation](../documents/validation.md)
+- [Advice pipeline](../documents/core/advice-pipeline.md)

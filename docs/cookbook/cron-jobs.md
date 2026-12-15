@@ -1,185 +1,97 @@
-# Cron Jobs
+# Cron jobs
 
 ## What you'll build
 
-A scheduled job that runs on a Cronos 5-field cron expression, with explicit control over what
-happens when the host restarts and finds a missed fire window. You'll register the job via
-`UseScheduling().WithJob<T>()`, understand the three `MissedFirePolicy` options, and schedule a
-sub-minute periodic job.
+Register a weekday job, choose what to do with missed occurrences after a restart, and observe the outcome of a fire.
 
 ## Prerequisites
 
-- `Schemata.Scheduling.Foundation` added to your project.
-- A persistence provider (EF Core or LinqToDB) so `SchemataJob` and `SchemataJobExecution` rows can
-  be stored.
-- Familiarity with [guides/scheduling.md](../guides/scheduling.md).
+- `Schemata.Scheduling.Foundation` and the repository execution store from the [Scheduling guide](../guides/scheduling.md).
+- Repositories and consumer name generation for `SchemataJob` and `SchemataJobExecution`.
 
 ## Step 1: Implement the job
 
 ```csharp
+using System;
+using System.Threading;
+using System.Threading.Tasks;
+using Microsoft.Extensions.Logging;
 using Schemata.Scheduling.Skeleton;
+using Schemata.Scheduling.Skeleton.Attributes;
 
-public sealed class ReportJob : IScheduledJob
+[ScheduledJob("reports.daily")]
+public sealed class ReportJob(ILogger<ReportJob> logger) : IScheduledJob
 {
-    private readonly ILogger<ReportJob> _logger;
-
-    public ReportJob(ILogger<ReportJob> logger) { _logger = logger; }
-
     public Task ExecuteAsync(JobContext context, CancellationToken ct)
     {
-        _logger.LogInformation("Generating report at {Now}", DateTime.UtcNow);
+        logger.LogInformation("Generating report at {Now}", DateTime.UtcNow);
         return Task.CompletedTask;
     }
 }
 ```
 
-`IScheduledJob` has one method. `JobContext.Job` is the `SchemataJob` canonical name (`jobs/{name}`); `JobContext.Variables` is
-an `IReadOnlyDictionary<string, string?>` deserialized from `SchemataJob.Variables` for per-instance configuration.
+The attribute pins the dispatch key for this host's default registry, when no custom resolver supplies another key. `JobContext.Job` holds the scheduled job's canonical name; it is distinct from both the dispatch key and the configured schedule slot.
 
-**Assertion:** `ReportJob` compiles and implements `IScheduledJob`.
-
-## Step 2: Register the job with a cron schedule
+## Step 2: Register the weekday schedule
 
 ```csharp
+using Microsoft.AspNetCore.Builder;
+using Microsoft.Extensions.DependencyInjection;
+
+builder.Services.AddSchemataSchedulingRepositoryStore();
 builder.UseSchemata(schema => {
-    schema.UseScheduling()
-          .WithJob<ReportJob>("0 8 * * 1-5");   // 08:00 UTC, Monday through Friday
+    schema.UseScheduling().WithJob<ReportJob>("0 8 * * 1-5");
 });
 ```
 
-`WithJob<T>(string cronExpression)` wraps the expression in `CronSchedule`, which calls
-`CronExpression.Parse(expression)` using the Cronos default. Cronos expects exactly 5 fields:
+This schedules 08:00 UTC Monday through Friday. The scheduler uses the default five-field Cronos parser when computing the next occurrence. At startup, look for `Key = registration:reports.daily`, `JobKey = reports.daily` and an `Active` row with the next occurrence in `NextRunTime`. The row's resource `Name` comes from your naming advisor.
 
-| Field        | Range                  | Special characters |
-| ------------ | ---------------------- | ------------------ |
-| Minute       | 0-59                   | `*` `,` `-` `/`    |
-| Hour         | 0-23                   | `*` `,` `-` `/`    |
-| Day of month | 1-31                   | `*` `,` `-` `/`    |
-| Month        | 1-12                   | `*` `,` `-` `/`    |
-| Day of week  | 0-7 (0 and 7 = Sunday) | `*` `,` `-` `/`    |
+## Step 3: Choose a missed-fire policy
 
-A seconds field or the Quartz `?` placeholder throws `CronFormatException` at startup.
-
-**Assertion:** the application starts and a `SchemataJob` row named after `ReportJob` appears with
-`State = Active` and `NextRunTime` set to the next 08:00 UTC weekday.
-
-## Step 3: Configure the missed-fire policy
-
-When the scheduler arms a job's timer and `NextRunTime` is already in the past — typically right after
-a restart — it applies `SchemataSchedulingOptions.MissedFirePolicy`:
+Set the policy before building the host:
 
 ```csharp
-builder.UseSchemata(schema => {
-    schema.UseScheduling()
-          .WithJob<ReportJob>("0 8 * * 1-5");
-});
+using Microsoft.Extensions.DependencyInjection;
+using Schemata.Scheduling.Skeleton;
 
-builder.Services.Configure<SchemataSchedulingOptions>(o => {
-    o.MissedFirePolicy = MissedFirePolicy.FireOnce;
+builder.Services.Configure<SchemataSchedulingOptions>(options => {
+    options.MissedFirePolicy = MissedFirePolicy.FireOnce;
 });
 ```
 
-| Policy               | Behavior                                                                | When to use                                            |
-| -------------------- | ----------------------------------------------------------------------- | ------------------------------------------------------ |
-| `Skip`               | Advances `NextRunTime` without firing; logs at `Information`.           | Reports or snapshots where a missed run is acceptable. |
-| `FireOnce` (default) | Fires once immediately, then advances.                                  | Jobs needing at least one run per window.              |
-| `FireAll`            | Replays every missed run in sequence, capped at `MaxMissedWalk`.        | Ledger jobs where every run has independent value.     |
+| Policy | Effect on replayable recurring schedules |
+| --- | --- |
+| `Skip` | Walk overdue occurrences toward the first future occurrence without materializing each skipped fire. |
+| `FireOnce` (default) | Select the latest missed occurrence reached by the bounded walk. |
+| `FireAll` | Materialize the oldest missed occurrence; settlement advances to the next occurrence until the replay cap is reached. |
 
-`FireOnce` is the default. `FireAll` replays up to `SchemataSchedulingOptions.MaxMissedWalk`
-(default 100,000) missed runs; beyond that it stops and advances from the last replayed run.
+The policy acts on overdue recurring rows with `Replay` enabled. See [missed-fire policy](../documents/scheduling/triggers.md#missed-fire-policy) for walk limits and restart behavior.
 
-**Assertion:** with `MissedFirePolicy.Skip` and a job whose `NextRunTime` is 10 minutes in the past,
-the application logs `"Job 'ReportJob' missed its fire window by 00:10:00; skipping per policy."` and
-sets `NextRunTime` to the next scheduled occurrence.
+## Step 4: Try a shorter interval
 
-## Step 4: Use a periodic schedule for sub-minute cadence
-
-Cronos does not support sub-minute intervals. For a recurring schedule faster than once a minute, pass
-a `PeriodicSchedule` through the `IScheduleDefinition` overload:
+For local verification, replace the `WithJob` call from Step 2 inside the same configuration block:
 
 ```csharp
 schema.UseScheduling()
-      .WithJob<HeartbeatJob>(new PeriodicSchedule(TimeSpan.FromSeconds(30)));
+      .WithJob<ReportJob>(new PeriodicSchedule(TimeSpan.FromSeconds(30)));
 ```
 
-`PeriodicSchedule` recurs on its own — the scheduler advances `NextRunTime` by the interval after each
-fire. The `WithJob<T>(TimeSpan delay)` overload is different: it creates a `OneTimeSchedule` for
-`UtcNow + delay` that fires exactly once.
+The block needs `using System;` and `using Schemata.Scheduling.Skeleton;`. A `PeriodicSchedule` repeats; passing a `TimeSpan` directly instead schedules one fire relative to registration time.
 
-**Assertion:** `HeartbeatJob` executes approximately every 30 seconds and logs a heartbeat.
+## Step 5: Verify a fire and its outcome
 
-## Step 5: Observe lifecycle events
+Run the host and look for the report log after the due time. Check that the execution reaches `Succeeded` and the recurring job advances to its next due occurrence. To publish lifecycle notifications, add `Schemata.Scheduling.Event`, then append `.UseEvent()` to the scheduler registration. Configure the [event bus](../guides/event-bus.md) before relying on delivery. A successful execution can publish `JobCompleted` after settlement.
 
-Before the job body runs, `JobExecutionDispatcher` invokes the `IJobExecutionAdvisor` pipeline
-(`Schemata.Scheduling.Skeleton.Advisors`). The advisor result decides the outcome:
-
-- `Continue` — the fire proceeds. Observers get `OnTriggeredAsync` before `ExecuteAsync`, then
-  `OnSucceededAsync` after it returns or `OnFailedAsync` when it throws.
-- `Handle` — the body never runs. The execution row is finalized as `Skipped` and observers get
-  `OnSkippedAsync`.
-- `Block` — the body never runs. The execution row is finalized as `Blocked` and observers get
-  `OnBlockedAsync`.
-
-For a recurring job the schedule advances to the next occurrence after any of these outcomes.
-`IJobLifecycleObserver` is notification-only. Every member returns `Task`, and `OnBlockedAsync` /
-`OnSkippedAsync` carry default no-op bodies, making them optional hooks. Gating belongs to the
-execution advisors.
-
-To publish those transitions, add `Schemata.Scheduling.Event` and chain `UseEvent()`:
-
-```csharp
-schema.UseScheduling()
-      .WithJob<ReportJob>("0 8 * * 1-5")
-      .UseEvent();
-```
-
-`EventPublishingJobLifecycleObserver` publishes seven events through `IEventBus`, keyed by these
-wire names:
-
-| Event           | Wire name                            |
-| --------------- | ------------------------------------ |
-| `JobScheduled`  | `schemata/scheduling/job.scheduled`  |
-| `JobUnscheduled`| `schemata/scheduling/job.unscheduled`|
-| `JobTriggered`  | `schemata/scheduling/job.triggered`  |
-| `JobCompleted`  | `schemata/scheduling/job.completed`  |
-| `JobFailed`     | `schemata/scheduling/job.failed`     |
-| `JobBlocked`    | `schemata/scheduling/job.blocked`    |
-| `JobSkipped`    | `schemata/scheduling/job.skipped`    |
-
-**Assertion:** with `UseEvent()` and an in-process event bus, a `JobCompleted` event is dispatched
-after each successful `ReportJob` fire.
+Execution advisors return `Handle` to settle `Skipped` or `Block` to settle `Blocked` without invoking the job body. Lifecycle observers receive those terminal notifications but cannot return a gating decision. See [job execution and settlement](../documents/scheduling/jobs.md#execution-flow).
 
 ## Common pitfalls
 
-**6-field or Quartz-style cron expressions.** Cronos rejects `"0/30 * * * * ?"` (6 fields with `?`)
-and `"0 8 * * ?"` (Quartz weekday wildcard). Use `"0 8 * * *"` for every day at 08:00. For sub-minute
-cadence use a `PeriodicSchedule`.
-
-**`NextRunTime` is stored in UTC.** `CronSchedule.GetNextRunTime` computes against `TimeZoneInfo.Utc`.
-A cron string intended for a local time zone stores the wrong `NextRunTime`.
-
-**`MissedFirePolicy.FireAll` can replay thousands of runs.** A 1-minute job paused for a week has
-roughly 10,000 missed runs. `FireAll` caps at `MaxMissedWalk` but still executes every replayed run
-sequentially on startup, blocking `SchedulingInitializer`. Use `Skip` or `FireOnce` for
-high-frequency jobs, or lower `MaxMissedWalk` to bound the replay.
-
-**Job type must resolve through the registry.** The dispatcher resolves the job by its `JobKey`
-through `IScheduledJobRegistry.Resolve`. `WithJob<T>()` registers `T` as transient, and
-`DefaultScheduledJobRegistry` keys it by `[ScheduledJob("key")]` first, then by the first
-`IScheduledJobKeyResolver` that answers for the type, and failing both by the type's full name
-stripped of generic arity with generic arguments appended as dotted short names. A `SchemataJob` row
-created outside the scheduling feature must carry a `JobKey` that resolves to a registered type; an
-unresolvable key finalizes the execution row as `Failed`. Renaming a type that has no
-`[ScheduledJob]` key changes the derived key, and rows persisted under the old one stop resolving.
-
-**Gating belongs to `IJobExecutionAdvisor`, not the observer.** To suppress a fire, register an
-execution advisor that returns `Handle` (execution recorded as `Skipped`) or `Block` (recorded as
-`Blocked`). `IJobLifecycleObserver` only observes outcomes; it has no return channel to influence
-them.
+- **The cron settings use UTC.** Supply five fields (`minute hour day-of-month month day-of-week`); a six-field seconds expression is invalid in this wrapper. For a sub-minute interval, use `PeriodicSchedule`.
+- **Missed-fire replay is work.** A high-frequency job that has been offline may have many missed occurrences. Choose `Skip` or `FireOnce` unless each missed fire has business value.
+- **Keys serve different roles.** `Key` identifies a schedule slot, `JobKey` identifies the job type, and resource identity comes from the repository. Keep dispatch keys stable while unprocessed executions refer to them.
 
 ## See also
 
-- [guides/scheduling.md](../guides/scheduling.md) — `UseScheduling`, `WithJob`, basic setup
-- [documents/scheduling/overview.md](../documents/scheduling/overview.md) — `IScheduler`, `IScheduledJob`, schedule kinds
-- [documents/scheduling/triggers.md](../documents/scheduling/triggers.md) — Cronos cron, periodic, one-time, missed-fire
-- [documents/scheduling/event-integration.md](../documents/scheduling/event-integration.md) — `UseEvent`, `EventPublishingJobLifecycleObserver`
+- [Scheduling triggers](../documents/scheduling/triggers.md)
+- [Scheduling jobs](../documents/scheduling/jobs.md)
+- [Scheduling event integration](../documents/scheduling/event-integration.md)

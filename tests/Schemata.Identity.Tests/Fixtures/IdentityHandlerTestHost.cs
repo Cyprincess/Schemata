@@ -1,5 +1,6 @@
 using System;
 using System.Security.Claims;
+using System.Threading;
 using Microsoft.AspNetCore.Authentication;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Identity;
@@ -11,6 +12,7 @@ using Schemata.Abstractions;
 using Schemata.Identity.Foundation.Commands;
 using Schemata.Identity.Foundation.Handlers;
 using Schemata.Identity.Foundation.Queries;
+using Schemata.Identity.Foundation.Services;
 using Schemata.Identity.Skeleton;
 using Schemata.Identity.Skeleton.Claims;
 using Schemata.Identity.Skeleton.Entities;
@@ -31,7 +33,7 @@ internal sealed class IdentityHandlerTestHost : IDisposable
         var options = new IdentityOptions();
         _managerServices = new ServiceCollection().BuildServiceProvider();
         var store = new Mock<IUserStore<SchemataUser>>();
-        Users = new Mock<SchemataUserManager<SchemataUser>>(
+        Users = new(
             MockBehavior.Loose,
             _managerServices,
             store.Object,
@@ -42,7 +44,7 @@ internal sealed class IdentityHandlerTestHost : IDisposable
             new UpperInvariantLookupNormalizer(),
             new IdentityErrorDescriber(),
             NullLogger<SchemataUserManager<SchemataUser>>.Instance);
-        SignIn = new Mock<SignInManager<SchemataUser>>(
+        SignIn = new(
             MockBehavior.Loose,
             Users.Object,
             Mock.Of<IHttpContextAccessor>(),
@@ -51,21 +53,22 @@ internal sealed class IdentityHandlerTestHost : IDisposable
             NullLogger<SignInManager<SchemataUser>>.Instance,
             Mock.Of<IAuthenticationSchemeProvider>(),
             Mock.Of<IUserConfirmation<SchemataUser>>());
-        Mail    = new Mock<IMailSender<SchemataUser>>(MockBehavior.Strict);
-        Message = new Mock<IMessageSender<SchemataUser>>(MockBehavior.Strict);
+        Users.Setup(manager => manager.IsAdministrativelyActiveAsync(
+                It.IsAny<SchemataUser>(), It.IsAny<CancellationToken>()))
+             .ReturnsAsync(true);
+        Mail    = new(MockBehavior.Strict);
+        Message = new(MockBehavior.Strict);
 
         var services = new ServiceCollection();
         services.AddSingleton(Users.Object);
         services.AddSingleton(SignIn.Object);
         services.AddSingleton(Mail.Object);
         services.AddSingleton(Message.Object);
+        services.AddSingleton<IUserAliasResolver, DisabledUserAliasResolver>();
         services.AddSingleton<IdentityOperationHandler<SchemataUser>>();
         services.AddSingleton<
             IRequestHandler<RegisterUserRequest<SchemataUser>, IdentityResult<ClaimsPrincipal>>,
             RegisterUserHandler<SchemataUser>>();
-        services.AddSingleton<
-            IRequestHandler<LoginUserRequest<SchemataUser>, IdentityResult<ClaimsPrincipal>>,
-            LoginUserHandler<SchemataUser>>();
         services.AddSingleton<
             IRequestHandler<RefreshUserRequest<SchemataUser>, IdentityResult<ClaimsPrincipal>>,
             RefreshUserHandler<SchemataUser>>();

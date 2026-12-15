@@ -4,6 +4,7 @@ using System.Linq.Expressions;
 using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
+using Microsoft.Extensions.DependencyInjection;
 using Schemata.Abstractions.Entities;
 using Schemata.Abstractions.Resource;
 using Schemata.Common;
@@ -25,6 +26,7 @@ public sealed class PurgeJob<TEntity> : IScheduledJob
     where TEntity : class, ICanonicalName, ISoftDelete
 {
     private const int SampleLimit = 100;
+    private const int PageSize = 100;
 
     private readonly IRepository<TEntity> _repository;
     private readonly IServiceProvider     _services;
@@ -63,32 +65,51 @@ public sealed class PurgeJob<TEntity> : IScheduledJob
         var container  = new ResourceRequestContainer<TEntity>();
         ResourceIdentifiers.ApplyParent(container, parent);
 
-        var result = new PurgeResponse();
-        using (_repository.SuppressQuerySoftDelete()) {
-            result.PurgeCount = await _repository.LongCountAsync(Query, ct);
-        }
+        var options = new QueryOptions(IgnoreSoftDelete: true);
+
+        var result = new PurgeResponse {
+            PurgeCount = await _repository.LongCountAsync(Query, ct, options),
+        };
 
         if (!force) {
-            using (_repository.SuppressQuerySoftDelete()) {
-                await foreach (var row in _repository.ListAsync(q => Query(q).Take(SampleLimit), ct)) {
-                    var item = row.CanonicalName;
-                    if (!string.IsNullOrWhiteSpace(item)) {
-                        result.PurgeSample.Add(item);
-                    }
+            await foreach (var row in _repository.ListAsync(q => Query(q).Take(SampleLimit), ct, options)) {
+                var item = row.CanonicalName;
+                if (!string.IsNullOrWhiteSpace(item)) {
+                    result.PurgeSample.Add(item);
                 }
             }
 
             return result;
         }
 
-        using (_repository.SuppressQuerySoftDelete()) {
-            await foreach (var row in _repository.ListAsync(Query, ct)) {
-                using var removeSuppression = _repository.SuppressSoftDelete();
-                await _repository.RemoveAsync(row, ct);
-            }
-        }
+        string? cursor = null;
+        while (true) {
+            ct.ThrowIfCancellationRequested();
+            await using var scope = _services.CreateAsyncScope();
+            var repository = scope.ServiceProvider.GetRequiredService<IRepository<TEntity>>();
+            var mutation   = scope.ServiceProvider.GetRequiredService<IResourceMutation<TEntity>>();
 
-        await _repository.CommitAsync(ct);
+            var page = await repository.ListAsync(q => {
+                var query = Query(q);
+                if (cursor is not null) {
+                    query = query.Where(row => string.Compare(row.CanonicalName, cursor) > 0);
+                }
+
+                return query.OrderBy(row => row.CanonicalName).Take(PageSize);
+            }, ct, options).ToListAsync(ct);
+            if (page.Count == 0) {
+                break;
+            }
+
+            cursor = page[^1].CanonicalName;
+            await using var unit = repository.Begin(mutation.GetIsolationLevel(Operations.Purge));
+            foreach (var row in page) {
+                ct.ThrowIfCancellationRequested();
+                await mutation.DeleteAsync(row, unit, Operations.Purge, ct);
+            }
+
+            await unit.CommitAsync(ct);
+        }
 
         return result;
 

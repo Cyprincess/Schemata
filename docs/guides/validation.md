@@ -1,43 +1,27 @@
 # Validation
 
-Add server-side input validation with FluentValidation. Register each validator through
-`IServiceCollection.AddValidator<TValidator>()`. This guide follows [Query Caching](query-caching.md)
-and requires [Object Mapping](object-mapping.md) because it validates `StudentRequest`; Query Caching
-itself remains optional.
+Add server-side validation to the Student create and update endpoints. Start with
+[Object mapping](object-mapping.md), where `StudentRequest` separates input from the stored
+entity and exposes `UpdateMask` and `ValidateOnly`.
 
-## How it works
+## Add the validator
 
-`AddValidator<TValidator>()` is an extension on `IServiceCollection` from
-`Schemata.Validation.FluentValidation`. It:
-
-1. Registers `TValidator` as `IValidator<T>` (scoped by default).
-2. Registers `AdviceValidation<T>` and `AdviceValidationErrors<T>` so the resource pipeline runs
-   validation against any request whose type has a validator.
-
-The resource request pipeline runs validation after authorization and sanitization, before the
-request is mapped onto the entity. `AdviceValidation<T>` collects field violations;
-`AdviceValidationErrors<T>` blocks when any were found, which surfaces as a `ValidationException`
-(HTTP 422).
-
-`StudentRequest` implements `IValidation` from [Object Mapping](object-mapping.md). Its
-`ValidateOnly` property enables a dry run: a valid `validate_only` request returns HTTP 204 without
-persisting.
-
-## Add the package
-
-`Schemata.Application.Complex.Targets` already pulls in `Schemata.Validation.FluentValidation`. To
-compose packages by hand:
+`Schemata.Application.Complex.Targets` already includes `Schemata.Validation.FluentValidation`.
+If you assembled the host from individual packages, add the integration package first:
 
 ```shell
 dotnet add package --prerelease Schemata.Validation.FluentValidation
 ```
 
-## Create the validator
-
-`StudentRequestValidator.cs`:
+Create `StudentRequestValidator.cs`. Require both fields for creation. On update, validate the
+fields that the request writes: an explicit mask is authoritative, `*` selects all fields, and
+an omitted mask merges populated input.
 
 ```csharp
+using System;
 using FluentValidation;
+using Schemata.Abstractions.Entities;
+using Schemata.Common;
 
 public sealed class StudentRequestValidator : AbstractValidator<StudentRequest>
 {
@@ -45,102 +29,83 @@ public sealed class StudentRequestValidator : AbstractValidator<StudentRequest>
     {
         RuleFor(x => x.FullName)
             .NotEmpty()
-            .MaximumLength(100);
+            .MaximumLength(100)
+            .When((request, context) => WritesField(
+                request, (Operations)context.RootContextData[nameof(Operations)],
+                nameof(Student.FullName), !string.IsNullOrWhiteSpace(request.FullName)));
 
         RuleFor(x => x.Age)
-            .InclusiveBetween(1, 150);
+            .NotNull()
+            .InclusiveBetween(1, 150)
+            .When((request, context) => WritesField(
+                request, (Operations)context.RootContextData[nameof(Operations)],
+                nameof(Student.Age), request.Age.HasValue));
+    }
+
+    private static bool WritesField(StudentRequest request, Operations operation, string property, bool populated)
+    {
+        if (operation == Operations.Create) return true;
+        if (request.UpdateMask is not { } mask) return populated;
+        if (mask.Trim() == "*") return true;
+
+        foreach (var path in mask.Split(',', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries)) {
+            if (ResourceWireNameRules.ResolveClrName(typeof(Student), path) == property) return true;
+        }
+
+        return false;
     }
 }
 ```
 
-The validator targets `StudentRequest`, the `TRequest` type in the resource pipeline. Validation
-runs against the request DTO, before it is mapped onto the `Student` entity.
+The validation advisor passes the operation through `RootContextData`. The mask helper is specific to
+this flat resource. It uses the framework's member-name resolver, but the update handler still
+owns mask parsing and rejects invalid paths.
 
 ## Register the validator
 
-Add the validator inside the schema configuration:
-
-```csharp
-schema.Services.AddValidator<StudentRequestValidator>();
-```
-
-When the validator type does not directly reveal its target through its generic interface, name the
-request type explicitly:
-
-```csharp
-schema.Services.AddValidator<StudentRequest, StudentRequestValidator>();
-```
+Inside the existing `UseSchemata` callback in `Program.cs`, add
+`schema.Services.AddValidator<StudentRequestValidator>();`. The extension is in
+`Microsoft.Extensions.DependencyInjection`, already imported by Getting started's `Program.cs`.
+The resource pipeline validates the request DTO before mapping it onto the entity.
 
 ## Verify
 
-```shell
-dotnet run
-```
-
-Trigger validation errors:
+Run the host on the same address as [Getting started](getting-started.md#verify):
 
 ```shell
-curl -X POST http://localhost:5000/v1/students \
-     -H "Content-Type: application/json" \
-     -d '{"full_name":"","age":200}'
+dotnet run --no-launch-profile -- --urls http://localhost:5000
 ```
 
-Response (HTTP 422):
-
-```json
-{
-  "error": {
-    "code": 422,
-    "status": "INVALID_ARGUMENT",
-    "message": "One or more validation errors occurred.",
-    "details": [
-      {
-        "@type": "type.googleapis.com/google.rpc.ErrorInfo",
-        "reason": "VALIDATION_FAILED"
-      },
-      {
-        "@type": "type.googleapis.com/google.rpc.BadRequest",
-        "field_violations": [
-          {
-            "field": "full_name",
-            "reason": "NOT_EMPTY",
-            "description": "'Full Name' must not be empty."
-          },
-          {
-            "field": "age",
-            "reason": "INCLUSIVE_BETWEEN",
-            "description": "'Age' must be between 1 and 150."
-          }
-        ]
-      },
-      {
-        "@type": "type.googleapis.com/google.rpc.RequestInfo",
-        "request_id": "0HN7..."
-      }
-    ]
-  }
-}
-```
-
-The `reason` code is the FluentValidation error code in `UPPER_SNAKE_CASE`, per AIP-193;
-comparison operands (the `1, 150` bounds) appear in the `description` through the message
-template. Dry-run validation validates without persisting:
+Send an invalid create request and then a valid dry run:
 
 ```shell
-curl -X POST http://localhost:5000/v1/students \
-     -H "Content-Type: application/json" \
-     -d '{"full_name":"Alice","age":20,"validate_only":true}'
+curl -i http://localhost:5000/v1/students \
+  -H 'Content-Type: application/json' \
+  -d '{"full_name":"","age":200}'
+
+curl -i http://localhost:5000/v1/students \
+  -H 'Content-Type: application/json' \
+  -d '{"full_name":"Dry run student","age":20,"validate_only":true}'
+
+curl http://localhost:5000/v1/students
 ```
 
-A valid `validate_only` request returns HTTP 204; an invalid one returns the same HTTP 422 shape.
+The first request returns HTTP 422 with `error.status` set to `INVALID_ARGUMENT`. Look for
+`ErrorInfo` with reason `VALIDATION_FAILED` and domain `schemata.validation`, and `BadRequest`
+with `field_violations` for `full_name` (`NOT_EMPTY`) and `age` (`INCLUSIVE_BETWEEN`). The second
+request returns HTTP 204. The list does not contain a row created by that dry run.
+
+For an existing row, repeat the update example from [Object mapping](object-mapping.md#verify).
+An `age`-only mask leaves `full_name` untouched; a mask that selects `full_name` rejects a null
+or empty value.
 
 ## Next steps
 
-- [Identity](identity.md) — add users and login, then validate the identity request bodies
-- [Concurrency and Freshness](concurrency-and-freshness.md) — `StudentRequest` already implements `IFreshness`
-- [Filtering and Pagination](filtering-and-pagination.md) — query the list endpoint
+- [Identity](identity.md) adds sign-in and registration; those requests can also have validators.
+- [Validation reference](../documents/validation.md#selected-dispatched-requests) covers selecting
+  validation on a command, query or stream independently of resource endpoints.
 
 ## See also
 
-- [Validation reference](../documents/validation.md) — `AddValidator` internals, advisor ordering
-- [Error Model](../documents/core/error-model.md) — `ValidationException` and the HTTP 422 shape
+- [Validation reference](../documents/validation.md) covers advisor order and dry-run limits.
+- [Error model](../documents/core/error-model.md) describes structured details on HTTP and gRPC.

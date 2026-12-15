@@ -22,6 +22,18 @@ public class RabbitMqRequestOptions
     /// <summary>How long a caller waits for a reply before the request fails.</summary>
     public int RequestTimeoutMs { get; set; } = 30_000;
 
+    /// <summary>Number of unacknowledged requests the consumer processes concurrently.</summary>
+    public ushort PrefetchCount { get; set; } = 16;
+
+    /// <summary>Maximum number of open publish channels retained in the dispatcher pool.</summary>
+    public int MaxChannelPoolSize { get; set; } = 32;
+
+    /// <summary>Initial reconnect backoff delay in milliseconds when the consumer session fails.</summary>
+    public int ReconnectInitialDelayMs { get; set; } = 1000;
+
+    /// <summary>Maximum reconnect backoff delay in milliseconds when the consumer session fails.</summary>
+    public int ReconnectMaxDelayMs { get; set; } = 30_000;
+
     /// <summary>The registered bindings, keyed by wire name.</summary>
     public IReadOnlyDictionary<string, RequestBinding> Bindings => _byName;
 

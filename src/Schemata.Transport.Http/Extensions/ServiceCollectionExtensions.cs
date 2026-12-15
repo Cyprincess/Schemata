@@ -1,6 +1,10 @@
 using System.Text.Json;
 using Microsoft.AspNetCore.Http.Json;
+using Microsoft.Extensions.DependencyInjection.Extensions;
+using Microsoft.Extensions.Options;
 using Schemata.Transport.Http;
+using Schemata.Transport.Http.Linking;
+using Schemata.Core.Linking;
 
 // ReSharper disable once CheckNamespace
 namespace Microsoft.Extensions.DependencyInjection;
@@ -24,4 +28,19 @@ public static class ServiceCollectionExtensions
 
         return services;
     }
+
+    /// <summary>
+    ///     Registers the single MVC result filter that writes the RFC 8288 <c>Link</c> header from
+    ///     every registered <see cref="ILinkContributor" />.
+    /// </summary>
+    /// <param name="services">The service collection.</param>
+    /// <returns>The service collection for chaining.</returns>
+    public static IServiceCollection AddSchemataLinkHeaderShaping(this IServiceCollection services) {
+        services.TryAddScoped<HttpLinkProjector>();
+        services.TryAddEnumerable(ServiceDescriptor.Singleton<IConfigureOptions<Microsoft.AspNetCore.Mvc.MvcOptions>,
+                                                                LinkHeaderMvcOptionsSetup>());
+
+        return services;
+    }
+
 }

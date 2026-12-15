@@ -1,6 +1,5 @@
 using Microsoft.Extensions.DependencyInjection;
-using Microsoft.Extensions.DependencyInjection.Extensions;
-using Schemata.Transport.Http;
+using Schemata.Core;
 
 // ReSharper disable once CheckNamespace
 namespace Microsoft.AspNetCore.Builder;
@@ -18,20 +17,17 @@ public static class SchemataBuilderExtensions
     /// <param name="services">The service collection.</param>
     /// <returns>The service collection for chaining.</returns>
     public static IServiceCollection AddSchemataApplicationPart<T>(this IServiceCollection services) {
-        var configurator = new ApplicationPartConfigurator<T>();
-
-        services.TryAddEnumerable(ServiceDescriptor.Singleton<IApplicationPartConfigurator>(configurator));
-
+        var part = new SchemataExtensionPart<T>();
         services.AddMvcCore()
                 .ConfigureApplicationPartManager(manager => {
-                     foreach (var existing in manager.ApplicationParts) {
-                         if (existing.Name == configurator.PartName) {
-                             return;
-                         }
-                     }
+                    foreach (var existing in manager.ApplicationParts) {
+                        if (existing.Name == part.Name) {
+                            return;
+                        }
+                    }
 
-                     configurator.Configure(manager);
-                 });
+                    manager.ApplicationParts.Add(part);
+                });
 
         return services;
     }

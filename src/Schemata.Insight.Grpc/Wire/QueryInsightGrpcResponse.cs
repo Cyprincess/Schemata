@@ -1,15 +1,17 @@
 using System.Collections.Generic;
 using ProtoBuf;
+using Schemata.Transport.Grpc.Wire;
+using Schemata.Insight.Skeleton.Models;
 
 namespace Schemata.Insight.Grpc.Wire;
 
 /// <summary>The federated read query result at the gRPC edge.</summary>
 [ProtoContract]
-public sealed class QueryInsightGrpcResponse
+public sealed class QueryInsightGrpcResponse : IInsightLinkResult
 {
-    [ProtoMember(1)] public List<InsightStruct> Rows { get; set; } = new();
+    [ProtoMember(1)] public List<DynamicStruct> Rows { get; set; } = new();
 
-    [ProtoMember(2)] public List<FieldDescriptorMessage> Schema { get; set; } = new();
+    [ProtoMember(2)] public List<DynamicFieldDescriptor<FieldType>> Schema { get; set; } = new();
 
     [ProtoMember(3)] public string? NextPageToken { get; set; }
 

@@ -1,65 +1,51 @@
 # Messaging
 
-`Schemata.Messaging.Skeleton` provides one request/reply dispatcher for commands and queries. A request has one handler and one response; events remain a separate broadcast abstraction.
+Messaging dispatches a request to one handler and returns one response. Use a separate stream contract for results that need a scope across enumeration, and the [event bus](../event/overview.md) for broadcast delivery.
 
-## Packages
+## Where the code lives
 
-| Package | Role |
-| --- | --- |
-| `Schemata.Messaging.Skeleton` | Request contracts, handlers, dispatchers, `IRequestPipelineAdvisor<,>`, method envelopes, `InProcessRequestDispatcher`, and message context contracts |
-| `Schemata.Messaging.RabbitMq` | Request/reply dispatch over RabbitMQ |
+- `src/Schemata.Messaging.Skeleton/Runtime/InProcessRequestDispatcher.cs`: scoped unary dispatcher and advisor composition.
+- `src/Schemata.Messaging.Skeleton/MessageContexts.cs` and `Runtime/MessageExecutionScopeRunner.cs`: context capture and execution-scope ownership.
+- `src/Schemata.Messaging.Skeleton/Runtime/InProcessStreamDispatcher.cs`: enumeration scopes.
+- `src/Schemata.Messaging.RabbitMq/Runtime/RabbitMqRequestTransport.cs` and `RabbitMqRequestConsumerHost.cs`: broker request/reply.
 
 ## Dispatcher pipeline
 
-A module registers `InProcessRequestDispatcher` and forwards `IRequestDispatcher`, `ICommandDispatcher`, and `IQueryDispatcher` to that scoped implementation. `SendAsync` establishes one ambient `AdviceContext`, resolves exactly one `IRequestHandler<TRequest,TResponse>` at the continuation tail, and composes registered `IRequestPipelineAdvisor<TRequest,TResponse>` instances around that tail for commands and queries.
+`AddInProcessRequestDispatcher()` registers the concrete dispatcher as scoped and fills vacant `IRequestDispatcher`, `ICommandDispatcher` and `IQueryDispatcher` slots with aliases to that instance. `SendAsync` uses the dispatcher's existing provider; the call does not open a new DI scope. Commands without a result use `Unit`.
 
-```csharp
-public sealed class AuditCreateOrder
-    : IRequestPipelineAdvisor<CreateOrder, OrderResponse>
-{
-    public int Order => 0;
+| Request | Advisors before the handler |
+| --- | --- |
+| Plain `IRequest<TResponse>` | The keyed stage at `RequestPipelineStages.Validation`, if registered. Unkeyed wraps are not resolved. |
+| `ICommand`, `ICommand<TResponse>`, or `IQuery<TResponse>` | Unkeyed `IRequestPipelineAdvisor<TRequest,TResponse>` wraps in ascending `Order`, with keyed validation inserted after wraps of the same order. |
 
-    public async Task<OrderResponse> AdviseAsync(
-        AdviceContext ctx,
-        CreateOrder request,
-        RequestHandlerContinuation<OrderResponse> next,
-        CancellationToken ct = default) {
-        var response = await next(ct);
-        return response;
-    }
-}
-```
+Before segments run toward the handler; after segments unwind in reverse. A wrap can return a result or throw without invoking its continuation. An unkeyed send resolves exactly one `IRequestHandler<TRequest,TResponse>` at the continuation tail; zero or multiple registrations fail only when that tail is reached. The concrete dispatcher's keyed overload selects one keyed handler at the same tail and retains the same advisor rules. See [Validation](../validation.md) for activation.
 
-The dispatcher sorts wraps in ascending `Order`. The segment before `await next(ct)` runs before the handler. The segment after it runs while the chain unwinds in reverse order and can reshape the response. An advisor can return a response without calling `next`, or throw to terminate the dispatch. Plain `IRequest<TResponse>` requests bypass the wrap chain and invoke their handler directly.
+## Dispatch context
 
-## Ambient context
+Each dispatch creates one `AdviceContext` from its provider and passes it to wraps and the handler. A nested dispatch creates a different context, even if it uses the same provider. Pass the context explicitly to handler-local advice; it carries the service provider, not application state.
 
-The dispatcher establishes `AdviceContext` for one dispatch and restores the previous ambient value when it returns. Wrap advisors and handlers share that instance. Handler-local advisor stages continue the existing ambient context with `AdviceContext.Require()`.
+## Scoped execution
 
-`AdviceContext` carries pipeline coordination and configuration markers. Request and response payloads, cache keys, hashes, entities, and other business data stay in envelopes or advisor-local state. Insight's direct `PlanExecutor` fallback and Authorization's sign-in entry create an ambient context only when no dispatch context exists. Flow transition and source stages continue the ambient context when present.
+`MessageContexts.Capture` runs the registered propagators against the sending provider and records string-valued metadata. `CaptureAsync` handles capture from a root provider with a temporary async scope and can recapture after an execution-scope transition. Neither API serializes a DI scope or `AdviceContext`.
+
+`IMessageExecutionScopeRunner.RunAsync<T>` creates a scope through the configured factory, restores its propagators, invokes work with the final provider, then disposes the scope. A restore or body failure still triggers disposal. When both work (or restore) and cleanup fail, the runner throws `AggregateException(body, cleanup)`; a result is returned only after successful cleanup. Event delivery, RabbitMQ inbound delivery and scheduled work use this boundary. Actor callbacks and streams own their scopes directly.
 
 ## Method envelopes
 
-`ResourceMethodRequest<TEntity,TRequest,TResponse>` carries a custom method's lower-camel-case verb, optional instance name, payload, and caller principal. Resource custom methods and Flow, Report, and Scheduling method operations enter the dispatcher through this envelope. Security wrap advisors can therefore resolve the verb and resource type before a handler runs.
+`ResourceMethodRequest<TEntity,TRequest,TResponse>` carries a custom method verb, optional instance name, payload and principal into dispatch. `ResourceMethodForwardHandler` copies the principal to an inner `IRequestPrincipal` and dispatches it. Methods that need the Resource handler stages use `ResourceMethodDispatchHandler`. See [Custom methods](../resource/custom-methods.md).
 
-A domain can forward an envelope through `ResourceMethodForwardHandler<TEntity,TRequest,TResponse>`, which copies the envelope principal to an inner request that implements `IRequestPrincipal` and dispatches that request. Resource methods needing Resource handler stages use `ResourceMethodDispatchHandler` instead.
+## Scoped streams
 
-## Handler registration
-
-`InProcessRequestDispatcher` requires exactly one handler for each dispatched request closure. Zero handlers and multiple handlers throw `InvalidOperationException`. Register custom handlers behind `IRequestHandler<TRequest,TResponse>`.
-
-## Streams
-
-`InProcessStreamDispatcher` captures the caller and message context at dispatch. Each enumeration
-opens its own execution scope on the first move. Dispose the enumerator when stopping early.
-See [scoped streams](streams.md).
+`AddSchemataStreams()` installs an in-process `IStreamDispatcher`. Each started enumeration owns a fresh execution scope, and each move uses its captured principal and that scope until disposal. Register one `IStreamRequestHandler<TRequest,TItem>` per stream contract. See [Streams](streams.md) for capture, cancellation, validation and the transport adapters.
 
 ## RabbitMQ
 
-`RabbitMqRequestDispatcher` implements the same dispatcher interfaces for client-side delivery. Its consumer host invokes the resolved handler without the in-process wrap chain. Place delivery-wide policy in the receiving handler when a request can arrive through both paths.
+`AddRabbitMqRequestDispatcher` fills the same outbound slots with `TryAdd`; register it before capability defaults, and call `AddRabbitMqTransport` unless another RabbitMQ feature registers that transport. Each request type requires a wire-name binding. All scoped facades share the transport's exclusive reply queue and correlation tracker. A nonempty consumer queue name enables inbound processing: receipt creates a message execution scope and runs the concrete `InProcessRequestDispatcher`, not the outbound interface. The local pipeline applies the same plain-request or command/query advisor rules as above.
+
+The broker facade rejects unary response contracts implementing `IAsyncEnumerable<T>`. RabbitMQ supplies no stream dispatcher; HTTP and gRPC can still use the separately installed in-process stream dispatcher. Broker request/reply is independent of [event publishing](../event/providers.md#rabbitmq-provider).
 
 ## See also
 
+- [Messaging guide](../../guides/messaging.md)
 - [Advice pipeline](../core/advice-pipeline.md)
-- [Resource overview](../resource/overview.md)
-- [Flow overview](../flow/overview.md)
+- [Transport surfaces](../transport-surfaces.md)

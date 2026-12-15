@@ -1,197 +1,39 @@
-# Event
+# Events
 
-The event subsystem is a publish/subscribe and request/reply bus with an explicit wire-name
-registry, a transactional outbox, an advisor pipeline for publish and consume hooks, and pluggable
-transport backends. Every event type carries a wire name registered through
-`Schemata.Event.Skeleton.IEventTypeRegistry`. That name is what the transport routes on, what
-`EventContext.EventType` exposes, and what the `SchemataEvent.EventType` audit column stores — one
-string end to end. Publishing a type with no registration throws at the publish call.
+The event bus publishes typed notifications with stable wire names. Choose in-process fan-out when publishing should await local handlers, or the RabbitMQ provider when the producer and consumer run independently. Use [Messaging](../messaging/overview.md) for one request and one response.
 
 ## Where the code lives
 
-| Package                     | Key files                                                                                                                                                                                                                                                                                                                                                                                                                                                                                      |
-| --------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `Schemata.Messaging.Skeleton` | `IMessage.cs`, `IRequest.cs`, `IRequestHandler.cs`, `IRequestDispatcher.cs`, `MessageContext.cs`, `IMessageContextPropagator.cs`, `MessageContexts.cs` |
-| `Schemata.Event.Skeleton`   | `IEventBus.cs`, `IEvent.cs`, `IEventHandler.cs`, `IHasPendingEvents.cs`, `IEventTypeRegistry.cs`, `EventContext.cs`, `EventRouting.cs`, `IEventLifecycleObserver.cs`, `IEventOutboxPublisher.cs`, `EventOutboxMessage.cs`, `EventOutboxDelivery.cs`, `EventSourceContract.cs`, `IEventDispatchContext.cs`, `Entities/SchemataEvent.cs`, `Entities/EventState.cs`, `Entities/SchemataEventSubscription.cs`, `Advisors/IEventPublishAdvisor.cs`, `Advisors/IEventConsumeAdvisor.cs` |
-| `Schemata.Event.Foundation` | `Features/SchemataEventFeature.cs`, `Builders/EventBuilder.cs`, `Builders/EventProducerBuilder.cs`, `Builders/EventConsumerBuilder.cs`, `Extensions/SchemataBuilderExtensions.cs`, `Observers/SchemataEventAuditObserver.cs`, `EventOutboxDispatcher.cs`, `Internal/InProcessEventBus.cs`, `Internal/InProcessEventOutboxPublisher.cs`, `Internal/DefaultEventTypeRegistry.cs`, `SchemataEventSubscriptionExtensions.cs`, `Internal/HandlerResolver.cs`                                        |
-| `Schemata.Event.RabbitMq`   | `RabbitMqEventOptions.cs`, `Internal/RabbitMqEventBus.cs`, `Internal/RabbitMqConsumerHost.cs`, `Internal/RabbitMqEventOutboxPublisher.cs`, `Extensions/EventProducerBuilderRabbitMqExtensions.cs`, `Extensions/EventConsumerBuilderRabbitMqExtensions.cs`                                                                                                                                                                                                                                |
-| `Schemata.Transport.RabbitMq` | `RabbitMqConnectionOptions.cs`, `IRabbitMqConnectionProvider.cs`, `CorrelationTracker.cs`, `Internal/RabbitMqConnectionProvider.cs`, `Extensions/ServiceCollectionExtensions.cs`                                                                                                                                                                                                                                                                                                    |
+- `src/Schemata.Event.Skeleton/`: `IEvent`, `IEventBus`, `EventContext`, `IEventHandler<TEvent>` and the audit/subscription entities.
+- `src/Schemata.Event.Foundation/Builders/EventBuilder.cs` and `Features/SchemataEventFeature.cs`: registration.
+- `src/Schemata.Event.Foundation/Runtime/DefaultEventTypeRegistry.cs` and `HandlerResolver.cs`: wire names and handler selection.
+- `src/Schemata.Event.Foundation/Observers/SchemataEventAuditObserver.cs` and `SchemataEventSubscriptionExtensions.cs`: recording and subscription matching.
 
 ## Wire names
 
-A wire name is the application-configured string that publishers and consumers route on,
-independent of the CLR namespace of the type that carries it. `IEventTypeRegistry` forces an
-explicit name per type so the wire shape survives type renames, refactors, and cross-service
-deployments. `RequireName(type)` resolves `Type → wireName` at publish time and throws
-`InvalidOperationException` for an unregistered type. The default registry,
-`DefaultEventTypeRegistry`, also rejects a second registration that would map a type to a different
-name or a name to a different type.
-
-The bus resolves the name from the runtime type (`@event.GetType()`), so an event published through
-a base type or interface still routes under its own registered name and serializes its derived
-members.
+`RegisterEvent<TEvent>(name)` stages an explicit mapping for the event registry. The registry rejects empty names, a name assigned to two types, and a second name for an already registered type. Publish uses the event object's runtime type for name lookup and serialization, even when the caller supplies a base type as its generic argument. Publishing an unregistered runtime type fails. On RabbitMQ the name is the routing key; producers and consumers must agree on its payload contract.
 
 ## Startup
 
-`UseEvent()` on `SchemataBuilder` activates `Schemata.Event.Foundation.Features.SchemataEventFeature`
-(Priority `Orders.Extension + 40_000_000` = 440,000,000) and returns an `EventBuilder`. Configure by
-chaining on the returned builder:
+`schema.UseEvent()` installs the event registry, message scope services and the default audit observer. It returns an `EventBuilder`. Choose a producer to register `IEventBus` and the consumer services required by that provider. `UseHandler<TEvent,THandler>()` appends a scoped handler; it does not persist a subscription or create a broker binding. Configure JSON options and the [required repositories](providers.md) in the host.
 
-```csharp
-builder.UseSchemata(schema => {
-    schema.UseEvent()
-          .RegisterEvent<OrderPlaced>("orders/order-placed")
-          .UseProducer(p => p.UseInProcess())
-          .UseConsumer(c => c.UseInProcess())
-          .UseHandler<OrderPlaced, OrderPlacedHandler>();
-});
-```
+## Event inputs and correlation
 
-`SchemataEventFeature.ConfigureServices` registers:
+`IEventBus.PublishAsync` accepts an event, an optional source entity and optional string key/value correlation data. Source-aware overloads require an entity implementing both `ICanonicalName` and `IConcurrency`; the audit observer records its CLR type, canonical name and timestamp. The source entity is not embedded automatically in a RabbitMQ payload. Include any source identifier a remote handler needs in the event contract.
 
-1. `IEventTypeRegistry` as a singleton, built from the accumulated `EventTypeRegistryConfiguration`.
-2. `SchemataEventAuditObserver` as a scoped `IEventLifecycleObserver` (`TryAddEnumerable`).
-3. `InProcessEventOutboxPublisher` as the default `IEventOutboxPublisher` singleton.
-4. `EventOutboxDispatcher` as a singleton and a hosted service.
-
-The `IEventPublishAdvisor` and `IEventConsumeAdvisor` sockets stay open for application pipelines;
-no built-in advisor ships.
-
-## EventBuilder
-
-`Schemata.Event.Foundation.Builders.EventBuilder` is the fluent configuration surface:
-
-| Member                                        | Effect                                                                                        |
-| --------------------------------------------- | --------------------------------------------------------------------------------------------- |
-| `RegisterEvent<TEvent>(string name)`          | Maps the CLR type to a wire name via `IPostConfigureOptions<EventTypeRegistryConfiguration>`. |
-| `UseProducer(Action<EventProducerBuilder>?)`  | Configures the producer (the `IEventBus` implementation).                                     |
-| `UseConsumer(Action<EventConsumerBuilder>?)`  | Configures the consumer (subscription store, handler resolver, dispatch context).             |
-| `UseHandler<TEvent, THandler>()`              | Registers a scoped `IEventHandler<TEvent>` via `TryAddEnumerable`; multiple handlers per event type coexist.   |
-| `ConfigureRouting<TEvent>(EventRouting)`      | Sets the per-type `EventRouting` mode.                                                        |
-
-## IEventBus
-
-```csharp
-public interface IEventBus
-{
-    Task PublishAsync<TEvent>(TEvent @event, CancellationToken ct = default)
-        where TEvent : IEvent;
-
-    Task PublishAsync<TEvent>(TEvent @event, object sourceEntity, CancellationToken ct = default)
-        where TEvent : IEvent;
-
-}
-```
-
-**The bus is broadcast-only.** `IEvent` extends `IMessage`, and request/reply — `IRequest<TResponse>`,
-`IRequestHandler<TRequest, TResponse>`, `IRequestDispatcher` — lives in `Schemata.Messaging.Skeleton`
-instead. A request is a message, not an event, so request/reply is usable without taking on the event
-domain at all. See [Messaging](../messaging/overview.md).
-
-`PublishAsync` is fire-and-forget (one-to-many). It does not run handlers inline: it records an
-outbox audit row and returns. The `EventOutboxDispatcher` drains that row and invokes handlers. See
-[Dispatch Pipeline](dispatch-pipeline.md).
-
-The `(@event, sourceEntity, ct)` overload attaches an originating business entity to the publish.
-`sourceEntity` must implement both `Schemata.Abstractions.Entities.ICanonicalName` and
-`IConcurrency`; `EventSourceContract.Ensure` throws `InvalidOperationException` naming the
-offending type otherwise. The audit observer captures the
-source's `CanonicalName` and concurrency `Timestamp` onto the `SchemataEvent` row so consumers can
-compare the publish snapshot against the source's current state.
-
-All three calls require the type registered in `IEventTypeRegistry` first.
-
-## EventContext
-
-`Schemata.Event.Skeleton.EventContext` is the per-dispatch carrier passed to advisors and observers:
-
-| Member                        | Description                                                                                 |
-| ----------------------------- | ------------------------------------------------------------------------------------------- |
-| `IEvent Event`                | The dispatched event instance.                                                              |
-| `string EventType`            | Wire-format name; also the routing key and the persisted `SchemataEvent.EventType`.         |
-| `string? Payload`             | Serialized event body for audit and transport.                                              |
-| `string? CorrelationId`       | End-to-end correlation identifier.                                                          |
-| `SchemataEvent? Record`       | Audit row attached by the audit observer on publish.                                        |
-| `bool RequiresOutboxDelivery` | Set by the bus when delivery runs through a durable broker; drives the initial audit state. |
-| `object? Source`              | Optional originating business entity from the source-entity overload.                       |
-| `object? Result`              | Handler outcome (request response or publish acknowledgement).                              |
-| `Exception? Exception`        | Exception thrown by the handler, if any.                                                    |
-
-## SchemataEvent audit entity
-
-`Schemata.Event.Skeleton.Entities.SchemataEvent` (`[Table("SchemataEvents")]`,
-`[CanonicalName("events/{event}")]`) implements `IIdentifier`, `ICanonicalName`, `IConcurrency`,
-`ISourceReference`, and `ITimestamp`:
-
-| Column            | Description                                                 |
-| ----------------- | ----------------------------------------------------------- |
-| `EventType`       | Wire-format name.                                           |
-| `Payload`         | Serialized event body.                                      |
-| `State`           | `EventState` lifecycle value.                               |
-| `CorrelationId`   | Correlation identifier copied from the context.             |
-| `ResponsePayload` | Serialized handler response (request/reply).                |
-| `RecentError`     | Last error from a failed handler dispatch.                  |
-| `RetryCount`      | Number of outbox redelivery attempts.                       |
-| `SourceType`      | CLR full name of the source business entity.                |
-| `Source`          | Canonical name of the source entity.                        |
-| `SourceTimestamp` | Concurrency token captured from the source at publish time. |
-
-### EventState
-
-```csharp
-public enum EventState
-{
-    Recorded   = 0,  // accepted by the transport or dispatched in-process; awaiting consume
-    Succeeded  = 1,  // the handler completed successfully
-    Failed     = 2,  // the handler threw
-    Pending    = 3,  // outbox row awaiting broker delivery or retry
-    Publishing = 4,  // an outbox dispatcher has claimed the row and is publishing it
-}
-```
-
-Ordinals are persisted; the enum is append-only.
-
-## EventRouting
-
-```csharp
-public enum EventRouting
-{
-    Broadcast,           // every matched handler receives the event
-    CompetingConsumers,  // exactly one matched handler receives the event
-}
-```
-
-The default is `Broadcast`. Set per type with `EventBuilder.ConfigureRouting<TEvent>(routing)`,
-stored in `IEventTypeRegistry` alongside the wire name, and read back through `GetRouting`.
+`EventContext` exposes the wire name, event payload, dispatch correlation ID, optional subscription correlation metadata, source, audit record and outcome. Subscription correlation metadata is distinct from the generated dispatch ID that ties a RabbitMQ delivery back to its producer's audit row.
 
 ## Extension points
 
-- Implement `IEventPublishAdvisor` (`TryAddEnumerable`) for publish-time hooks: header injection,
-  encryption, or short-circuit via `Block`/`Handle`.
-- Implement `IEventConsumeAdvisor` (`TryAddEnumerable`) for consume-time hooks: metrics or
-  dead-letter routing.
-- Implement `IEventLifecycleObserver` (`TryAddEnumerable`) to react to settled publish/deliver/consume
-  transitions alongside the built-in audit observer.
-- Implement `IEventBus` (scoped) to replace the transport.
-- Implement `IEventOutboxPublisher` (singleton) to replay outbox rows over a custom broker.
-- Durable subscriptions persist through `IRepository<SchemataEventSubscription>`; point the
-  repository provider at a different store to relocate them.
+Use `IEventPublishAdvisor` and `IEventConsumeAdvisor` for provider-specific dispatch stages, and `IEventLifecycleObserver` for publish or outcome side effects. `ConfigureRouting<TEvent>(EventRouting.CompetingConsumers)` chooses the first eligible local handler rather than broadcasting to all local candidates. The setting does not change broker topology or queue competing-consumer behavior. See the [dispatch pipeline](dispatch-pipeline.md) for ordering and the differences between providers.
 
 ## Caveats
 
-- `PublishAsync` does not invoke handlers before it returns. Handlers run when the outbox dispatcher
-  drains the row, so delivery is asynchronous and at-least-once; handlers must be idempotent.
-- `RequireName(type)` throws for unregistered types. Register every event type used in
-  `PublishAsync` during startup.
-- The source-entity overload throws before publishing if the source does not implement both
-  `ICanonicalName` and `IConcurrency`.
-- `UseHandler` registrations accumulate (`TryAddEnumerable`): several `IEventHandler<TEvent>`
-  implementations for one event all run (fan-out, or first-wins under `CompetingConsumers` routing).
-- `SchemataEvent.EventType` stores the wire name. Queries against this column key on that string,
-  not on a CLR type.
+The built-in audit records observability data, not queued work. Supply an audit resource name independent of the event wire name. Neither provider guarantees a business commit and a publish succeed together. If a caller needs to observe a response or needs durable retry, choose an explicit response or delivery mechanism instead of relying on event audit state.
 
 ## See also
 
-- [Dispatch Pipeline](dispatch-pipeline.md)
+- [Event bus guide](../../guides/event-bus.md)
+- [Dispatch pipeline](dispatch-pipeline.md)
 - [Providers](providers.md)
-- [Scheduling Event Integration](../scheduling/event-integration.md)
+- [Publish after commit](../../cookbook/domain-events.md)

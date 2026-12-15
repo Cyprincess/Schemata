@@ -6,12 +6,17 @@ using Schemata.Abstractions.Exceptions;
 using Schemata.Flow.Skeleton.Models;
 using Schemata.Flow.Skeleton.Runtime;
 using Schemata.Flow.Skeleton.Utilities;
+using Schemata.Flow.Skeleton;
 
 namespace Schemata.Flow.StateMachine;
 
 /// <summary>Validates BPMN definitions supported by the single-token state machine engine.</summary>
 public static class StateMachineValidator
 {
+    static StateMachineValidator() {
+        FlowLocalization.EnsureRegistered();
+    }
+
     /// <summary>Validates a process definition against the state machine engine constraints.</summary>
     public static void Validate(ProcessDefinition definition) {
         ProcessStructureValidator.ValidateElementNames(definition);
@@ -64,7 +69,7 @@ public static class StateMachineValidator
     private static void ValidateUnsupportedShapes(ProcessDefinition definition) {
         foreach (var element in definition.AllElements) {
             var unsupported = element is AdHocSubProcess
-                           || element is FlowEvent { Definition: LinkDefinition or MultipleDefinition };
+                           || element is FlowEvent { Definition: LinkDefinition or MultipleDefinition or ParallelDefinition };
             if (unsupported) {
                 throw new InvalidOperationException($"State machine definition shape '{element.GetType().Name}' is not supported.");
             }
@@ -80,14 +85,14 @@ public static class StateMachineValidator
 
         if (outgoing.Count == 0) {
             throw new FailedPreconditionException(
-                SchemataResources.STATE_MACHINE_EVENT_GATEWAY_NO_OUTGOING,
+                FlowResources.STATE_MACHINE_EVENT_GATEWAY_NO_OUTGOING,
                 new Dictionary<string, string?> { ["name"] = gateway.Name });
         }
 
         foreach (var flow in outgoing) {
             if (flow.Target is not FlowEvent { Position: EventPosition.IntermediateCatch }) {
                 throw new FailedPreconditionException(
-                    SchemataResources.STATE_MACHINE_EVENT_GATEWAY_TARGET,
+                    FlowResources.STATE_MACHINE_EVENT_GATEWAY_TARGET,
                     new Dictionary<string, string?> { ["name"] = gateway.Name });
             }
         }
@@ -97,7 +102,7 @@ public static class StateMachineValidator
         var outgoing = definition.Flows.Where(sf => sf.Source == gateway).ToList();
         if (outgoing.Count == 0) {
             throw new FailedPreconditionException(
-                SchemataResources.STATE_MACHINE_EXCLUSIVE_GATEWAY_NO_OUTGOING,
+                FlowResources.STATE_MACHINE_EXCLUSIVE_GATEWAY_NO_OUTGOING,
                 new Dictionary<string, string?> { ["name"] = gateway.Name });
         }
     }
@@ -105,14 +110,14 @@ public static class StateMachineValidator
     private static void ValidateBoundaryEvent(ProcessDefinition definition, FlowEvent boundary) {
         if (boundary.AttachedTo is null) {
             throw new FailedPreconditionException(
-                SchemataResources.STATE_MACHINE_BOUNDARY_UNATTACHED,
+                FlowResources.STATE_MACHINE_BOUNDARY_UNATTACHED,
                 new Dictionary<string, string?> { ["name"] = boundary.Name });
         }
 
         var attachedActivity = definition.Elements.OfType<Activity>().FirstOrDefault(a => a == boundary.AttachedTo);
         if (attachedActivity is null) {
             throw new FailedPreconditionException(
-                SchemataResources.STATE_MACHINE_BOUNDARY_UNKNOWN_ACTIVITY,
+                FlowResources.STATE_MACHINE_BOUNDARY_UNKNOWN_ACTIVITY,
                 new Dictionary<string, string?> { ["name"] = boundary.Name });
         }
 
@@ -123,7 +128,7 @@ public static class StateMachineValidator
         var outgoing = definition.Flows.Where(sf => sf.Source == boundary).ToList();
         if (outgoing.Count != 1) {
             throw new FailedPreconditionException(
-                SchemataResources.STATE_MACHINE_BOUNDARY_OUTGOING_REQUIRED,
+                FlowResources.STATE_MACHINE_BOUNDARY_OUTGOING_REQUIRED,
                 new Dictionary<string, string?> { ["name"] = boundary.Name });
         }
     }
@@ -134,14 +139,14 @@ public static class StateMachineValidator
 
         if (outgoing.Count == 0) {
             throw new FailedPreconditionException(
-                SchemataResources.STATE_MACHINE_CATCH_EVENT_NO_OUTGOING,
+                FlowResources.STATE_MACHINE_CATCH_EVENT_NO_OUTGOING,
                 new Dictionary<string, string?> { ["name"] = catchEvent.Name });
         }
 
         foreach (var flow in incoming) {
             if (flow.Source is not EventBasedGateway) {
                 throw new FailedPreconditionException(
-                    SchemataResources.STATE_MACHINE_CATCH_EVENT_GATEWAY_REQUIRED,
+                    FlowResources.STATE_MACHINE_CATCH_EVENT_GATEWAY_REQUIRED,
                     new Dictionary<string, string?> { ["name"] = catchEvent.Name });
             }
         }
@@ -152,7 +157,7 @@ public static class StateMachineValidator
 
         if (outgoing.Count == 0) {
             throw new FailedPreconditionException(
-                SchemataResources.STATE_MACHINE_ACTIVITY_NO_OUTGOING,
+                FlowResources.STATE_MACHINE_ACTIVITY_NO_OUTGOING,
                 new Dictionary<string, string?> { ["name"] = activity.Name });
         }
 
@@ -164,19 +169,19 @@ public static class StateMachineValidator
 
         if (hasDirectActivity && hasGateway) {
             throw new FailedPreconditionException(
-                SchemataResources.STATE_MACHINE_ACTIVITY_MIXED_GATEWAY,
+                FlowResources.STATE_MACHINE_ACTIVITY_MIXED_GATEWAY,
                 new Dictionary<string, string?> { ["name"] = activity.Name });
         }
 
         if (hasEndEvent && (hasGateway || hasDirectActivity)) {
             throw new FailedPreconditionException(
-                SchemataResources.STATE_MACHINE_ACTIVITY_MIXED_END,
+                FlowResources.STATE_MACHINE_ACTIVITY_MIXED_END,
                 new Dictionary<string, string?> { ["name"] = activity.Name });
         }
 
         if (directActivities.Count > 1) {
             throw new FailedPreconditionException(
-                SchemataResources.STATE_MACHINE_ACTIVITY_MULTIPLE_DIRECT,
+                FlowResources.STATE_MACHINE_ACTIVITY_MULTIPLE_DIRECT,
                 new Dictionary<string, string?> { ["name"] = activity.Name });
         }
     }

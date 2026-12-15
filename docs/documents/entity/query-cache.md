@@ -1,6 +1,9 @@
-# Query Cache
+# Query cache
 
-The `Schemata.Entity.Cache` package adds transparent query caching and automatic eviction to the repository layer. Results are serialized to JSON and stored in `ICacheProvider`. Cache keys are derived deterministically from the LINQ expression tree. Eviction runs after a successful repository commit through the committed advisor pipeline.
+`Schemata.Entity.Cache` caches repository scalar results as JSON in `ICacheProvider` and invalidates
+them after committed writes. It covers `FirstOrDefaultAsync`, `SingleOrDefaultAsync`, `AnyAsync`,
+`CountAsync`, and `LongCountAsync`. `ListAsync` streams rows without scalar query/result advisors;
+count estimates and original-state reads also bypass this cache.
 
 ## Where the code lives
 
@@ -9,9 +12,10 @@ The `Schemata.Entity.Cache` package adds transparent query caching and automatic
 | `AdviceQueryCache<,,>`        | `src/Schemata.Entity.Cache/Advisors/AdviceQueryCache.cs`                      |
 | `AdviceResultCache<,,>`       | `src/Schemata.Entity.Cache/Advisors/AdviceResultCache.cs`                     |
 | `AdviceCommittedEvictCache<>` | `src/Schemata.Entity.Cache/Advisors/AdviceCommittedEvictCache.cs`             |
-| `ReverseIndex`                | `src/Schemata.Entity.Cache/ReverseIndex.cs`                                   |
+| `CacheGeneration<TEntity>`    | `src/Schemata.Entity.Cache/CacheGeneration.cs`                                |
 | `Stringizing`                 | `src/Schemata.Entity.Cache/Stringizing.cs`                                    |
-| `Evaluator.PartialEval`       | `src/Schemata.Common/Evaluator.cs` (shared)                                   |
+| Result key composition | `src/Schemata.Entity.Cache/Extensions/QueryContextExtensions.cs` |
+| Provider identity hashing | `src/Schemata.Entity.Repository/QueryCacheKey.cs` |
 | `SchemataQueryCacheOptions`   | `src/Schemata.Entity.Cache/SchemataQueryCacheOptions.cs`                      |
 | `UseQueryCache` extension     | `src/Schemata.Entity.Cache/Extensions/SchemataRepositoryBuilderExtensions.cs` |
 
@@ -22,122 +26,141 @@ The `Schemata.Entity.Cache` package adds transparent query caching and automatic
 **Interface:** `IRepositoryQueryAdvisor<TEntity, TResult, T>`
 **Order:** 100,000,000 (`SchemataConstants.Orders.Base`)
 
-Runs before the query executes against the database. On a cache hit, sets `context.Result` and returns `AdviseResult.Handle`, short-circuiting database execution entirely.
+Runs before the query executes against the database. On a hit, sets `context.Result` and returns
+`AdviseResult.Handle` to skip database execution and the result advisors.
 
 **Steps:**
 
-1. If `QueryCacheSuppressed` is in the advice context, or `context.HasOpenWriteUnitOfWork` is set
-   (the repository is enlisted or holds an implicit write unit of work with pending changes), returns
-   `Continue` — uncommitted state never satisfies a cache read.
+1. If `context.Options.IgnoreCache` is set, or `context.HasOpenWriteUnitOfWork` is set,
+   returns `Continue`. Every active implicit or explicitly joined unit of work bypasses shared
+   reads, including a repository that joined before performing any local writes.
 2. Calls `context.ToCacheKey()` to derive the cache key from the query expression. If the key is null or whitespace, returns `Continue`.
-3. Calls `ICacheProvider.GetAsync(key)`. On a cache miss (null bytes), returns `Continue`.
-4. Deserializes the bytes via `JsonSerializer.Deserialize<T>`. If deserialization returns null, returns `Continue`.
-5. Sets `context.Result = result` and returns `Handle`.
+3. Reads the entity-and-source generation from `ICacheProvider`. If absent, it attempts to add a
+   fresh random token and reads back the stored token. If still absent, it returns `Continue`.
+4. Reads the versioned result key. On a hit, sets `context.Result` and returns `Handle`. On a miss
+   or a JSON null result, records the generation-bound key against this `QueryContext` for the
+   result advisor and returns `Continue`.
 
 ### AdviceResultCache
 
 **Interface:** `IRepositoryResultAdvisor<TEntity, TResult, T>`
 **Order:** 100,000,000 (`SchemataConstants.Orders.Base`)
 
-Runs after the query executes and `context.Result` is populated. Stores the result in the cache and, for single-entity results, records the cache key in the reverse index.
+Runs after the query executes and `context.Result` is populated. Stores the result under the generation captured before database execution.
 
 **Steps:**
 
-1. If `QueryCacheSuppressed` is in the advice context, or `context.HasOpenWriteUnitOfWork` is set,
+1. If `context.Options.IgnoreCache` is set, or `context.HasOpenWriteUnitOfWork` is set,
    returns `Continue` — uncommitted results are never written to the cache.
 2. If `context.Result` is null, returns `Continue`.
-3. Calls `context.ToCacheKey()`. If null or whitespace, returns `Continue`.
-4. Serializes `context.Result` via `JsonSerializer.SerializeToUtf8Bytes` and calls `ICacheProvider.SetAsync` with `SlidingExpiration = SchemataQueryCacheOptions.Ttl` (default 5 minutes).
-5. If `context.Result is TEntity entity`, calls `ReverseIndex.BuildKey(typeof(TEntity), entity)` and adds the query cache key to the reverse index set via `ICacheProvider.CollectionAddAsync`.
-6. Returns `Continue`.
+3. Uses the snapshot captured by the query advisor. If this context has no snapshot, skips the fill; reading the current generation here could publish old data into a post-commit generation.
+4. Serializes `context.Result` via `JsonSerializer.SerializeToUtf8Bytes` and calls `ICacheProvider.SetAsync` with `AbsoluteExpirationRelativeToNow = SchemataQueryCacheOptions.Ttl` (default 5 minutes).
+5. Returns `Continue`.
 
-Only single-entity results (where `T == TEntity`) are reverse-indexed. Aggregate queries (`AnyAsync`, `CountAsync`, `LongCountAsync`) and projections (`Select` into a DTO) are cached but not reverse-indexed.
+Single entities, aggregate queries (`AnyAsync`, `CountAsync`, `LongCountAsync`), and projections all share their root entity type's generation.
 
 ### AdviceCommittedEvictCache
 
 **Interface:** `IRepositoryCommittedAdvisor<TEntity>`
 **Order:** 900,000,000 (`SchemataConstants.Orders.Max`)
 
-Runs after a standalone repository commit or unit-of-work commit succeeds. It receives a `CommitChanges<TEntity>` snapshot and evicts cache entries for updated and removed entities. Added entities are ignored.
+Runs after a standalone repository commit or unit-of-work commit succeeds, once per committing
+repository enlistment that staged at least one write. The notification is type-level — it carries
+no entity snapshot, so a commit with no writes never runs it.
 
 **Steps:**
 
-1. If `SchemataQueryCacheOptions.EvictionEnabled` is `false`, or if `QueryCacheEvictionSuppressed` is in the advice context, returns `Continue`.
-2. Iterates `changes.Updated` and `changes.Removed`.
-3. For each entity, calls `ReverseIndex.BuildKey(typeof(TEntity), entity)`.
-4. Reads all cache keys from the reverse index set via `ICacheProvider.CollectionMembersAsync`, calls `ICacheProvider.RemoveAsync` for each, then clears the reverse index set via `ICacheProvider.CollectionClearAsync`.
-5. Returns `Continue`.
+1. If the commit carries `IgnoreCacheEviction`, returns `Continue`.
+2. Publishes a fresh random generation token with `ICacheProvider.SetAsync`, with no expiration.
+3. Returns `Continue`.
 
-## Reverse index
+## Entity-type generations
 
-The reverse index maps `(entity type, primary key)` to the set of cache keys that contain a result for that entity. It enables precise eviction: when an entity is updated or removed, only the cache entries that contain that specific entity are evicted.
+`CacheGeneration<TEntity>` hashes the `generation` discriminator and the assembly-qualified entity
+type, adding the `IRepositorySource.SourceKey` when the repository identifies a source. A repository
+without a source contract uses the entity-only generation; a source contract that returns a blank
+identity disables both caching and eviction for that repository. Result keys include the
+generation key, its captured token and the expression-derived key. All use the selected cache
+outlet's namespace.
 
-**Key format:** `{entityType.FullName}\x1e{primaryKey}` passed through `ToCacheKey(SchemataConstants.Keys.Entity)`, which hashes the string and prefixes it with the Schemata domain marker.
+The generation is captured before database execution. A pre-commit query can fill its old
+generation after a commit, but later queries that read the new generation cannot select that
+result. Adding a row invalidates counts and projections as well as entity reads for the same
+root type, source and outlet.
 
-For single-column primary keys, the key value is formatted via `IFormattable.ToString(null, InvariantCulture)` or `ToString()`. For composite keys, values are joined with `\x1f` (ASCII Unit Separator).
+Each initialization or invalidation publishes a unique token only once. Concurrent invalidations can abandon freshly cached results and cause additional misses, but cannot restore an old generation. Initialization uses `TryAddAsync` followed by a read of the stored token. Database execution starts after the query captures the stored token.
 
-`ReverseIndex.BuildKey` returns `null` when no key properties can be resolved (no `[PrimaryKey]` attribute and no `IIdentifier.Uid` property); the result is cached but not reverse-indexed and expires only via TTL.
+Generation metadata stays unexpired. Losing or removing it causes a fresh random token to be created, never a reusable default. Result entries have a bounded absolute lifetime, so abandoned generations age out even under repeated access.
 
 ## Cache key generation
 
-Cache keys for queries are derived from the LINQ expression tree:
+Cache keys combine provider command identity with the query's structural identity:
 
-1. `Evaluator.PartialEval` (from `Schemata.Common`, invoked by `Stringizing` with a cache-specific predicate that keeps composite nodes structural) folds captured local variables and other closed sub-expressions to constants, so different values of a captured variable produce different keys.
-2. `Stringizing.ToString(expression)` walks the evaluated expression tree and produces a deterministic string. Lambda parameters are renamed `_p0`, `_p1`, … in discovery order, and `IFormattable` values use the invariant culture, so equivalent queries stringize identically. Custom (`ExpressionType.Extension`) nodes are treated as opaque: the walk does not descend into them.
-3. The return type's `typeof(T).FullName` is appended, separated by `\x1e` (ASCII Record Separator).
-4. The combined string is hashed (CityHash128) and prefixed with the Schemata framework GUID and the `entity` domain marker via `ToCacheKey`.
+1. The repository implements `IQueryCacheKeyProvider`. EF Core translates the query with
+   `CreateDbCommand`; LinqToDB uses `ToSqlQuery` with parameter inlining disabled. The key includes
+   the provider, data-source identity, SQL, and ordered parameter names, database types, and values.
+2. `QueryCacheKey.Create` encodes supported scalar and scalar-array values with type and length
+   boundaries, then hashes the material with SHA-256 over its exact UTF-16 code units, so distinct
+   strings that differ only in unpaired surrogates produce distinct keys. Connection strings and
+   parameter values stay out of the returned key. Unsupported parameter values disable caching
+   for that query.
+3. `Stringizing.ToStructure` adds the LINQ structure, including client projection member/method
+   identities and captured field values. Partial evaluation preserves calls, property reads,
+   constructors, user operators, and byref-like expressions. One provider root is represented by
+   an opaque marker alongside the provider key; additional extension nodes and unsupported shapes
+   disable caching rather than using a debug-string fallback.
+4. `QueryContext.Operation` distinguishes `FirstOrDefault`, `SingleOrDefault`, `Any`, `Count`, and
+   `LongCount`. The result type is included, so a cached first result cannot bypass a later
+   single-result cardinality check.
+5. The combined identity is hashed through `ToCacheKey` and paired with the root entity generation.
 
-Two queries that produce the same LINQ expression tree and target the same return type share a cache key.
+Repositories without `IQueryCacheKeyProvider`, non-relational EF providers, and ephemeral SQLite
+connections bypass both cache reads and fills. File-backed relational queries retain caching.
+Applications whose connection session or interceptors change query meaning independently of the
+captured identity must suppress caching for those operations. Cross-entity invalidation retains
+the root-entity limitation described below.
 
 ## Commit-time eviction
 
-Eviction runs after the database commit succeeds. This ordering closes the window where concurrent readers could repopulate the cache with pre-update data after an early eviction but before the database commit.
+Eviction runs after the database commit succeeds. Once the generation write completes, later queries cannot select entries from an earlier generation, including entries filled late by pre-commit readers. A query already in flight may still return the data it read before that boundary.
 
 If the transaction rolls back, committed advisors do not run. The cache retains the pre-mutation entries until TTL expires.
 
-## Options
+`RepositoryBase<TEntity>.HasOpenWriteUnitOfWork` follows active enlistment in `_writeUnitOfWork`
+and repository completion/disposal. Both cache advisors read this same lifecycle state; the
+per-call write sequence only determines mutation results and type-level commit notifications.
+An explicitly joined read-only repository therefore bypasses cached results produced outside
+the transaction and cannot fill the shared generation with its transaction's rows.
 
-`SchemataQueryCacheOptions` (configured via `UseQueryCache(o => ...)`):
+All repository type-level commit sinks run in `CommitOrders.Repository`, before resource and
+domain callbacks. A callback using a fresh repository runs after generation publication was
+attempted. See [Reopening after commit](../repository/unit-of-work.md#reopening-after-commit)
+for reuse of enlisted repositories.
 
-| Property          | Type       | Default   | Description                                                                                                           |
-| ----------------- | ---------- | --------- | --------------------------------------------------------------------------------------------------------------------- |
-| `Ttl`             | `TimeSpan` | 5 minutes | Sliding expiration for cached results and reverse-index entries.                                                      |
-| `EvictionEnabled` | `bool`     | `true`    | When `false`, committed eviction is skipped. Query and result advisors remain active; entries live until TTL expires. |
+Cache bypass preserves each provider's query behavior. LinqToDB executes repository writes in
+its open SQL transaction, so another repository joined to that context can query those writes.
+EF Core stages changes in its shared change tracker until the commit-time `SaveChangesAsync`.
+Scalar SQL queries and projections before that save read database values; tracking queries may
+return tracked instances. Queries never trigger a framework save. A consumer that explicitly
+opens a SQL transaction and saves the shared `IUnitOfWork<TContext>.Context` can query those
+flushed transaction values through any enlisted repository, with cache reads and fills still
+bypassed. That consumer owns completion of its explicitly opened SQL transaction.
 
-## Suppression
+## Extension points
 
-| Method                                    | Marker                         | Effect                                            |
-| ----------------------------------------- | ------------------------------ | ------------------------------------------------- |
-| `repository.SuppressQueryCache()`         | `QueryCacheSuppressed`         | Skips `AdviceQueryCache` and `AdviceResultCache`. |
-| `repository.SuppressQueryCacheEviction()` | `QueryCacheEvictionSuppressed` | Skips `AdviceCommittedEvictCache`.                |
-
-Scope a suppression with `using`:
-
-```csharp
-using (repository.SuppressQueryCache())
-{
-    var fresh = await repository.FirstOrDefaultAsync<Book>(q => q.Where(b => b.Uid == id), ct);
-}
-```
-
-## Registration
-
-```csharp
-services.AddRepository<Student, EfCoreRepository<AppDbContext, Student>>()
-        .UseQueryCache(o => o.Ttl = TimeSpan.FromMinutes(10));
-```
-
-`UseQueryCache` registers query, result, and committed eviction advisors as open-generic scoped services and registers `SchemataQueryCacheOptions`. A concrete `ICacheProvider` must be registered separately.
+See [repository caching](../repository/caching.md) to activate the advisors, set the result TTL,
+and select per-operation bypass rules. Implement `IQueryCacheKeyProvider` for a custom
+repository that can supply a safe, stable identity for its command and backing source.
 
 ## Caveats
 
-- Rollback skips eviction. If the database transaction rolls back, committed advisors do not run and stale cache entries remain until TTL expires.
-- Aggregate queries and projections are cached but not reverse-indexed. They expire only via TTL.
-- `DistributedCacheProvider` collection operations are single-process safe. For multi-process deployments use `RedisCacheProvider`.
-- Cache and database commits are not atomic together. A crash between database commit and cache eviction leaves stale entries until TTL expires.
+- Rollback skips invalidation because the database changes were not committed.
+- Invalidation covers the query's root entity type. Queries depending on changes to other entity types need application-managed cache suppression or another invalidation policy.
+- Processes must share the same provider backing store and consistent key reads/writes for cross-process invalidation. Process-local caches remain independent.
+- Cache and database commits are not atomic together. A crash or cache failure between database commit and generation publication can leave old entries selectable until their absolute TTL expires. Generation publication failures propagate to the caller.
 
 ## See also
 
-- [caching/overview.md](../caching/overview.md) — `ICacheProvider` abstraction and provider selection
+- [caching/overview.md](../caching/overview.md) — `ICacheProvider` contract and provider selection
 - [repository/caching.md](../repository/caching.md) — `UseQueryCache()` registration and options
 - [repository/unit-of-work.md](../repository/unit-of-work.md) — the committed pipeline that drives eviction

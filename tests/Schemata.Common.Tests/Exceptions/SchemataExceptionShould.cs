@@ -115,10 +115,10 @@ public class SchemataExceptionShould
         var exception = new SchemataException(400, ErrorCodes.InvalidArgument) {
             Details = [
                 new ErrorInfoDetail {
-                    Reason   = SchemataResources.INVALID_UPDATE_MASK,
+                    Reason   = SchemataResources.INVALID_PARENT,
                     Metadata = new() {
-                        ["reason"] = "it is read-only",
-                        ["path"]   = "title",
+                        ["extra"]  = "ignored",
+                        ["parent"] = "publishers/1",
                     },
                 },
             ],
@@ -127,7 +127,7 @@ public class SchemataExceptionShould
         var details = GetDetails(exception.CreateErrorResponse(locale: "en-US"));
 
         var localized = Assert.Single(details.OfType<LocalizedMessageDetail>());
-        Assert.Equal("The update_mask path 'title' is invalid: it is read-only.", localized.Message);
+        Assert.Equal("The parent 'publishers/1' is invalid.", localized.Message);
     }
 
     [Fact]
@@ -135,9 +135,9 @@ public class SchemataExceptionShould
         var exception = new SchemataException(400, ErrorCodes.InvalidArgument) {
             Details = [
                 new ErrorInfoDetail {
-                    Reason   = SchemataResources.INVALID_UPDATE_MASK,
+                    Reason   = SchemataResources.INVALID_PARENT,
                     Metadata = new() {
-                        ["path"] = "title",
+                        ["other"] = "value",
                     },
                 },
             ],
@@ -146,18 +146,18 @@ public class SchemataExceptionShould
         var details = GetDetails(exception.CreateErrorResponse(locale: "en-US"));
 
         var localized = Assert.Single(details.OfType<LocalizedMessageDetail>());
-        Assert.Equal("The update_mask path 'title' is invalid: {reason}.", localized.Message);
+        Assert.Equal("The parent '{parent}' is invalid.", localized.Message);
     }
 
     [Fact]
     public void CreateErrorResponse_PositionalTemplate_UsesMetadataInsertionOrder() {
-        var exception = new SchemataException(404, ErrorCodes.NotFound) {
+        var exception = new SchemataException(400, ErrorCodes.InvalidArgument) {
             Details = [
                 new ErrorInfoDetail {
-                    Reason   = SchemataResources.NAMED_NOT_FOUND,
+                    Reason   = SchemataResources.CONVERSION_FAILED,
                     Metadata = new() {
-                        ["type"] = "Book",
-                        ["name"] = "Hugo",
+                        ["value"] = "abc",
+                        ["type"]  = "Int32",
                     },
                 },
             ],
@@ -166,13 +166,12 @@ public class SchemataExceptionShould
         var details = GetDetails(exception.CreateErrorResponse(locale: "en-US"));
 
         var localized = Assert.Single(details.OfType<LocalizedMessageDetail>());
-        Assert.Equal("Book 'Hugo' not found.", localized.Message);
+        Assert.Equal("Unable to convert 'abc' to Int32.", localized.Message);
     }
 
     [Fact]
     public void CreateErrorResponse_MissingErrorInfo_LocalizesAutoInsertedInternal() {
-        var exception = new SchemataException(500, ErrorCodes.Internal);
-        exception.Details = [];
+        var exception = new SchemataException(500, ErrorCodes.Internal) { Details = [] };
 
         var details = GetDetails(exception.CreateErrorResponse(locale: "en-US"));
 

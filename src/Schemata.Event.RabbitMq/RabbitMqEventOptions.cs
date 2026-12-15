@@ -13,11 +13,8 @@ public class RabbitMqEventOptions
     /// <summary>Exchange type (<c>topic</c>, <c>direct</c>, <c>fanout</c>, <c>headers</c>).</summary>
     public string ExchangeType { get; set; } = "topic";
 
-    /// <summary>Queue the consumer host declares and binds to <see cref="ExchangeName"/>.</summary>
+    /// <summary>Queue the consumer host declares and binds to <see cref="ExchangeName" />.</summary>
     public string QueueName { get; set; } = "schemata.consumer";
-
-    /// <summary>Request/response wait-for-reply timeout in milliseconds.</summary>
-    public int RequestTimeoutMs { get; set; } = 30000;
 
     /// <summary>
     ///     Number of messages the broker may deliver before the consumer must acknowledge.
@@ -34,4 +31,10 @@ public class RabbitMqEventOptions
 
     /// <summary>Optional routing key for the dead-letter exchange. Empty preserves the original routing key.</summary>
     public string DeadLetterRoutingKey { get; set; } = string.Empty;
+
+    /// <summary>Initial reconnect backoff delay in milliseconds when the consumer session fails.</summary>
+    public int ReconnectInitialDelayMs { get; set; } = 1000;
+
+    /// <summary>Maximum reconnect backoff delay in milliseconds when the consumer session fails.</summary>
+    public int ReconnectMaxDelayMs { get; set; } = 30_000;
 }

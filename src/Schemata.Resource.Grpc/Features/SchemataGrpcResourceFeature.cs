@@ -13,6 +13,8 @@ using Schemata.Core.Building;
 using Schemata.Resource.Foundation.Features;
 using Schemata.Transport.Grpc;
 using Schemata.Transport.Grpc.Features;
+using Schemata.Resource.Grpc.Runtime;
+using Schemata.Transport.Grpc.Linking;
 
 namespace Schemata.Resource.Grpc.Features;
 
@@ -42,11 +44,13 @@ public sealed class SchemataGrpcResourceFeature : FeatureBase
         IConfiguration      configuration,
         IWebHostEnvironment environment
     ) {
+        ResourceGrpcLocalization.EnsureRegistered();
         services.TryAddScoped(typeof(ResourceService<,,,>));
+        services.TryAddEnumerable(ServiceDescriptor.Singleton<IGrpcLinkTargetResolver, ResourceGrpcLinkTargetResolver>());
 
         services.TryAddSingleton(sp => {
             var registry   = sp.GetRequiredService<ResourceRegistry>();
-            var model      = RuntimeTypeModelConfigurator.Configure(registry);
+            var model      = RuntimeTypeModelConfigurator.Configure(registry, sp.GetServices<IGrpcRuntimeModelContributor>());
             var marshaller = ProtoBufMarshallerFactory.Create(model);
             var binder     = BinderConfiguration.Create([marshaller], new ResourceServiceBinder());
             return new ResourceBinderConfiguration(model, binder);

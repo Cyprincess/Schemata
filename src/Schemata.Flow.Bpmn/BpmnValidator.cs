@@ -6,6 +6,7 @@ using Schemata.Abstractions.Exceptions;
 using Schemata.Flow.Skeleton.Models;
 using Schemata.Flow.Skeleton.Runtime;
 using Schemata.Flow.Skeleton.Utilities;
+using Schemata.Flow.Skeleton;
 
 namespace Schemata.Flow.Bpmn;
 
@@ -21,6 +22,10 @@ namespace Schemata.Flow.Bpmn;
 /// </summary>
 public static class BpmnValidator
 {
+    static BpmnValidator() {
+        FlowLocalization.EnsureRegistered();
+    }
+
     /// <summary>Validates a process definition against the BPMN engine's structural invariants.</summary>
     public static void Validate(ProcessDefinition definition) {
         ProcessStructureValidator.ValidateElementNames(definition);
@@ -51,7 +56,7 @@ public static class BpmnValidator
     private static void ValidateUnsupportedShapes(ProcessDefinition definition) {
         foreach (var element in definition.AllElements) {
             var unsupported = element is AdHocSubProcess
-                           || element is FlowEvent { Definition: LinkDefinition or MultipleDefinition };
+                           || element is FlowEvent { Definition: LinkDefinition or MultipleDefinition or ParallelDefinition };
             if (unsupported) {
                 throw new InvalidOperationException($"BPMN definition shape '{element.GetType().Name}' is not supported.");
             }
@@ -64,7 +69,7 @@ public static class BpmnValidator
             var endEvents = transaction.Children.OfType<FlowEvent>().Count(e => e.Position == EventPosition.End);
             if (endEvents == 0) {
                 throw new FailedPreconditionException(
-                    SchemataResources.STATE_MACHINE_TRANSACTION_REQUIRES_END_EVENT,
+                    FlowResources.STATE_MACHINE_TRANSACTION_REQUIRES_END_EVENT,
                     new Dictionary<string, string?> { ["name"] = transaction.Name });
             }
         }
@@ -75,7 +80,7 @@ public static class BpmnValidator
                                                .Where(e => e is { Position: EventPosition.Boundary, Definition: CancelDefinition })) {
             if (boundary.AttachedTo is not TransactionSubProcess) {
                 throw new FailedPreconditionException(
-                    SchemataResources.STATE_MACHINE_CANCEL_BOUNDARY_REQUIRES_TRANSACTION,
+                    FlowResources.STATE_MACHINE_CANCEL_BOUNDARY_REQUIRES_TRANSACTION,
                     new Dictionary<string, string?> { ["name"] = boundary.Name });
             }
         }
@@ -89,13 +94,13 @@ public static class BpmnValidator
 
             if (loop.LoopCardinality is null) {
                 throw new FailedPreconditionException(
-                    SchemataResources.STATE_MACHINE_MULTI_INSTANCE_CARDINALITY_REQUIRED,
+                    FlowResources.STATE_MACHINE_MULTI_INSTANCE_CARDINALITY_REQUIRED,
                     new Dictionary<string, string?> { ["name"] = activity.Name });
             }
 
             if (loop.OneCompletedEventBehavior is MIEventBehavior.One or MIEventBehavior.Complex) {
                 throw new FailedPreconditionException(
-                    SchemataResources.STATE_MACHINE_MULTI_INSTANCE_EVENT_BEHAVIOR_UNSUPPORTED,
+                    FlowResources.STATE_MACHINE_MULTI_INSTANCE_EVENT_BEHAVIOR_UNSUPPORTED,
                     new Dictionary<string, string?> { ["name"] = activity.Name });
             }
         }
@@ -105,7 +110,7 @@ public static class BpmnValidator
         foreach (var activity in definition.AllElements.OfType<CallActivity>()) {
             if (string.IsNullOrEmpty(activity.CalledElement)) {
                 throw new FailedPreconditionException(
-                    SchemataResources.STATE_MACHINE_CALL_ACTIVITY_CALLED_ELEMENT_REQUIRED,
+                    FlowResources.STATE_MACHINE_CALL_ACTIVITY_CALLED_ELEMENT_REQUIRED,
                     new Dictionary<string, string?> { ["name"] = activity.Name });
             }
         }
@@ -118,13 +123,13 @@ public static class BpmnValidator
                                             .ToList();
             if (startEvents.Count != 1) {
                 throw new FailedPreconditionException(
-                    SchemataResources.STATE_MACHINE_REQUIRES_ONE_START_EVENT,
+                    FlowResources.STATE_MACHINE_REQUIRES_ONE_START_EVENT,
                     new Dictionary<string, string?> { ["name"] = subProcess.Name });
             }
 
             if (startEvents[0].Definition is null) {
                 throw new FailedPreconditionException(
-                    SchemataResources.STATE_MACHINE_EVENT_SUBPROCESS_START_TRIGGER_REQUIRED,
+                    FlowResources.STATE_MACHINE_EVENT_SUBPROCESS_START_TRIGGER_REQUIRED,
                     new Dictionary<string, string?> { ["name"] = startEvents[0].Name });
             }
         }
@@ -137,7 +142,7 @@ public static class BpmnValidator
             }
 
             throw new FailedPreconditionException(
-                SchemataResources.STATE_MACHINE_ESCALATION_NAME_REQUIRED,
+                FlowResources.STATE_MACHINE_ESCALATION_NAME_REQUIRED,
                 new Dictionary<string, string?> { ["name"] = flowEvent.Name });
         }
     }
@@ -153,20 +158,20 @@ public static class BpmnValidator
         foreach (var boundary in definition.Elements.OfType<FlowEvent>().Where(e => e.Position == EventPosition.Boundary)) {
             if (boundary.AttachedTo is null) {
                 throw new FailedPreconditionException(
-                    SchemataResources.STATE_MACHINE_BOUNDARY_UNATTACHED,
+                    FlowResources.STATE_MACHINE_BOUNDARY_UNATTACHED,
                     new Dictionary<string, string?> { ["name"] = boundary.Name });
             }
 
             if (!elementSet.Contains(boundary.AttachedTo)) {
                 throw new FailedPreconditionException(
-                    SchemataResources.STATE_MACHINE_BOUNDARY_UNKNOWN_ACTIVITY,
+                    FlowResources.STATE_MACHINE_BOUNDARY_UNKNOWN_ACTIVITY,
                     new Dictionary<string, string?> { ["name"] = boundary.Name });
             }
 
             var outgoing = definition.Flows.Count(f => f.Source == boundary);
             if (outgoing == 0) {
                 throw new FailedPreconditionException(
-                    SchemataResources.STATE_MACHINE_BOUNDARY_OUTGOING_REQUIRED,
+                    FlowResources.STATE_MACHINE_BOUNDARY_OUTGOING_REQUIRED,
                     new Dictionary<string, string?> { ["name"] = boundary.Name });
             }
         }
@@ -177,21 +182,21 @@ public static class BpmnValidator
             var outgoing = definition.Flows.Count(f => f.Source == sp);
             if (outgoing == 0) {
                 throw new FailedPreconditionException(
-                    SchemataResources.STATE_MACHINE_EXCLUSIVE_GATEWAY_NO_OUTGOING,
+                    FlowResources.STATE_MACHINE_EXCLUSIVE_GATEWAY_NO_OUTGOING,
                     new Dictionary<string, string?> { ["name"] = sp.Name });
             }
 
             var innerStarts = sp.Children.OfType<FlowEvent>().Count(e => e.Position == EventPosition.Start);
             if (innerStarts != 1) {
                 throw new FailedPreconditionException(
-                    SchemataResources.STATE_MACHINE_REQUIRES_ONE_START_EVENT,
+                    FlowResources.STATE_MACHINE_REQUIRES_ONE_START_EVENT,
                     new Dictionary<string, string?> { ["name"] = sp.Name });
             }
 
             var innerEnds = sp.Children.OfType<FlowEvent>().Count(e => e.Position == EventPosition.End);
             if (innerEnds == 0) {
                 throw new FailedPreconditionException(
-                    SchemataResources.STATE_MACHINE_REQUIRES_END_EVENT,
+                    FlowResources.STATE_MACHINE_REQUIRES_END_EVENT,
                     new Dictionary<string, string?> { ["name"] = sp.Name });
             }
         }
@@ -202,14 +207,14 @@ public static class BpmnValidator
             var outgoing = definition.Flows.Where(sf => sf.Source == gateway).ToList();
             if (outgoing.Count == 0) {
                 throw new FailedPreconditionException(
-                    SchemataResources.STATE_MACHINE_EXCLUSIVE_GATEWAY_NO_OUTGOING,
+                    FlowResources.STATE_MACHINE_EXCLUSIVE_GATEWAY_NO_OUTGOING,
                     new Dictionary<string, string?> { ["name"] = gateway.Name });
             }
 
             foreach (var flow in outgoing) {
                 if (flow.Target is not FlowEvent { Position: EventPosition.IntermediateCatch }) {
                     throw new FailedPreconditionException(
-                        SchemataResources.STATE_MACHINE_EXCLUSIVE_GATEWAY_NO_OUTGOING,
+                        FlowResources.STATE_MACHINE_EXCLUSIVE_GATEWAY_NO_OUTGOING,
                         new Dictionary<string, string?> { ["name"] = gateway.Name });
                 }
             }
@@ -223,14 +228,14 @@ public static class BpmnValidator
 
             if (incoming == 0 || outgoing == 0) {
                 throw new FailedPreconditionException(
-                    SchemataResources.STATE_MACHINE_EXCLUSIVE_GATEWAY_NO_OUTGOING,
+                    FlowResources.STATE_MACHINE_EXCLUSIVE_GATEWAY_NO_OUTGOING,
                     new Dictionary<string, string?> { ["name"] = gateway.Name });
             }
 
             var defaults = definition.Flows.Count(f => f.Source == gateway && f.IsDefault);
             if (defaults > 1) {
                 throw new FailedPreconditionException(
-                    SchemataResources.STATE_MACHINE_EXCLUSIVE_GATEWAY_NO_OUTGOING,
+                    FlowResources.STATE_MACHINE_EXCLUSIVE_GATEWAY_NO_OUTGOING,
                     new Dictionary<string, string?> { ["name"] = gateway.Name });
             }
         }
@@ -241,7 +246,7 @@ public static class BpmnValidator
             var outgoing = definition.Outgoing(gateway).Count;
             if (outgoing == 0) {
                 throw new FailedPreconditionException(
-                    SchemataResources.STATE_MACHINE_EXCLUSIVE_GATEWAY_NO_OUTGOING,
+                    FlowResources.STATE_MACHINE_EXCLUSIVE_GATEWAY_NO_OUTGOING,
                     new Dictionary<string, string?> { ["name"] = gateway.Name });
             }
         }
@@ -254,25 +259,26 @@ public static class BpmnValidator
 
             if (incoming == 0 || outgoing == 0) {
                 throw new FailedPreconditionException(
-                    SchemataResources.STATE_MACHINE_EXCLUSIVE_GATEWAY_NO_OUTGOING,
+                    FlowResources.STATE_MACHINE_EXCLUSIVE_GATEWAY_NO_OUTGOING,
                     new Dictionary<string, string?> { ["name"] = gateway.Name });
             }
         }
     }
 
     private static void ValidateExclusiveGateways(ProcessDefinition definition) {
-        foreach (var gateway in definition.Elements.OfType<ExclusiveGateway>()) {
-            var outgoing = definition.Flows.Where(sf => sf.Source == gateway).ToList();
+        var flows = definition.AllFlows;
+        foreach (var gateway in definition.AllElements.OfType<ExclusiveGateway>()) {
+            var outgoing = flows.Where(sf => sf.Source == gateway).ToList();
             if (outgoing.Count == 0) {
                 throw new FailedPreconditionException(
-                    SchemataResources.STATE_MACHINE_EXCLUSIVE_GATEWAY_NO_OUTGOING,
+                    FlowResources.STATE_MACHINE_EXCLUSIVE_GATEWAY_NO_OUTGOING,
                     new Dictionary<string, string?> { ["name"] = gateway.Name });
             }
 
             var defaults = outgoing.Count(f => f.IsDefault);
             if (defaults > 1) {
                 throw new FailedPreconditionException(
-                    SchemataResources.STATE_MACHINE_EXCLUSIVE_GATEWAY_NO_OUTGOING,
+                    FlowResources.STATE_MACHINE_EXCLUSIVE_GATEWAY_NO_OUTGOING,
                     new Dictionary<string, string?> { ["name"] = gateway.Name });
             }
         }

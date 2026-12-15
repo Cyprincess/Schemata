@@ -58,7 +58,12 @@ internal static class RpcStatusBuilder
             BadRequestDetail d => Any.Pack(new BadRequest {
                 FieldViolations = {
                     (d.FieldViolations ?? []).Select(fv => new BadRequest.Types.FieldViolation {
-                        Field = fv.Field ?? "", Description = fv.Description ?? "",
+                        Field            = fv.Field ?? "",
+                        Description      = fv.Description ?? "",
+                        Reason           = fv.Reason ?? "",
+                        LocalizedMessage = fv.LocalizedMessage is { } localized
+                            ? new() { Locale = localized.Locale ?? "", Message = localized.Message ?? "" }
+                            : null,
                     }),
                 },
             }),
@@ -80,8 +85,25 @@ internal static class RpcStatusBuilder
             }),
             QuotaFailureDetail d => Any.Pack(new QuotaFailure {
                 Violations = {
-                    (d.Violations ?? []).Select(v => new QuotaFailure.Types.Violation {
-                        Subject = v.Subject ?? "", Description = v.Description ?? "",
+                    (d.Violations ?? []).Select(v => {
+                        var violation = new QuotaFailure.Types.Violation {
+                            Subject         = v.Subject ?? "",
+                            Description     = v.Description ?? "",
+                            ApiService      = v.ApiService ?? "",
+                            QuotaMetric     = v.QuotaMetric ?? "",
+                            QuotaId         = v.QuotaId ?? "",
+                            QuotaDimensions = { v.QuotaDimensions ?? [] },
+                        };
+
+                        if (v.QuotaValue is { } quotaValue) {
+                            violation.QuotaValue = quotaValue;
+                        }
+
+                        if (v.FutureQuotaValue is { } futureQuotaValue) {
+                            violation.FutureQuotaValue = futureQuotaValue;
+                        }
+
+                        return violation;
                     }),
                 },
             }),
@@ -112,14 +134,22 @@ internal static class RpcStatusBuilder
     private static int MapFromCanonical(string? code) {
         return (int)(code switch {
             ErrorCodes.Ok                 => StatusCode.OK,
+            ErrorCodes.Cancelled          => StatusCode.Cancelled,
+            ErrorCodes.Unknown            => StatusCode.Unknown,
             ErrorCodes.InvalidArgument    => StatusCode.InvalidArgument,
+            ErrorCodes.DeadlineExceeded   => StatusCode.DeadlineExceeded,
             ErrorCodes.NotFound           => StatusCode.NotFound,
-            ErrorCodes.PermissionDenied   => StatusCode.PermissionDenied,
-            ErrorCodes.Aborted            => StatusCode.Aborted,
             ErrorCodes.AlreadyExists      => StatusCode.AlreadyExists,
-            ErrorCodes.FailedPrecondition => StatusCode.FailedPrecondition,
-            ErrorCodes.Unauthenticated    => StatusCode.Unauthenticated,
+            ErrorCodes.PermissionDenied   => StatusCode.PermissionDenied,
             ErrorCodes.ResourceExhausted  => StatusCode.ResourceExhausted,
+            ErrorCodes.FailedPrecondition => StatusCode.FailedPrecondition,
+            ErrorCodes.Aborted            => StatusCode.Aborted,
+            ErrorCodes.OutOfRange         => StatusCode.OutOfRange,
+            ErrorCodes.Unimplemented      => StatusCode.Unimplemented,
+            ErrorCodes.Internal           => StatusCode.Internal,
+            ErrorCodes.Unavailable        => StatusCode.Unavailable,
+            ErrorCodes.DataLoss           => StatusCode.DataLoss,
+            ErrorCodes.Unauthenticated    => StatusCode.Unauthenticated,
             var _                         => StatusCode.Internal,
         });
     }

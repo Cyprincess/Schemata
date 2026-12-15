@@ -5,7 +5,7 @@ namespace Schemata.Push.Skeleton;
 /// <param name="Status">The delivery outcome.</param>
 /// <param name="Address">The obfuscated delivery address, when applicable.</param>
 /// <param name="Provider">The backend-assigned message reference, when applicable.</param>
-/// <param name="Error">The failure reason when <see cref="Status" /> is <see cref="TransportStatus.Failed" />.</param>
+/// <param name="Error">The failure or expiration reason when <see cref="Status" /> is <see cref="TransportStatus.Failed" /> or <see cref="TransportStatus.Expired" />.</param>
 public sealed record TransportResult(
     string          Transport,
     TransportStatus Status,
@@ -27,5 +27,10 @@ public sealed record TransportResult(
     /// <summary>Creates a <see cref="TransportStatus.Failed" /> result.</summary>
     public static TransportResult Failed(string transport, string error, string? address = null) {
         return new(transport, TransportStatus.Failed, address, Error: error);
+    }
+
+    /// <summary>Creates a <see cref="TransportStatus.Expired" /> result.</summary>
+    public static TransportResult Expired(string transport, string error, string? address = null) {
+        return new(transport, TransportStatus.Expired, address, Error: error);
     }
 }

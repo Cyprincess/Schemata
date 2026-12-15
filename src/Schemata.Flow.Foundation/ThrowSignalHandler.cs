@@ -5,6 +5,7 @@ using Schemata.Abstractions.Resource;
 using Schemata.Flow.Skeleton.Models;
 using Schemata.Messaging.Skeleton;
 using ThrowProcessSignalRequest = Schemata.Flow.Foundation.Commands.ThrowSignalRequest;
+using Schemata.Abstractions.Advisors;
 
 namespace Schemata.Flow.Foundation;
 
@@ -16,10 +17,12 @@ public sealed class ThrowSignalHandler(IRequestDispatcher dispatcher)
 {
     public async Task<EmptyResourceResponse> HandleAsync(
         ThrowSignalRequest request,
+        AdviceContext context,
         CancellationToken ct = default)
     {
         await dispatcher.SendAsync<ThrowProcessSignalRequest, IReadOnlyList<SignalDeliveryResult>>(
             new(request.SignalName, request.Payload, request.Token, request.Principal), ct);
+
         return new();
     }
 }

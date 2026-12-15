@@ -115,7 +115,7 @@ public class EnterTaskRoutingShould
     }
 
     private static FlowExecutionContext Context() {
-        return new(Mock.Of<IUnitOfWork>(), new ServiceCollection().BuildServiceProvider());
+        return FlowTestCreation.Context(Mock.Of<IUnitOfWork>(), new ServiceCollection().BuildServiceProvider());
     }
 
     #region Nested type: LateAwaitEdgeProcess
@@ -124,7 +124,8 @@ public class EnterTaskRoutingShould
     {
         public LateAwaitEdgeProcess(List<string> log) {
             this.During(Target)
-                .OnEnter(_ => {
+                .OnEnter((_, ct) => {
+                    ct.ThrowIfCancellationRequested();
                     log.Add("enter");
                     return ValueTask.CompletedTask;
                 })
@@ -133,9 +134,9 @@ public class EnterTaskRoutingShould
             this.Start().Go(Waiting);
         }
 
-        public UserTask Waiting { get; } = null!;
-        public UserTask Target  { get; } = null!;
-        public Message  Go      { get; } = null!;
+        public UserTask Waiting { get; init; } = null!;
+        public UserTask Target  { get; init; } = null!;
+        public Message  Go      { get; init; } = null!;
     }
 
     #endregion
@@ -147,7 +148,8 @@ public class EnterTaskRoutingShould
         public EarlyAwaitEdgeProcess(List<string> log) {
             this.During(Waiting).Await(this.On(Go).Go(Target));
             this.During(Target)
-                .OnEnter(_ => {
+                .OnEnter((_, ct) => {
+                    ct.ThrowIfCancellationRequested();
                     log.Add("enter");
                     return ValueTask.CompletedTask;
                 })
@@ -155,9 +157,9 @@ public class EnterTaskRoutingShould
             this.Start().Go(Waiting);
         }
 
-        public UserTask Waiting { get; } = null!;
-        public UserTask Target  { get; } = null!;
-        public Message  Go      { get; } = null!;
+        public UserTask Waiting { get; init; } = null!;
+        public UserTask Target  { get; init; } = null!;
+        public Message  Go      { get; init; } = null!;
     }
 
     #endregion
@@ -167,11 +169,11 @@ public class EnterTaskRoutingShould
     private sealed class LateStartEdgeProcess : ProcessDefinition
     {
         public LateStartEdgeProcess() {
-            this.During(Only).OnEnter(_ => ValueTask.CompletedTask).End();
+            this.During(Only).OnEnter((_, ct) => { ct.ThrowIfCancellationRequested(); return ValueTask.CompletedTask; }).End();
             this.Start().Go(Only);
         }
 
-        public UserTask Only { get; } = null!;
+        public UserTask Only { get; init; } = null!;
     }
 
     #endregion
@@ -181,7 +183,7 @@ public class EnterTaskRoutingShould
     private sealed class LateDecisionEdgeProcess : ProcessDefinition
     {
         public LateDecisionEdgeProcess() {
-            this.During(Target).OnEnter(_ => ValueTask.CompletedTask).End();
+            this.During(Target).OnEnter((_, ct) => { ct.ThrowIfCancellationRequested(); return ValueTask.CompletedTask; }).End();
             this.During(Review).Decide(
                 this.When<Order>(order => order.State == "paid").Go(Target),
                 this.Otherwise().Go(Rejected));
@@ -189,9 +191,9 @@ public class EnterTaskRoutingShould
             this.Start().Go(Review);
         }
 
-        public UserTask Review   { get; } = null!;
-        public UserTask Target   { get; } = null!;
-        public UserTask Rejected { get; } = null!;
+        public UserTask Review   { get; init; } = null!;
+        public UserTask Target   { get; init; } = null!;
+        public UserTask Rejected { get; init; } = null!;
     }
 
     #endregion
@@ -201,15 +203,15 @@ public class EnterTaskRoutingShould
     private sealed class LateBoundaryEdgeProcess : ProcessDefinition
     {
         public LateBoundaryEdgeProcess() {
-            this.During(Target).OnEnter(_ => ValueTask.CompletedTask).End();
+            this.During(Target).OnEnter((_, ct) => { ct.ThrowIfCancellationRequested(); return ValueTask.CompletedTask; }).End();
             this.During(Work).OnMessage(Cancel).Go(Target);
             this.During(Work).End();
             this.Start().Go(Work);
         }
 
-        public UserTask Work   { get; } = null!;
-        public UserTask Target { get; } = null!;
-        public Message  Cancel { get; } = null!;
+        public UserTask Work   { get; init; } = null!;
+        public UserTask Target { get; init; } = null!;
+        public Message  Cancel { get; init; } = null!;
     }
 
     #endregion
