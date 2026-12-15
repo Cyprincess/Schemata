@@ -130,6 +130,12 @@ operation. HTTP request bodies remain the `*Request` models in
 `Schemata.Identity.Skeleton.Models`; with snake_case serialization, `RegisterRequest` posts
 `username`, `email_address`, `phone_number`, `password`, and an optional `use_cookies`.
 
+## Username comparisons
+
+`UsernameCaseMappedNormalizer.NormalizeName` validates UTF-16 and normalizes each
+space-separated part before comparison. Empty parts and names that fail to stabilize within
+four passes raise `FormatException`. See `src/Schemata.Identity.Skeleton/Services/UsernameCaseMappedNormalizer.cs`.
+
 ## Request advisors
 
 Every identity operation runs `IIdentityRequestAdvisor<T>`, whose `AdviseAsync` receives the
