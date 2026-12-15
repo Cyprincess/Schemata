@@ -1,74 +1,57 @@
 # Authorization
 
-`Schemata.Authorization.Foundation` is a hand-rolled OAuth 2.0 / OpenID Connect authorization
-server. It builds on `Microsoft.IdentityModel` for key material and JWT handling but pulls in no
-external server framework. The public builder selects `TApp`, `TAuth`, `TScope`, and
-`TSubjectMapping`; the core runs at priority 460,000,000. Flows are opt-in: `UseAuthorization()`
-registers the core, and each `Use*Flow` / `Use*` call on the returned builder adds one
-`IAuthorizationFlowFeature`.
+`Schemata.Authorization.Foundation` implements an OAuth 2.0 / OpenID Connect authorization server.
+`UseAuthorization()` registers the core. Its builder selects the application, authorization, scope
+and subject-mapping types, and each flow method installs its own capabilities.
 
 ## Where the code lives
 
-| Package                             | Key files                                                                                                                                                                                                                                                                        |
-| ----------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `Schemata.Authorization.Skeleton`   | `Entities/{SchemataApplication,SchemataAuthorization,SchemataScope}.cs`, `Advisors/`, `Contexts/`, `Handlers/`, `Managers/`, `Services/IClientAuthentication.cs`, `ISubjectProvider.cs`                                                                                            |
-| `Schemata.Security.Skeleton`        | `Entities/{SchemataToken,SchemataSecurity}.cs`, `Services/{ITokenStore,ISecurityStore,ISecretVerifier,SchemataKeyMaterial}.cs`                                                                                                                                                     |
-| `Schemata.Security.Foundation`      | `Stores/{RepositoryTokenStore,CacheTokenStore,SecurityStore}.cs`, `Services/{SecretVerifier,SecurityKeyMaterialExtensions}.cs`                                                                                                                                                     |
-| `Schemata.Authorization.Foundation` | `Extensions/SchemataBuilderExtensions.cs` (`UseAuthorization`), `Extensions/SchemataAuthorizationBuilderExtensions.cs` (flow methods), `Features/`, `Controllers/ConnectController*.cs`, `Authentication/SchemataAuthorizationOptions.cs`, `Managers/`, `Services/`, `Advisors/` |
-| `Schemata.Authorization.Identity` | `Features/SchemataAuthorizationIdentityFeature.cs`, `IdentitySubjectProvider.cs`, `Advisors/AdviceClaimsSubject.cs`, the `UseIdentity<TUser>()` builder extension |
+| Concern | Source |
+| --- | --- |
+| Builder and feature activation | `src/Schemata.Authorization.Foundation/Extensions/SchemataBuilderExtensions.cs`, `src/Schemata.Authorization.Foundation/Extensions/SchemataAuthorizationBuilderExtensions.cs`, `src/Schemata.Authorization.Foundation/Features/SchemataAuthorizationFeature.cs` |
+| HTTP wire and error handling | `src/Schemata.Authorization.Foundation/Controllers/ConnectController.cs`, `src/Schemata.Authorization.Foundation/Controllers/ConnectControllerConvention.cs`, `src/Schemata.Authorization.Foundation/Filters/OAuthExceptionFilter.cs` |
+| Authorization, exchange and publication | `src/Schemata.Authorization.Foundation/Handlers/AuthorizeHandler.cs`, `src/Schemata.Authorization.Foundation/Handlers/AuthorizationCodeHandler.cs`, `src/Schemata.Authorization.Foundation/Services/AuthorizationSignInService.cs` |
+| Application administration and lifecycle | `src/Schemata.Authorization.Foundation/Managers/SchemataApplicationManager.cs`, `src/Schemata.Authorization.Foundation/Mutations/ApplicationResourceMutation.cs`, `src/Schemata.Authorization.Foundation/Handlers/RegisterHandler.cs` |
+| Identity integration | `src/Schemata.Authorization.Identity/Features/SchemataAuthorizationIdentityFeature.cs`, `src/Schemata.Authorization.Identity/IdentitySubjectProvider.cs`, `src/Schemata.Authorization.Identity/Extensions/OpSessionIdentityObserver.cs` |
 
 ## Enabling the server
 
-```csharp
-using Schemata.Identity.Skeleton.Entities;
+Use the [Authorization guide](../guides/authorization.md) for a client-credentials host, or the
+[OIDC recipe](../cookbook/oidc-server.md) for user login and authorization code with PKCE.
 
-builder.UseSchemata(schema => {
-    schema.UseIdentity();
+The default `UseAuthorization` overload selects `SchemataApplication`, `SchemataAuthorization`,
+`SchemataScope` and `SchemataSubjectMapping`. The generic overload supplies substitutes for those
+four types. Both take an optional `Action<SchemataAuthorizationOptions>` and return
+`SchemataAuthorizationBuilder<TApp, TAuth, TScope, TSubjectMapping>`. The security feature selects
+the stored security and token types independently.
 
-    schema.UseSecurity();                   // security rows, secret verification, token stores
-
-    schema.UseAuthorization(o => {
-              o.Issuer = "https://auth.example.com";
-          })
-          .UseAuthorizationCodeFlow()
-          .UseRefreshTokenFlow()
-          .UseUserInfo()
-          .UseIdentity<SchemataUser>();
-});
-```
-
-`UseAuthorization` has two overloads: a default one over `SchemataApplication`,
-`SchemataAuthorization`, `SchemataScope`, `SchemataToken`, and a generic one for custom subclasses.
-Both take an optional `Action<SchemataAuthorizationOptions>`, store it, add
-`SchemataAuthorizationFeature<...>`, and return a
-`SchemataAuthorizationBuilder<TApp, TAuth, TScope>` for chaining. The feature maps discovery and
-JWKS endpoints directly from the configured issuer.
-
-The host also supplies resource names. Register a consumer-owned `IRepositoryAddAdvisor<TEntity>`
-before `AdviceAddCanonicalName.DefaultOrder` (120,000,000), as shown in
-[the mutation pipeline](repository/mutation-pipeline.md#consumer-owned-resource-names), or set an
-explicit `Name` before creation. Cover applications, scopes, authorizations, tokens, security rows,
-and subject mappings, including rows created internally during protocol handling. Canonical-name
-resolution fails with `ValidationException` when a required `Name` remains blank; the framework has
-no fallback name generator. Protocol identifiers and secrets remain separate from resource names.
+Supply resource names explicitly or through a consumer-owned `IRepositoryAddAdvisor<TEntity>`
+before canonical-name derivation. Cover applications, scopes, authorizations, ordinary token and
+security rows, and subject mappings, including those created during protocol handling. See
+[consumer-owned names](repository/mutation-pipeline.md#consumer-owned-resource-names).
+Refresh-family marker rows are a separate internal store case; see
+[refresh family fencing](authorization-token-lifecycle.md#refresh-family-fencing).
 
 ## Native management surfaces
 
-Use `IApplicationManager<TApp>`, `IScopeManager<TScope>`, and `ITokenStore<TToken>` for native
-administration. Dynamic client registration serves OAuth client provisioning. `/Connect`, OIDC discovery/JWKS, redirects, and cookies retain
-their HTTP protocol roles. They are not native Resource management or missing gRPC counterparts.
+Use `IApplicationManager<TApp>`, `IScopeManager<TScope>` and `ITokenStore<TToken>` for in-process
+administration. Dynamic client registration serves OAuth clients; [SCIM Applications](scim.md#authorization-applications)
+serves delegated provisioning. The authorization feature does not register generic Resource HTTP
+or gRPC management routes. Applications that expose their own Resource endpoints choose their
+operations, transport and authorization policy explicitly. `/Connect`, discovery, JWKS, redirects
+and cookies are separate HTTP protocol surfaces.
 
 Sources: `src/Schemata.Authorization.Foundation/Features/SchemataAuthorizationFeature.cs`,
 `Managers/SchemataApplicationManager.cs`, `Managers/SchemataScopeManager.cs`,
-`src/Schemata.Security.Skeleton/Services/ITokenStore.cs`.
+`src/Schemata.Security.Skeleton/Services/ITokenStore.cs`, and
+`src/Schemata.Authorization.Scim/Features/SchemataAuthorizationScimFeature.cs`.
 
 ## What the core feature registers
 
-`SchemataAuthorizationFeature<TApp, TAuth, TScope, TSubjectMapping, TSecurity, TToken>` (`Priority = Orders.Extension +
-60_000_000 = 460_000_000`) depends on `SchemataAuthenticationFeature` and
-`SchemataTransportHttpFeature`. `UseAuthorization<TApp, TAuth, TScope, TSubjectMapping>()` reads
-`TSecurity` and `TToken` from the security feature registered by `UseSecurity()`, so that call must
-come first. `ConfigureServices`:
+`SchemataAuthorizationFeature` depends on authentication and the HTTP transport. Its coordinator
+reads the configured `ISecurityEntityProvider` during service configuration, requires exactly one
+security feature, and closes the deferred flow types with that provider's `TSecurity` and `TToken`.
+`UseSecurity()` and `UseAuthorization()` may be called in either order. The closed feature:
 
 - Validates `SchemataAuthorizationOptions` in `PostConfigure`: the `Issuer` is required, and a
   blank value throws `InvalidOperationException`.
@@ -82,13 +65,11 @@ come first. `ConfigureServices`:
   that the security feature registered through `AddTokenStores<TToken>()`: the plain slot is
   repository-backed, and the `nonce`, `jti`, and `rate-slot` slots are cache-backed. Unknown keyed
   token-store resolution fails.
-- Registers client authentication: `ClientSecretBasicAuthentication<TApp, TSecurity>`,
-  `ClientSecretPostAuthentication<TApp, TSecurity>`, `ClientSecretJwtAuthentication<TApp, TSecurity, TToken>`,
-  and `PrivateKeyJwtAuthentication<TApp, TSecurity, TToken>` as `IClientAuthentication<TApp>`, plus
-  `IClientAuthenticationService<TApp>`.
-- Registers the advisor families (see below), `DiscoveryHandler<TScope, TSecurity>`, `TokenService`,
-  `IAuthorizationSignInService`, and `ISubjectIdentifierService`. The sign-in service issues either
-  a transport-neutral `TokenResponse` or authorization callback parameters.
+- Registers Basic, POST-secret and public-client identification with `IClientAuthenticationService<TApp>`.
+  `UseClientAssertionAuthentication()` adds `client_secret_jwt` and `private_key_jwt`.
+- Registers dispatch, mutation owners, the default stateful validator, and sign-in, discovery and
+  session services through `AddAuthorizationExecution`. Endpoint handlers share the request's
+  `AdviceContext`; HTTP rendering stays at the controller.
 - Registers the configured `BearerScheme` with `SchemataAuthenticationHandler<TApp, TSecurity, TToken>`
   through `AddAuthentication()`. `ConnectController` renders issued token responses and
   authorization callbacks through the transport-neutral sign-in service.
@@ -97,13 +78,11 @@ come first. `ConfigureServices`:
 
 ## Endpoints
 
-`ConnectController` is routed at `~/Connect`. Which actions a deployment actually serves is
-governed by feature activation: each flow feature activates the Connect actions its handlers
-back, an action without an activated owner is removed from the MVC application model — an
-unmatched route returning 404 with no dispatch attempted — and shared actions (`Token`,
-`Interact`) stay while any owner is installed. Discovery metadata and the Profile authorization
-policy derive from the same activation facts. An installed feature whose handler registration is
-broken still fails at dispatch; route absence never masks that.
+For a root issuer the routes start at `/Connect`. For a path issuer they start at
+`{issuerPath}/Connect`. `ConnectControllerConvention` removes actions whose capability is absent
+before MVC matches requests. A whole missing route returns 404; an absent HTTP method can return
+405 if a sibling method uses the same route. Shared actions such as `Token` and `Interact` remain
+while a flow enables them. Discovery and the Profile policy reflect installed capabilities.
 
 | Method                    | Route                 | Action                                                | Spec                                                          |
 | ------------------------- | --------------------- | ----------------------------------------------------- | ------------------------------------------------------------- |
@@ -115,54 +94,49 @@ broken still fails at dispatch; route absence never masks that.
 | `POST`                    | `/Connect/Revoke`     | `Revoke`                                              | RFC 7009 §§2.1–2.2, Revocation Request and Response            |
 | `GET` / `POST`            | `/Connect/Profile`    | `Profile` (bearer-authorized)                         | OpenID Connect Core 1.0 §5.3, UserInfo Endpoint               |
 | `POST` | `/Connect/Register` | `Register` | OIDC Dynamic Client Registration 1.0 §3.1 |
-| `GET` / `PUT` / `DELETE` | `/Connect/Register/{clientId}` | `RegisterRead` / `RegisterReplace` / `RegisterDelete` | RFC 7592 §2 |
+| `GET` / `PUT` / `DELETE` | `/Connect/Register/{clientId}` | `RegisterRead` / `RegisterReplace` / `RegisterDelete`; each write verb is opt-in | RFC 7592 §2 |
 | `GET` / `POST`            | `/Connect/EndSession` | `EndSessionGet` / `EndSessionPost`                    | OpenID Connect RP-Initiated Logout 1.0 §2, RP-Initiated Logout |
 | `POST` | `/Connect/Par` | `Par` | Pushed authorization requests; `UsePushedAuthorizationRequests()` |
 | `GET` | `/Connect/CheckSession` | `CheckSession` | OP iframe; `UseSessionManagement()` |
 
-`IAuthorizationSignInService` owns transport-neutral protocol issuance. `ConnectController` renders
-endpoint token responses as JSON and callback parameters through `ResponseModeService` as query,
-fragment, or `form_post`. Endpoint handlers remain transport-neutral and do not access `HttpContext`.
+`IAuthorizationSignInService` produces tokens or callback parameters. `ConnectController` passes
+results to the JSON writer or renders the callback through `ResponseModeService` as query, fragment,
+or `form_post`. For interaction approvals the controller passes the current HTTP principal to the
+handler.
 
-The authorization feature maps discovery from the exact configured
-`SchemataAuthorizationOptions.Issuer`. A root issuer serves OIDC metadata at
-`/.well-known/openid-configuration`, RFC 8414 metadata at
-`/.well-known/oauth-authorization-server`, and keys at `/.well-known/jwks`. For an issuer with a
-path such as `https://auth.example.com/tenant`, OIDC and JWKS append their suffixes to the issuer
-path (`/tenant/.well-known/...`), while RFC 8414 inserts its suffix before the path
-(`/.well-known/oauth-authorization-server/tenant`). The alternative root or transformed paths are
-not aliases.
+A root issuer serves OAuth metadata at `/.well-known/oauth-authorization-server` and keys at
+`/.well-known/jwks`. With the authorize capability installed, it also serves
+`/.well-known/openid-configuration`; that document requires a usable `RS256` signing key. For
+`https://auth.example.com/issuer1`, OIDC and JWKS append their suffixes to the issuer path
+(`/issuer1/.well-known/...`), while [RFC 8414 §3.1](https://www.rfc-editor.org/rfc/rfc8414.html#section-3.1)
+inserts its suffix before the path (`/.well-known/oauth-authorization-server/issuer1`). The root
+or alternate transformed routes are not aliases.
 
 Issuer configuration is accepted only as an absolute HTTPS URI with an authority and without
 userinfo, query, fragment, or a non-root trailing slash. The value is preserved verbatim as the
 metadata `issuer`, token `iss`, and prefix of advertised protocol endpoints. OIDC and OAuth routes
-share one `DiscoveryHandler<TScope>` and `IDiscoveryAdvisor` pipeline. Advisors advertise installed
-host-wide capabilities; they do not scan per-client policy. Optional arrays and feature fields are
-omitted when their source set or feature is absent, while OIDC-required arrays remain present.
-`jwks_uri` points at the issuer-derived JWKS route.
+share `DiscoveryHandler<TScope, TSecurity>` and its `IDiscoveryAdvisor` pipeline. The document
+advertises host-wide capabilities rather than per-client permissions. `scopes_supported` lists
+stored scope names and is omitted when none exist. `jwks_uri` targets the issuer-derived JWKS route.
 
 ## Interaction redirect
 
-`/Connect/Authorize` never collects credentials itself. When the request needs a human — no cookie
-session, `prompt=login`, or a consent decision that is not already granted — the handler mints an
-interaction token and returns `302` to
-`{SchemataAuthorizationOptions.InteractionUri}?code={reference}&code_type={type}`. The interaction
-page signs the user in, then posts the code back to `/Connect/Interact` to resume the authorize
-request. `AuthorizationCodeFlowFeature` checks `InteractionUri` once at startup — blank values and
-values that fail `Uri.TryCreate(..., UriKind.Absolute, ...)` both throw `InvalidOperationException`,
-so `AuthorizeHandler` builds the redirect without re-checking it. `UseDeviceFlow()` validates
-`DeviceVerificationUri` the same way.
+`/Connect/Authorize` delegates login and consent to the host's `InteractionUri`. When an authorize
+request needs user interaction, `AuthorizeHandler` stores its normalized parameters in a short-lived
+token and returns `302` with `code` and `code_type`. The page signs in the user and passes the two
+values back to `/Connect/Interact` to approve the request. The code and device features require an
+absolute `InteractionUri` and `DeviceVerificationUri`, respectively, when options resolve. See
+[Handle login and consent](../cookbook/oidc-server.md#step-3-handle-login-and-consent) for the HTTP steps.
 
-`GET /Connect/Interact` returns the original request beside the client and scope metadata, so the
-page can relay request parameters into the sign-in itself: `request.acr_values` carries the
-requested Authentication Context Classes (Core §3.1.2.1), and the identity login accepts them on
-the login body, stamping the satisfied class as the `acr` claim — the performed level when the
-request cannot be satisfied (§5.5.1.1). Token issuance re-tags that claim onto the ID token and
-access token.
+`GET /Connect/Interact` returns the normalized request, client and scope metadata. Relay
+`request.acr_values` into Identity login to request an authentication class. Identity selects a
+class supported by the performed authentication, falling back to the performed class when no
+voluntary value can be satisfied. The server rechecks essential claims and configured step-up
+requirements on approval, and issuance projects the resulting authentication event to tokens.
 
-Two exceptions stay outside the redirect: `prompt=none` without a session raises `login_required`
-per OpenID Connect Core §3.1.2.1, and `POST /Connect/Interact` from an unauthenticated caller answers
-`401` rather than a redirect the XHR caller cannot follow.
+A valid `prompt=none` request without a session returns an authorization error callback with
+`login_required` (OIDC Core §3.1.2.1). Approval from an unauthenticated caller returns `401` directly
+from `POST /Connect/Interact`.
 
 The device flow reuses `/Connect/Interact` and carries its end-user verification code in the
 `user_code` parameter, the name RFC 8628 §3.2 gives that value in the device authorization response
@@ -170,9 +144,9 @@ and §3.3 has the user type at the verification URI. `DeviceInteractionHandler` 
 `InteractRequest.UserCode` for every device interaction — details, approve, and deny.
 `InteractRequest.Code` carries the opaque interaction reference minted by `/Connect/Authorize`.
 
-`InteractionUri` is the authorization server's interaction page. The identity package's
-`SchemataIdentityOptions.LoginUri` is a separate redirect serving cookie challenges on ordinary
-`[Authorize]` endpoints — see [Identity](identity.md). Neither redirects to the other.
+`InteractionUri` serves authorization and logout interactions. Identity's separate `LoginUri`
+serves ordinary cookie challenges and carries a protected local `continue` parameter. See
+[Identity](identity.md) for that continuation flow.
 
 ## Flows
 
@@ -189,7 +163,7 @@ endpoints below are the ones the code implements:
 | `UseRefreshTokenFlow()`      | `refresh_token`                                                   | `RefreshTokenFlowFeature`                                               |
 | `UseDeviceFlow()`            | `urn:ietf:params:oauth:grant-type:device_code`, `/Connect/Device` (RFC 8628 §§3.1, 3.4) | `DeviceFlowFeature` (+ `InteractionFeature`)                            |
 | `UseTokenExchange()`         | `urn:ietf:params:oauth:grant-type:token-exchange` (RFC 8693 §2.1)                       | `TokenExchangeFeature`                                                  |
-| `UseJwtBearerGrant()`        | `urn:ietf:params:oauth:grant-type:jwt-bearer` (RFC 7523 §3.1; needs a trusted issuer)   | `JwtBearerGrantFeature<TApp>`                                           |
+| `UseJwtBearerGrant()` | `urn:ietf:params:oauth:grant-type:jwt-bearer` (RFC 7523 §3.1; needs a trusted issuer) | `JwtBearerGrantFeature<TApp, TToken>` |
 | `UseResourceOwnerPasswordFlow()` | Historical `password` token grant; requires an `IResourceOwnerPasswordValidator` | `ResourceOwnerPasswordFlowFeature`; advertises `password` |
 | `UseJwtSecuredAuthorizationRequests()` | By-value Request Object reader, validation and registration advisors; adds no endpoint | `JwtSecuredAuthorizationRequestsFeature`; advertises request support and configured/usable algorithms |
 | `UsePushedAuthorizationRequests()` | `/Connect/Par`, handle redemption and registration advisors; adds `TokenFeature`, not JAR | `PushedAuthorizationRequestsFeature`; advertises PAR endpoint, URI support and required policy |
@@ -197,15 +171,16 @@ endpoints below are the ones the code implements:
 | `UseRichAuthorizationRequests()` | `authorization_details` at `/Connect/Authorize` (RFC 9396 §6; ignored when the feature is absent) | `RichAuthorizationRequestsFeature<TApp>`                              |
 | `UseResourceIndicators()`    | `resource` at `/Connect/Authorize` and `/Connect/Token` (RFC 8707 §§2-2.2; ignored when the feature is absent) | `ResourceIndicatorsFeature<TApp>`                                       |
 | `UseClaimsParameter()`       | `claims` at `/Connect/Authorize` (OIDC Core §5.5; ignored when the feature is absent) | `ClaimsParameterFeature<TApp>`                                                  |
-| `UseClientAssertionAuthentication()` | `client_secret_jwt` / `private_key_jwt` client authentication channels (RFC 7523 §2) | `ClientAssertionAuthenticationFeature<TApp>`                          |
+| `UseClientAssertionAuthentication()` | `client_secret_jwt` / `private_key_jwt` client authentication channels (RFC 7523 §2) | `ClientAssertionAuthenticationFeature<TApp, TSecurity, TToken>` |
 | `UseIntrospection()`         | `/Connect/Introspect` (RFC 7662 §§2.1–2.2)                                             | `IntrospectionFeature`                                                  |
 | `UseRevocation()`            | `/Connect/Revoke` (RFC 7009 §§2.1–2.2)                                                 | `RevocationFeature`                                                     |
-| `UseDynamicClientRegistration()` | `/Connect/Register` (OIDC DCR 1.0 §§3.1-3.3; create gated by a host-supplied `IInitialAccessTokenValidator` with anonymous requests rejected with 401; RFC 7592 §2.2 replace is gated by the registration access token and clears omitted writable fields instead of merging) | `DynamicRegistrationFeature`                                            |
+| `UseDynamicClientRegistration()` | Installs POST and GET; see [registration token management](authorization-token-lifecycle.md#registration-access-token-rotation) | `DynamicRegistrationFeature` |
+| `UseRegistrationReplace()` / `UseRegistrationDelete()` | Enable registration PUT or DELETE separately | `RegistrationReplaceFeature`, `RegistrationDeleteFeature` |
 | `UseUserInfo()`              | `/Connect/Profile` (OpenID Connect Core 1.0 §5.3)                                     | `UserInfoFeature`                                                       |
 | `UseEndSession()`            | `/Connect/EndSession` (OpenID Connect RP-Initiated Logout 1.0 §2)                     | `EndSessionFeature`                                                     |
 | `UseFrontChannelLogout()`    | front-channel logout metadata                                     | `FrontChannelLogoutFeature`                                             |
 | `UseBackChannelLogout()`     | back-channel logout queue + notifier                              | `BackChannelLogoutFeature`                                              |
-| `UsePairwiseSubjects()`      | pairwise `sub` projection + discovery advertisement (OIDC Core 1.0 §8)  | `PairwiseSubjectsFeature<TApp>`                                                 |
+| `UsePairwiseSubjects()` | Pairwise `sub` projection and discovery (OIDC Core 1.0 §8) | `PairwiseSubjectsFeature<TApp, TSubjectMapping>` |
 
 Implicit, hybrid, and `none` are explicit historical options. Their features amend response policy;
 install `UseAuthorizationCodeFlow()` for the shared authorize/interaction handlers. Discovery reads
@@ -231,39 +206,57 @@ the access-token prohibition alone does not reject them. `code` returns a code; 
 returns no code or token. These distinctions do not establish whole-profile compliance.
 `UseResourceOwnerPasswordFlow()` is also supported as a historical opt-in, contrary to
 [RFC 9700 §2.4](https://www.rfc-editor.org/rfc/rfc9700.html#section-2.4)'s MUST NOT use requirement.
+The client needs the `password` grant, Token endpoint permission, and applicable scopes. The
+Identity bridge's `IResourceOwnerPasswordValidator` checks the password, user admission and
+lockout, and rejects users requiring two-factor authentication. Missing validation or a rejected
+subject returns `invalid_grant`. This grant can issue an access token and, with `offline_access`,
+a refresh token; it does not issue an ID token or host cookie.
 
-Maintainer-supported `CodeFlowOptions.RelaxPkce`, `RelaxPkceS256`, `RelaxPkceDowngradeProtection`,
-`RelaxCodeSingleUse`, `RelaxNonce`, `RelaxResponseModeSafety`, and
-`RefreshTokenFlowOptions.RelaxRefreshTokenRotation` disable their respective default protections.
-Applications choosing them own the downgrade threat model; their availability is not a BCP claim.
-Sources: `Authentication/{CodeFlowOptions,RefreshTokenFlowOptions}.cs` and
-`Services/AuthorizationSignInService.cs` (response-type-specific issuance).
+The default code and refresh options apply the checks below. Each override is independent; enabling
+a historical response type leaves these defaults intact. Choose an override only for a deployment
+that accepts the resulting risk.
+
+| Override | Changed behavior |
+| --- | --- |
+| `RelaxPkce()` | Allows an authorize request without a challenge. An exchange must still satisfy any challenge bound to the code. |
+| `RelaxPkceS256()` | Also permits the `plain` method; the server still matches the verifier to the stored challenge. |
+| `RelaxPkceDowngradeProtection()` | Stops rejecting a submitted verifier solely because the original request had no challenge. |
+| `RelaxCodeSingleUse()` | Skips the code's atomic redemption. Client, redirect, stored status and expiry checks remain. |
+| `RelaxNonce()` | Stops requiring a `nonce` on front-channel `id_token` responses. A nonce supplied by the client still reaches ID-token issuance. |
+| `RelaxResponseModeSafety()` | Removes the advisor's ban on `query` for token-bearing responses. Server and client response-type admission and the allowed-mode check still apply. |
+| `RelaxRefreshTokenRotation()` | Stops automatically redeeming the presented refresh token on exchange. Grant expiry and family checks still apply; for public clients, preserve rotation or sender constraint under RFC 9700 §2.2.2. |
+
+Sources: `Authentication/{CodeFlowOptions,RefreshTokenFlowOptions}.cs`,
+`Advisors/AdviceAuthorize{Pkce,Nonce,ResponseMode}.cs`, `Advisors/AdviceCodeExchangePkce.cs`,
+and `Handlers/{AuthorizationCodeHandler,RefreshTokenHandler}.cs`.
 
 At `/Connect/Authorize`, omitted `response_mode` defaults to `query` for `code` and `none`, and to
 `fragment` for `token`, `id_token`, and every hybrid combination, per
 [OAuth 2.0 Multiple Response Type Encoding Practices §§2–5](https://openid.net/specs/oauth-v2-multiple-response-types-1_0.html).
 An explicit mode must belong to `AllowedResponseModes`. An unsupported explicit mode or an omitted
 mode whose protocol default is disallowed produces a parameter-free HTTP 400. After request
-normalization and redirect validation, success and error callbacks use the validated response type
-and effective response mode. Error delivery has no query fallback.
+normalization and redirect validation, callbacks use the effective mode. A token-bearing response
+explicitly requesting `query` fails the default safety check, which sends the error in `fragment`;
+it never delivers the tokens in the query by default.
 
-`UseClaimsParameter()` owns parameter parsing and final Essential ACR approval checks. Hosts without
-that capability ignore the parameter; the mandatory OAuth/OpenID profile selector does not activate it.
-PAR failures return direct JSON errors even when shared authorization advisors carry browser callback
-metadata. Location-bound introspection details are restricted to the intersection of the token's
-verified audiences and the authenticated caller's configured resource audiences.
+`UseClaimsParameter()` installs the `claims` advisor and the essential-claim checks on approval.
+Grant-profile selection does not activate it. PAR failures return direct JSON errors even when an
+advisor also serves the authorize endpoint. Location-bound authorization details in introspection
+are restricted to the intersection of the token's verified audiences and the caller's resource
+audiences.
 
 `UseAuthorizationCodeFlow` and `UseRefreshTokenFlow` accept optional `Action<CodeFlowOptions>` /
 `Action<RefreshTokenFlowOptions>` configurators. `TokenFeature` is shared: any grant that lands on
 `/Connect/Token` pulls it in.
 
-`POST /Connect/Token` dispatches by `grant_type` to the registered `IGrantHandler`. The Identity
-bridge's subject validation rejects missing and administratively inactive users. The shared
-`AuthorizationSignInService.IssueAsync` repeats that admission check for every end-user grant before
-session establishment, claims enrichment, signing-key resolution, token creation, and refresh
-rotation. Client-only grants skip subject admission. Rejecting an inactive subject prevents new
-credentials; previously issued access tokens retain their own expiry and revocation behavior.
-Before the grant runs, the `ITokenRequestAdvisor<TApp>` chain validates the request over a `TokenRequestContext<TApp>` carrying the parsed request, the authenticated client, the transport DPoP proof, and the validated proof binding:
+`POST /Connect/Token` selects a keyed `IGrantHandler` by `grant_type`. Built-in grants that admit a
+client check the applicable token-request advisors against that client and the presented request.
+`AuthorizationSignInService` then uses persisted subject provenance for continuations, or asks
+`IGrantSubjectClassifier` for new grants. The default classifies a JWT bearer assertion with
+`sub == client_id` as an application assertion; a different non-empty subject is an end user.
+For a classified end user with a non-empty subject, an installed `ISubjectProvider` must accept that
+subject before claims and token publication. The Identity bridge rejects a missing or inactive user.
+This issuance check does not by itself revoke credentials already issued.
 
 | Advisor                                 | Checks                                                      |
 | --------------------------------------- | ----------------------------------------------------------- |
@@ -346,32 +339,30 @@ authority, and persisted authentication events and credential-slot identity.
 
 ### Application lifecycle transactions
 
-Application manager deletion physically deletes its canonical-reference security materials,
+An applied application deletion stages cleanup of its canonical-reference security materials,
 authorization grants, pairwise mappings and tokens, including session participants and inactive rows.
-A configured application implementing `ISoftDelete` receives the same cleanup when its manager
-persists a non-null `DeleteTime`. Shared issuer keys, users, OP sessions, refresh-family markers and other applications survive.
-The base application has no disable state; host-defined disable policies remain host-owned.
+An applied update that persists a non-null `DeleteTime` on a custom `ISoftDelete` application invokes
+the same cleanup. Shared issuer keys, users, OP sessions, refresh-family markers and other
+applications are outside this cascade. The base application has no disable state; hosts own any
+additional disable policy.
 
-`ApplicationResourceMutation<TApplication,TAuthorization>` owns the transaction and joins its
-dependent repositories; the application manager delegates every write to this owner through
-`IResourceMutation<TApp>`. Compatible provider/context registrations are required. Failure disposes
-the uncommitted transaction and rolls back its changes. Direct repository writes bypass this policy.
+`ApplicationResourceMutation<TApplication,TAuthorization,TSubjectMapping,TSecurity,TToken>` owns
+writes through `IResourceMutation<TApp>`. It stages the primary mutation first and only cleans up
+after an applied delete or an applied update persisting a custom entity's soft deletion. The
+default mapping cleanup runs when its repository is registered. Dependent operations join the same
+transaction; the repositories must use a compatible provider and context. Direct repository writes
+bypass this policy.
 
-Native HTTP/gRPC application CRUD resolves the same `IResourceMutation<TApp>` owner after resource
-authorization, freshness checks and field-mask mapping. The owner commits once. Normal soft
-deletion performs cleanup before later expunge/purge operations.
-
-Publication callers pass an explicit store `beforeCommit` participant invoking the manager's
-`EnlistPublicationAsync` or `EnlistTokenPublicationAsync`. The participant joins the actual store
-transaction and updates the current application's concurrency stamp. This changes Application
-ETags and can abort concurrent issuance or management writes. Token replay classification handles
-only provider-identified token conflicts; parent conflicts propagate unchanged. Revocation and deletion
-carry no publication fence. Custom stores execute participants inside their atomic transaction; separate
-databases need host-owned coordination. Store calls without a participant remain low-level APIs.
+Protocol publication passes a `beforeCommit` participant to the token store. The manager joins
+that store's transaction and reads each referenced application and grant, rejecting missing or
+soft-deleted rows. The liveness check does not update Application timestamps or ETags. A custom
+store must invoke the participant within its atomic transaction; low-level store calls without a
+participant do not run the manager's checks.
 
 Canonical names remain reusable after reconstruction; relationships contain no incarnation UID.
 
-Implementation: `src/Schemata.Authorization.Foundation/Managers/SchemataApplicationManager.cs`.
+Sources: `src/Schemata.Authorization.Foundation/Mutations/ApplicationResourceMutation.cs` and
+`src/Schemata.Authorization.Foundation/Managers/SchemataApplicationManager.cs`.
 
 ### OAuth and OpenID Connect grant profiles
 
@@ -430,22 +421,23 @@ The implementations are `src/Schemata.Authorization.Skeleton/Entities/SchemataAp
 `AdviceClaimsAudience` preserves an explicit `aud` claim set. Otherwise, it mints the access-token
 audiences, each pre-tagged with a single destination so the destination split routes them without
 further handling: the access token carries one `aud` per adopted resource indicator or
-`aud = DefaultResource ?? Issuer` (RFC 8707 §2 default resource; RFC 9068 §2.2). The ID-token
+the non-blank `DefaultResource`, falling back to `Issuer` ([RFC 8707 §2](https://www.rfc-editor.org/rfc/rfc8707.html#section-2);
+[RFC 9068 §2.2](https://www.rfc-editor.org/rfc/rfc9068.html#section-2.2)). The ID-token
 audience is a separate, client-owned fact: `aud = client_id` (OIDC Core §2) is minted whenever no
 audience already reaching the ID-token destination carries that value, including beside explicit
 access-only audiences; it is skipped when the claim set holds no client. A blank `DefaultResource`
 and `Issuer` leave the access-token audience unset.
 
 `SchemataToken.Application` and `SchemataAuthorization.Application` persist the canonical
-application reference. Authorization-code and refresh-token exchange compare that value with the
-resolved application's `CanonicalName` and return `invalid_grant` on a mismatch. Bearer validation
-checks the presented access token's `aud` against the resource-server contract — the configured
-`ResourceAudiences`, or the default resource and issuer when unset (RFC 9068 §4) — and rejects
-audience-restricted tokens naming the client or another resource. Token issuance copies
-the assembled claims and appends a new `jti` to each issued token, keeping the caller's claim list
-unchanged. An auto-approved authorization stores its generated `SchemataAuthorization.CanonicalName`
-in the authentication properties, which becomes the emitted token's canonical authorization
-reference.
+application reference. Code exchange and refresh reject credentials bound to a different
+application. The token's `Authorization` field carries the canonical grant reference.
+Bearer validation checks the access token's `aud` against `ResourceAudiences`, or the default resource
+and issuer when the configured list is null or empty (RFC 9068 §4). A token without a matching
+audience is rejected.
+By default validation reads the stored row, including its current status. `UseStatelessJwtValidation()`
+accepts only signed access JWTs; pair it with `AccessTokenFormat = Jwt`. It still resolves the
+client and validates DPoP when used, but does not check token-row revocation. See
+[token validation and revocation](authorization-token-lifecycle.md#access-token-validation-and-revocation).
 
 ## Managers
 
@@ -483,9 +475,9 @@ Dynamic registration provisions a usable symmetric `secret` row for `client_secr
 returns that credential to the client. Its registered `token_endpoint_auth_signing_alg` restricts
 accepted assertions; password-authentication rows remain hashed. ID-token issuance defaults
 `id_token_signed_response_alg` to RS256, independently of the issuer's primary signing algorithm.
-Registration replacement rejects transitions into `client_secret_jwt`, or from that method to
-Basic/Post, before updating metadata. Provision a new client when changing between raw HMAC material
-and password-hash credentials; the existing secret remains usable after a rejected replacement.
+Replacement rejects changing a secret-bearing registration to `client_secret_jwt` and changing
+from HMAC assertions to Basic or POST authentication. Provision a new client when changing between
+raw HMAC material and password-hash credentials.
 
 Protected UserInfo uses the client's registered signing algorithm and current recipient JWKS
 material. Recipient keys must allow encryption and the selected algorithm; revoked key rows are
@@ -511,7 +503,8 @@ own URL (`{issuer}/Connect/Device`, `{issuer}/Connect/Introspect`, or `{issuer}/
 as the explicit `endpointAudience` argument to client authentication. Each invocation retains its
 own audience set; the assertion channel reads no ambient endpoint state.
 
-Rows persist verbatim, in plaintext at rest.
+The repository does not provide transparent at-rest encryption. Password authentication rows hold
+hashes; protect raw signing keys, symmetric assertion keys and token material in persistence.
 
 
 ## Background jobs
@@ -575,40 +568,11 @@ All entities use `Guid Uid` as the primary key and carry `[PrimaryKey(nameof(Uid
 | `SchemataAuthorization` | `SchemataAuthorizations` | `authorizations/{authorization}` | `Application` (canonical reference), `Subject`, `Type`, `Status`, `Scopes`, `CodeChallengeMethod`                                                        |
 | `SchemataScope`         | `SchemataScopes`         | `scopes/{scope}`                 | `Name`, `Resources`                                                                                                                                     |
 | `SchemataToken`         | `SchemataTokens`         | `tokens/{token}`                 | `Name` (resource identifier), `Key` (semantic slot identifier), `Parent` (subject reference), `Application` and `Authorization` (canonical references), `Provider`, `SessionId`, `Type`, `Status`, `Format`, `ReferenceId`, `Payload`, `Value` (slot payload), `ExpireTime`; defined in `Schemata.Security.Skeleton` |
-| `SchemataSubjectMapping` | `SchemataSubjectMappings` | `subjectMappings/{subjectMapping}` | `Application` (canonical reference), `CanonicalSubject`, `PairwiseSubject`, `SectorHost` |
+| `SchemataSubjectMapping` | `SchemataSubjectMappings` | `subjectMappings/{subjectMapping}` | `Application` (canonical reference), `Subject`, `PairwiseSubject`, `SectorHost` |
 | `SchemataSecurity`      | `SchemataSecurities`     | `securities/{security}`          | `Name` (resource identifier), `Key` (credential label), `Parent` (host-resource canonical name or issuer URI), `Kind`, `Algorithm`, `Usage`, `Kid`, `Value` (plaintext material), `Status`; defined in `Schemata.Security.Skeleton` |
 
-### Required schema and data migration
-
-Existing deployments must migrate storage and host registration before adopting the independent
-resource-name fields. This is a breaking storage and naming contract, not an automatic upgrade:
-
-- Add and populate `SchemataToken.Key` from the old `Name` values used as semantic slot identifiers.
-  Move the slot uniqueness constraint to `(Parent, Provider, Key)` and populate independent resource
-  names satisfying the unique `Name` index. OAuth token resource names are not slot keys.
-- Add and populate `SchemataSecurity.Key` from old `Name` values used as credential labels, and move
-  the parent-label index to `(Parent, Key)`. Supply independent resource names for security rows.
-- Populate the independent `SchemataApplication.Name` field while retaining every existing
-  `ClientId`. A host may deliberately retain the previous canonical path by using its existing leaf
-  as `Name`; this is a migration decision, not an alias or framework fallback.
-- Preserve canonical references when retaining names. When names change, migrate affected
-  `CanonicalName` values and all referring data together, including credential `Parent`, token and
-  authorization `Application`, subject-mapping `Application`, and token `Authorization` references.
-  Migrate host-owned references as well; changing the application name must not change OAuth
-  `client_id` values.
-- Register naming advisors for all resources created by enabled flows, including internally created
-  authorizations, tokens, security rows, and pairwise subject mappings. Application seed code may
-  instead supply explicit names.
-- Add the `SchemataUserTokens.Timestamp` concurrency column; existing recovery-code rows start
-  unstamped and adopt a stamp on their next write.
-- Recompute persisted `SchemataSubjectMappings.PairwiseSubject` values: the pairwise hash now
-  length-frames the sector, subject, and salt tuple, so existing projections no longer match the
-  derived value. Delete and reseed the rows, or reissue through the mapping owner.
-- Flush shared token-slot caches at deployment: `CacheTokenStore` slot payloads carry the
-  absolute expiry as an 8-byte ticks prefix followed by the UTF-8 value, superseding the
-  previous raw UTF-8 payload. Deployments sharing a token-slot cache across nodes flush it
-  during the rollout; the reader interprets the first 8 payload bytes as the expiry prefix,
-  so entries written before the change decode to a corrupted value.
+For slot keys, credential labels and their indexes, see
+[token and security resource identity](authorization-token-lifecycle.md#token-and-security-resource-identity).
 
 ### Canonical logout target and approval
 
@@ -618,14 +582,15 @@ resource-name fields. This is a breaking storage and naming contract, not an aut
 `MatchesCurrent` and `HasRecentEvidence` describe operation proof: a live RP credential plus host
 or online authority. Application adapters supply recent proof; participants identify notification recipients.
 
-Expired hints may select a proved current target; other hints require confirmation. Cookieless hints
-retain validated RP authority. Different-user requests discard that RP redirect authority. Approval
-matches canonical subject and authority-resolved SID, including a SID-less ticket's mirror. A captured
-null SID is valid for an unchanged subject-scoped host ticket only while approval still resolves null;
-a newly identified session or mirror fails with `invalid_request`. Missing interaction returns
-`server_error` before effects. Registered redirects
-match exactly; state follows completed logout. See [§2](https://openid.net/specs/openid-connect-rpinitiated-1_0.html#RPLogout)
-and [§3](https://openid.net/specs/openid-connect-rpinitiated-1_0.html#RedirectionAfterLogout).
+An expired hint can select a proved current target; a request without current-target proof requires
+confirmation. A cookieless request retains the validated RP target. A different-user request drops
+the RP redirect authority. Approval must match the captured canonical subject and resolved SID;
+an unchanged subject-only ticket can still confirm while its resolved SID remains null.
+`InteractionUri` is required when confirmation is needed. Post-logout redirects match exactly and
+only carry state after logout finishes; an unregistered redirect does not prevent logout.
+The hint validator uses issuer key material, so a client-encrypted ID token is not generally usable
+as a hint. A request without a hint can identify its RP by `client_id` and follow confirmation.
+See [RP-Initiated Logout §§2–3](https://openid.net/specs/openid-connect-rpinitiated-1_0.html#RPLogout).
 
 `IOpLogoutService` is the single logout owner, shared by the RP-Initiated Logout endpoint and the
 Identity sign-out bridge. The orchestrator is protocol-independent: it consumes a principal plus
@@ -642,17 +607,17 @@ retry.
 
 Relying-party participation is an explicit token-store fact recorded per subject, session, and
 application through `ITokenStore.EnlistParticipantAsync` in the publication unit of work. OIDC
-`id_token`-only and `none` callbacks commit the fact and application lifecycle check before returning,
-even when they store no credential rows. Existing valid facts are reused; a concurrent first-insert
-conflict fails the whole publication atomically. A participant add or revalidation blocked by a
-repository advisor fails publication with `FAILED_PRECONDITION`. OAuth grants never participate. Notifiers read
-these facts, so credential expiry, pruning, and revocation retain logout recipients. Offline family
-markers, offline refresh tokens, and device secrets remain active after logout. The publication
-owner is `src/Schemata.Authorization.Foundation/Services/AuthorizationSignInService.cs`; fact staging
-is in `src/Schemata.Security.Foundation/Stores/RepositoryTokenStore.cs`.
+`id_token`-only and `none` callbacks with a subject, session and application commit the fact and
+application lifecycle check even when they publish no credential rows. Existing valid facts are
+reused. A participant add or revalidation blocked by a
+repository advisor fails publication with `FAILED_PRECONDITION`. OAuth grants do not participate.
+Notifiers read the participation rows independently of credential expiry and revocation. The
+publication owner is `src/Schemata.Authorization.Foundation/Services/AuthorizationSignInService.cs`;
+the staging method is `EnlistParticipantAsync` in the repository token store. See
+[Native SSO session authority](authorization-token-lifecycle.md#native-sso-session-authority) for
+the distinction between online and offline grants.
 
-Schemata supplies neither an automatic data migration nor compatibility aliases or fallback naming
-paths. Adapt the schema migration to the selected persistence provider and the deployed data.
+For client-side setup, see [browser client validation](../cookbook/oidc-server.md#browser-client-validation).
 
 ## SchemataAuthorizationOptions
 
@@ -662,8 +627,8 @@ secrets live in rows under each application (see Managers). Lifetimes and format
 | Property                                    | Default          | Notes                                                       |
 | ------------------------------------------- | ---------------- | ----------------------------------------------------------- |
 | `Issuer`                                    | —                | Required (`iss` claim, discovery base URL)                  |
-| Issuer signing rows                         | —                | `SchemataSecurity` rows under `SecurityParents.Issuer(Issuer)` with `usage=signing`; the newest `valid` row signs, `valid` and `retired` rows verify |
-| Issuer encryption rows                      | none             | `usage=encryption` rows; the newest `valid` row encrypts JWE output; `valid` and `retired` keys decrypt retained ciphertext, while revoked keys are excluded |
+| Issuer signing rows | — | `usage=signing` under the issuer. The newest `valid` row is primary; ID tokens can select another active row by registered algorithm. Valid and retained retired rows verify. |
+| Issuer encryption rows | none | `usage=encryption` under the issuer. The newest `valid` row encrypts JWE output; valid and retained retired keys decrypt. JWE issuance requires an active encryption key. |
 | `ResourceAudiences` | `null` | Audiences this server accepts for itself when validating presented access tokens as a resource server (RFC 9068 §4); defaults to the non-blank `DefaultResource` and `Issuer` |
 | `IntrospectionResourceAudiences` | empty | Maps an introspection caller's `client_id` to the resource identifiers it represents (RFC 7662 §2/§2.1). The policy applies to access tokens only: an access token reports active when a verified `aud` value matches one of the caller's entries (ordinal); a missing or empty entry still authorizes the endpoint but reports every access token inactive. Other token types remain governed by their validity rules. |
 | `ContentEncryptionAlgorithm`                | `A256CBC-HS512`  | JWE `enc` for encrypted tokens |
@@ -685,10 +650,11 @@ Authorization configuration runs through the DI options lifecycle once per optio
 Authentication scheme registration, the Profile policy, and runtime consumers use the final
 `IOptions<SchemataAuthorizationOptions>` value, including `PostConfigure` scheme overrides.
 
-Connect endpoint routes follow the configured issuer path as well as their advertised URLs.
 Discovery intersects configured client-authentication methods with installed authenticators and
 imports active issuer signing keys before advertising their algorithms. Broken active key material
-fails discovery; retired keys remain verification material rather than advertised issuance capability.
+fails discovery. JWKS publishes the public material of staged, valid and retained retired keys;
+staged keys do not sign yet. See [Security key rotation](security.md#key-rotation) for timing and
+key status policy.
 
 Native private-use redirect schemes require a period by default (`RequireNativeSchemeDomain`);
 set it to `false` only for a deliberate historical registration profile. Claimed HTTPS and loopback
@@ -698,7 +664,10 @@ clients; front-channel targets must also share scheme, host, and port with a reg
 Native post-logout callbacks may use alternate schemes. Public registration JWKS reject private
 and symmetric key material on write and readback.
 
-`PermitResponseType(...)` and `AddJwtBearerTrustedIssuer(...)` are fluent helpers on the options object. DPoP proof configuration lives on `DPopOptions` (`SigningAlgorithms` / `ProofTimeWindow` / `NonceLifetime` defaulting to the nine RFC 7518 algorithms / 30 s / 5 min, plus `RequireAllClients`); `AddSchemataAuthorization()` registers it, and `UseDemonstratingProofOfPossession()` customizes it. Per [RFC 9449 §4.3](https://www.rfc-editor.org/rfc/rfc9449.html#section-4.3) steps 1–2 a request carries at most one DPoP header field with a single raw proof JWT; a repeated, empty, or comma-combined value is rejected as `invalid_dpop_proof` (400 on the token and PAR endpoints, a 401 DPoP `WWW-Authenticate` challenge on resource requests) before the proof validator runs.
+`UseDemonstratingProofOfPossession()` installs DPoP. `DPopOptions` configures asymmetric signing
+algorithms, the proof time window (30 seconds), the nonce lifetime (5 minutes), and the
+`RequireAllClients` policy. A client may also require binding through `DpopBoundAccessTokens`.
+Replay markers and nonces require a shared atomic cache in multi-instance deployments.
 
 ## Extension points
 
@@ -709,41 +678,60 @@ and symmetric key material on write and readback.
 | `IClaimsAdvisor` / `IDestinationAdvisor` | Add claims and route them to tokens.                           |
 | `IDiscoveryAdvisor`                      | Add discovery-document entries.                                |
 | `IClientAuthentication<TApp>`            | Add a client authentication method.                            |
-| `ISubjectProvider`                       | Provide the subject identifier (wired by the Identity bridge). |
+| `ISubjectProvider` | Resolve and validate end-user subjects; the Identity bridge supplies its implementation. |
+| `IGrantSubjectClassifier` | Classify a new grant's subject as an end user or an application. Persisted classifications govern renewal. |
+| `IResourceAuthenticationRequirementProvider` | Choose resource-specific authentication strengths and maximum age from the request. |
+| `IAuthenticationContextProvider` | Supply the authentication event used for `acr`, `amr` and `auth_time`. |
+
+Register an `IResourceAuthenticationRequirementProvider` when resources require stronger or more
+recent sign-in. After token validation, the resource handler compares the token's `acr` and
+`auth_time` against the provider policy. On a `401 insufficient_user_authentication` challenge,
+carry the supplied `acr_values` and `max_age` to `/Connect/Authorize`; the authorize stage can
+require fresh authentication and approval checks the resulting event. `UseClaimsParameter()`
+activates a separate extension for OIDC `claims` requests; the resource step-up provider does not
+need it. See [RFC 9470 §§3–6](https://www.rfc-editor.org/rfc/rfc9470.html#section-3).
 
 ## Protocol requirement matrix
 
-Rows describe bounded requirements after binding, advisors, issuance, storage, and wire handling;
-they do not certify OAuth/OIDC as a whole. **Enforced** means the registered runtime implements the
-stated check with its default protection settings, not that every deployment or profile was executed.
-**Partial** records a narrower implementation; **Application responsibility** leaves policy with the
-host. Historical flow activation and `Relax*` overrides above qualify the relevant defaults.
+**Enforced** describes the stated behavior when the owning feature and its default checks are
+active. **Extension point** means host code supplies an implementation. **Application
+responsibility** means the application or client applies the policy. **Partial** states the
+coverage limit. These are requirement-level statements, not whole-protocol compliance claims.
+The gRPC column describes these OAuth/OIDC requirements: using an issued token with a separately
+configured gRPC API does not supply a gRPC `/Connect` endpoint or HTTP challenge contract.
 
-| Spec | Area | Grade |
-|---|---|---|
-| [RFC 10017 §7.2](https://www.rfc-editor.org/rfc/rfc10017.html#section-7.2), [RFC 9700 §2.1.2](https://www.rfc-editor.org/rfc/rfc9700.html#section-2.1.2) | Code-only browser profile keeps access tokens at the token endpoint. Explicit implicit/hybrid `token` variants still issue front-channel access tokens; pure `id_token`/`code id_token` are distinct. | Partial; historical downgrade options remain supported |
-| [RFC 9700 §2.4](https://www.rfc-editor.org/rfc/rfc9700.html#section-2.4) | Resource-owner password grant remains an explicit historical opt-in, despite the BCP's MUST NOT use requirement. | Partial; opt-in is outside BCP |
-| RFC 6749 §3.1/§3.2 | Duplicate-parameter rejection at binding | Enforced |
-| RFC 6749 §4.1.2/§10.5 | Authorization-code single use; replay cascades revocation of derived tokens | Enforced |
-| RFC 6749 §5.2, OIDC Core §3.1.2.6 | Token-endpoint error-code families | Enforced |
-| RFC 7662 §2/§2.1/§2.2 | Introspection: the caller authenticates as a confidential client holding the `e:/Connect/Introspect` permission; an access token reports active only when a verified `aud` value matches the caller's `IntrospectionResourceAudiences` mapping; unknown, invalid, expired, revoked, and audience-inapplicable tokens all return only `{ "active": false }` | Enforced |
-| RFC 6750 §3, §3.1, RFC 9449 §7.1, RFC 9470 §§3-6 | Presented-credential failures stage `invalid_token` on the scheme used, with failure causes indistinguishable; requests without credentials receive a Bearer `realm` challenge without an error. A consumer `IResourceAuthenticationRequirementProvider` compares validated `acr` and `auth_time` evidence after Bearer or DPoP authentication; unmet policy returns `insufficient_user_authentication` with applicable `acr_values` and `max_age`, and the authorize/approval path enforces the same requirement or returns `unmet_authentication_requirements`. Grant refresh retains the original authentication event | Enforced behind consumer provider registration |
-| RFC 8252 §7.3/§8.3 | Redirect URI matching is exact ordinal string comparison; the single exemption is the loopback port: on `http` URIs whose host is the same loopback IP literal (`127.0.0.1` or `[::1]`) only the explicit port may differ, while scheme spelling, host literal, path, query, and percent encoding must match byte for byte. URIs carrying userinfo or a fragment never match, and registration rejects both with `invalid_redirect_uri`; `localhost` stays excluded per §8.3 | Enforced |
-| RFC 9068 §2.1/§2.2, RFC 8707 §2 | Access token `typ: at+jwt`; `aud` = `DefaultResource ?? Issuer` when no resource parameter is sent | Enforced |
-| OIDC Core §2 | ID token `aud` = `client_id` | Enforced |
-| RFC 9068 §4/§5 | Resource-server validation: presented access tokens pass signature and the `aud` claim must name this server itself (`ResourceAudiences`, defaulting to the non-blank default resource and issuer); tokens audience-restricted to external resources are rejected with `invalid_token`. The profile is read from the cryptographically verified token — the inner signed JWT of a nested encrypted token — and must carry `typ: at+jwt` (or `application/at+jwt`); the outer header alone neither rescues a wrong inner type nor rejects a correct one | Enforced |
-| RFC 7517 §4.5 | JWKS publishes every valid and retired issuer signing row with its `kid`; multi-key sets require `kid` on each row | Enforced |
-| RFC 9700 §4.16 | Rendered pages carry `X-Frame-Options: DENY` and `CSP: frame-ancestors 'self'` | Enforced |
-| RFC 9700 §2.6, RFC 10017 §6.3.3.4 | CORS on public token endpoints | Application responsibility — `SchemataCorsFeature` wires app-level CORS; the host decides origins and reachable endpoints |
-| Front-Channel Logout §2 | `iss` and `sid` appended to `frontchannel_logout_uri` as a pair | Enforced |
-| Back-Channel Logout §2.4 | Logout token `typ: logout+jwt` | Enforced |
-| RP-Initiated Logout §2 | OP session invalidation before RP notifications; failure closes the logout | Enforced |
-| OIDC DCR §2-§3 | Dynamic registration: full metadata validation, 201 creation with paired registration access token + `registration_client_uri`, Bearer read-back and replace; registration requests pass an initial access token gate satisfied by a host-supplied `IInitialAccessTokenValidator` (anonymous requests rejected with 401); software statements apply to both create and replace when the host supplies a trusting validator, are unapproved otherwise, and their trusted claims take precedence while the submitted statement string is stored and echoed verbatim; OAuth-only registrations (no `openid` scope, redirect URIs, response types, `authorization_code`/`implicit` grants, or OIDC-only metadata such as subject/userinfo algorithms, `default_max_age`, `require_auth_time`, `default_acr_values`, `initiate_login_uri`, or logout URIs/session flags) may omit `redirect_uris` and carry no `authorization_code`/`code` defaults; malformed bodies and wrongly-typed fields return `invalid_client_metadata`/`invalid_software_statement` JSON | Enforced (registration surface) |
-| RFC 8707 §3 | `resource` at the authorize and token endpoints: §2 syntax validation (`invalid_target`), code-payload and refresh-subset grant consistency, access-token `aud` restriction, introspection echo | Enforced |
-| RFC 9396 §§6-7, §9 | `authorization_details` is validated against registered type descriptors and the client's `authorization_details_types` subset (§10). At code exchange and refresh, `IAuthorizationDetailTypeDescriptor.Narrow` owns the type-specific semantic comparison; there is no generic JSON-subset fallback. An omitted token-request parameter retains the grant carried by the code or refresh token, while an accepted narrowing becomes the actual set in the token response JSON array, access-token claim, successor refresh-token lineage, and resource-filtered introspection response. Narrowing never rewrites the original authorization record or authorization-code grant. Without `UseRichAuthorizationRequests()` the bound parameter remains inert and reaches no grant. | Enforced (behind `UseRichAuthorizationRequests()`) |
-| OIDC Core §5.3/§5.5 | UserInfo endpoint over an OpenID Connect bearer token; the configured OAuth profile extension also serves authorized end-user OAuth grants without `openid`, while application grants are rejected by persisted subject provenance; `acr_values` voluntary satisfiability per §5.5.1.1 (level walk, stronger performed authentication covers a weaker request); `claims` request parameter with `userinfo`/`id_token` members parsed and validated (`essential`/`value`/`values`), pinned `sub` mismatch handling, Essential `acr` enforcement, ID-token claim projection, private access-token carriage of requested UserInfo names, discovery `claims_parameter_supported`, and signed or encrypted UserInfo responses per §5.3.2 | Enforced for OpenID Connect; OAuth UserInfo is a Schemata extension |
-| RFC 7523 | Assertion client authentication (`client_secret_jwt`, `private_key_jwt`); §3.1 `jwt-bearer` grant anchored on the `JwtBearerTrustedIssuers` table — an assertion issuer without an entry is rejected, and an empty table leaves the grant unusable | Enforced |
-| RFC 9449 | DPoP proof validation, the [§4.3](https://www.rfc-editor.org/rfc/rfc9449.html#section-4.3) at-most-one DPoP header field rule (`invalid_dpop_proof` on a repeated, empty, or comma-combined value), key-bound tokens, server nonces, discovery metadata, `dpop_jkt` authorize binding, and the [§10.1](https://www.rfc-editor.org/rfc/rfc9449.html#section-10.1) PAR header composition that validates `POST {issuer}/Connect/Par` proofs (no nonce), derives the stored `dpop_jkt` when absent, and rejects a header/parameter mismatch as `invalid_dpop_proof` | Enforced (behind `UseDemonstratingProofOfPossession()`) |
+| Requirement | HTTP | gRPC |
+| --- | --- | --- |
+| Browser code and access-token location ([RFC 10017 §7.2](https://www.rfc-editor.org/rfc/rfc10017.html#section-7.2), [RFC 9700 §2.1.2](https://www.rfc-editor.org/rfc/rfc9700.html#section-2.1.2)) | **Enforced** for `response_type=code`: tokens stay at the token endpoint. **Partial** across all enabled profiles: historical `token` combinations can return access tokens in the authorization response. | **Not applicable** |
+| Historical password grant ([RFC 9700 §2.4](https://www.rfc-editor.org/rfc/rfc9700.html#section-2.4)) | **Partial**: absent by default; the explicit compatibility feature implements a grant the BCP prohibits. | **Not applicable** |
+| Repeated parameters ([RFC 6749 §§3.1–3.2](https://www.rfc-editor.org/rfc/rfc6749.html#section-3.1)) | **Partial**: the OAuth binder rejects repeated mapped scalar fields within a query or form, allows collections such as `resource`, and does not treat unknown keys or both collections as one scalar field set. | **Not applicable** |
+| Code binding and single use ([RFC 6749 §§4.1.2–4.1.3](https://www.rfc-editor.org/rfc/rfc6749.html#section-4.1.2), [RFC 7636 §4](https://www.rfc-editor.org/rfc/rfc7636.html#section-4), [RFC 9700 §2.1.1](https://www.rfc-editor.org/rfc/rfc9700.html#section-2.1.1)) | **Enforced** by default: client and original redirect binding, S256 PKCE, and atomic code redemption. Replay is rejected and the identified family and grant tokens are revoked. Code redemption and credential publication are distinct transactions. | **Not applicable** |
+| Redirect matching ([RFC 8252 §§7.3, 8.3](https://www.rfc-editor.org/rfc/rfc8252.html#section-7.3)) | **Enforced**: absolute URIs match exactly except for the port on the same `http` loopback IP literal. The exception does not cover `localhost`. The matcher rejects fragments and userinfo. | **Not applicable** |
+| Authorization response issuer, query and form encoding ([RFC 9207 §§2–3](https://www.rfc-editor.org/rfc/rfc9207.html#section-2), [Multiple Response Types §5](https://openid.net/specs/oauth-v2-multiple-response-types-1_0.html), [Form Post §2](https://openid.net/specs/oauth-v2-form-post-response-mode-1_0.html#FormPostResponseMode)) | **Enforced**: success and error callbacks include `iss`; code defaults to query and can use form POST. **Application responsibility**: validate issuer and request state before exchange. | **Not applicable** |
+| Authorization and token errors ([RFC 6749 §5.2](https://www.rfc-editor.org/rfc/rfc6749.html#section-5.2), [OIDC Core §3.1.2.6](https://openid.net/specs/openid-connect-core-1_0.html#AuthError)) | **Partial**: the OAuth exception filter renders protocol errors as JSON or validated callbacks, and uses bare HTTP 400 when no allowed mode can encode the callback. Storage or host exceptions outside that filter are not OAuth error responses. | **Not applicable** |
+| Refresh protection and revocation ([RFC 9700 §§2.2.2, 4.14](https://www.rfc-editor.org/rfc/rfc9700.html#section-2.2.2), [RFC 7009 §2](https://www.rfc-editor.org/rfc/rfc7009.html#section-2)) | **Enforced** for the installed default repository-backed flows: rotate in one family transaction and invalidate the family on matching reuse or refresh revocation. Revoking an access token targets that token. Stateless access JWT validation ignores row revocation. | **Not applicable** |
+| Introspection authorization and active result ([RFC 7662 §§2.1–2.2](https://www.rfc-editor.org/rfc/rfc7662.html#section-2.1)) | **Partial**: active access-token results require a confidential client with endpoint permission and matching verified audience. Missing or unvalidated token data can return inactive before the permission advisor runs. Audience policy is host configuration. | **Not applicable** |
+| Resource indicators and audience ([RFC 8707 §§2–3](https://www.rfc-editor.org/rfc/rfc8707.html#section-2), [RFC 9068 §§2, 4](https://www.rfc-editor.org/rfc/rfc9068.html#section-4)) | **Partial**: the installed indicator feature validates syntax and audiences; code exchange requires the original target set when `resource` is supplied, while RFC 8707 describes subset requests. Refresh can narrow the access-token targets. **Enforced** for JWT validation: the receiver requires a matching audience and checks the verified `at+jwt` type, including the inner token for JWE. | **Not applicable** to `/Connect`; resource-server checks depend on the configured gRPC authentication scheme. |
+| Bearer/DPoP challenge and resource step-up ([RFC 6750 §3](https://www.rfc-editor.org/rfc/rfc6750.html#section-3), [RFC 9449 §7](https://www.rfc-editor.org/rfc/rfc9449.html#section-7), [RFC 9470 §§3–6](https://www.rfc-editor.org/rfc/rfc9470.html#section-3)) | **Enforced**: credential failure stages `invalid_token` on the presented scheme. **Extension point**: the host's requirement provider decides if validated `acr` and `auth_time` suffice; authorization and approval apply the policy to the resulting sign-in event. | **Not applicable** to the HTTP `WWW-Authenticate` exchange. |
+| DPoP proofs and key binding ([RFC 9449 §§4, 8–10](https://www.rfc-editor.org/rfc/rfc9449.html#section-4)) | **Enforced** with DPoP installed: reject duplicate or malformed DPoP headers, validate proof and nonce, enforce key-bound token presentation, and validate PAR proof binding against `dpop_jkt`. **Application responsibility**: share the atomic cache across server instances. | **Not applicable** to `/Connect` proof endpoints. |
+| OIDC ID-token audience and relying-party validation ([OIDC Core §§2, 3.1.3.7](https://openid.net/specs/openid-connect-core-1_0.html#IDTokenValidation)) | **Enforced**: ID-token issuance includes the client audience. **Application responsibility**: the client verifies the ID token and its authentication request binding, including nonce when sent. | **Not applicable** |
+| UserInfo and claims ([OIDC Core §§5.3, 5.5](https://openid.net/specs/openid-connect-core-1_0.html#UserInfo)) | **Enforced** for installed UserInfo and claims capabilities: end-user admission, supported claims parameters, signed/encrypted output by client metadata and essential ACR checking. End-user OAuth UserInfo without `openid` is a Schemata extension. | **Not applicable** |
+| JWT assertion authentication and grant ([RFC 7523 §§2–3](https://www.rfc-editor.org/rfc/rfc7523.html#section-2)) | **Enforced** when installed: select the registered assertion authenticator; the JWT bearer grant requires an issuer key registered in `JwtBearerTrustedIssuers`. | **Not applicable** |
+| Pushed authorization and request objects ([RFC 9126 §2](https://www.rfc-editor.org/rfc/rfc9126.html#section-2), [RFC 9101 §§5–6](https://www.rfc-editor.org/rfc/rfc9101.html#section-5)) | **Enforced** for POST PAR and bound handle redemption when installed. **Partial** across Request Object policies: signed and configured nested objects are supported, while the optional unsigned-object policy is outside the signed JAR profile. | **Not applicable** |
+| Rich authorization details ([RFC 9396 §§6–7, 9–10](https://www.rfc-editor.org/rfc/rfc9396.html#section-6)) | **Enforced** when installed: registration and grant restrict detail types, and issued responses project the accepted set. **Extension point**: a descriptor supplies the semantics for narrowing its detail type. | **Not applicable** |
+| Dynamic registration ([OIDC Registration §§2–3](https://openid.net/specs/openid-connect-registration-1_0.html#ClientMetadata), [RFC 7591 §2.3](https://www.rfc-editor.org/rfc/rfc7591.html#section-2.3), [RFC 7592 §2](https://www.rfc-editor.org/rfc/rfc7592.html#section-2)) | **Enforced** for enabled verbs: create returns 201, a registration token and management URI; management uses the bound token and PUT replaces writable metadata. **Extension point**: supply the validators for initial access and trusted software statements. See [registration access token rotation](authorization-token-lifecycle.md#registration-access-token-rotation) for the update boundary. | **Not applicable** |
+| Key confidentiality ([RFC 7517 §9.2](https://www.rfc-editor.org/rfc/rfc7517.html#section-9.2)) | **Enforced** at the JWKS endpoint: `JwksHandler` projects public components only and omits symmetric encryption keys. | **Not applicable** |
+| Signing keys in the published set ([OIDC Discovery §3](https://openid.net/specs/openid-connect-discovery-1_0.html#ProviderMetadata)) | **Partial**. Staged, valid and retained retired keys can publish with `use` set to `sig` or `enc`. Any symmetric signing key in the selected set causes the handler to return an empty `keys` array, even alongside asymmetric signing keys. | **Not applicable** |
+| Key selection during rotation ([RFC 7517 §4.5](https://www.rfc-editor.org/rfc/rfc7517.html#section-4.5)) | **Application responsibility**. Use distinct `kid` values for different keys and coordinate rotation with relying-party cache lifetimes. | **Not applicable** |
+| Framing and CORS ([RFC 9700 §§2.6, 4.16](https://www.rfc-editor.org/rfc/rfc9700.html#section-4.16)) | **Enforced** defaults on Connect MVC pages: `X-Frame-Options: DENY` and `frame-ancestors 'none'`. The check-session iframe overrides those headers intentionally. **Application responsibility**: application pages, overrides and cross-origin request policy, including keeping the authorize endpoint out of CORS. | **Not applicable** |
+| OP session management ([OIDC Session Management §3](https://openid.net/specs/openid-connect-session-1_0.html#ChangeNotification)) | **Enforced** when installed and OP state is available: emit `session_state` and validate iframe messages against registered origins. **Application responsibility**: embed and validate messages, and account for browser storage policy. | **Not applicable** |
+| Logout ([RP-Initiated Logout §§2–3](https://openid.net/specs/openid-connect-rpinitiated-1_0.html#RPLogout), [Front-Channel Logout §2](https://openid.net/specs/openid-connect-frontchannel-1_0.html#OPLogout), [Back-Channel Logout §2.4](https://openid.net/specs/openid-connect-backchannel-1_0.html#LogoutToken)) | **Enforced** for installed capabilities: exact registered redirect, session invalidation before notification dispatch, paired `iss`/`sid` in front-channel requests when a SID is available, and signed `logout+jwt` back-channel messages. **Partial** for hints: the server does not decrypt ID tokens encrypted to an RP-only key. | **Not applicable** |
+
+Source owners: `Binding/OAuth{FormBinder,QueryBinder,BinderHelpers}.cs`, `Controllers/ConnectController*.cs`,
+`Filters/{OAuthExceptionFilter,NoCacheResponseAttribute,CheckSessionFrameAttribute}.cs`,
+`Managers/RedirectUriMatcher.cs`, `Services/AuthorizationSignInService.cs`,
+`Handlers/{DiscoveryHandler,JwksHandler,IntrospectionHandler,RegisterHandler,EndSessionHandler}.cs`,
+and their registered advisors in `src/Schemata.Authorization.Foundation`.
 
 ### OP session identity binding
 
@@ -770,4 +758,4 @@ service is only consulted at the interactive login callback.
 
 - [OIDC Server cookbook](../cookbook/oidc-server.md) — seed a client and drive the code + PKCE flow
 - [Identity](identity.md) — the user store the bridge reads
-- [Authorization guide](../guides/authorization.md) — a minimal client-credentials smoke test
+- [Authorization guide](../guides/authorization.md) for a confidential client and a protected resource

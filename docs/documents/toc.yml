@@ -1,5 +1,7 @@
 - name: Overview
   href: overview.md
+- name: Transport Surfaces
+  href: transport-surfaces.md
 - name: Core
   href: core/overview.md
   items:
@@ -231,6 +233,13 @@
   href: security.md
 - name: Identity
   href: identity.md
+- name: SCIM
+  href: scim.md
+  items:
+    - name: Overview
+      href: scim.md
+    - name: Surface Matrix
+      href: scim-surface-matrix.md
 - name: Authorization
   href: authorization.md
 - name: Authorization Token Lifecycle
