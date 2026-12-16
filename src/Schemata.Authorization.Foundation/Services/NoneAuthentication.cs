@@ -57,8 +57,6 @@ public sealed class NoneAuthentication<TApp>(
             throw new OAuthException(OAuthErrors.InvalidClient, AuthorizationResources.INVALID_CLIENT_CREDENTIALS);
         }
 
-        // Clients registered with a credential method (or legacy rows without one) authenticate
-        // through their own channel; this method never silently downgrades them to none.
         if (app.TokenEndpointAuthMethod != ClientAuthMethods.None) {
             return null;
         }

@@ -122,7 +122,7 @@ After the `pricing` queue is bound, expect `GET /price/widget-1` to return the J
 ## Common pitfalls
 
 - **Leaving the local producer registered.** Replace `UseProducer(p => p.UseInProcess())` rather than adding a second producer. The first `IEventBus` provider registration owns the slot.
-- **Expecting a topology update to rewrite an existing queue.** Pick a new queue name for an incompatible declaration, or migrate the old queue deliberately after draining or preserving its contents.
+- **Expecting a topology update to rewrite an existing queue.** Use a distinct queue name for an incompatible declaration.
 - **Treating confirmation as processing.** An accepted publish may be dropped for lack of a matching subscription or rejected by a handler. The bus has no transactional outbox or automatic producer retry.
 - **Sharing wire registries by accident.** Event and request wire names are separate. Register each request type and response pair independently; the reply is matched by correlation ID.
 

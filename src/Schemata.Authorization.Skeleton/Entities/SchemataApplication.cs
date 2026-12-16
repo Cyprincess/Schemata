@@ -38,7 +38,7 @@ public class SchemataApplication : IIdentifier, ICanonicalName, IDescriptive, IC
     ///     </seealso>
     ///     .
     /// </summary>
-    /// <remarks><see langword="null" /> on legacy rows leaves the authentication channel unconstrained.</remarks>
+    /// <remarks>Client authentication defaults to <c>client_secret_basic</c> when this value is absent.</remarks>
     public virtual string? TokenEndpointAuthMethod { get; set; }
 
     /// <summary>

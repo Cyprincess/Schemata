@@ -111,13 +111,11 @@ schema.UseResource()
       .WithAuthentication(SchemataAuthorizationSchemes.Bearer);
 ```
 
-Apply the expanded schema before running the seed. If the development database was created with
-only the `Student` set, use a fresh database or apply an EF Core migration; `EnsureCreatedAsync()`
-does not add tables to that existing database.
+Use a fresh development database so `EnsureCreatedAsync()` creates all the tables before seeding.
 
 ## Seed an issuer key and a confidential client
 
-Run this inside the existing startup service scope, after creating or migrating the schema and
+Run this inside the existing startup service scope, after creating the schema and
 before `app.Run()`. The sample secret is for local development only.
 
 ```csharp

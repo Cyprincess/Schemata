@@ -153,8 +153,6 @@ internal sealed class OpSessionStore(
 
         var separator = raw.IndexOf('|');
         if (separator <= 0) {
-            // A legacy value without a subject binding carries no identity fact; treat it as
-            // absent rather than trusting an unbound session identifier.
             return (null, null);
         }
 

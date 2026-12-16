@@ -26,7 +26,7 @@ namespace Schemata.Authorization.Foundation.Services;
 ///     assertion is among them (RFC 7521 §4.2.1), <c>invalid_request</c> otherwise — and the
 ///     registered <c>token_endpoint_auth_method</c> (defaulting to <c>client_secret_basic</c>,
 ///     the OIDC Dynamic Client Registration default, when absent) pins every client to one
-///     channel on both DCR and legacy rows.
+///     channel.
 /// </summary>
 public sealed class ClientAuthenticationService<TApp>(
     IEnumerable<IClientAuthentication<TApp>> authenticators,

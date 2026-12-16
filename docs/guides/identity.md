@@ -46,7 +46,7 @@ public class AppDbContext(DbContextOptions<AppDbContext> options) : DbContext(op
 }
 ```
 
-A regular `DbContext` keeps the User and Role GUID primary keys separate from the canonical-name references in the relationship tables. The Identity feature registers the stores; you supply their repositories. Before testing with the expanded model, switch the tutorial's SQLite connection string to a new database file. `EnsureCreatedAsync()` creates the schema for an empty database, not a migration for an existing one.
+A regular `DbContext` keeps the User and Role GUID primary keys separate from the canonical-name references in the relationship tables. The Identity feature registers the stores; you supply their repositories. Point the tutorial's SQLite connection string at a fresh database file so `EnsureCreatedAsync()` creates the full schema.
 
 ## Supply resource names and repositories
 

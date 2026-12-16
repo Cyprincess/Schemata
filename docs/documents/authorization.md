@@ -571,14 +571,8 @@ All entities use `Guid Uid` as the primary key and carry `[PrimaryKey(nameof(Uid
 | `SchemataSubjectMapping` | `SchemataSubjectMappings` | `subjectMappings/{subjectMapping}` | `Application` (canonical reference), `Subject`, `PairwiseSubject`, `SectorHost` |
 | `SchemataSecurity`      | `SchemataSecurities`     | `securities/{security}`          | `Name` (resource identifier), `Key` (credential label), `Parent` (host-resource canonical name or issuer URI), `Kind`, `Algorithm`, `Usage`, `Kid`, `Value` (plaintext material), `Status`; defined in `Schemata.Security.Skeleton` |
 
-### Required schema and data migration
-
-The application owns schema, data and shared-cache changes. Schemata supplies neither an automatic
-upgrade nor fallback readers. Preserve protocol `ClientId` independently from resource `Name`,
-and migrate referring canonical names together if a resource name changes. Token slot keys address
-`(Parent, Provider, Key)` and security labels use `(Parent, Key)`; the default entity indexes are
-not unique. See [token and security resource identity](authorization-token-lifecycle.md#token-and-security-resource-identity)
-for the current storage contract.
+For slot keys, credential labels and their indexes, see
+[token and security resource identity](authorization-token-lifecycle.md#token-and-security-resource-identity).
 
 ### Canonical logout target and approval
 

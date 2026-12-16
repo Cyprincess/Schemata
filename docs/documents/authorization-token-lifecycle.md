@@ -179,8 +179,8 @@ independent target authorization may grant additional scopes. Omitted scope uses
 grant, checked against the same target policy. OAuth-only descendants cannot regain OIDC eligibility.
 
 During refresh, `AdviceRefreshTokenDeviceSecret` searches by session and checks the secret's
-application, session, resolved device, status, and expiry. Existing records with a null `Parent`
-remain eligible. `TokenHandler` carries the selected secret and session in sign-in properties so
+application, session, resolved device, status, and expiry. `TokenHandler` carries the selected
+secret and session in sign-in properties so
 the response issuer can return the secret together with an ID token containing `ds_hash` and `sid`.
 Native token exchange follows the shared ID/refresh-token grant and scope rules; it does not
 rotate or echo the device secret.

@@ -59,7 +59,7 @@ public sealed class AdviceAddResourceName<TEntity> : IRepositoryAddAdvisor<TEnti
 }
 ```
 
-The advisor sets the resource's short name so the repository can derive `pushSubscriptions/{push_subscription}`. It does not change the recipient's owner address. For the guide's `EnsureCreatedAsync()` setup, point the app at a new local SQLite file so both tables are created. For a database you need to keep, apply a schema migration instead.
+The advisor sets the resource's short name so the repository can derive `pushSubscriptions/{push_subscription}`. It does not change the recipient's owner address. For the guide's `EnsureCreatedAsync()` setup, point the app at a fresh local SQLite file so both tables are created.
 
 ## Implement a transport
 

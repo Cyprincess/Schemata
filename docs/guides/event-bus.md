@@ -44,7 +44,7 @@ public DbSet<SchemataEvent> Events => Set<SchemataEvent>();
 public DbSet<SchemataEventSubscription> EventSubscriptions => Set<SchemataEventSubscription>();
 ```
 
-Update the database schema. In the local SQLite exercise, use a new database with the guide's `EnsureCreatedAsync` step or apply a migration to your existing database. The subscription table can remain empty for in-process dispatch, but it must exist.
+Use a fresh SQLite database with the guide's `EnsureCreatedAsync` step. The subscription table can remain empty for in-process dispatch, but it must exist.
 
 Add an advisor to name new audit rows independently of the event wire name:
 

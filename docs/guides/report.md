@@ -36,9 +36,8 @@ modelBuilder.Entity<SchemataJob>().HasKey(row => row.Uid);
 modelBuilder.Entity<SchemataJobExecution>().HasKey(row => row.Uid);
 ```
 
-Apply a migration that adds the tables. If you use `EnsureCreated` from Getting Started, point the
-app at a new development database instead and seed its Student rows again; that startup path creates
-an empty database rather than migrating an existing one.
+Point the app at a fresh development database so `EnsureCreated` creates all the tables.
+Seed the Student rows before running the report.
 
 ## Register repositories and naming
 

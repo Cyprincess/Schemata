@@ -166,12 +166,6 @@ A repository advisor that blocks or handles a dependent write fails the transiti
 `FAILED_PRECONDITION` while the unit of work rolls back its staged rows. Prune and participant
 retirement report only the rows they actually removed.
 
-Existing deployments require a schema and data migration: copy old slot names and credential labels
-into their respective `Key` fields, update the associated indexes, and supply independent resource
-names while preserving or migrating canonical references. Authorization applications also require
-an independent `Name` while retaining their protocol `ClientId`. Schemata provides no automatic
-migration or compatibility alias. See the [migration requirements](authorization.md#required-schema-and-data-migration).
-
 The repository token store uses transactional slot lookups and write outcomes. The slot index declarations alone
 are not a substitute for the store's coordination and do not establish a database uniqueness guarantee.
 

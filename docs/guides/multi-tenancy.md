@@ -25,7 +25,7 @@ schema.ConfigureServices(services => {
 });
 ```
 
-Add the sets to `AppDbContext` and update the database schema. For the local SQLite exercise, start with a new database so the existing `EnsureCreatedAsync` call creates all three tables. For an existing database, use migrations instead.
+Add the sets to `AppDbContext`. For the local SQLite exercise, start with a fresh database so the existing `EnsureCreatedAsync` call creates all three tables.
 
 ```csharp
 using Microsoft.EntityFrameworkCore;

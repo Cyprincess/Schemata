@@ -61,7 +61,7 @@ For shared tables, rows implement `ITenant`, `IIdentifier` and `IConcurrency` wi
 
 ## Database per tenant
 
-Inside `UseRepositories(...)`, `UseDatabase<TTenant, TEntity, TRepository>(configureSource)` can register the repository over a native source specific to the tenant, without requiring `ITenant` on the row. Configure a complete tenant source through `AddRepositorySource<TContext>`; a missing source fails composition instead of using the host database. Keep catalog repositories in the host. The application provisions and migrates the tenant databases. A unit of work cannot join repositories with different source or tenant bindings.
+Inside `UseRepositories(...)`, `UseDatabase<TTenant, TEntity, TRepository>(configureSource)` can register the repository over a native source specific to the tenant, without requiring `ITenant` on the row. Configure a complete tenant source through `AddRepositorySource<TContext>`; a missing source fails composition instead of using the host database. Keep catalog repositories in the host. The application provisions the tenant databases. A unit of work cannot join repositories with different source or tenant bindings.
 
 Direct ORM queries, raw SQL and bulk access bypass repository advisors. Applications using those paths must enforce their own tenant boundary.
 

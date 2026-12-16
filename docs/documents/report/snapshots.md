@@ -36,9 +36,7 @@ canonical name into the result. Each chunk runs its own repository add pipeline;
 ordering data, not a generated resource name. Missing naming policy fails through the normal
 canonical-name validation path rather than a framework fallback.
 
-The header's `Operation`, when supplied, is the persisted operation's canonical name. Consumers
-should retain stored names and references when migrating existing data, independently of any UID
-or chunk-index convention their earlier naming policy used.
+The header's `Operation`, when supplied, is the persisted operation's canonical name.
 
 The writer publishes the initial schema before any chunk and commits a schema update before
 publishing a chunk that refines it. Dynamic fields store typed JSON payloads. Different admitted

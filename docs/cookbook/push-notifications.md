@@ -77,7 +77,7 @@ services.TryAddEnumerable(ServiceDescriptor.Scoped<
     IRepositoryAddAdvisor<SchemataJobExecution>, AdviceAddResourceName<SchemataJobExecution>>());
 ```
 
-Use a fresh local database for `EnsureCreatedAsync()`, or apply a migration to the existing schema. In `Program.cs`, outside `UseSchemata` and before `builder.Build()`, install the repository execution store if the app has not already selected one:
+Use a fresh local database for `EnsureCreatedAsync()`. In `Program.cs`, outside `UseSchemata` and before `builder.Build()`, install the repository execution store if the app has not already selected one:
 
 ```csharp
 builder.Services.AddSchemataSchedulingRepositoryStore();

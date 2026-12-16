@@ -54,7 +54,7 @@ public record StudentDetail : ICanonicalName, IFreshness, ITimestamp, IConcurren
 }
 ```
 
-Keep the `Student` to `StudentDetail` mapping and the `IFreshness` implementation on `StudentRequest`. Use a new SQLite file for this tutorial so `EnsureCreatedAsync()` creates the schema with the new column. For an existing database, apply your application's schema change instead.
+Keep the `Student` to `StudentDetail` mapping and the `IFreshness` implementation on `StudentRequest`. Use a fresh SQLite file for this tutorial so `EnsureCreatedAsync()` creates the schema with the new column.
 
 ## Use the tag on a write
 
