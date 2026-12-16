@@ -1,9 +1,11 @@
 using System;
+using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
 using Microsoft.Extensions.DependencyInjection;
 using Moq;
 using Schemata.Abstractions.Entities;
+using Schemata.Abstractions.Exceptions;
 using Schemata.Entity.Repository;
 using Schemata.Flow.Skeleton.Entities;
 using Schemata.Flow.Skeleton.Runtime;
@@ -48,6 +50,52 @@ public class FlowTaskContextShould
             Assert.Contains(binding.SourceType, error.Message);
             sources.Verify(r => r.Join(It.IsAny<IUnitOfWork>()), Times.Never);
         }
+    }
+
+    [Trait("Layer", "Unit")]
+    [Fact]
+    public async Task Require_The_Token_Owner_Before_Reading_An_Ancestor_Binding() {
+        using var services = new ServiceCollection().BuildServiceProvider();
+        var execution = new FlowExecutionContext(Mock.Of<IUnitOfWork>(), services) {
+            CreateProcessAsync = (_, _) => throw new NotSupportedException(),
+            CreateTokenAsync = (_, _) => throw new NotSupportedException(),
+            PersistSnapshotAsync = (_, _) => throw new NotSupportedException(),
+            FindPersistedSourceAsync = (_, _, _, _) => ValueTask.FromResult<SchemataProcessSource?>(null),
+        };
+        var context = new FlowTaskContext(new(), new() { CanonicalName = "processes/one" },
+            new() { CanonicalName = "tokens/child", Spawner = "tokens/parent" }, execution);
+
+        await Assert.ThrowsAsync<FailedPreconditionException>(async () => await context.SourceAsync<Source>("source"));
+    }
+
+    [Trait("Layer", "Unit")]
+    [Theory]
+    [InlineData("processes/one", "sources/parent")]
+    [InlineData("processes/other", "sources/process")]
+    public async Task Inherit_Only_An_Ancestor_Binding_In_The_Same_Process(string owner, string expected) {
+        var sources = new Mock<IRepository<Source>>();
+        Source[] rows = [new() { CanonicalName = "sources/parent" }, new() { CanonicalName = "sources/process" }];
+        sources.Setup(r => r.SingleOrDefaultAsync(
+            It.IsAny<Func<IQueryable<Source>, IQueryable<Source>>>(), It.IsAny<CancellationToken>(), It.IsAny<QueryOptions>()))
+            .Returns((Func<IQueryable<Source>, IQueryable<Source>> query, CancellationToken _, QueryOptions _) =>
+                ValueTask.FromResult(query(rows.AsQueryable()).SingleOrDefault()));
+        using var services = new ServiceCollection().AddSingleton(sources.Object).BuildServiceProvider();
+        var execution = new FlowExecutionContext(Mock.Of<IUnitOfWork>(), services) {
+            CreateProcessAsync = (_, _) => throw new NotSupportedException(),
+            CreateTokenAsync = (_, _) => throw new NotSupportedException(),
+            PersistSnapshotAsync = (_, _) => throw new NotSupportedException(),
+            FindTokenAsync = (process, token, _) => ValueTask.FromResult<SchemataProcessToken?>(
+                process == "processes/one" && token == "tokens/parent" ? new() { CanonicalName = token, Process = owner } : null),
+            FindPersistedSourceAsync = (_, token, name, _) => ValueTask.FromResult<SchemataProcessSource?>(
+                token == "tokens/child" ? null : new() {
+                    Name = name, SourceType = typeof(Source).FullName!,
+                    Source = token is null ? "sources/process" : "sources/parent",
+                }),
+        };
+        var context = new FlowTaskContext(new(), new() { CanonicalName = "processes/one" },
+            new() { CanonicalName = "tokens/child", Spawner = "tokens/parent" }, execution);
+
+        Assert.Equal(expected, (await context.SourceAsync<Source>("source")).CanonicalName);
     }
 
     [Fact]

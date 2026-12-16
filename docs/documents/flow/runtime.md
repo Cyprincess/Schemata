@@ -309,8 +309,8 @@ Implementation: `src/Schemata.Flow.Foundation/FlowPersistenceScope.cs`,
 `ProcessSnapshot.CompensationBindings` carries scope owner, activity, and registration order.
 Persistence reconciles that multiset within the process: unchanged rows retain `Uid`, `Name`, and
 canonical name without writes; additions use consumer naming advisors and removals are deleted.
-Terminal processes and empty snapshots clear bindings in the same joined transaction. No new
-logical-key uniqueness constraint or migration path is introduced. Reload supplies the durable
+Terminal processes and empty snapshots clear bindings in the same joined transaction.
+Reload supplies the durable
 bindings through `FlowExecutionContext.LoadedCompensationBindings`; missing handlers fail explicitly.
 
 ## Source advisors
@@ -324,6 +324,10 @@ one declaration within its scope. `UseFlow()` registers the default source advis
 `IFlowSourceAdvisor<TSource>` implementations stack alongside it. `FlowRunner` drives the pipeline
 once per distinct token per snapshot: projection is a function of state, not of individual
 transition events.
+
+`FlowTaskContext.SourceAsync` checks the current token, then its ancestors, then the process.
+It resolves ancestors through `FlowExecutionContext.FindTokenAsync` and stops at a different
+process. Following a spawner without that lookup fails with `FAILED_PRECONDITION`.
 
 ### Declaring source bindings
 
