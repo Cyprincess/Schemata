@@ -84,7 +84,7 @@ public sealed class InsightEntryEquivalenceShould
     }
 
     private static QueryInsightRequest Request(int pageSize = 25) {
-        return new() { Sources = [new("source", "orders")], PageSize = pageSize };
+        return new() { Sources = [new() { Alias = "source", Name = "orders" }], PageSize = pageSize };
     }
 
     private static ServiceProvider CreateProvider(ISourceDriver driver, IRequestPipelineAdvisor<QueryInsightRequest, QueryInsightResponse>? advisor) {

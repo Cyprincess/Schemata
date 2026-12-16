@@ -406,7 +406,7 @@ public sealed class PlanExecutor
             }
         }
 
-        return new(alias, alias);
+        return new() { Alias = alias, Name = alias };
     }
 
     // Built before the lazy per-source drivers open; field descriptors stay generic and follow

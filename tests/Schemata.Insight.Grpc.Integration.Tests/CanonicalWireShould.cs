@@ -14,6 +14,7 @@ using Microsoft.Extensions.DependencyInjection;
 using Schemata.Insight.Grpc.Integration.Tests.Fixtures;
 using Schemata.Insight.Grpc.Wire;
 using Schemata.Insight.Skeleton.Models;
+using Schemata.Insight.Skeleton.Queries;
 using Xunit;
 using Schemata.Common;
 
@@ -24,12 +25,31 @@ namespace Schemata.Insight.Grpc.Integration.Tests;
 public sealed class CanonicalWireShould(WebAppFactory factory) : IClassFixture<WebAppFactory>
 {
     [Fact]
+    public async Task Empty_Group_Produces_One_Empty_Row_On_Both_Transports() {
+        using var channel = factory.CreateGrpcChannel();
+        using var call = channel.CreateCallInvoker().AsyncUnaryCall(InsightGrpcMethods.Query, null, new(), new() {
+            Sources = [new() { Alias = "b", Name = "buyers" }],
+            Transformations = [new() { GroupBy = new() }],
+        });
+        Assert.Empty(Assert.Single((await call.ResponseAsync).Rows).Fields);
+
+        using var client = factory.CreateClient();
+        using var response = await client.PostAsJsonAsync("/v1/insight:query", new {
+            sources = new[] { new { alias = "b", name = "buyers" } },
+            transformations = new[] { new { group_by = new { } } },
+        });
+        response.EnsureSuccessStatusCode();
+        var body = await response.Content.ReadFromJsonAsync<JsonElement>();
+        Assert.Empty(Assert.Single(body.GetProperty("rows").EnumerateArray()).EnumerateObject());
+    }
+
+    [Fact]
     public async Task Grouped_Map_Keys_Keep_Ordinary_Dotted_Traversal_And_Sorted_Values() {
         using var channel = factory.CreateGrpcChannel();
         using var call = channel.CreateCallInvoker().AsyncUnaryCall(InsightGrpcMethods.Query, null, new(), new() {
-            Sources = { new() { Alias = "b", Name = "buyers" } }, Selections = { new() {
+            Sources = [new() { Alias = "b", Name = "buyers" }], Selections = { new() {
                 Field = "b.orders", Alias = "orders", Transformations = [
-                    new() { IsGroupBy = true, GroupByKeys = ["o.meta"], GroupByAggregations = [] },
+                    new() { GroupBy = new() { Keys = ["o.meta"] } },
                     new() { OrderBy = "meta.code asc" },
                 ], Selections = [new() { Field = "o.meta", Alias = "meta" }, new() { Field = "meta.code", Alias = "code" }],
             } },
@@ -45,7 +65,7 @@ public sealed class CanonicalWireShould(WebAppFactory factory) : IClassFixture<W
         using var http = await client.PostAsJsonAsync("/v1/insight:query", new {
             sources = new[] { new { alias = "b", name = "buyers" } }, selections = new[] { new { field = "b.orders", alias = "orders",
                 transformations = new object[] { new { group_by = new { keys = new[] { "o.meta" }, aggregations = new object[] { } } },
-                    new { order_by = new { order_by = "meta.code asc" } } },
+                    new { order_by = "meta.code asc" } },
                 selections = new[] { new { field = "o.meta", alias = "meta" }, new { field = "meta.code", alias = "code" } } } },
         });
         Assert.Equal(HttpStatusCode.OK, http.StatusCode);
@@ -60,12 +80,12 @@ public sealed class CanonicalWireShould(WebAppFactory factory) : IClassFixture<W
     public async Task Group_Output_Named_As_Qualifier_Remains_A_Bare_Scalar_And_Qualified_Field() {
         using var channel = factory.CreateGrpcChannel();
         using var call = channel.CreateCallInvoker().AsyncUnaryCall(InsightGrpcMethods.Query, null, new(), new() {
-            Sources = { new() { Alias = "b", Name = "buyers" } }, Selections = { new() {
+            Sources = [new() { Alias = "b", Name = "buyers" }], Selections = { new() {
                 Field = "b.orders", Alias = "orders", Transformations = [
-                    new() { IsGroupBy = true, GroupByKeys = ["o.status"], GroupByAggregations = [new() { Field = "o.amount", Function = AggregationFunction.Sum, Alias = "o" }] },
+                    new() { GroupBy = new() { Keys = ["o.status"], Aggregations = [new() { Field = "o.amount", Function = AggregationFunction.Sum, Alias = "o" }] } },
                     new() { Filter = new() { Source = "o.o > 0.0 && o > 0.0", Language = "cel" } },
                     new() { OrderBy = "o.o desc" },
-                    new() { Compute = [new() { Alias = "sum", Expression = new() { Source = "o.o + o", Language = "cel" } }] },
+                    new() { Compute = [new() { Expression = new() { Source = "o.o + o", Language = "cel" }, Alias = "sum" }] },
                 ], Selections = [new() { Field = "o.o", Alias = "qualified" }, new() { Field = "o", Alias = "bare" },
                     new() { Alias = "expression", Expression = new() { Source = "o", Language = "cel" } }, new() { Field = "sum" },
                     new() { Alias = "local", Expression = new() { Source = "[{'o':7}].map(o, o.o)[0]", Language = "cel" } }],
@@ -86,7 +106,7 @@ public sealed class CanonicalWireShould(WebAppFactory factory) : IClassFixture<W
             sources = new[] { new { alias = "b", name = "buyers" } }, selections = new[] { new { field = "b.orders", alias = "orders",
                 transformations = new object[] {
                     new { group_by = new { keys = new[] { "o.status" }, aggregations = new[] { new { field = "o.amount", function = "sum", alias = "o" } } } },
-                    new { filter = new { predicate = new { source = "o.o > 0.0 && o > 0.0", language = "cel" } } },
+                    new { filter = new { source = "o.o > 0.0 && o > 0.0", language = "cel" } },
                 }, selections = new object[] { new { field = "o.o", alias = "qualified" }, new { field = "o", alias = "bare" },
                     new { alias = "expression", expression = new { source = "o", language = "cel" } } } } },
         });
@@ -104,7 +124,7 @@ public sealed class CanonicalWireShould(WebAppFactory factory) : IClassFixture<W
     public async Task Declared_Source_Alias_And_Grouped_Expressions_Keep_Their_Public_Bindings() {
         using var channel = factory.CreateGrpcChannel();
         using var collision = channel.CreateCallInvoker().AsyncUnaryCall(InsightGrpcMethods.Query, null, new(), new() {
-            Sources = { new() { Alias = "full_name", Name = "buyers" } },
+            Sources = [new() { Alias = "full_name", Name = "buyers" }],
             Selections = { new() { Field = "full_name.id", Alias = "id" },
                 new() { Alias = "computed", Expression = new() { Source = "full_name.id + 1", Language = "cel" } } },
         });
@@ -113,12 +133,12 @@ public sealed class CanonicalWireShould(WebAppFactory factory) : IClassFixture<W
         Assert.Equal(new long?[] { 1, 2 }, projected.Rows.Select(row => row.Fields["id"].IntValue).OrderBy(value => value));
         Assert.All(projected.Rows, row => Assert.Null(row.Fields["id"].TypeLabel));
         using var groupedCall = channel.CreateCallInvoker().AsyncUnaryCall(InsightGrpcMethods.Query, null, new(), new() {
-            Sources = { new() { Alias = "b", Name = "buyers" } }, Selections = { new() {
+            Sources = [new() { Alias = "b", Name = "buyers" }], Selections = { new() {
                 Field = "b.orders", Alias = "orders", Transformations = [
-                    new() { IsGroupBy = true, GroupByKeys = ["o.status"], GroupByAggregations = [new() { Field = "o.amount", Function = AggregationFunction.Sum, Alias = "amount" }] },
+                    new() { GroupBy = new() { Keys = ["o.status"], Aggregations = [new() { Field = "o.amount", Function = AggregationFunction.Sum, Alias = "amount" }] } },
                     new() { Filter = new() { Source = "o.amount > 0.0", Language = "cel" } },
                     new() { OrderBy = "o.amount desc" },
-                    new() { Compute = [new() { Alias = "doubled", Expression = new() { Source = "o.amount * 2.0", Language = "cel" } }] },
+                    new() { Compute = [new() { Expression = new() { Source = "o.amount * 2.0", Language = "cel" }, Alias = "doubled" }] },
                 ], Selections = [new() { Field = "o.amount" }, new() { Field = "doubled" },
                     new() { Alias = "observed", Expression = new() { Source = "o.amount + 1.0", Language = "cel" } }],
             } },
@@ -147,7 +167,7 @@ public sealed class CanonicalWireShould(WebAppFactory factory) : IClassFixture<W
     public async Task Grpc_Alias_Collision_And_Nested_Group_Return_Selected_Output_Types() {
         using var channel = factory.CreateGrpcChannel();
         using var aliasCall = channel.CreateCallInvoker().AsyncUnaryCall(InsightGrpcMethods.Query, null, new(), new() {
-            Sources = { new() { Alias = "b", Name = "buyers" } },
+            Sources = [new() { Alias = "b", Name = "buyers" }],
             Selections = { new() { Field = "b.id", Alias = "full_name" },
                 new() { Alias = "computed", Expression = new() { Source = "b.id + 1", Language = "cel" } } },
         });
@@ -155,10 +175,11 @@ public sealed class CanonicalWireShould(WebAppFactory factory) : IClassFixture<W
         Assert.Equal(FieldType.Int64, aliased.Schema.Single(field => field.Name == "full_name").Type);
         Assert.Equal(new long?[] { 1, 2 }, aliased.Rows.Select(row => row.Fields["full_name"].IntValue).OrderBy(value => value));
         using var nestedCall = channel.CreateCallInvoker().AsyncUnaryCall(InsightGrpcMethods.Query, null, new(), new() {
-            Sources = { new() { Alias = "b", Name = "buyers" } },
+            Sources = [new() { Alias = "b", Name = "buyers" }],
             Selections = { new() { Field = "b.orders", Alias = "orders",
-                Transformations = [new() { IsGroupBy = true, GroupByKeys = ["o.status"],
-                    GroupByAggregations = [new() { Field = "o.amount", Function = AggregationFunction.Sum, Alias = "amount" }] }],
+                Transformations = [new() { GroupBy = new() {
+                    Keys = ["o.status"], Aggregations = [new() { Field = "o.amount", Function = AggregationFunction.Sum, Alias = "amount" }],
+                } }],
                 Selections = [new() { Field = "o.amount" }],
             } },
         });
@@ -170,10 +191,10 @@ public sealed class CanonicalWireShould(WebAppFactory factory) : IClassFixture<W
     [Fact]
     public async Task Public_Group_And_Dynamic_Precision_Leaves_Retain_Each_Value_Kind() {
         using var channel = factory.CreateGrpcChannel();
-        var request = new QueryInsightGrpcRequest { Sources = { new() { Alias = "v", Name = "values" } },
+        var request = new QueryInsightRequest { Sources = [new() { Alias = "v", Name = "values" }],
             Transformations = {
-                new() { Compute = [new() { Alias = "key", Expression = new() { Source = "v.id == 1 ? 1 : '1'", Language = "cel" } }] },
-                new() { IsGroupBy = true, GroupByKeys = ["key"], GroupByAggregations = [new() { Field = "*", Function = AggregationFunction.Count, Alias = "count" }] },
+                new() { Compute = [new() { Expression = new() { Source = "v.id == 1 ? 1 : '1'", Language = "cel" }, Alias = "key" }] },
+                new() { GroupBy = new() { Keys = ["key"], Aggregations = [new() { Field = "*", Function = AggregationFunction.Count, Alias = "count" }] } },
             }, Selections = { new() { Field = "key" }, new() { Field = "count" } } };
         using var groupedCall = channel.CreateCallInvoker().AsyncUnaryCall(InsightGrpcMethods.Query, null, new(), request);
         var grouped = await groupedCall.ResponseAsync;
@@ -186,7 +207,7 @@ public sealed class CanonicalWireShould(WebAppFactory factory) : IClassFixture<W
         using var result = await http.PostAsJsonAsync("/v1/insight:query", new {
             sources = new[] { new { alias = "v", name = "values" } },
             transformations = new object[] {
-                new { compute = new { fields = new[] { new { alias = "key", expression = new { source = "v.id == 1 ? 1 : '1'", language = "cel" } } } } },
+                new { compute = new[] { new { alias = "key", expression = new { source = "v.id == 1 ? 1 : '1'", language = "cel" } } } },
                 new { group_by = new { keys = new[] { "key" }, aggregations = new[] { new { field = "*", function = "count", alias = "count" } } } },
             }, selections = new[] { new { field = "key" }, new { field = "count" } },
         });
@@ -199,7 +220,7 @@ public sealed class CanonicalWireShould(WebAppFactory factory) : IClassFixture<W
         foreach (var (name, value) in new (string, object)[] { ("precise", expected.Precise), ("unsigned", expected.Unsigned),
                      ("blob", expected.Blob), ("timestamp", expected.Timestamp), ("offset", expected.Offset), ("identifier", expected.Identifier),
                      ("duration", expected.Duration), ("character", expected.Character), ("flag", expected.Flag), ("number", expected.Number) }) {
-            var projected = new QueryInsightGrpcRequest { Sources = { new() { Alias = "v", Name = "values" } },
+            var projected = new QueryInsightRequest { Sources = [new() { Alias = "v", Name = "values" }],
                 Selections = { new() { Field = "v.id", Alias = "id" }, new() { Alias = "value", Expression = new() { Source = "v." + name, Language = "cel" } } } };
             using var call = channel.CreateCallInvoker().AsyncUnaryCall(InsightGrpcMethods.Query, null, new(), projected);
             var response = await call.ResponseAsync;
@@ -227,12 +248,12 @@ public sealed class CanonicalWireShould(WebAppFactory factory) : IClassFixture<W
             .SelectMany(contributor => contributor.GetServiceDescriptors(factory.Services))
             .Single(service => service.FullName == InsightGrpcMethods.ServiceName);
         var query = Assert.Single(descriptor.Methods);
-        var method = new Method<QueryInsightGrpcRequest, QueryInsightGrpcResponse>(MethodType.Unary,
+        var method = new Method<QueryInsightRequest, QueryInsightGrpcResponse>(MethodType.Unary,
             query.Service.FullName, query.Name,
-            GrpcMarshallers.Create<QueryInsightGrpcRequest>(InsightGrpcMethods.Model),
+            GrpcMarshallers.Create<QueryInsightRequest>(InsightGrpcMethods.Model),
             GrpcMarshallers.Create<QueryInsightGrpcResponse>(InsightGrpcMethods.Model));
         using var call = channel.CreateCallInvoker().AsyncUnaryCall(method, null, new(),
-            new() { Sources = { new() { Alias = "v", Name = "values" } } });
+            new() { Sources = [new() { Alias = "v", Name = "values" }] });
         var rowsType = query.OutputType.FindFieldByName("Rows").MessageType;
         Assert.True(rowsType.FindFieldByName("Fields").IsMap);
         var valueType = rowsType.FindFieldByName("Fields").MessageType.FindFieldByName("value").MessageType;
@@ -334,7 +355,7 @@ public sealed class CanonicalWireShould(WebAppFactory factory) : IClassFixture<W
         Assert.Equal(localized, details.Single(d => d.TryGetProperty("locale", out _)).GetProperty("message").GetString());
         using var channel = factory.CreateGrpcChannel();
         using var call = channel.CreateCallInvoker().AsyncUnaryCall(InsightGrpcMethods.Query, null,
-            new(headers: new() { { "accept-language", locale } }), new() { Sources = { new() { Alias = "x", Name = "missing" } } });
+            new(headers: new() { { "accept-language", locale } }), new() { Sources = [new() { Alias = "x", Name = "missing" }] });
         var failure = await Assert.ThrowsAsync<RpcException>(async () => await call.ResponseAsync);
         Assert.Equal(StatusCode.NotFound, failure.StatusCode);
         var status = Google.Rpc.Status.Parser.ParseFrom(failure.Trailers.GetValueBytes("grpc-status-details-bin"));
@@ -361,7 +382,7 @@ public sealed class CanonicalWireShould(WebAppFactory factory) : IClassFixture<W
         Assert.Equal("v", info.GetProperty("metadata").GetProperty("alias").GetString());
         using var channel = factory.CreateGrpcChannel();
         using var call = channel.CreateCallInvoker().AsyncUnaryCall(InsightGrpcMethods.Query, null, new(), new() {
-            Sources = { new() { Alias = "v", Name = "values" }, new() { Alias = "v", Name = "buyers" } },
+            Sources = [new() { Alias = "v", Name = "values" }, new() { Alias = "v", Name = "buyers" }],
         });
         var failure = await Assert.ThrowsAsync<RpcException>(async () => await call.ResponseAsync);
         Assert.Equal(StatusCode.InvalidArgument, failure.StatusCode);
@@ -376,13 +397,13 @@ public sealed class CanonicalWireShould(WebAppFactory factory) : IClassFixture<W
     [Fact]
     public async Task Query_UnsupportedTopLevelTransform_ReturnsSameUnimplementedClassification() {
         using var client = factory.CreateClient();
-        using var http = await client.PostAsJsonAsync("/v1/insight:query", new { sources = new[] { new { alias = "v", name = "values" } }, transformations = new[] { new { top = new { count = 1 } } } });
+        using var http = await client.PostAsJsonAsync("/v1/insight:query", new { sources = new[] { new { alias = "v", name = "values" } }, transformations = new[] { new { top = 1 } } });
         Assert.Equal(HttpStatusCode.NotImplemented, http.StatusCode);
         var json = await http.Content.ReadFromJsonAsync<JsonElement>();
         Assert.Equal("UNIMPLEMENTED", json.GetProperty("error").GetProperty("status").GetString());
         using var channel = factory.CreateGrpcChannel();
         using var call = channel.CreateCallInvoker().AsyncUnaryCall(InsightGrpcMethods.Query, null, new(),
-            new() { Sources = { new() { Alias = "v", Name = "values" } }, Transformations = { new() { Top = 1 } } });
+            new() { Sources = [new() { Alias = "v", Name = "values" }], Transformations = { new() { Top = 1 } } });
         var error = await Assert.ThrowsAsync<RpcException>(async () => await call.ResponseAsync);
         Assert.Equal(StatusCode.Unimplemented, error.StatusCode);
         var status = Google.Rpc.Status.Parser.ParseFrom(error.Trailers.GetValueBytes("grpc-status-details-bin"));

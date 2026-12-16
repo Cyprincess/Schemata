@@ -31,7 +31,18 @@ internal sealed class PublicPlanValidator(IServiceProvider services)
             }
             case OrderNode order: {
                 var shape = Visit(order.Input, nested);
-                foreach (var key in services.GetRequiredService<IOrderCompiler>().Parse(order.OrderBy)) Resolve(shape, new(key.Path));
+                if (nested is null && TypedPrefix(order.Input)) {
+                    var (alias, row) = shape.Single();
+                    foreach (var key in order.Keys) {
+                        var field = row;
+                        for (var index = key.FieldOffset(alias); index < key.Path.Count; index++) {
+                            field = Step(field, key.Path[index], false);
+                        }
+                    }
+                } else {
+                    foreach (var key in order.Keys) Resolve(shape, new(key.Path));
+                }
+
                 return shape;
             }
             case JoinNode join: {

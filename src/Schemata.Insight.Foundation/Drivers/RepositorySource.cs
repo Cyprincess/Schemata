@@ -79,12 +79,28 @@ internal sealed class RepositorySource<TEntity, TPublic>(Expression<Func<TEntity
                 entitlement = await InsightSecurityGate.AuthorizeAsync<TEntity>(request, principal, provider, ct);
             }
 
-            var shape     = Lower(plan.Root);
-            var compiled  = CompileFilters(shape, provider, plan.SourceAlias);
+            var shape    = Lower(plan.Root);
+            var compiled = CompileFilters(shape, provider, plan.SourceAlias);
+            Func<IQueryable<TPublic>, IOrderedQueryable<TPublic>>? order = null;
+            if (shape.OrderKeys is { } keys) {
+                var compiler = provider.GetRequiredService<IOrderCompiler>();
+                try {
+                    order = compiler.CompileOrder<TPublic>(keys, plan.SourceAlias);
+                } catch (ArgumentException ex) {
+                    throw new InsightValidationException(InsightReasons.InvalidArgument, SchemataResources.INVALID_ORDER_BY, innerException: ex);
+                }
+            }
 
             var repo = provider.GetRequiredService<IRepository<TEntity>>();
-            IQueryable<TPublic> Query(IQueryable<TEntity> source) =>
-                BuildQuery(source, entitlement, shape, compiled, provider, plan.SourceAlias);
+            IQueryable<TPublic> Query(IQueryable<TEntity> source) {
+                if (entitlement is not null) source = source.Where(entitlement);
+                var projected = source.Select(_projection);
+                foreach (var pushed in compiled.PushedExpressions) {
+                    projected = projected.Where(pushed);
+                }
+
+                return order is null ? projected : order(projected);
+            }
 
             var page = plan.Root is LimitNode limit && compiled.Residuals.Count == 0 ? limit : null;
             int? count = page is not null && totalSize is TotalSizeMode.Exact or TotalSizeMode.Estimated
@@ -143,49 +159,6 @@ internal sealed class RepositorySource<TEntity, TPublic>(Expression<Func<TEntity
         return new(pushedExpressions, residuals, residuals.Count > 0 ? residualCap : null);
     }
 
-    // The validator admits order keys qualified by the source alias; strip that leading qualifier
-    // so the order compiler binds against the public row shape.
-    private static string LowerOrderAlias(string orderBy, string alias) {
-        var prefix = alias + ".";
-        var segments = orderBy.Split(',');
-        for (var i = 0; i < segments.Length; i++) {
-            var tokens = segments[i].Trim().Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries);
-            if (tokens.Length > 0 && tokens[0].StartsWith(prefix, StringComparison.Ordinal)) {
-                tokens[0]  = tokens[0][prefix.Length..];
-                segments[i] = string.Join(" ", tokens);
-            }
-        }
-
-        return string.Join(",", segments);
-    }
-
-
-    private IQueryable<TPublic> BuildQuery(
-        IQueryable<TEntity>              source,
-        Expression<Func<TEntity, bool>>? entitlement,
-        PlanShape                        shape,
-        CompiledFilters                  compiled,
-        IServiceProvider                 provider,
-        string                           alias
-    ) {
-        var query = source;
-        if (entitlement is not null) {
-            query = query.Where(entitlement);
-        }
-
-        var publicQuery = query.Select(_projection);
-
-        foreach (var pushed in compiled.PushedExpressions) {
-            publicQuery = publicQuery.Where(pushed);
-        }
-
-        if (shape.Order is not null) {
-            publicQuery = provider.GetRequiredService<IOrderCompiler>().CompileOrder<TPublic>(LowerOrderAlias(shape.Order.OrderBy, alias))(publicQuery);
-        }
-
-        return publicQuery;
-    }
-
     private static async IAsyncEnumerable<IReadOnlyDictionary<string, object?>> Materialize(
         IAsyncEnumerable<TPublic>                         rows,
         IReadOnlyList<Func<TPublic, bool>>                residuals,
@@ -207,11 +180,12 @@ internal sealed class RepositorySource<TEntity, TPublic>(Expression<Func<TEntity
 
     private static PlanShape Lower(PlanNode root) {
         var filters = ImmutableArray.CreateBuilder<FilterNode>();
-        OrderNode? order = null;
+        IReadOnlyList<OrderKey>? order = null;
+        List<OrderKey>? combined = null;
         var items = ImmutableArray<SelectionItem>.Empty;
 
         Visit(root);
-        return new(filters.ToImmutable(), order, items);
+        return new(filters.ToImmutable(), combined ?? order, items);
 
         void Visit(PlanNode node) {
             switch (node) {
@@ -223,8 +197,15 @@ internal sealed class RepositorySource<TEntity, TPublic>(Expression<Func<TEntity
                     Visit(limit.Input);
                     break;
                 case OrderNode orderNode:
+                    // The outer sort has priority; earlier sorts break ties within it.
+                    if (order is null) {
+                        order = orderNode.Keys;
+                    } else {
+                        combined ??= [..order];
+                        combined.AddRange(orderNode.Keys);
+                    }
+
                     Visit(orderNode.Input);
-                    order = orderNode;
                     break;
                 case FilterNode filter:
                     Visit(filter.Input);
@@ -242,6 +223,6 @@ internal sealed class RepositorySource<TEntity, TPublic>(Expression<Func<TEntity
 
     private sealed record PlanShape(
         ImmutableArray<FilterNode>    Filters,
-        OrderNode?                    Order,
+        IReadOnlyList<OrderKey>?      OrderKeys,
         ImmutableArray<SelectionItem> Items);
 }

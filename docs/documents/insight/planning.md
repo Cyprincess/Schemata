@@ -73,13 +73,20 @@ Validation rules:
 | joining aliases that are already in the same subtree | `INVALID_ARGUMENT` |
 | unconnected sources after all joins fold             | `INVALID_ARGUMENT` |
 
+## Transformation pipeline
+
+Each item in `transformations` sets exactly one operation: `filter`, `compute`, `group_by`,
+`order_by`, `top`, or `skip`. The planner applies items in array order, including inside nested
+selections. Empty items and items with multiple operations return `INVALID_ARGUMENT`. Supply the
+operation's value directly. The request model accepts only the shapes below.
+
 ## Filter nodes
 
-`FilterNode(Input, Predicate)` comes from `TransformationSpec.Filter`. The predicate slot is parsed as
-`ExpressionKind.Predicate`:
+`TransformationSpec.Filter` holds an `InsightExpression` with a nonblank `source` and an optional
+`language`. The planner parses it as `ExpressionKind.Predicate` for `FilterNode(Input, Predicate)`:
 
 ```json
-{ "filter": { "predicate": { "source": "age > 20" } } }
+{ "filter": { "source": "age > 20" } }
 ```
 
 A single-source filter can be pushed into a driver when that driver and expression pushdown planner can
@@ -87,19 +94,18 @@ lower it. Multi-source filters run locally over alias-nested dictionaries.
 
 ## Compute nodes
 
-`ComputeNode(Input, Fields)` comes from `TransformationSpec.Compute`. Each `ComputedFieldSpec` parses
-its expression as `ExpressionKind.Value` and stores the result under `Alias`:
+`TransformationSpec.Compute` takes a nonempty array of `ComputedFieldSpec` values. Each field
+requires an alias and an expression with a nonblank source. `ComputeNode(Input, Fields)` stores
+the result of each `ExpressionKind.Value` expression under its alias:
 
 ```json
 {
-  "compute": {
-    "fields": [
-      {
-        "alias": "taxed",
-        "expression": { "source": "double(s.age) + 1", "language": "cel" }
-      }
-    ]
-  }
+  "compute": [
+    {
+      "alias": "age_next_year",
+      "expression": { "source": "double(s.age) + 1.0", "language": "cel" }
+    }
+  ]
 }
 ```
 
@@ -108,8 +114,11 @@ A missing or non-value-capable descriptor throws `EXPRESSION_LANGUAGE_NOT_VALUE_
 
 ## Group nodes
 
-`GroupNode(Input, Keys, Aggregations)` comes from `TransformationSpec.GroupBy`. Keys are string paths,
-and each `AggregationSpec` becomes an `Aggregation(alias, function, field)`:
+`GroupNode(Input, Keys, Aggregations)` comes from `TransformationSpec.GroupBy`. Both lists
+default to empty. Omit `keys` to group all input rows together or omit `aggregations` to return
+the group keys alone. Keys and aggregation aliases must be nonblank. The planner rejects missing
+or unknown functions before reading rows. Each aggregation takes a field path; `count` can
+use `*` to count rows:
 
 ```json
 {
@@ -127,14 +136,21 @@ supports `Sum`, `Avg`, `Min`, `Max`, `Count`, and `CountDistinct`.
 
 ## Order nodes
 
-`OrderNode(Input, OrderBy)` comes from `TransformationSpec.OrderBy`. Order syntax is parsed by
-`IOrderCompiler`, not by the request expression language:
+`order_by` takes a comma-separated string of field paths in priority order. Each path defaults
+to ascending order and accepts `asc` or `desc`. Here `full_name` breaks ties on age:
 
 ```json
-{ "order_by": { "order_by": "age desc" } }
+{ "order_by": "s.age desc, s.full_name" }
 ```
 
-Invalid order syntax is reported as `INVALID_ARGUMENT`.
+`InsightPlanBuilder` calls `IOrderCompiler.Parse` once per stage, independently of the expression
+language. An empty key list or an invalid direction returns `INVALID_ARGUMENT`. `OrderNode(Input, Keys)`
+retains the qualified paths for public field validation and local execution. Repository sources
+pass the same keys and the source alias to the [order compiler](../expressions/overview.md#compiler-and-planner-contracts).
+
+A bare repository key names a public field even when it matches the source alias. Only a matching
+prefix on a longer path qualifies the row. For a single sort, list the primary key first. If the
+pipeline sorts the rows again, the later sort takes priority and the earlier sort breaks ties.
 
 ## Limit nodes
 
@@ -143,10 +159,14 @@ Invalid order syntax is reported as `INVALID_ARGUMENT`.
 | Location                  | Source                                    | Behavior                                                     |
 | ------------------------- | ----------------------------------------- | ------------------------------------------------------------ |
 | top-level root            | `QueryInsightRequest.Skip` and `PageSize` | always added by `BuildAsync`                                 |
-| nested selection pipeline | `TopTransform` and `SkipTransform`        | allowed inside a nested `SelectionSpec.Transformations` list |
+| nested selection pipeline | `TransformationSpec.Top` or `.Skip`       | one limit per stage in `SelectionSpec.Transformations` |
 
-Top-level `TopTransform` and `SkipTransform` are rejected with `UNIMPLEMENTED`. Use request paging
-fields instead.
+Nested limits take nonnegative integers. `{ "skip": 0 }` keeps all rows and `{ "top": 0 }`
+returns none. Applying `{ "skip": 1 }` then `{ "top": 2 }` takes the second and third rows;
+reversing those stages leaves only the second. Negative limits return `INVALID_ARGUMENT`.
+
+Valid `top` or `skip` operations in the root `transformations` array return `UNIMPLEMENTED`.
+Use the request's `page_size`, `skip`, and `page_token` for root paging.
 
 ## Selection nodes
 
@@ -181,9 +201,9 @@ The builder creates a child `SourceNode` whose `SourceConfig.Params` copy the pa
   "field": "c.orders",
   "alias": "recent_paid_orders",
   "transformations": [
-    { "filter": { "predicate": { "source": "o.status = 'paid'" } } },
-    { "order_by": { "order_by": "o.placed desc" } },
-    { "top": { "count": 2 } }
+    { "filter": { "source": "o.status = 'paid'" } },
+    { "order_by": "o.placed desc, o.number" },
+    { "top": 2 }
   ],
   "selections": [
     { "field": "o.number", "alias": "number" },
@@ -224,7 +244,7 @@ The resolved language must have a keyed `IExpressionCompiler`. Missing compilers
 
 | Slot                                | Kind        |
 | ----------------------------------- | ----------- |
-| `FilterTransform.Predicate`         | `Predicate` |
+| `TransformationSpec.Filter`         | `Predicate` |
 | `JoinSpec.On`                       | `Predicate` |
 | `ComputedFieldSpec.Expression`      | `Value`     |
 | computed `SelectionSpec.Expression` | `Value`     |

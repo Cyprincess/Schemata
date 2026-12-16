@@ -106,11 +106,11 @@ public class ReportGrpcCustomMethodShould : IClassFixture<WebAppFactory>
         QueryInsightResponse direct;
         using (var directScope = _factory.Services.CreateScope()) {
             direct = await directScope.ServiceProvider.GetRequiredService<Schemata.Insight.Skeleton.IInsightService>().QueryAsync(new() {
-                Sources = [new("record", "source-records")],
+                Sources = [new() { Alias = "record", Name = "source-records" }],
                 Selections = [
-                    new() { Alias = "number", Expression = new("1.25", "cel") },
-                    new() { Alias = "unsigned", Expression = new("18446744073709551615u", "cel") },
-                    new() { Alias = "bytes", Expression = new("b'\\000\\xff'", "cel") },
+                    new() { Alias = "number", Expression = new() { Source = "1.25", Language = "cel" } },
+                    new() { Alias = "unsigned", Expression = new() { Source = "18446744073709551615u", Language = "cel" } },
+                    new() { Alias = "bytes", Expression = new() { Source = "b'\\000\\xff'", Language = "cel" } },
                 ],
             }, null);
         }
@@ -137,10 +137,10 @@ public class ReportGrpcCustomMethodShould : IClassFixture<WebAppFactory>
         using var scope = _factory.Services.CreateScope();
         var service = scope.ServiceProvider.GetRequiredService<Schemata.Report.Skeleton.IReportService>();
         var persisted = await service.RunAsync(new() { Persist = true, Query = new() {
-            Sources = [new("record", "source-records")],
+            Sources = [new() { Alias = "record", Name = "source-records" }],
             Transformations = [
-                new() { Compute = new([new(new("record.value == 1 ? 1 : '1'", "cel"), "key")]) },
-                new() { GroupBy = new(["key"], [new("*", AggregationFunction.Count, "count")]) },
+                new() { Compute = [new() { Expression = new() { Source = "record.value == 1 ? 1 : '1'", Language = "cel" }, Alias = "key" }] },
+                new() { GroupBy = new() { Keys = ["key"], Aggregations = [new() { Field = "*", Function = AggregationFunction.Count, Alias = "count" }] } },
             ], Selections = [new() { Field = "key" }, new() { Field = "count" }],
         } });
         var mixed = await Call<SchemataReportSnapshot, ReadSnapshotRequest, ReadSnapshotGrpcResponse>("read",
@@ -151,8 +151,13 @@ public class ReportGrpcCustomMethodShould : IClassFixture<WebAppFactory>
         Assert.Contains(decoded.Rows, row => Equals(1L, row["key"]) && Equals(1L, row["count"]));
         Assert.Contains(decoded.Rows, row => Equals("1", row["key"]) && Equals(2L, row["count"]));
         var precision = await service.RunAsync(new() { Persist = true, Query = new() {
-            Sources = [new("v", "typed-values")], Selections = [new() { Alias = "value", Expression = new(
-                "[v.id == 1 ? v.precise : '1', v.unsigned, v.blob, v.timestamp, v.offset, v.identifier, v.duration, v.character, v.flag, v.number, null, [], {}, {'exact':v.precise}]", "cel") }],
+            Sources = [new() {
+                Alias = "v",
+                Name = "typed-values",
+            }], Selections = [new() { Alias = "value", Expression = new() {
+                Source = "[v.id == 1 ? v.precise : '1', v.unsigned, v.blob, v.timestamp, v.offset, v.identifier, v.duration, v.character, v.flag, v.number, null, [], {}, {'exact':v.precise}]",
+                Language = "cel",
+            } }],
         } });
         var precisionPage = await Call<SchemataReportSnapshot, ReadSnapshotRequest, ReadSnapshotGrpcResponse>("read",
             new() { CanonicalName = precision.Snapshot, PageSize = 10 });
@@ -185,8 +190,8 @@ public class ReportGrpcCustomMethodShould : IClassFixture<WebAppFactory>
         Assert.Contains(httpValues, value => Assert.IsAssignableFrom<System.Collections.Generic.IList<object?>>(value)[0] is decimal);
         Assert.All(httpValues, value => Assert.Equal(ulong.MaxValue, Assert.IsAssignableFrom<System.Collections.Generic.IList<object?>>(value)[1]));
         var childSnapshot = await service.RunAsync(new() { Persist = true, Query = new() {
-            Sources = [new("v", "typed-values")], Selections = [new() { Field = "v.children", Alias = "children",
-                Selections = [new() { Field = "children.number" }, new() { Alias = "computed", Expression = new("children.amount", "cel") }],
+            Sources = [new() { Alias = "v", Name = "typed-values" }], Selections = [new() { Field = "v.children", Alias = "children",
+                Selections = [new() { Field = "children.number" }, new() { Alias = "computed", Expression = new() { Source = "children.amount", Language = "cel" } }],
             }],
         } });
         var childPage = await Call<SchemataReportSnapshot, ReadSnapshotRequest, ReadSnapshotGrpcResponse>("read",
@@ -216,13 +221,13 @@ public class ReportGrpcCustomMethodShould : IClassFixture<WebAppFactory>
                 ScalarPayloadConverter.ReadValue(row.GetProperty("children")[0].GetProperty("computed")));
         });
         var transformed = await service.RunAsync(new() { Persist = true, Query = new() {
-            Sources = [new("v", "typed-values")], Selections = [new() { Field = "v.children", Alias = "children",
+            Sources = [new() { Alias = "v", Name = "typed-values" }], Selections = [new() { Field = "v.children", Alias = "children",
                 Transformations = [
-                    new() { GroupBy = new(["children.number"], [new("children.number", AggregationFunction.Sum, "number")]) },
-                    new() { Filter = new(new("children.number > 0.0", "cel")) },
-                    new() { Compute = new([new(new("children.number * 2.0", "cel"), "doubled")]) },
+                    new() { GroupBy = new() { Keys = ["children.number"], Aggregations = [new() { Field = "children.number", Function = AggregationFunction.Sum, Alias = "number" }] } },
+                    new() { Filter = new() { Source = "children.number > 0.0", Language = "cel" } },
+                    new() { Compute = [new() { Expression = new() { Source = "children.number * 2.0", Language = "cel" }, Alias = "doubled" }] },
                 ], Selections = [new() { Field = "children.number" }, new() { Field = "doubled" },
-                    new() { Alias = "observed", Expression = new("children.number + 1.0", "cel") }],
+                    new() { Alias = "observed", Expression = new() { Source = "children.number + 1.0", Language = "cel" } }],
             }],
         } });
         var transformedPage = await Call<SchemataReportSnapshot, ReadSnapshotRequest, ReadSnapshotGrpcResponse>("read",
@@ -235,11 +240,11 @@ public class ReportGrpcCustomMethodShould : IClassFixture<WebAppFactory>
             Assert.Equal(8d, DynamicValueMapper.FromDynamic(fields["observed"]));
         });
         var collision = await service.RunAsync(new() { Persist = true, Query = new() {
-            Sources = [new("v", "typed-values")], Selections = [new() { Field = "v.children", Alias = "children",
-                Transformations = [new() { GroupBy = new(["o.number"], [new("o.number", AggregationFunction.Sum, "o")]) },
-                    new() { Filter = new(new("o.o > 0.0 && o > 0.0", "cel")) }],
+            Sources = [new() { Alias = "v", Name = "typed-values" }], Selections = [new() { Field = "v.children", Alias = "children",
+                Transformations = [new() { GroupBy = new() { Keys = ["o.number"], Aggregations = [new() { Field = "o.number", Function = AggregationFunction.Sum, Alias = "o" }] } },
+                    new() { Filter = new() { Source = "o.o > 0.0 && o > 0.0", Language = "cel" } }],
                 Selections = [new() { Field = "o.o", Alias = "qualified" }, new() { Field = "o", Alias = "bare" },
-                    new() { Alias = "expression", Expression = new("o", "cel") }],
+                    new() { Alias = "expression", Expression = new() { Source = "o", Language = "cel" } }],
             }],
         } });
         var collisionPage = await Call<SchemataReportSnapshot, ReadSnapshotRequest, ReadSnapshotGrpcResponse>("read",
@@ -261,6 +266,41 @@ public class ReportGrpcCustomMethodShould : IClassFixture<WebAppFactory>
         });
     }
 
+
+    [Trait("Layer", "Integration")]
+    [Fact]
+    public async Task Generate_Applies_Inline_Filter_And_Order_Through_Grpc() {
+        var operation = await Call<SchemataReport, GenerateReportRequest, Operation>("generate", new() {
+            Sync = true,
+            Query = new() {
+                Sources = [new() { Alias = "r", Name = "source-records" }],
+                Transformations = [new() { Filter = new() { Source = "r.value > 1", Language = "cel" } }, new() { OrderBy = "r.value desc" }],
+                Selections = [new() { Field = "r.value" }],
+            },
+        });
+
+        Assert.True(operation.Error is null, operation.Error?.Message);
+        var output = JsonSerializer.Deserialize<ReportOperationOutput>(operation.Response!.Output!, SchemataJson.Default);
+        Assert.Equal([3, 2], output!.Response!.Rows.Select(row => Assert.IsType<JsonElement>(row["value"]).GetInt32()));
+    }
+
+    [Trait("Layer", "Integration")]
+    [Fact]
+    public async Task Generate_Groups_An_Inline_Query_Without_Keys() {
+        var operation = await Call<SchemataReport, GenerateReportRequest, Operation>("generate", new() {
+            Sync = true,
+            Query = new() {
+                Sources = [new() { Alias = "r", Name = "source-records" }],
+                Transformations = [new() { GroupBy = new() { Aggregations = [new() { Field = "*", Function = AggregationFunction.Count, Alias = "count" }] } }],
+                Selections = [new() { Field = "count" }],
+            },
+        });
+
+        Assert.True(operation.Error is null, operation.Error?.Message);
+        var output = JsonSerializer.Deserialize<ReportOperationOutput>(operation.Response!.Output!, SchemataJson.Default);
+        var row = Assert.Single(output!.Response!.Rows);
+        Assert.Equal(3, Assert.IsType<JsonElement>(row["count"]).GetInt32());
+    }
 
     [Fact]
     public async Task Generate_With_Name_And_Query_Returns_InvalidArgument() {

@@ -100,7 +100,7 @@ public sealed class CallerContinuationShould
 
     private static object Request(string? token = null, int size = 1) => new {
         sources = new[] { new { alias = "s", name = "students" } },
-        transformations = new[] { new { order_by = new { order_by = "age" } } },
+        transformations = new[] { new { order_by = "age" } },
         page_size = size, page_token = token,
     };
 

@@ -59,7 +59,7 @@ builder.UseSchemata(schema => {
     schema.UseReport(options => options.Definitions.Add(new() {
         Name = "student-roster",
         Query = new QueryInsightRequest {
-            Sources = [new("student", "students")],
+            Sources = [new() { Alias = "student", Name = "students" }],
             Selections = [new() { Field = "full_name" }],
         },
     }));
@@ -107,6 +107,8 @@ Configuration-supplied program registrations can name a different provider key.
 `IRepository<TReport>`. An expression-backed row deserializes `Definition` as `QueryInsightRequest`;
 a program-backed row resolves its `Provider` as keyed `IReportDefinitionProvider`. A missing
 repository fails when this source resolves a definition, rather than during Report startup.
+
+Inline and stored queries use the same [transformation pipeline](../insight/planning.md#transformation-pipeline).
 
 ## See also
 

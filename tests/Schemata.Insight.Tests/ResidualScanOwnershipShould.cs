@@ -7,7 +7,6 @@ using System.Threading.Tasks;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Options;
 using Moq;
-using Schemata.Expressions.Order;
 using Schemata.Insight.Foundation;
 using Schemata.Insight.Foundation.Execution;
 using Schemata.Insight.Foundation.Planning;
@@ -76,7 +75,8 @@ public sealed class ResidualScanOwnershipShould
         }));
 
         var error = await Assert.ThrowsAsync<InsightValidationException>(async () => {
-            await executor.ExecuteAsync(new LimitNode(new OrderNode(Source(), "value"), null, 3), Request(3), null,new AdviceContext(provider),  CancellationToken.None);
+            var order = new OrderNode(Source(), [new(["value"], false)]);
+            await executor.ExecuteAsync(new LimitNode(order, null, 3), Request(3), null, new AdviceContext(provider), CancellationToken.None);
         });
 
         Assert.Equal(InsightReasons.InvalidArgument, error.Reason);
@@ -85,7 +85,7 @@ public sealed class ResidualScanOwnershipShould
     }
 
     private static QueryInsightRequest Request(int pageSize, string? token = null) {
-        return new() { Sources = [new("p", "values")], PageSize = pageSize, PageToken = token };
+        return new() { Sources = [new() { Alias = "p", Name = "values" }], PageSize = pageSize, PageToken = token };
     }
 
     private static SourceNode Source() {
@@ -95,7 +95,6 @@ public sealed class ResidualScanOwnershipShould
     private static ServiceProvider Services(Probe probe) {
         var services = new ServiceCollection();
         services.AddDataProtection();
-        services.AddOrderExpressions();
         var result = new Mock<ISourceResult>();
         result.SetupGet(value => value.Rows).Returns(probe.Rows());
         result.SetupGet(value => value.Schema).Returns([new("value", FieldType.Int64, "p", false, [])]);

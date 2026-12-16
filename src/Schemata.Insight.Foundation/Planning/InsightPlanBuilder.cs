@@ -17,10 +17,8 @@ using Schemata.Insight.Skeleton;
 namespace Schemata.Insight.Foundation.Planning;
 
 /// <summary>
-///     Builds the single-source logical plan for a request: source resolution, a filter / order /
-///     compute / group-by pipeline, flat projection, and top-level pagination. Value-kind slots
-///     (compute, aggregation arguments) require a value-capable language. Joins, mid-pipeline limits,
-///     and nested selections are rejected in this phase.
+///     Resolves sources and joins, applies transformations in request order, and validates the
+///     projected fields before execution. Nested collections have their own transformation pipelines.
 /// </summary>
 public sealed class InsightPlanBuilder
 {
@@ -54,6 +52,8 @@ public sealed class InsightPlanBuilder
         var configs  = new Dictionary<string, SourceConfig>(StringComparer.Ordinal);
         var subtrees = new Dictionary<string, PlanNode>(StringComparer.Ordinal);
         foreach (var binding in request.Sources) {
+            if (binding is null || string.IsNullOrWhiteSpace(binding.Alias)) throw InvalidField("sources.alias");
+            if (string.IsNullOrWhiteSpace(binding.Name)) throw InvalidField("sources.name");
             if (configs.ContainsKey(binding.Alias)) {
                 throw new InsightValidationException(InsightReasons.InvalidArgument,
                                                     InsightResources.INSIGHT_ALIAS_DUPLICATE, new Dictionary<string, string?> { ["alias"] = binding.Alias });
@@ -101,9 +101,13 @@ public sealed class InsightPlanBuilder
 
     private PlanNode FoldJoins(QueryInsightRequest request, Dictionary<string, PlanNode> subtrees) {
         foreach (var join in request.Joins) {
-            if (join.Kind is JoinKind.Unspecified) {
+            if (join is null || join.Kind is JoinKind.Unspecified || !Enum.IsDefined(join.Kind)) {
                 throw new InsightValidationException(InsightReasons.InvalidArgument, InsightResources.INSIGHT_JOIN_KIND_REQUIRED);
             }
+
+            if (string.IsNullOrWhiteSpace(join.Left)) throw InvalidField("joins.left");
+            if (string.IsNullOrWhiteSpace(join.Right)) throw InvalidField("joins.right");
+            if (join.On is not { } predicate || string.IsNullOrWhiteSpace(predicate.Source)) throw InvalidField("joins.on.source");
 
             var left  = Subtree(subtrees, join.Left);
             var right = Subtree(subtrees, join.Right);
@@ -116,7 +120,7 @@ public sealed class InsightPlanBuilder
                                                     });
             }
 
-            var merged = new JoinNode(left, right, join.Kind, ParsePredicate(join.On, request)) {
+            var merged = new JoinNode(left, right, join.Kind, ParsePredicate(predicate, request)) {
                 SourceSet = left.SourceSet.Union(right.SourceSet),
             };
             foreach (var alias in merged.SourceSet) {
@@ -146,50 +150,83 @@ public sealed class InsightPlanBuilder
         ImmutableHashSet<string> sourceSet,
         bool                     allowLimit
     ) {
-        if (transform.Filter is { } filter) {
-            return new FilterNode(input, ParsePredicate(filter.Predicate, request)) { SourceSet = sourceSet };
+        if (transform is null ||
+            (transform.Filter is null ? 0 : 1) + (transform.Compute is null ? 0 : 1) +
+            (transform.GroupBy is null ? 0 : 1) + (transform.OrderBy is null ? 0 : 1) +
+            (transform.Top is null ? 0 : 1) + (transform.Skip is null ? 0 : 1) != 1) {
+            throw new InsightValidationException(InsightReasons.InvalidArgument, InsightResources.INSIGHT_TRANSFORM_ONE_OPERATION);
         }
 
-        if (transform.OrderBy is { } order) {
+        if (transform.Filter is { } filter) {
+            if (string.IsNullOrWhiteSpace(filter.Source)) throw InvalidField("filter.source");
+            return new FilterNode(input, ParsePredicate(filter, request)) { SourceSet = sourceSet };
+        }
+
+        if (transform.OrderBy is { } orderBy) {
+            IReadOnlyList<OrderKey> keys;
             try {
-                _services.GetRequiredService<IOrderCompiler>().Parse(order.OrderBy);
-            } catch (ArgumentException) {
+                keys = _services.GetRequiredService<IOrderCompiler>().Parse(orderBy);
+            } catch (ArgumentException ex) {
+                throw new InsightValidationException(InsightReasons.InvalidArgument, SchemataResources.INVALID_ORDER_BY, innerException: ex);
+            }
+
+            if (keys.Count == 0) {
                 throw new InsightValidationException(InsightReasons.InvalidArgument, SchemataResources.INVALID_ORDER_BY);
             }
 
-            return new OrderNode(input, order.OrderBy) { SourceSet = sourceSet };
+            return new OrderNode(input, keys) { SourceSet = sourceSet };
         }
 
         if (transform.Compute is { } compute) {
-            var fields = ImmutableArray.CreateBuilder<ComputedField>(compute.Fields.Length);
-            foreach (var field in compute.Fields) {
-                fields.Add(new(field.Alias, ParseValue(field.Expression, request)));
+            if (compute.Count == 0) throw InvalidField("compute");
+            var fields = ImmutableArray.CreateBuilder<ComputedField>(compute.Count);
+            foreach (var field in compute) {
+                if (field is null || string.IsNullOrWhiteSpace(field.Alias)) throw InvalidField("compute.alias");
+                if (field.Expression is not { } expression || string.IsNullOrWhiteSpace(expression.Source)) {
+                    throw InvalidField("compute.expression.source");
+                }
+
+                fields.Add(new(field.Alias, ParseValue(expression, request)));
             }
 
-            return new ComputeNode(input, fields.ToImmutable()) { SourceSet = sourceSet };
+            return new ComputeNode(input, fields.MoveToImmutable()) { SourceSet = sourceSet };
         }
 
         if (transform.GroupBy is { } group) {
+            if (group.Keys.IsDefault || group.Aggregations.IsDefault) throw InvalidField("group_by");
+            foreach (var key in group.Keys) {
+                if (string.IsNullOrWhiteSpace(key)) throw InvalidField("group_by.keys");
+            }
+
             var aggregations = ImmutableArray.CreateBuilder<Aggregation>(group.Aggregations.Length);
             foreach (var aggregation in group.Aggregations) {
+                if (aggregation is null) throw InvalidField("group_by.aggregations");
+                if (aggregation.Function is AggregationFunction.Unspecified || !Enum.IsDefined(aggregation.Function)) {
+                    throw InvalidField("group_by.aggregations.function");
+                }
+                if (string.IsNullOrWhiteSpace(aggregation.Alias)) throw InvalidField("group_by.aggregations.alias");
+                if (aggregation.Function != AggregationFunction.Count && string.IsNullOrWhiteSpace(aggregation.Field)) {
+                    throw InvalidField("group_by.aggregations.field");
+                }
+
                 aggregations.Add(new(aggregation.Alias, aggregation.Function, aggregation.Field));
             }
 
-            return new GroupNode(input, group.Keys, aggregations.ToImmutable()) { SourceSet = sourceSet };
+            return new GroupNode(input, group.Keys, aggregations.MoveToImmutable()) { SourceSet = sourceSet };
         }
 
-        if (transform.Top is not null || transform.Skip is not null) {
-            if (!allowLimit) {
-                throw new InsightValidationException(InsightReasons.Unimplemented,
-                                                    InsightResources.INSIGHT_TOP_SKIP_UNSUPPORTED);
-            }
-
-            return new LimitNode(input, transform.Skip?.Count, transform.Top?.Count) { SourceSet = sourceSet };
+        if (transform.Top is < 0) throw InvalidField("top");
+        if (transform.Skip is < 0) throw InvalidField("skip");
+        if (!allowLimit) {
+            throw new InsightValidationException(InsightReasons.Unimplemented, InsightResources.INSIGHT_TOP_SKIP_UNSUPPORTED);
         }
 
-        throw new InsightValidationException(InsightReasons.InvalidArgument,
-                                            InsightResources.INSIGHT_TRANSFORM_ONE_OPERATION);
+        return new LimitNode(input, transform.Skip, transform.Top) { SourceSet = sourceSet };
     }
+
+    private static InsightValidationException InvalidField(string field) =>
+        new(InsightReasons.InvalidArgument, SchemataResources.INVALID_ARGUMENT,
+            new Dictionary<string, string?> { ["field"] = field });
 
     private ParsedExpression ParsePredicate(InsightExpression expression, QueryInsightRequest request) {
         return Parse(expression, request, ExpressionKind.Predicate);

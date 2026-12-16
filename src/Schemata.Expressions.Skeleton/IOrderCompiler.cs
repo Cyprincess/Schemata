@@ -15,6 +15,11 @@ public interface IOrderCompiler
     Func<IQueryable<T>, IOrderedQueryable<T>> CompileOrder<T>(string source);
 
     /// <summary>
+    ///     Binds parsed keys to the query row. A matching leading context alias qualifies the row itself.
+    /// </summary>
+    Func<IQueryable<T>, IOrderedQueryable<T>> CompileOrder<T>(IReadOnlyList<OrderKey> keys, string? contextAlias);
+
+    /// <summary>
     ///     Parses source text into ordered sort keys.
     /// </summary>
     IReadOnlyList<OrderKey> Parse(string source);

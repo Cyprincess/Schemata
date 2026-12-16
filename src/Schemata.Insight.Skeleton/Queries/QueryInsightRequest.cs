@@ -2,11 +2,12 @@ using System.Collections.Generic;
 using System.Security.Claims;
 using System.Text.Json.Serialization;
 using Schemata.Insight.Skeleton.Models;
+using Schemata.Messaging.Skeleton;
 
 namespace Schemata.Insight.Skeleton.Queries;
 
 /// <summary>A federated read query: sources, joins, an ordered transformation pipeline, and nested selections.</summary>
-public sealed class QueryInsightRequest : IInsightQuery<QueryInsightResponse>
+public sealed class QueryInsightRequest : IInsightQuery<QueryInsightResponse>, IRequestPrincipal
 {
     /// <summary>The bound sources (at least one); FROM/JOIN inputs.</summary>
     public IList<SourceBinding> Sources { get; set; } = [];

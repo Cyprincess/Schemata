@@ -17,16 +17,19 @@ public sealed class OrderCompiler : IOrderCompiler
     #region IOrderCompiler Members
 
     public Func<IQueryable<T>, IOrderedQueryable<T>> CompileOrder<T>(string source) {
-        var keys    = Parse(source);
+        return CompileOrder<T>(Parse(source), null);
+    }
+
+    public Func<IQueryable<T>, IOrderedQueryable<T>> CompileOrder<T>(IReadOnlyList<OrderKey> keys, string? contextAlias) {
         var lambdas = new List<(LambdaExpression Key, bool Descending)>(keys.Count);
 
         foreach (var key in keys) {
-            var        parameter = Expression.Parameter(typeof(T), "entity");
-            Expression? body      = parameter;
-            foreach (var segment in key.Path) {
-                body = MemberAccess.Resolve(body, segment);
+            var parameter = Expression.Parameter(typeof(T), "entity");
+            Expression? body = parameter;
+            for (var index = key.FieldOffset(contextAlias); index < key.Path.Count; index++) {
+                body = MemberAccess.Resolve(body, key.Path[index]);
                 if (body is null) {
-                    throw new ArgumentException($"Unknown order field '{string.Join(".", key.Path)}'.", nameof(source));
+                    throw new ArgumentException($"Unknown order field '{string.Join(".", key.Path)}'.", nameof(keys));
                 }
             }
 

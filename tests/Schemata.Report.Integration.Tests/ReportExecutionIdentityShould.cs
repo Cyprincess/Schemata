@@ -60,7 +60,7 @@ public class ReportExecutionIdentityShould
                     Uid = uid, Name = "restart", CanonicalName = "operations/restart",
                     JobKey = "schemata.report.generate", State = ExecutionState.Running,
                     ArgsJson = JsonSerializer.Serialize(new ReportRequest {
-                        Query = new QueryInsightRequest { Sources = [new("record", "source-records")] }, Persist = true,
+                        Query = new QueryInsightRequest { Sources = [new() { Alias = "record", Name = "source-records" }] }, Persist = true,
                     }, SchemataJson.Default),
                     MessageContext = new(captured.Items),
                 });

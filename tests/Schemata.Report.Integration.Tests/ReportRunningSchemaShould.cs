@@ -62,7 +62,7 @@ public sealed class ReportRunningSchemaShould
         });
         using var scope = factory.Services.CreateScope();
         var run = scope.ServiceProvider.GetRequiredService<IReportService>().RunAsync(new() {
-            Persist = true, Query = new() { Sources = [new("value", "running-schema")] },
+            Persist = true, Query = new() { Sources = [new() { Alias = "value", Name = "running-schema" }] },
         }, ct: cancellation.Token).AsTask();
         try {
             await holding.Task.WaitAsync(cancellation.Token);
@@ -142,7 +142,7 @@ public sealed class ReportRunningSchemaShould
         persisted = new(factory.Services.GetRequiredService<IServiceScopeFactory>());
         using var scope = factory.Services.CreateScope();
         var run = scope.ServiceProvider.GetRequiredService<IReportService>().RunAsync(new() {
-            Persist = true, Query = new() { Sources = [new("value", "schema-race")] },
+            Persist = true, Query = new() { Sources = [new() { Alias = "value", Name = "schema-race" }] },
         }, ct: cancellation.Token).AsTask();
         try {
             await firstChunk.Task.WaitAsync(cancellation.Token);

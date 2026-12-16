@@ -35,14 +35,14 @@ public class PublicModelShould(WebAppFactory factory) : IClassFixture<WebAppFact
     }
 
     [Theory]
-    [InlineData("\"transformations\":[{\"order_by\":{\"order_by\":\"secret\"}}]")]
+    [InlineData("\"transformations\":[{\"order_by\":\"years, secret desc\"}]")]
     [InlineData("\"transformations\":[{\"group_by\":{\"keys\":[\"p.secret\"],\"aggregations\":[]}}]")]
     [InlineData("\"transformations\":[{\"group_by\":{\"keys\":[],\"aggregations\":[{\"field\":\"p.secret\",\"function\":1,\"alias\":\"total\"}]}}]")]
-    [InlineData("\"selections\":[{\"field\":\"p.children\",\"transformations\":[{\"filter\":{\"predicate\":{\"source\":\"has(c.detail.secret)\",\"language\":\"cel\"}}}],\"selections\":[{\"field\":\"c.number\"}]}]")]
-    [InlineData("\"selections\":[{\"field\":\"p.children\",\"transformations\":[{\"order_by\":{\"order_by\":\"c.detail.secret\"}}],\"selections\":[{\"field\":\"c.number\"}]}]")]
-    [InlineData("\"transformations\":[{\"compute\":{\"fields\":[{\"alias\":\"m\",\"expression\":{\"source\":\"{1:p.children[0].detail,'1':p.children[0]}\",\"language\":\"cel\"}}]}},{\"filter\":{\"predicate\":{\"source\":\"has(m[1].secret)\",\"language\":\"cel\"}}}]")]
+    [InlineData("\"selections\":[{\"field\":\"p.children\",\"transformations\":[{\"filter\":{\"source\":\"has(c.detail.secret)\",\"language\":\"cel\"}}],\"selections\":[{\"field\":\"c.number\"}]}]")]
+    [InlineData("\"selections\":[{\"field\":\"p.children\",\"transformations\":[{\"order_by\":\"c.detail.secret\"}],\"selections\":[{\"field\":\"c.number\"}]}]")]
+    [InlineData("\"transformations\":[{\"compute\":[{\"alias\":\"m\",\"expression\":{\"source\":\"{1:p.children[0].detail,'1':p.children[0]}\",\"language\":\"cel\"}}]},{\"filter\":{\"source\":\"has(m[1].secret)\",\"language\":\"cel\"}}]")]
     [InlineData("\"selections\":[{\"alias\":\"leak\",\"expression\":{\"source\":\"p.secret\",\"language\":\"cel\"}}]")]
-    [InlineData("\"transformations\":[{\"compute\":{\"fields\":[{\"alias\":\"copy\",\"expression\":{\"source\":\"p.children[0].detail\",\"language\":\"cel\"}}]}},{\"filter\":{\"predicate\":{\"source\":\"has(copy.secret)\",\"language\":\"cel\"}}}]")]
+    [InlineData("\"transformations\":[{\"compute\":[{\"alias\":\"copy\",\"expression\":{\"source\":\"p.children[0].detail\",\"language\":\"cel\"}}]},{\"filter\":{\"source\":\"has(copy.secret)\",\"language\":\"cel\"}}]")]
     [InlineData("\"selections\":[{\"field\":\"p.children\",\"selections\":[{\"field\":\"c.detail.secret\"}]}]")]
     public async Task RejectHiddenField_InEveryLocalStage(string fragment) {
         using var client = factory.CreateClient();
@@ -51,6 +51,35 @@ public class PublicModelShould(WebAppFactory factory) : IClassFixture<WebAppFact
         Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
         var body = await response.Content.ReadAsStringAsync();
         Assert.Contains("public query model", body);
+    }
+
+    [Trait("Layer", "Integration")]
+    [Theory]
+    [InlineData("secret")]
+    [InlineData("missing")]
+    public async Task Rejects_Nonpublic_Order_Field_Even_When_It_Names_The_Source(string alias) {
+        using var client = factory.CreateClient();
+        using var response = await client.PostAsJsonAsync("/v1/insight:query", new {
+            sources = new[] { new { alias, name = "protected" } },
+            transformations = new[] { new { order_by = alias } },
+        });
+
+        Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
+        Assert.Contains("public query model", await response.Content.ReadAsStringAsync());
+    }
+
+    [Trait("Layer", "Integration")]
+    [Fact]
+    public async Task Rejects_An_Order_Path_The_Repository_Cannot_Bind() {
+        using var client = factory.CreateClient();
+        using var response = await client.PostAsJsonAsync("/v1/insight:query", new {
+            sources = new[] { new { alias = "p", name = "protected" } },
+            transformations = new[] { new { order_by = "p.children.0.number" } },
+        });
+
+        Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
+        var result = await response.Content.ReadFromJsonAsync<JsonElement>();
+        Assert.Equal("INVALID_ARGUMENT", result.GetProperty("error").GetProperty("status").GetString());
     }
 
     [Fact]
@@ -78,7 +107,7 @@ public class PublicModelShould(WebAppFactory factory) : IClassFixture<WebAppFact
         using var client = factory.CreateClient();
         var request = JsonSerializer.Serialize(new {
             sources = new[] { new { alias = "p", name = "protected" } },
-            transformations = new[] { new { filter = new { predicate = new { source = expression, language } } } },
+            transformations = new[] { new { filter = new { source = expression, language } } },
         });
         using var response = await client.PostAsync("/v1/insight:query", new System.Net.Http.StringContent(request, Encoding.UTF8, "application/json"));
         Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);

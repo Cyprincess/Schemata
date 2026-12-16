@@ -57,8 +57,8 @@ Content-Type: application/json
 {
   "sources": [{ "alias": "s", "name": "students" }],
   "transformations": [
-    { "filter": { "predicate": { "source": "age >= 18" } } },
-    { "order_by": { "order_by": "age desc" } }
+    { "filter": { "source": "age >= 18" } },
+    { "order_by": "age desc, full_name" }
   ],
   "selections": [
     { "field": "s.full_name", "alias": "full_name" },
@@ -68,8 +68,9 @@ Content-Type: application/json
 }
 ```
 
-`students` selects the registered source and `s` is its alias within this request. The query uses
-the first enabled expression language for the filter and the order compiler for `age desc`.
+`students` selects the registered source and `s` is its alias within this request. Put one operation
+in each array item. The filter uses the first enabled expression language. The sort puts older
+students first and uses ascending `full_name` to break ties.
 
 ## Add a computed column
 
@@ -81,12 +82,12 @@ return a value rather than a predicate:
   "sources": [{ "alias": "s", "name": "students" }],
   "transformations": [
     {
-      "compute": {
-        "fields": [{
+      "compute": [
+        {
           "alias": "age_next_year",
           "expression": { "source": "double(s.age) + 1.0", "language": "cel" }
-        }]
-      }
+        }
+      ]
     }
   ],
   "selections": [

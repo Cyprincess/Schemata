@@ -1,6 +1,5 @@
 using System;
 using System.Collections.Generic;
-using System.Collections.Immutable;
 using System.Text.Json;
 using System.Threading.Tasks;
 using Microsoft.Extensions.DependencyInjection;
@@ -35,19 +34,16 @@ public class ReportDefinitionDslShould
         var definition = provider.GetRequiredKeyedService<IReportDefinitionProvider>("daily-sales");
         var actual = await definition.GetDefinitionAsync();
         var expected = new QueryInsightRequest {
-            Sources = [new("o", "orders")],
+            Sources = [new() { Alias = "o", Name = "orders" }],
             Transformations = [
-                new() { Filter = new(new("status == 'PAID'", ExpressionLanguages.Cel)) },
+                new() { Filter = new() { Source = "status == 'PAID'", Language = ExpressionLanguages.Cel } },
                 new() {
-                    GroupBy = new(
-                        ImmutableArray.Create("region"),
-                        ImmutableArray.Create(new AggregationSpec("amount", AggregationFunction.Sum, "total"))
-                    ),
+                    GroupBy = new() { Keys = ["region"], Aggregations = [new() { Field = "amount", Function = AggregationFunction.Sum, Alias = "total" }] },
                 },
             ],
             Selections = [
                 new() { Field = "region" },
-                new() { Expression = new("total", ExpressionLanguages.Cel), Alias = "total" },
+                new() { Expression = new() { Source = "total", Language = ExpressionLanguages.Cel }, Alias = "total" },
             ],
         };
 
