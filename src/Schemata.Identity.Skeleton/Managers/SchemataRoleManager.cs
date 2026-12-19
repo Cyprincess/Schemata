@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
 using Microsoft.AspNetCore.Identity;
@@ -17,7 +18,8 @@ public class SchemataRoleManager<TRole>(
     IEnumerable<IRoleValidator<TRole>> roleValidators,
     ILookupNormalizer keyNormalizer,
     IdentityErrorDescriber errors,
-    ILogger<SchemataRoleManager<TRole>> logger
+    ILogger<SchemataRoleManager<TRole>> logger,
+    IEnumerable<IIdentityDeletion<TRole>> deletions
 ) : RoleManager<TRole>(store, roleValidators, keyNormalizer, errors, logger)
     where TRole : SchemataRole
 {
@@ -41,14 +43,28 @@ public class SchemataRoleManager<TRole>(
             (provisioning, unit) => provisioning.UpdateAsync(role, unit, ct), ct);
     }
 
+    /// <inheritdoc />
+    public override Task<IdentityResult> DeleteAsync(TRole role) {
+        return deletions.Any()
+            ? DeleteAsync(role, null, CancellationToken)
+            : base.DeleteAsync(role);
+    }
+
     /// <summary>Deletes a role and its dependent rows and leaves an outer transaction open.</summary>
     public virtual Task<IdentityResult> DeleteAsync(
         TRole role,
         IUnitOfWork? transaction,
         CancellationToken ct = default
     ) {
-        return ProvisionAsync(role, transaction, false,
-            (provisioning, unit) => provisioning.DeleteAsync(role, unit, ct), ct);
+        return ProvisionAsync(role, transaction, false, async (provisioning, unit) => {
+            var result = await provisioning.DeleteAsync(role, unit, ct);
+            if (result.Succeeded) {
+                foreach (var cleanup in deletions) {
+                    await cleanup.StageAsync(role, unit, ct);
+                }
+            }
+            return result;
+        }, ct);
     }
 
     private async Task<IdentityResult> ProvisionAsync(

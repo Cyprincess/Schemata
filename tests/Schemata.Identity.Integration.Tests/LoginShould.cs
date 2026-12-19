@@ -24,6 +24,7 @@ using Schemata.Identity.Skeleton.Advisors;
 using Schemata.Identity.Skeleton.Entities;
 using Schemata.Identity.Skeleton.Managers;
 using Schemata.Identity.Skeleton.Models;
+using Schemata.Identity.Skeleton.Services;
 using Xunit;
 
 namespace Schemata.Identity.Integration.Tests;
@@ -199,6 +200,174 @@ public class LoginShould
     }
 
     [Theory]
+    [InlineData("email")]
+    [InlineData("phone")]
+    [InlineData("account")]
+    public async Task Registration_Login_And_Refresh_Respect_Confirmation(string requirement) {
+        using var root = new WebAppFactory();
+        using var factory = root.WithServices(services => {
+            services.Configure<IdentityOptions>(options => {
+                options.SignIn.RequireConfirmedEmail = requirement == "email";
+                options.SignIn.RequireConfirmedPhoneNumber = requirement == "phone";
+                options.SignIn.RequireConfirmedAccount = requirement == "account";
+            });
+            services.AddSingleton<IMailSender<SchemataUser>, ConfirmationDelivery>();
+            services.AddSingleton<IMessageSender<SchemataUser>, ConfirmationDelivery>();
+            services.AddSingleton<IUserConfirmation<SchemataUser>, AccountApproval>();
+            if (requirement == "account") {
+                services.AddScoped<IIdentityRegisterUserAdvisor, ConfirmContactsOnRegistration>();
+            }
+        });
+        using var client = factory.CreateClient();
+        const string username = "confirmation-admission";
+        const string password = "Valid-Pass123!";
+        using var registered = await client.PostAsJsonAsync("/Authenticate/Register", new RegisterRequest {
+            Username = username, Password = password, EmailAddress = "confirm@example.com", PhoneNumber = "+15550001111",
+        }, Wire);
+        Assert.Equal(HttpStatusCode.Unauthorized, registered.StatusCode);
+        Assert.DoesNotContain("access_token", await registered.Content.ReadAsStringAsync());
+
+        var credentials = new LoginRequest { Username = username, Password = password };
+        using var unconfirmed = await client.PostAsJsonAsync("/Authenticate/Login", credentials, Wire);
+        Assert.Equal(HttpStatusCode.Unauthorized, unconfirmed.StatusCode);
+
+        await SetConfirmationAsync(true);
+        using var signedIn = await client.PostAsJsonAsync("/Authenticate/Login", credentials, Wire);
+        Assert.Equal(HttpStatusCode.OK, signedIn.StatusCode);
+        using var tokens = JsonDocument.Parse(await signedIn.Content.ReadAsStringAsync());
+        var refresh = new RefreshRequest { RefreshToken = tokens.RootElement.GetProperty("refresh_token").GetString()! };
+        using var renewed = await client.PostAsJsonAsync("/Authenticate/Refresh", refresh, Wire);
+        Assert.Equal(HttpStatusCode.OK, renewed.StatusCode);
+        using var renewedTokens = JsonDocument.Parse(await renewed.Content.ReadAsStringAsync());
+        var next = new RefreshRequest { RefreshToken = renewedTokens.RootElement.GetProperty("refresh_token").GetString()! };
+
+        await SetConfirmationAsync(false);
+        using var rejected = await client.PostAsJsonAsync("/Authenticate/Refresh", next, Wire);
+        Assert.Equal(HttpStatusCode.Unauthorized, rejected.StatusCode);
+        Assert.DoesNotContain("access_token", await rejected.Content.ReadAsStringAsync());
+
+        async Task SetConfirmationAsync(bool confirmed) {
+            using var scope = factory.Services.CreateScope();
+            var users = scope.ServiceProvider.GetRequiredService<SchemataUserManager<SchemataUser>>();
+            var stored = await users.FindByNameAsync(username);
+            Assert.NotNull(stored);
+            stored.EmailConfirmed = requirement == "account" || requirement == "email" && confirmed;
+            stored.PhoneNumberConfirmed = requirement == "account" || requirement == "phone" && confirmed;
+            stored.DisplayName = confirmed ? "Approved" : null;
+            Assert.True((await users.UpdateAsync(stored)).Succeeded);
+        }
+    }
+
+    [Fact]
+    public async Task Account_Deactivated_By_Registration_Advisor_Cannot_Sign_In() {
+        using var root = new WebAppFactory();
+        using var factory = root.WithServices(services =>
+            services.AddScoped<IIdentityRegisterAdvisor<SchemataUser>, DeactivateOnRegistration>());
+        using var client = factory.CreateClient();
+        using var registered = await client.PostAsJsonAsync("/Authenticate/Register", new RegisterRequest {
+            Username = "inactive-registration", Password = "Valid-Pass123!",
+        }, Wire);
+
+        Assert.Equal(HttpStatusCode.Unauthorized, registered.StatusCode);
+        Assert.DoesNotContain("access_token", await registered.Content.ReadAsStringAsync());
+        using var login = await client.PostAsJsonAsync("/Authenticate/Login", new LoginRequest {
+            Username = "inactive-registration", Password = "Valid-Pass123!",
+        }, Wire);
+        Assert.Equal(HttpStatusCode.Unauthorized, login.StatusCode);
+        using var scope = factory.Services.CreateScope();
+        var users = scope.ServiceProvider.GetRequiredService<SchemataUserManager<SchemataUser>>();
+        var stored = await users.FindByNameAsync("inactive-registration");
+        Assert.NotNull(stored);
+        Assert.False(await users.IsAdministrativelyActiveAsync(stored));
+    }
+
+    private sealed class ConfirmContactsOnRegistration : IIdentityRegisterUserAdvisor
+    {
+        public int Order => 0;
+
+        public Task<AdviseResult> AdviseAsync(AdviceContext context, SchemataUser user, RegisterRequest request,
+            IHandledResponse<Schemata.Identity.Skeleton.IdentityResult<ClaimsPrincipal>> handled, CancellationToken ct = default) {
+            user.EmailConfirmed = true;
+            user.PhoneNumberConfirmed = true;
+            return Task.FromResult(AdviseResult.Continue);
+        }
+    }
+
+    private sealed class AccountApproval : IUserConfirmation<SchemataUser>
+    {
+        public Task<bool> IsConfirmedAsync(UserManager<SchemataUser> manager, SchemataUser user) {
+            return Task.FromResult(user.DisplayName == "Approved");
+        }
+    }
+
+    private sealed class ConfirmationDelivery : IMailSender<SchemataUser>, IMessageSender<SchemataUser>
+    {
+        public Task SendConfirmationCodeAsync(SchemataUser user, string destination, string code) => Task.CompletedTask;
+        public Task SendPasswordResetCodeAsync(SchemataUser user, string destination, string code) => throw new NotSupportedException();
+    }
+
+    private sealed class DeactivateOnRegistration(SchemataUserManager<SchemataUser> users) : IIdentityRegisterAdvisor<SchemataUser>
+    {
+        public int Order => 0;
+
+        public async Task<AdviseResult> AdviseAsync(AdviceContext context, SchemataUser user, RegisterRequest request,
+            IHandledResponse<Schemata.Identity.Skeleton.IdentityResult<ClaimsPrincipal>> handled, CancellationToken ct = default) {
+            var result = await users.SetAdministrativeActiveAsync(user, false, ct);
+            return result.Succeeded ? AdviseResult.Continue : AdviseResult.Block;
+        }
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task Registration_Respects_Lockout_Configuration_And_Reactivation_Preserves_Lockout(bool enabled) {
+        using var root = new WebAppFactory();
+        using var factory = root.WithServices(services => services.Configure<IdentityOptions>(options => {
+            options.Lockout.AllowedForNewUsers = enabled;
+            options.Lockout.MaxFailedAccessAttempts = 2;
+        }));
+        using var client = factory.CreateClient();
+        using var registered = await client.PostAsJsonAsync("/Authenticate/Register", new RegisterRequest {
+            Username = "lockout-registration", Password = "Valid-Pass123!", PhoneNumber = "+15550001111",
+        }, Wire);
+        Assert.Equal(HttpStatusCode.OK, registered.StatusCode);
+
+        for (var attempt = 0; attempt < 2; attempt++) {
+            using var wrong = await client.PostAsJsonAsync("/Authenticate/Login", new LoginRequest {
+                Username = "lockout-registration", Password = "Wrong-Pass123!",
+            }, Wire);
+            Assert.Equal(HttpStatusCode.Unauthorized, wrong.StatusCode);
+        }
+        using var original = JsonDocument.Parse(await registered.Content.ReadAsStringAsync());
+        var refreshToken = original.RootElement.GetProperty("refresh_token").GetString()!;
+        using (var scope = factory.Services.CreateScope()) {
+            var users = scope.ServiceProvider.GetRequiredService<SchemataUserManager<SchemataUser>>();
+            var user = await users.FindByNameAsync("lockout-registration");
+            Assert.NotNull(user);
+            Assert.Equal(enabled, await users.IsLockedOutAsync(user));
+            var lockoutEnd = user.LockoutEnd;
+            Assert.True((await users.SetAdministrativeActiveAsync(user, false)).Succeeded);
+
+            using var rejectedRefresh = await client.PostAsJsonAsync("/Authenticate/Refresh", new RefreshRequest {
+                RefreshToken = refreshToken,
+            }, Wire);
+            Assert.Equal(HttpStatusCode.Unauthorized, rejectedRefresh.StatusCode);
+
+            Assert.True((await users.SetAdministrativeActiveAsync(user, true)).Succeeded);
+            using var verification = factory.Services.CreateScope();
+            var persisted = await verification.ServiceProvider.GetRequiredService<SchemataUserManager<SchemataUser>>()
+                .FindByNameAsync("lockout-registration");
+            Assert.NotNull(persisted);
+            Assert.Equal(lockoutEnd, persisted.LockoutEnd);
+        }
+
+        using var correct = await client.PostAsJsonAsync("/Authenticate/Login", new LoginRequest {
+            Username = "lockout-registration", Password = "Valid-Pass123!",
+        }, Wire);
+        Assert.Equal(enabled ? HttpStatusCode.Unauthorized : HttpStatusCode.OK, correct.StatusCode);
+    }
+
+    [Theory]
     [InlineData(false, HttpStatusCode.Unauthorized)]
     [InlineData(true, HttpStatusCode.InternalServerError)]
     public async Task Final_Gate_Failure_Produces_No_Application_Or_Bearer_Credentials(bool observerFailure, HttpStatusCode expected) {
@@ -297,7 +466,7 @@ public class LoginShould
     private static async Task<string> CreateUser(WebAppFactory factory, bool twoFactor) {
         using var scope = factory.Services.CreateScope();
         var users = scope.ServiceProvider.GetRequiredService<SchemataUserManager<SchemataUser>>();
-        var user = new SchemataUser { UserName = "login-" + Guid.NewGuid().ToString("N"), LockoutEnabled = true };
+        var user = new SchemataUser { UserName = "login-" + Guid.NewGuid().ToString("N") };
         Assert.True((await users.CreateAsync(user, "Valid-Pass123!")).Succeeded);
         if (twoFactor) {
             Assert.True((await users.ResetAuthenticatorKeyAsync(user)).Succeeded);

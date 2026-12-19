@@ -12,6 +12,7 @@
   </ItemGroup>
 
   <ItemGroup>
+    <ProjectReference Include="..\..\src\Schemata.Authorization.Identity\Schemata.Authorization.Identity.csproj" />
     <ProjectReference Include="..\..\src\Schemata.Authorization.Scim\Schemata.Authorization.Scim.csproj" />
     <ProjectReference Include="..\..\src\Schemata.Identity.Scim\Schemata.Identity.Scim.csproj" />
     <ProjectReference Include="..\..\src\Schemata.Caching.Memory\Schemata.Caching.Memory.csproj" />

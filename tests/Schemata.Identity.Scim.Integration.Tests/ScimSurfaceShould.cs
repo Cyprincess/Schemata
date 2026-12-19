@@ -121,6 +121,7 @@ public sealed class ScimSurfaceShould
             using var read = await anonymous.GetAsync("/scim/v2/Users");
             Assert.Equal(HttpStatusCode.OK, read.StatusCode);
             using var write = await anonymous.PostAsync("/scim/v2/Users", JsonContent(new Dictionary<string, object?> {
+                ["schemas"] = new[] { ScimConstants.UserSchema },
                 ["userName"] = "Anonymous-Unprotected",
             }));
             Assert.Equal(HttpStatusCode.Created, write.StatusCode);
@@ -133,11 +134,13 @@ public sealed class ScimSurfaceShould
         using var factory = new WebAppFactory("CustomRole");
         using var client = CreateClient(factory);
         using var created = await client.PostAsync("/scim/v2/Users", JsonContent(new Dictionary<string, object?> {
+            ["schemas"] = new[] { ScimConstants.UserSchema },
             ["userName"] = "Custom-Role-Host",
         }));
         Assert.Equal(HttpStatusCode.Created, created.StatusCode);
 
         using var group = await client.PostAsync("/scim/v2/Groups", JsonContent(new Dictionary<string, object?> {
+            ["schemas"] = new[] { ScimConstants.GroupSchema },
             ["displayName"] = "Custom Role Group",
         }));
         Assert.Equal(HttpStatusCode.Created, group.StatusCode);

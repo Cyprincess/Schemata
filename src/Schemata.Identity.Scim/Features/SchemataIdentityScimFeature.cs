@@ -8,6 +8,7 @@ using Schemata.Identity.Foundation.Features;
 using Schemata.Identity.Scim.Handlers;
 using Schemata.Identity.Scim.Services;
 using Schemata.Identity.Skeleton.Entities;
+using Schemata.Identity.Skeleton.Managers;
 using Schemata.Scim.Features;
 using Schemata.Scim.Services;
 
@@ -36,5 +37,7 @@ public sealed class SchemataIdentityScimFeature<TUser, TRole> : FeatureBase
         services.TryAddEnumerable(ServiceDescriptor.Scoped<IScimResourceHandler, ScimUserHandler<TUser>>());
         services.TryAddEnumerable(ServiceDescriptor.Scoped<IScimResourceHandler, ScimGroupHandler<TUser, TRole>>());
         services.TryAddScoped<IScimUserGroupReader<TUser>, ScimGroupHandler<TUser, TRole>>();
+        services.TryAddEnumerable(ServiceDescriptor.Scoped<IIdentityDeletion<TUser>, ScimUserBindingCleanup<TUser>>());
+        services.TryAddEnumerable(ServiceDescriptor.Scoped<IIdentityDeletion<TRole>, ScimGroupBindingCleanup<TRole>>());
     }
 }

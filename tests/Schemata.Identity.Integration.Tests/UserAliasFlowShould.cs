@@ -7,6 +7,7 @@ using System.Security.Claims;
 using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
+using Microsoft.AspNetCore.Identity;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
 using Schemata.Abstractions.Advisors;
@@ -19,6 +20,7 @@ using Schemata.Identity.Skeleton.Entities;
 using Schemata.Identity.Skeleton.Managers;
 using Schemata.Identity.Skeleton.Models;
 using Schemata.Identity.Skeleton.Services;
+using Schemata.Identity.Skeleton.Stores;
 using Xunit;
 
 namespace Schemata.Identity.Integration.Tests;
@@ -66,6 +68,170 @@ public sealed class UserAliasFlowShould
         var user = await FindByName(factory, "441234567890123");
         Assert.Equal("441234567890123", user.UserName);
         Assert.Equal("441234567890123", user.PhoneNumber);
+    }
+
+    [Theory]
+    [InlineData(UserNameAliasMode.Disabled)]
+    [InlineData(UserNameAliasMode.Enabled)]
+    [InlineData(UserNameAliasMode.Explicit)]
+    public async Task Fresh_Phone_Account_Can_Change_Password_And_Keep_Its_Alias(UserNameAliasMode mode) {
+        using var factory = Factory(mode);
+        using var client = factory.CreateClient();
+        const string originalPassword = "Valid-Pass123!";
+        const string newPassword = "New-Password456!";
+        var registration = new RegisterRequest {
+            Username = mode == UserNameAliasMode.Disabled ? "phone-contact" : null,
+            UsernameType = mode == UserNameAliasMode.Explicit ? "phone-number" : null,
+            PhoneRegion = "+1",
+            PhoneNumber = "5550001111",
+            Password = originalPassword,
+        };
+        using var registered = await client.PostAsJsonAsync("/Authenticate/Register", registration, Wire);
+        Assert.Equal(HttpStatusCode.OK, registered.StatusCode);
+
+        using (var scope = factory.Services.CreateScope()) {
+            var manager = scope.ServiceProvider.GetRequiredService<SchemataUserManager<SchemataUser>>();
+            var stored = await manager.FindByPhoneAsync("+15550001111");
+            Assert.NotNull(stored);
+            Assert.Equal("15550001111", stored.PhoneNumber);
+            Assert.True((await manager.ChangePasswordAsync(stored, originalPassword, newPassword)).Succeeded);
+        }
+
+        using var login = await client.PostAsJsonAsync("/Authenticate/Login", new LoginRequest {
+            Username = registration.Username,
+            UsernameType = registration.UsernameType,
+            PhoneNumber = mode == UserNameAliasMode.Disabled ? null : "+15550001111",
+            Password = newPassword,
+        }, Wire);
+        Assert.Equal(HttpStatusCode.OK, login.StatusCode);
+    }
+
+    [Fact]
+    public async Task Phone_Alias_Normalizes_Only_The_Final_Advisor_Value() {
+        var normalizer = new FinalPhoneNormalizer();
+        using var factory = Factory(UserNameAliasMode.Enabled, services => {
+            services.Replace(ServiceDescriptor.Singleton<IPhoneNumberNormalizer>(normalizer));
+            services.AddSingleton<IIdentityRegisterUserAdvisor, ChangeRegistrationPhone>();
+        });
+        using var client = factory.CreateClient();
+
+        using var registered = await client.PostAsJsonAsync("/Authenticate/Register", new RegisterRequest {
+            PhoneNumber = "+15550001111", Password = "Valid-Pass123!",
+        }, Wire);
+        Assert.Equal(HttpStatusCode.OK, registered.StatusCode);
+        Assert.Equal(1, normalizer.Calls);
+
+        var user = await FindByName(factory, "15550003333");
+        Assert.Equal("15550003333", user.PhoneNumber);
+        using var login = await client.PostAsJsonAsync("/Authenticate/Login", new LoginRequest {
+            PhoneNumber = "+15550002222", Password = "Valid-Pass123!",
+        }, Wire);
+        Assert.Equal(HttpStatusCode.OK, login.StatusCode);
+        Assert.Equal(2, normalizer.Calls);
+    }
+
+    private sealed class FinalPhoneNormalizer : IPhoneNumberNormalizer
+    {
+        public int Calls { get; private set; }
+
+        public string NormalizePhoneNumber(string fullE164) {
+            Calls++;
+            return fullE164 == "+15550002222" ? "15550003333" : throw new FormatException();
+        }
+    }
+
+    private sealed class ChangeRegistrationPhone : IIdentityRegisterUserAdvisor
+    {
+        public int Order => 0;
+
+        public Task<AdviseResult> AdviseAsync(AdviceContext context, SchemataUser user, RegisterRequest request,
+            IHandledResponse<Schemata.Identity.Skeleton.IdentityResult<ClaimsPrincipal>> handled, CancellationToken ct = default) {
+            user.PhoneNumber = "+15550002222";
+            return Task.FromResult(AdviseResult.Continue);
+        }
+    }
+
+    [Fact]
+    public async Task Tracked_Phone_Change_Uses_The_Persisted_Value_And_Can_Be_Cleared() {
+        using var factory = Factory(UserNameAliasMode.Enabled);
+        using var client = factory.CreateClient();
+        using var registered = await client.PostAsJsonAsync("/Authenticate/Register", new RegisterRequest {
+            Username = "change-phone", PhoneNumber = "+15550001111", Password = "Valid-Pass123!",
+        }, Wire);
+        Assert.Equal(HttpStatusCode.OK, registered.StatusCode);
+        var user = await FindByName(factory, "change-phone");
+        using (var scope = factory.Services.CreateScope()) {
+            var services = scope.ServiceProvider;
+            var users = services.GetRequiredService<SchemataUserManager<SchemataUser>>();
+            var store = Assert.IsAssignableFrom<IUserProvisioningStore<SchemataUser>>(
+                services.GetRequiredService<IUserStore<SchemataUser>>());
+            var repository = services.GetRequiredService<IRepository<SchemataUser>>();
+            await using var transaction = store.BeginProvisioning();
+            repository.Join(transaction);
+            var tracked = await repository.FindAsync([user.Uid]);
+            Assert.NotNull(tracked);
+            tracked.PhoneNumber = "+15550002222";
+            Assert.True((await users.UpdateAsync(tracked, transaction)).Succeeded);
+            await transaction.CommitAsync();
+        }
+
+        using (var scope = factory.Services.CreateScope()) {
+            var users = scope.ServiceProvider.GetRequiredService<SchemataUserManager<SchemataUser>>();
+            Assert.Null(await users.FindByPhoneAsync("+15550001111"));
+            var updated = await users.FindByPhoneAsync("+15550002222");
+            Assert.NotNull(updated);
+            Assert.Equal(user.Uid, updated.Uid);
+            Assert.Equal("15550002222", updated.PhoneNumber);
+            Assert.True((await users.SetPhoneNumberAsync(updated, null)).Succeeded);
+        }
+
+        var cleared = await FindByName(factory, "change-phone");
+        Assert.Null(cleared.PhoneNumber);
+    }
+
+    [Fact]
+    public async Task Duplicate_Phone_From_Full_And_Split_Inputs_Rejects_Second_Registration() {
+        using var factory = Factory(UserNameAliasMode.Enabled);
+        using var client = factory.CreateClient();
+        using var first = await client.PostAsJsonAsync("/Authenticate/Register", new RegisterRequest {
+            Username = "first", PhoneNumber = "+15550001111", Password = "Valid-Pass123!",
+        }, Wire);
+        using var second = await client.PostAsJsonAsync("/Authenticate/Register", new RegisterRequest {
+            Username = "second", PhoneRegion = "+1", PhoneNumber = "5550001111", Password = "Valid-Pass123!",
+        }, Wire);
+        Assert.Equal(HttpStatusCode.OK, first.StatusCode);
+        Assert.Equal(HttpStatusCode.Conflict, second.StatusCode);
+        using var scope = factory.Services.CreateScope();
+        var users = scope.ServiceProvider.GetRequiredService<SchemataUserManager<SchemataUser>>();
+        Assert.Equal("first", (await users.FindByPhoneAsync("+15550001111"))?.UserName);
+    }
+
+    [Fact]
+    public async Task Duplicate_Phone_Rows_Cannot_Authenticate() {
+        using var factory = Factory(UserNameAliasMode.Enabled);
+        using var client = factory.CreateClient();
+        using var registered = await client.PostAsJsonAsync("/Authenticate/Register", new RegisterRequest {
+            Username = "first", PhoneNumber = "+15550001111", Password = "Valid-Pass123!",
+        }, Wire);
+        Assert.Equal(HttpStatusCode.OK, registered.StatusCode);
+        using (var scope = factory.Services.CreateScope()) {
+            var users = scope.ServiceProvider.GetRequiredService<IRepository<SchemataUser>>();
+            await users.AddAsync(new SchemataUser {
+                Name = "duplicate", UserName = "duplicate", NormalizedUserName = "duplicate", PhoneNumber = "15550001111",
+            });
+            await users.CommitAsync();
+        }
+
+        using var unknown = await client.PostAsJsonAsync("/Authenticate/Login", new LoginRequest {
+            PhoneNumber = "+15550002222", Password = "Valid-Pass123!",
+        }, Wire);
+        using var ambiguous = await client.PostAsJsonAsync("/Authenticate/Login", new LoginRequest {
+            PhoneNumber = "+15550001111", Password = "Valid-Pass123!",
+        }, Wire);
+        Assert.Equal(HttpStatusCode.Unauthorized, ambiguous.StatusCode);
+        Assert.Equal(unknown.StatusCode, ambiguous.StatusCode);
+        Assert.Equal(unknown.Headers.WwwAuthenticate.ToString(), ambiguous.Headers.WwwAuthenticate.ToString());
+        Assert.DoesNotContain("access_token", await ambiguous.Content.ReadAsStringAsync());
     }
 
     [Fact]
@@ -247,7 +413,7 @@ public sealed class UserAliasFlowShould
             AdviceContext context,
             SchemataUser user,
             RegisterRequest request,
-            IHandledResponse<IdentityResult<ClaimsPrincipal>> handled,
+            IHandledResponse<Schemata.Identity.Skeleton.IdentityResult<ClaimsPrincipal>> handled,
             CancellationToken ct = default
         ) {
             user.UserName = "ChangedUser";

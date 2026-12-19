@@ -15,6 +15,7 @@ using Schemata.Identity.Skeleton;
 using Schemata.Identity.Skeleton.Advisors;
 using Schemata.Identity.Skeleton.Entities;
 using Schemata.Identity.Skeleton.Models;
+using Schemata.Identity.Skeleton.Services;
 using Schemata.Validation.Skeleton;
 
 namespace Schemata.Identity.Foundation.Handlers;
@@ -96,7 +97,10 @@ internal sealed partial class IdentityOperationHandler<TUser>
             return handled;
         }
 
-        var result = await _users.CreateAsync(user, request.Password);
+        var result = selected.Type == UserAliasType.PhoneNumber
+                  && string.Equals(user.UserName, selected.Value, StringComparison.Ordinal)
+            ? await _users.CreateWithPhoneAliasAsync(user, request.Password)
+            : await _users.CreateAsync(user, request.Password);
         if (!result.Succeeded) {
             throw new ValidationException(result.Errors.Select(e => new ErrorFieldViolation {
                 Reason      = NormalizeIdentityCode(e.Code),
@@ -112,8 +116,23 @@ internal sealed partial class IdentityOperationHandler<TUser>
             return handled;
         }
 
-        if (_users.Options.SignIn.RequireConfirmedAccount && !user.EmailConfirmed && !user.PhoneNumberConfirmed) {
-            await SendConfirmationCodeAsync(user, request.EmailAddress, request.PhoneNumber);
+        if (!await _sign.CanSignInAsync(user)) {
+            if (await _users.IsAdministrativelyActiveAsync(user, ct)) {
+                var policy = _sign.Options.SignIn;
+                var email = !user.EmailConfirmed && (policy.RequireConfirmedEmail || policy.RequireConfirmedAccount)
+                    ? request.EmailAddress : null;
+                var phone = !user.PhoneNumberConfirmed && (policy.RequireConfirmedPhoneNumber || policy.RequireConfirmedAccount)
+                    ? request.PhoneNumber : null;
+                if (policy.RequireConfirmedEmail && policy.RequireConfirmedPhoneNumber) {
+                    await SendConfirmationCodeAsync(user, email, null);
+                    await SendConfirmationCodeAsync(user, null, phone);
+                } else if (policy.RequireConfirmedPhoneNumber) {
+                    await SendConfirmationCodeAsync(user, null, phone);
+                } else {
+                    await SendConfirmationCodeAsync(user, email, phone);
+                }
+            }
+
             return IdentityResult<ClaimsPrincipal>.Challenge();
         }
 
@@ -151,7 +170,7 @@ internal sealed partial class IdentityOperationHandler<TUser>
             return IdentityResult<ClaimsPrincipal>.Challenge();
         }
 
-        if (!await _users.IsAdministrativelyActiveAsync(found, ct)) {
+        if (!await _sign.CanSignInAsync(found)) {
             return IdentityResult<ClaimsPrincipal>.Challenge();
         }
 

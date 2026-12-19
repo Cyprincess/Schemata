@@ -132,12 +132,23 @@ public class SchemataUserManager<TUser> : UserManager<TUser>
     }
 
     /// <summary>Hashes the password and creates a user through the transactional manager pipeline.</summary>
-    public override async Task<IdentityResult> CreateAsync(TUser user, string password) {
+    public override Task<IdentityResult> CreateAsync(TUser user, string password) {
+        return CreateWithPasswordAsync(user, password, usePhoneAlias: false);
+    }
+
+    /// <summary>Creates a password account whose username is derived from its canonical phone alias.</summary>
+    public virtual Task<IdentityResult> CreateWithPhoneAliasAsync(TUser user, string password) {
+        return CreateWithPasswordAsync(user, password, usePhoneAlias: true);
+    }
+
+    private async Task<IdentityResult> CreateWithPasswordAsync(TUser user, string password, bool usePhoneAlias) {
         ThrowIfDisposed();
         ArgumentNullException.ThrowIfNull(user);
         var result = await UpdatePasswordHash(user, password, true);
         if (!result.Succeeded) return result;
-        return await CreateAsync(user, (IUnitOfWork?)null);
+        return usePhoneAlias
+            ? await CreateCoreAsync(user, null, CancellationToken, usePhoneAlias: true)
+            : await CreateAsync(user, (IUnitOfWork?)null);
     }
 
     /// <inheritdoc />
@@ -151,19 +162,43 @@ public class SchemataUserManager<TUser> : UserManager<TUser>
     }
 
     /// <summary>Creates a user through the provisioning store during administrative provisioning.</summary>
-    public virtual async Task<IdentityResult> CreateAsync(
+    public virtual Task<IdentityResult> CreateAsync(
         TUser             user,
         IUnitOfWork?      transaction,
         CancellationToken ct = default
+    ) {
+        return CreateCoreAsync(user, transaction, ct, usePhoneAlias: false);
+    }
+
+    private async Task<IdentityResult> CreateCoreAsync(
+        TUser user,
+        IUnitOfWork? transaction,
+        CancellationToken ct,
+        bool usePhoneAlias
     ) {
         ThrowIfDisposed();
         ct.ThrowIfCancellationRequested();
         ArgumentNullException.ThrowIfNull(user);
         var store = GetProvisioningStore();
         await EnsureSecurityStampAsync(user, ct);
+        var aliasSource = usePhoneAlias ? user.PhoneNumber : null;
+        var canonicalAlias = usePhoneAlias ? NormalizeNewPhoneNumber(aliasSource) : null;
+        if (canonicalAlias is not null) {
+            user.UserName = canonicalAlias;
+        }
+
         var validation = await ValidateProvisioningUserAsync(user);
         if (!validation.Succeeded) {
             return validation;
+        }
+
+        if (Options.Lockout.AllowedForNewUsers && Store is IUserLockoutStore<TUser> lockout) {
+            await lockout.SetLockoutEnabledAsync(user, true, ct);
+        }
+
+        if (user.PhoneNumber is { } phone) {
+            user.PhoneNumber = canonicalAlias is not null && string.Equals(phone, aliasSource, StringComparison.Ordinal)
+                ? canonicalAlias : NormalizeNewPhoneNumber(phone);
         }
 
         return await ProvisionAsync(store, user, Operations.Create, transaction,
@@ -189,6 +224,13 @@ public class SchemataUserManager<TUser> : UserManager<TUser>
             (provisioning, unit) => provisioning.UpdateAsync(user, unit, ct), ct);
     }
 
+    /// <inheritdoc />
+    public override Task<IdentityResult> DeleteAsync(TUser user) {
+        return _sp.GetServices<IIdentityDeletion<TUser>>().Any()
+            ? DeleteAsync(user, null, CancellationToken)
+            : base.DeleteAsync(user);
+    }
+
     /// <summary>Deletes a user and its dependent rows through the provisioning store.</summary>
     public virtual async Task<IdentityResult> DeleteAsync(
         TUser             user,
@@ -199,8 +241,68 @@ public class SchemataUserManager<TUser> : UserManager<TUser>
         ct.ThrowIfCancellationRequested();
         ArgumentNullException.ThrowIfNull(user);
         var store = GetProvisioningStore();
-        return await ProvisionAsync(store, user, Operations.Delete, transaction,
-            (provisioning, unit) => provisioning.DeleteAsync(user, unit, ct), ct);
+        return await ProvisionAsync(store, user, Operations.Delete, transaction, async (provisioning, unit) => {
+            var result = await provisioning.DeleteAsync(user, unit, ct);
+            if (result.Succeeded) {
+                foreach (var cleanup in _sp.GetServices<IIdentityDeletion<TUser>>()) {
+                    await cleanup.StageAsync(user, unit, ct);
+                }
+            }
+            return result;
+        }, ct);
+    }
+
+    /// <inheritdoc />
+    public override Task<IdentityResult> AddToRoleAsync(TUser user, string role) {
+        return UpdateRoleMembershipsAsync(user, [role], true);
+    }
+
+    /// <inheritdoc />
+    public override Task<IdentityResult> AddToRolesAsync(TUser user, IEnumerable<string> roles) {
+        return UpdateRoleMembershipsAsync(user, roles.Distinct(), true);
+    }
+
+    /// <inheritdoc />
+    public override Task<IdentityResult> RemoveFromRoleAsync(TUser user, string role) {
+        return UpdateRoleMembershipsAsync(user, [role], false);
+    }
+
+    /// <inheritdoc />
+    public override Task<IdentityResult> RemoveFromRolesAsync(TUser user, IEnumerable<string> roles) {
+        return UpdateRoleMembershipsAsync(user, roles, false);
+    }
+
+    private async Task<IdentityResult> UpdateRoleMembershipsAsync(TUser user, IEnumerable<string> roles, bool add) {
+        ThrowIfDisposed();
+        ArgumentNullException.ThrowIfNull(user);
+        ArgumentNullException.ThrowIfNull(roles);
+        var ct = CancellationToken;
+        var store = GetProvisioningStore();
+        await using var transaction = store.BeginProvisioning();
+        var seen = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var role in roles) {
+            var normalized = NormalizeName(role);
+            ArgumentException.ThrowIfNullOrWhiteSpace(normalized);
+            if (!seen.Add(normalized)) {
+                return IdentityResult.Failed(add ? ErrorDescriber.UserAlreadyInRole(role) : ErrorDescriber.UserNotInRole(role));
+            }
+
+            var result = await store.UpdateRoleMembershipAsync(user, normalized, add, transaction, ct);
+            if (!result.Succeeded) {
+                return result;
+            }
+        }
+
+        var updated = await UpdateAsync(user, transaction, ct);
+        if (updated.Succeeded) {
+            await transaction.CommitAsync(ct);
+        }
+        return updated;
+    }
+
+    /// <summary>Reads users by canonical role reference in the caller's provisioning transaction.</summary>
+    public virtual Task<IList<TUser>> GetUsersInRoleAsync(SchemataRole role, IUnitOfWork? transaction, CancellationToken ct) {
+        return GetProvisioningStore().GetUsersInRoleAsync(role, transaction, ct);
     }
 
     /// <summary>Stages a role membership addition in a caller-owned transaction.</summary>
@@ -253,19 +355,24 @@ public class SchemataUserManager<TUser> : UserManager<TUser>
         return _sp.GetRequiredService<IPhoneNumberNormalizer>().NormalizePhoneNumber(phone);
     }
 
-    private void NormalizeProvisioningFields(TUser user) {
-        user.NormalizedUserName = NormalizeName(user.UserName);
-        user.NormalizedEmail = NormalizeEmail(user.Email);
-        if (user.PhoneNumber is null) return;
-        try {
-            user.PhoneNumber = NormalizePhoneNumber(user.PhoneNumber);
-        } catch (FormatException) {
-            throw new ValidationException([new ErrorFieldViolation {
-                Field = "phone_number",
-                Reason = "INVALID_PHONE_NUMBER",
-                Description = "The phone number must be a complete E.164 value with at most 15 digits.",
-            }]);
+    private string NormalizeNewPhoneNumber(string? phone) {
+        if (phone is null) {
+            throw InvalidPhoneNumber();
         }
+
+        try {
+            return NormalizePhoneNumber(phone);
+        } catch (FormatException) {
+            throw InvalidPhoneNumber();
+        }
+    }
+
+    private static ValidationException InvalidPhoneNumber() {
+        return new([new ErrorFieldViolation {
+            Field = "phone_number",
+            Reason = "INVALID_PHONE_NUMBER",
+            Description = "The phone number must be a complete E.164 value with at most 15 digits.",
+        }]);
     }
 
     private async Task<IdentityResult> ValidateProvisioningUserAsync(TUser user) {
@@ -328,7 +435,13 @@ public class SchemataUserManager<TUser> : UserManager<TUser>
         CancellationToken ct
     ) {
         if (operation is Operations.Create or Operations.Update) {
-            NormalizeProvisioningFields(user);
+            user.NormalizedUserName = NormalizeName(user.UserName);
+            user.NormalizedEmail = NormalizeEmail(user.Email);
+            if (operation == Operations.Update && user.PhoneNumber is { } phone
+                && !string.Equals(phone, await store.GetPersistedPhoneNumberAsync(user.Uid, transaction, ct), StringComparison.Ordinal)) {
+                user.PhoneNumber = NormalizeNewPhoneNumber(phone);
+            }
+
             var context = new AdviceContext(_sp);
             if (await Advisor.For<IIdentityAliasUniquenessAdvisor<TUser>>()
                              .RunAsync(context, operation, user, transaction, ct) == AdviseResult.Block) {

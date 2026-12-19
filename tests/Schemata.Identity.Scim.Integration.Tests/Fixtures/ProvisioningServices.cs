@@ -2,6 +2,7 @@ using System;
 using System.Security.Claims;
 using System.Threading;
 using System.Threading.Tasks;
+using Microsoft.AspNetCore.Identity;
 using Schemata.Abstractions.Advisors;
 using Schemata.Entity.Repository;
 using Schemata.Entity.Repository.Advisors;
@@ -10,6 +11,35 @@ using Schemata.Scim.Entities;
 using Schemata.Scim.Services;
 
 namespace Schemata.Identity.Scim.Integration.Tests.Fixtures;
+
+internal sealed class CasePreservingNormalizer : ILookupNormalizer
+{
+    public string? NormalizeName(string? name) => name;
+    public string? NormalizeEmail(string? email) => email;
+}
+
+internal sealed class MutationVeto
+{
+    public bool Delete { get; set; }
+}
+
+internal sealed class VetoIdentityMutation<TEntity>(MutationVeto veto) :
+    IRepositoryAddAdvisor<TEntity>, IRepositoryUpdateAdvisor<TEntity>, IRepositoryRemoveAdvisor<TEntity>
+    where TEntity : class
+{
+    public int Order => -100;
+
+    public Task<AdviseResult> AdviseAsync(
+        AdviceContext ctx, IRepository<TEntity> repository, TEntity entity, MutationOptions options, CancellationToken ct
+    ) {
+        var name = entity switch {
+            SchemataUser user => user.DisplayName,
+            SchemataRole role => role.DisplayName,
+            _ => null,
+        };
+        return Task.FromResult(name == "Vetoed" || veto.Delete ? AdviseResult.Handle : AdviseResult.Continue);
+    }
+}
 
 internal sealed class TestProvisioningDomainProvider : IScimProvisioningDomainProvider
 {

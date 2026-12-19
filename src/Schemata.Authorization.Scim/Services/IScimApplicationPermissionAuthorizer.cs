@@ -1,12 +1,27 @@
+using System.Collections.Generic;
 using System.Security.Claims;
 using System.Threading;
 using System.Threading.Tasks;
+using Schemata.Abstractions.Entities;
+using Schemata.Authorization.Skeleton.Entities;
+using Schemata.Authorization.Skeleton.Models;
 
 namespace Schemata.Authorization.Scim.Services;
 
-/// <summary>Authorizes changes to SCIM OAuth application permissions.</summary>
+/// <summary>The proposed operation on a SCIM application's provisioning ownership or permissions.</summary>
+public sealed record ScimApplicationChange(
+    Operations Operation,
+    string ProvisioningDomain,
+    bool IsUnbound,
+    string? ExternalId,
+    RegisterRequest? Metadata,
+    IReadOnlyList<string> AddedPermissions,
+    IReadOnlyList<string> RemovedPermissions
+);
+
+/// <summary>Authorizes unbound application writes and changes to protected OAuth application permissions.</summary>
 public interface IScimApplicationPermissionAuthorizer
 {
-    /// <summary>Determines whether <paramref name="principal" /> may create or alter application permissions.</summary>
-    Task<bool> AuthorizeAsync(ClaimsPrincipal principal, CancellationToken ct);
+    /// <summary>Evaluates the proposed change against the target application's current state.</summary>
+    Task<bool> AuthorizeAsync(ClaimsPrincipal principal, SchemataApplication application, ScimApplicationChange change, CancellationToken ct);
 }

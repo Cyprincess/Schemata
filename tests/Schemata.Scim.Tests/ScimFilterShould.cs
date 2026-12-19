@@ -103,6 +103,21 @@ public sealed class ScimFilterShould
     }
 
     [Fact]
+    public void Projection_Combines_Sibling_Selections_In_Each_Array_Element() {
+        var projected = ScimProjection.Apply(Resource, [ScimSchemaRegistry.CoreUser], ["emails.type", "EMAILS.value"], null);
+        Assert.Collection(projected["emails"]!.AsArray(),
+            work => {
+                Assert.Equal("alice@work.example", work?["value"]?.GetValue<string>());
+                Assert.Equal("work", work?["type"]?.GetValue<string>());
+                Assert.False(work!.AsObject().ContainsKey("primary"));
+            },
+            home => {
+                Assert.Equal("alice@home.example", home?["value"]?.GetValue<string>());
+                Assert.Equal("home", home?["type"]?.GetValue<string>());
+            });
+    }
+
+    [Fact]
     public void Excluded_Attributes_Cannot_Remove_Always_Attributes() {
         var resource = Resource.DeepClone().AsObject();
         resource["meta"]!.AsObject()["version"] = "W/\"omitted\"";

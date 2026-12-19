@@ -118,14 +118,9 @@ public class SchemataSignInManager<TUser> : SignInManager<TUser>
     }
 
     /// <inheritdoc />
-    protected override async Task<SignInResult?> PreSignInCheck(TUser user) {
-        var result = await base.PreSignInCheck(user);
-        if (result is not null) {
-            return result;
-        }
-
+    public override async Task<bool> CanSignInAsync(TUser user) {
         var ct = _accessor.HttpContext?.RequestAborted ?? CancellationToken.None;
-        return await _users.IsAdministrativelyActiveAsync(user, ct) ? null : SignInResult.NotAllowed;
+        return await _users.IsAdministrativelyActiveAsync(user, ct) && await base.CanSignInAsync(user);
     }
 
     private async Task<(bool Pending, bool Multifactor, bool Otp)> VerifySecondFactorAsync(TUser user, LoginRequest request) {

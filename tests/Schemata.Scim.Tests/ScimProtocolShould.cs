@@ -58,6 +58,7 @@ public sealed class ScimProtocolShould
 
         var id = createdBody["id"]!.GetValue<string>();
         using var replaced = await SendAsync(client, HttpMethod.Put, $"/scim/v2/Users/{id}", new JsonObject {
+            ["schemas"] = new JsonArray(ScimConstants.UserSchema),
             ["id"] = "replacement-id",
             ["userName"] = "alice-renamed",
             ["displayName"] = "Replacement",
@@ -80,6 +81,73 @@ public sealed class ScimProtocolShould
         Assert.Equal(HttpStatusCode.NoContent, deleted.StatusCode);
         using var missing = await client.GetAsync($"/scim/v2/Users/{id}");
         Assert.Equal(HttpStatusCode.NotFound, missing.StatusCode);
+    }
+
+    [Fact]
+    public async Task Reject_Invalid_Intermediate_Patch_And_Selectors_Without_Changing_Resource() {
+        using var host = await StartHostAsync();
+        using var client = host.GetTestClient();
+        client.DefaultRequestHeaders.Add("X-Test-Auth", "yes");
+        var id = await CreateUserAsync(client, "alice");
+        var item = $"/scim/v2/Users/{id}";
+
+        using var invalidPatch = await SendAsync(client, HttpMethod.Patch, item, new JsonObject {
+            ["schemas"] = new JsonArray(ScimConstants.PatchOpSchema),
+            ["Operations"] = new JsonArray(
+                new JsonObject { ["op"] = "replace", ["path"] = "displayName", ["value"] = 7 },
+                new JsonObject { ["op"] = "replace", ["path"] = "displayName", ["value"] = "Changed" }),
+        });
+        await AssertErrorAsync(invalidPatch, HttpStatusCode.BadRequest, ScimConstants.InvalidValue);
+
+        using var invalidProjection = await SendAsync(client, HttpMethod.Put, item + "?attributes=meta.unknown", new JsonObject {
+            ["schemas"] = new JsonArray(ScimConstants.UserSchema),
+            ["userName"] = "alice",
+            ["displayName"] = "Changed",
+        });
+        await AssertErrorAsync(invalidProjection, HttpStatusCode.BadRequest, ScimConstants.InvalidValue);
+
+        using var current = await client.GetAsync(item);
+        Assert.Equal(HttpStatusCode.OK, current.StatusCode);
+        Assert.Equal("alice", (await ReadAsync(current))["displayName"]?.GetValue<string>());
+    }
+
+    [Theory]
+    [InlineData("PATCH", "/scim/v2/Users/alice", "urn:ietf:params:scim:api:messages:2.0:PatchOp", "Operations")]
+    [InlineData("POST", "/scim/v2/Users/.search", "urn:ietf:params:scim:api:messages:2.0:SearchRequest", "attributes")]
+    public async Task Reject_Wrong_Request_Field_Type_As_InvalidSyntax(string method, string path, string schema, string field) {
+        using var host = await StartHostAsync();
+        using var client = host.GetTestClient();
+        client.DefaultRequestHeaders.Add("X-Test-Auth", "yes");
+
+        using var response = await SendAsync(client, new HttpMethod(method), path, new JsonObject {
+            ["schemas"] = new JsonArray(schema),
+            [field] = 7,
+        });
+        await AssertErrorAsync(response, HttpStatusCode.BadRequest, ScimConstants.InvalidSyntax);
+    }
+
+    [Fact]
+    public async Task Reject_Missing_Create_Schema_And_Project_Metadata_Consistently() {
+        using var host = await StartHostAsync();
+        using var client = host.GetTestClient();
+        client.DefaultRequestHeaders.Add("X-Test-Auth", "yes");
+
+        using var missing = await SendAsync(client, HttpMethod.Post, "/scim/v2/Users", new JsonObject { ["userName"] = "alice" });
+        await AssertErrorAsync(missing, HttpStatusCode.BadRequest, ScimConstants.InvalidSyntax);
+
+        var id = await CreateUserAsync(client, "alice");
+        using var item = await client.GetAsync($"/scim/v2/Users/{id}?attributes=meta.location,meta.resourceType");
+        using var list = await client.GetAsync("/scim/v2/Users?attributes=meta.location,meta.resourceType");
+        var itemMeta = (await ReadAsync(item))["meta"]!.AsObject();
+        var listMeta = Assert.Single((await ReadAsync(list))["Resources"]!.AsArray())!["meta"]!.AsObject();
+        Assert.EndsWith($"/scim/v2/Users/{id}", itemMeta["location"]?.GetValue<string>());
+        Assert.Equal("User", itemMeta["resourceType"]?.GetValue<string>());
+        Assert.True(JsonNode.DeepEquals(itemMeta, listMeta));
+
+        using var excluded = await client.GetAsync($"/scim/v2/Users/{id}?excludedAttributes=meta.location");
+        var excludedMeta = (await ReadAsync(excluded))["meta"]!.AsObject();
+        Assert.Equal("User", excludedMeta["resourceType"]?.GetValue<string>());
+        Assert.False(excludedMeta.ContainsKey("location"));
     }
 
     [Fact]
@@ -126,7 +194,9 @@ public sealed class ScimProtocolShould
         using var client = host.GetTestClient();
         client.DefaultRequestHeaders.Add("X-Test-Auth", "yes");
 
-        using var response = await SendAsync(client, HttpMethod.Put, "/scim/v2/Users/missing", new JsonObject { ["userName"] = "new-user" });
+        using var response = await SendAsync(client, HttpMethod.Put, "/scim/v2/Users/missing", new JsonObject {
+            ["schemas"] = new JsonArray(ScimConstants.UserSchema), ["userName"] = "new-user",
+        });
         var body = await ReadAsync(response);
 
         Assert.Equal(HttpStatusCode.NotFound, response.StatusCode);
@@ -146,7 +216,9 @@ public sealed class ScimProtocolShould
 
         client.DefaultRequestHeaders.Add("X-Test-Auth", "yes");
         await CreateUserAsync(client, "alice");
-        using (var duplicate = await SendAsync(client, HttpMethod.Post, "/scim/v2/Users", new JsonObject { ["userName"] = "ALICE" })) {
+        using (var duplicate = await SendAsync(client, HttpMethod.Post, "/scim/v2/Users", new JsonObject {
+            ["schemas"] = new JsonArray(ScimConstants.UserSchema), ["userName"] = "ALICE",
+        })) {
             await AssertErrorAsync(duplicate, HttpStatusCode.Conflict, ScimConstants.Uniqueness);
         }
 
@@ -162,6 +234,7 @@ public sealed class ScimProtocolShould
         client.DefaultRequestHeaders.Add("X-Test-Auth", "yes");
 
         using var created = await SendAsync(client, HttpMethod.Post, "/scim/v2/Devices", new JsonObject {
+            ["schemas"] = new JsonArray(InMemoryDeviceHandler.DeviceSchemaUri),
             ["displayName"] = "edge-gateway",
             ["password"] = "device-secret",
         });
@@ -170,6 +243,7 @@ public sealed class ScimProtocolShould
         var id = createdBody["id"]!.GetValue<string>();
 
         using var replaced = await SendAsync(client, HttpMethod.Put, $"/scim/v2/Devices/{id}", new JsonObject {
+            ["schemas"] = new JsonArray(InMemoryDeviceHandler.DeviceSchemaUri),
             ["displayName"] = "edge-gateway-2",
             ["password"] = "device-secret-2",
         });
@@ -330,7 +404,9 @@ public sealed class ScimProtocolShould
         using var client = host.GetTestClient();
         client.DefaultRequestHeaders.Add("X-Test-Auth", "yes");
 
-        using (var created = await SendAsync(client, HttpMethod.Post, "/scim/v2/Users", new JsonObject { ["userName"] = "scoped-user" })) {
+        using (var created = await SendAsync(client, HttpMethod.Post, "/scim/v2/Users", new JsonObject {
+            ["SCHEMAS"] = new JsonArray(ScimConstants.UserSchema), ["USERNAME"] = "scoped-user",
+        })) {
             Assert.Equal(HttpStatusCode.Created, created.StatusCode);
             Assert.Equal("scoped-user", (await ReadAsync(created))["userName"]?.GetValue<string>());
         }
@@ -372,9 +448,12 @@ public sealed class ScimProtocolShould
                     .StartAsync();
     }
 
-    private static async Task CreateUserAsync(HttpClient client, string userName) {
-        using var response = await SendAsync(client, HttpMethod.Post, "/scim/v2/Users", new JsonObject { ["userName"] = userName });
+    private static async Task<string> CreateUserAsync(HttpClient client, string userName) {
+        using var response = await SendAsync(client, HttpMethod.Post, "/scim/v2/Users", new JsonObject {
+            ["schemas"] = new JsonArray(ScimConstants.UserSchema), ["userName"] = userName, ["displayName"] = userName,
+        });
         Assert.Equal(HttpStatusCode.Created, response.StatusCode);
+        return (await ReadAsync(response))["id"]!.GetValue<string>();
     }
 
     private static Task<HttpResponseMessage> SendAsync(HttpClient client, HttpMethod method, string path, JsonObject body) {
@@ -502,7 +581,7 @@ public sealed class ScimProtocolShould
 
     private sealed class InMemoryDeviceHandler : IScimResourceHandler
     {
-        private const string DeviceSchemaUri = "urn:example:schemas:2.0:Device";
+        public const string DeviceSchemaUri = "urn:example:schemas:2.0:Device";
 
         private static readonly ScimSchema DeviceSchema = new() {
             Id = DeviceSchemaUri,

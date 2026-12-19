@@ -36,7 +36,11 @@ builder.UseSchemata(schema => {
     schema.Services.AddRepository<SchemataUserToken, EfCoreRepository<IdentityDbContext, SchemataUserToken>>();
     schema.Services.AddRepository<SchemataRoleClaim, EfCoreRepository<IdentityDbContext, SchemataRoleClaim>>();
     var identity = schema.UseIdentity();
-    if (!string.Equals(builder.Configuration["Identity:Registration"], "false", StringComparison.OrdinalIgnoreCase)) {
+    var registration = builder.Configuration["Identity:Registration"];
+    if (!string.Equals(registration, "false", StringComparison.OrdinalIgnoreCase)) {
+        identity.UseRegistration();
+    }
+    if (registration == "repeat") {
         identity.UseRegistration();
     }
     identity.UseAccountConfirmation().UsePasswordReset()

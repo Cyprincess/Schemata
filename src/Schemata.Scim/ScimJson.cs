@@ -1,4 +1,5 @@
 using System;
+using System.Globalization;
 using System.Linq;
 using System.Text.Json;
 using System.Text.Json.Nodes;
@@ -80,6 +81,46 @@ public static class ScimJson
     internal static bool Remove(JsonObject target, string name) {
         var key = target.Select(property => property.Key).FirstOrDefault(property => string.Equals(property, name, StringComparison.OrdinalIgnoreCase));
         return key is not null && target.Remove(key);
+    }
+
+    internal static void ValidateValue(ScimAttribute attribute, JsonNode? value, bool single = false) {
+        if (value is null && !attribute.Required) {
+            return;
+        }
+
+        var valid = attribute.MultiValued && !single
+            ? value is JsonArray array && (!attribute.Required || array.Count > 0)
+                && array.All(item => ValidElement(attribute, item))
+            : ValidElement(attribute, value);
+        if (!valid) {
+            throw new ScimProtocolException(400, ScimConstants.InvalidValue, "A SCIM attribute has an invalid value.");
+        }
+    }
+
+    private static bool ValidElement(ScimAttribute attribute, JsonNode? node) {
+        if (attribute.Type == ScimConstants.ComplexType) {
+            if (node is not JsonObject obj) {
+                return false;
+            }
+            foreach (var child in attribute.SubAttributes ?? []) {
+                if (child.Mutability != ScimConstants.ReadOnly && TryGet(obj, child.Name, out var value)) {
+                    ValidateValue(child, value);
+                }
+            }
+            return true;
+        }
+        if (node is not JsonValue scalar) {
+            return false;
+        }
+
+        return attribute.Type switch {
+            ScimConstants.BooleanType => scalar.TryGetValue<bool>(out _),
+            ScimConstants.IntegerType => scalar.TryGetValue<long>(out _),
+            ScimConstants.DecimalType => scalar.TryGetValue<decimal>(out _),
+            ScimConstants.DateTimeType => scalar.TryGetValue<string>(out var date)
+                && DateTimeOffset.TryParse(date, CultureInfo.InvariantCulture, DateTimeStyles.RoundtripKind, out _),
+            _ => scalar.TryGetValue<string>(out var text) && (!attribute.Required || !string.IsNullOrWhiteSpace(text)),
+        };
     }
 
     private static bool IsBaseSchema(JsonObject resource, string schemaUri) {

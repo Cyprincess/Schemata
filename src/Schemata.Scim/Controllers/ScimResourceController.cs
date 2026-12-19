@@ -32,8 +32,9 @@ public sealed class ScimResourceController(
     [HttpGet("{id}")]
     public Task<IActionResult> Get(string resourceEndpoint, string id) {
         return ResolveEndpoint(resourceEndpoint, async handler => {
+            var projection = QueryProjection(handler);
             var resource = await handler.GetAsync(id, User, HttpContext.RequestAborted);
-            return resource is null ? NotFoundResource(id) : ResourceResult(handler, resource, id);
+            return resource is null ? NotFoundResource(id) : ResourceResult(handler, resource, id, projection);
         });
     }
 
@@ -57,10 +58,9 @@ public sealed class ScimResourceController(
     [HttpPost(".search")]
     public Task<IActionResult> Search(string resourceEndpoint, JsonObject body) {
         return ResolveEndpoint(resourceEndpoint, handler => {
-            RequireSchema(body, ScimConstants.SearchRequestSchema);
-            var request = JsonSerializer.Deserialize<ScimSearchRequest>(body, ScimJson.Options)
-                ?? throw new ScimProtocolException(400, ScimConstants.InvalidSyntax, "The SearchRequest body is required.");
-            if (body["count"] is null) {
+            RequireSchemas(body, ScimConstants.SearchRequestSchema);
+            var request = ReadDocument<ScimSearchRequest>(body);
+            if (!ScimJson.TryGet(body, "count", out _)) {
                 request.Count = options.Value.DefaultPageSize;
             }
             return Search(handler, request);
@@ -71,9 +71,11 @@ public sealed class ScimResourceController(
     public Task<IActionResult> Create(string resourceEndpoint, JsonObject body) {
         return ResolveEndpoint(resourceEndpoint, async handler => {
             handler.ValidateInput(body);
+            RequireSchemas(body, handler.ResourceType.Schema, handler.ResourceType.SchemaExtensions);
             var input = ScimProjection.SanitizeInput(body, handler.Schemas);
+            var projection = QueryProjection(handler);
             var resource = await handler.CreateAsync(input, User, HttpContext.RequestAborted);
-            return ResourceResult(handler, resource, resource.Id, StatusCodes.Status201Created);
+            return ResourceResult(handler, resource, resource.Id, projection, StatusCodes.Status201Created);
         }, "create");
     }
 
@@ -81,24 +83,29 @@ public sealed class ScimResourceController(
     public Task<IActionResult> Replace(string resourceEndpoint, string id, JsonObject body) {
         return ResolveEndpoint(resourceEndpoint, async handler => {
             handler.ValidateInput(body);
+            RequireSchemas(body, handler.ResourceType.Schema, handler.ResourceType.SchemaExtensions);
             var input = ScimProjection.SanitizeInput(body, handler.Schemas);
+            var projection = QueryProjection(handler);
             var resource = await handler.ReplaceAsync(id, input, User, HttpContext.RequestAborted);
-            return resource is null ? NotFoundResource(id) : ResourceResult(handler, resource, id);
+            return resource is null ? NotFoundResource(id) : ResourceResult(handler, resource, id, projection);
         }, "replace");
     }
 
     [HttpPatch("{id}")]
     public Task<IActionResult> Patch(string resourceEndpoint, string id, JsonObject body) {
         return ResolveEndpoint(resourceEndpoint, async handler => {
-            RequireSchema(body, ScimConstants.PatchOpSchema);
-            var patch = JsonSerializer.Deserialize<ScimPatchDocument>(body, ScimJson.Options)
-                ?? throw new ScimProtocolException(400, ScimConstants.InvalidSyntax, "The PatchOp body is required.");
+            RequireSchemas(body, ScimConstants.PatchOpSchema);
+            var patch = ReadDocument<ScimPatchDocument>(body);
+            if (patch.Operations is null || patch.Operations.Any(operation => operation is null)) {
+                throw new ScimProtocolException(400, ScimConstants.InvalidSyntax, "Operations must be an array of PATCH operations.");
+            }
             if (patch.Operations.Count > options.Value.MaxPatchOperations) {
                 throw new ScimProtocolException(400, ScimConstants.InvalidValue, "The PATCH request exceeds the operation limit.");
             }
 
+            var projection = QueryProjection(handler);
             var resource = await handler.PatchAsync(id, patch, User, HttpContext.RequestAborted);
-            return resource is null ? NotFoundResource(id) : ResourceResult(handler, resource, id);
+            return resource is null ? NotFoundResource(id) : ResourceResult(handler, resource, id, projection);
         }, "patch");
     }
 
@@ -128,10 +135,6 @@ public sealed class ScimResourceController(
             return Error(StatusCodes.Status501NotImplemented, detail: "Sorting is not supported.");
         }
 
-        if (request.Attributes is { Count: > 0 } && request.ExcludedAttributes is { Count: > 0 }) {
-            throw new ScimProtocolException(400, ScimConstants.InvalidValue, "attributes and excludedAttributes are mutually exclusive.");
-        }
-
         if (request.Filter is { } filter) {
             request.FilterExpression = ScimFilterParser.Parse(
                 filter,
@@ -143,8 +146,9 @@ public sealed class ScimResourceController(
 
         request.StartIndex = Math.Max(1, request.StartIndex);
         request.Count = Math.Min(options.Value.MaxPageSize, Math.Max(0, request.Count));
+        var projection = ScimProjection.Resolve(handler.Schemas, request.Attributes, request.ExcludedAttributes);
         var result = await handler.SearchAsync(request, User, HttpContext.RequestAborted);
-        var resources = result.Resources.Select(resource => Project(handler, resource, request.Attributes, request.ExcludedAttributes, resource.Id)).ToList();
+        var resources = result.Resources.Select(resource => Project(handler, resource, projection, resource.Id)).ToList();
         var response = new ListResponse<JsonObject> {
             TotalResults = result.TotalResults,
             StartIndex = request.StartIndex,
@@ -154,10 +158,15 @@ public sealed class ScimResourceController(
         return Scim(response);
     }
 
-    private IActionResult ResourceResult(IScimResourceHandler handler, ScimResource resource, string? id, int status = StatusCodes.Status200OK) {
-        var attributes = QueryAttributes("attributes");
-        var excluded = QueryAttributes("excludedAttributes");
-        var projected = Project(handler, resource, attributes, excluded, id);
+    private ScimProjection.Selection QueryProjection(IScimResourceHandler handler) {
+        return ScimProjection.Resolve(handler.Schemas, QueryAttributes("attributes"), QueryAttributes("excludedAttributes"));
+    }
+
+    private IActionResult ResourceResult(
+        IScimResourceHandler handler, ScimResource resource, string? id, ScimProjection.Selection projection,
+        int status = StatusCodes.Status200OK
+    ) {
+        var projected = Project(handler, resource, projection, id);
         var location = ScimResults.Location(Request, handler.ResourceType.Endpoint.Trim('/'), id, options.Value.BasePath);
         Response.Headers["Content-Location"] = location;
         if (status == StatusCodes.Status201Created) {
@@ -170,26 +179,17 @@ public sealed class ScimResourceController(
     private JsonObject Project(
         IScimResourceHandler handler,
         ScimResource resource,
-        IEnumerable<string>? attributes,
-        IEnumerable<string>? excludedAttributes,
+        ScimProjection.Selection projection,
         string? id
     ) {
-        var included = attributes?.ToArray() ?? [];
-        var excluded = excludedAttributes?.ToArray() ?? [];
         var result = ScimJson.ToJsonObject(resource);
         id ??= result["id"]?.GetValue<string>();
-        result = ScimProjection.Apply(result, handler.Schemas, included, excluded);
-
-        if (included.Length == 0 && !excluded.Contains("meta", StringComparer.OrdinalIgnoreCase)
-            || included.Any(value => string.Equals(value, "meta", StringComparison.OrdinalIgnoreCase))) {
-            var meta = result["meta"] as JsonObject ?? new JsonObject();
-            result["meta"] = meta;
-            meta["resourceType"] = handler.ResourceType.Name;
-            meta.Remove("version");
-            meta["location"] = ScimResults.Location(Request, handler.ResourceType.Endpoint.Trim('/'), id, options.Value.BasePath);
-        }
-
-        return result;
+        var meta = result["meta"] as JsonObject ?? new JsonObject();
+        result["meta"] = meta;
+        meta["resourceType"] = handler.ResourceType.Name;
+        meta.Remove("version");
+        meta["location"] = ScimResults.Location(Request, handler.ResourceType.Endpoint.Trim('/'), id, options.Value.BasePath);
+        return ScimProjection.Apply(result, handler.Schemas, projection);
     }
 
     private async Task<IActionResult> ResolveEndpoint(
@@ -205,15 +205,16 @@ public sealed class ScimResourceController(
             if (!string.IsNullOrWhiteSpace(authentication.Scheme)) {
                 var result = await HttpContext.AuthenticateAsync(authentication.Scheme);
                 if (!result.Succeeded || result.Principal?.Identity?.IsAuthenticated != true) {
-                    return UnauthorizedResult();
+                    return await ChallengeScimAsync(authentication.Scheme);
                 }
 
                 HttpContext.User = result.Principal;
             } else if (!Authenticated()) {
-                return UnauthorizedResult();
+                var schemes = HttpContext.RequestServices.GetService<IAuthenticationSchemeProvider>();
+                var challenge = schemes is null ? null : await schemes.GetDefaultChallengeSchemeAsync();
+                return await ChallengeScimAsync(challenge?.Name);
             }
         }
-
 
         if (authorization is not null && writeOperation is not null && !await CanWrite(handler, writeOperation)) {
             return Error(StatusCodes.Status403Forbidden, detail: "The provisioning write is not permitted.");
@@ -240,7 +241,14 @@ public sealed class ScimResourceController(
         return false;
     }
 
-    private IActionResult UnauthorizedResult() {
+    private async Task<IActionResult> ChallengeScimAsync(string? scheme) {
+        if (scheme is not null) {
+            await HttpContext.ChallengeAsync(scheme);
+            if (Response.HasStarted) {
+                return new EmptyResult();
+            }
+            Response.Headers.Remove("Location");
+        }
         return Error(StatusCodes.Status401Unauthorized, detail: "Authentication is required for SCIM resources.");
     }
 
@@ -267,10 +275,30 @@ public sealed class ScimResourceController(
         return result;
     }
 
-    private static void RequireSchema(JsonObject body, string schema) {
-        if (body["schemas"] is not JsonArray schemas
-            || !schemas.Any(value => string.Equals(value?.GetValue<string>(), schema, StringComparison.Ordinal))) {
-            throw new ScimProtocolException(400, ScimConstants.InvalidSyntax, $"The {schema} schema is required.");
+    private static T ReadDocument<T>(JsonObject body) where T : class {
+        try {
+            return JsonSerializer.Deserialize<T>(body, ScimJson.Options)
+                ?? throw new ScimProtocolException(400, ScimConstants.InvalidSyntax, "A SCIM request body is required.");
+        } catch (JsonException) {
+            throw new ScimProtocolException(400, ScimConstants.InvalidSyntax, "The SCIM request document is invalid.");
+        }
+    }
+
+    private static void RequireSchemas(JsonObject body, string schema, IReadOnlyList<ScimSchemaExtension>? extensions = null) {
+        if (!ScimJson.TryGet(body, "schemas", out var node) || node is not JsonArray schemas) {
+            throw new ScimProtocolException(400, ScimConstants.InvalidSyntax, "A SCIM schemas array is required.");
+        }
+
+        var supplied = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var item in schemas) {
+            if (item is not JsonValue value || !value.TryGetValue<string>(out var uri) || string.IsNullOrEmpty(uri)
+                || !supplied.Add(uri)) {
+                throw new ScimProtocolException(400, ScimConstants.InvalidSyntax, "SCIM schema identifiers must be unique nonempty strings.");
+            }
+        }
+
+        if (!supplied.Contains(schema) || extensions?.Any(extension => extension.Required && !supplied.Contains(extension.Schema)) == true) {
+            throw new ScimProtocolException(400, ScimConstants.InvalidSyntax, "The request is missing a required SCIM schema.");
         }
     }
 }

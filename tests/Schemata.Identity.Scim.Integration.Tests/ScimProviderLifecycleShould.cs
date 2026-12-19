@@ -33,6 +33,15 @@ public sealed class ScimProviderLifecycleShould
         using var factory = new WebAppFactory($"Provider{provider}");
         using var client = Client(factory);
         using var other = Client(factory, "domain-b");
+        using var anonymous = factory.CreateClient(new() { AllowAutoRedirect = false });
+        using (var challenge = await anonymous.GetAsync(Users)) {
+            Assert.Equal(HttpStatusCode.Unauthorized, challenge.StatusCode);
+            var header = Assert.Single(challenge.Headers.WwwAuthenticate);
+            Assert.Equal("Bearer", header.Scheme);
+            Assert.Equal("realm=\"scim-test\"", header.Parameter);
+            Assert.Null(challenge.Headers.Location);
+            Assert.Equal("401", (await JsonAsync(challenge)).GetProperty("status").GetString());
+        }
 
         using (var discovery = await client.GetAsync("/scim/v2/ServiceProviderConfig")) {
             var root = await JsonAsync(discovery);
@@ -62,17 +71,18 @@ public sealed class ScimProviderLifecycleShould
         Assert.NotEqual(id, foreign.GetProperty("id").GetString());
 
         using (var scope = factory.Services.CreateScope()) {
-            var manager = scope.ServiceProvider.GetRequiredService<SchemataUserManager<SchemataUser>>();
+            var manager = scope.ServiceProvider.GetRequiredService<SchemataUserManager<CustomUser>>();
             var stored = await manager.FindByIdAsync(id);
             Assert.NotNull(stored);
             Assert.Equal("provider", stored.NormalizedUserName);
             Assert.False(string.IsNullOrWhiteSpace(stored.Name));
             Assert.False(stored.AdministrativelyActive);
             Assert.True((await manager.AddPasswordAsync(stored, "Provider-admission-1")).Succeeded);
-            var signIn = scope.ServiceProvider.GetRequiredService<SchemataSignInManager<SchemataUser>>();
+            var signIn = scope.ServiceProvider.GetRequiredService<SchemataSignInManager<CustomUser>>();
             var denied = await signIn.CheckPasswordSignInAsync(stored, "Provider-admission-1", false);
             Assert.True(denied.IsNotAllowed);
             stored.DisplayName = "Native manager";
+            stored.DirectoryLabel = "custom-column";
             Assert.True((await manager.UpdateAsync(stored)).Succeeded);
         }
         using (var read = await client.GetAsync($"{Users}/{id}")) {
@@ -108,12 +118,13 @@ public sealed class ScimProviderLifecycleShould
             AssertRedacted(root);
         }
         using (var scope = factory.Services.CreateScope()) {
-            var manager = scope.ServiceProvider.GetRequiredService<SchemataUserManager<SchemataUser>>();
+            var manager = scope.ServiceProvider.GetRequiredService<SchemataUserManager<CustomUser>>();
             var stored = await manager.FindByIdAsync(id);
             Assert.NotNull(stored);
             Assert.Equal("SCIM patched", stored.DisplayName);
+            Assert.Equal("custom-column", stored.DirectoryLabel);
             Assert.True(stored.AdministrativelyActive);
-            var signIn = scope.ServiceProvider.GetRequiredService<SchemataSignInManager<SchemataUser>>();
+            var signIn = scope.ServiceProvider.GetRequiredService<SchemataSignInManager<CustomUser>>();
             Assert.True((await signIn.CheckPasswordSignInAsync(stored, "Provider-admission-1", false)).Succeeded);
         }
 
@@ -167,7 +178,7 @@ public sealed class ScimProviderLifecycleShould
         Assert.Equal(0, await verification.ServiceProvider.GetRequiredService<IRepository<SchemataUserRole>>().CountAsync(query => query));
         Assert.Equal(0, await verification.ServiceProvider.GetRequiredService<IRepository<ScimProvisioningBinding>>().CountAsync(query => query));
         Assert.Null(await verification.ServiceProvider.GetRequiredService<RoleManager<ProviderRole>>().FindByIdAsync(groupId));
-        Assert.Null(await verification.ServiceProvider.GetRequiredService<SchemataUserManager<SchemataUser>>().FindByIdAsync(id));
+        Assert.Null(await verification.ServiceProvider.GetRequiredService<SchemataUserManager<CustomUser>>().FindByIdAsync(id));
     }
 
     [Theory]
@@ -181,8 +192,8 @@ public sealed class ScimProviderLifecycleShould
 
         using (var firstScope = factory.Services.CreateScope())
         using (var secondScope = factory.Services.CreateScope()) {
-            var firstManager = firstScope.ServiceProvider.GetRequiredService<SchemataUserManager<SchemataUser>>();
-            var secondManager = secondScope.ServiceProvider.GetRequiredService<SchemataUserManager<SchemataUser>>();
+            var firstManager = firstScope.ServiceProvider.GetRequiredService<SchemataUserManager<CustomUser>>();
+            var secondManager = secondScope.ServiceProvider.GetRequiredService<SchemataUserManager<CustomUser>>();
             var first = await firstManager.FindByIdAsync(id);
             var second = await secondManager.FindByIdAsync(id);
             Assert.NotNull(first);
@@ -212,7 +223,7 @@ public sealed class ScimProviderLifecycleShould
             Assert.Equal("before-external", root.GetProperty("externalId").GetString());
         }
         using var verification = factory.Services.CreateScope();
-        var stored = await verification.ServiceProvider.GetRequiredService<SchemataUserManager<SchemataUser>>().FindByIdAsync(id);
+        var stored = await verification.ServiceProvider.GetRequiredService<SchemataUserManager<CustomUser>>().FindByIdAsync(id);
         Assert.NotNull(stored);
         Assert.Equal("Concurrent winner", stored.DisplayName);
     }
@@ -249,7 +260,14 @@ public sealed class ScimProviderLifecycleShould
         var role = await verification.ServiceProvider.GetRequiredService<RoleManager<ProviderRole>>().FindByIdAsync(groupId);
         Assert.NotNull(role);
         Assert.Equal("Original group", role.DisplayName);
-        Assert.Equal(1, await verification.ServiceProvider.GetRequiredService<IRepository<SchemataUserRole>>().CountAsync(query => query));
+        var users = verification.ServiceProvider.GetRequiredService<SchemataUserManager<CustomUser>>();
+        var original = await users.FindByIdAsync(firstId);
+        Assert.NotNull(original);
+        var repository = verification.ServiceProvider.GetRequiredService<IRepository<SchemataUserRole>>();
+        var link = await repository.SingleOrDefaultAsync(query => query);
+        Assert.NotNull(link);
+        Assert.Equal(original.CanonicalName, link.UserId);
+        Assert.Equal(role.CanonicalName, link.RoleId);
     }
 
     [Theory]
@@ -289,6 +307,101 @@ public sealed class ScimProviderLifecycleShould
             Assert.Equal(1, (await JsonAsync(cursor)).GetProperty("startIndex").GetInt32());
             Assert.False(cursor.Headers.Contains("ETag"));
         }
+    }
+
+    [Fact]
+    public async Task Invalid_Intermediate_Patch_Does_Not_Persist_A_Later_Valid_Value() {
+        using var factory = new WebAppFactory("ProviderEfCore");
+        using var client = Client(factory);
+        var id = (await CreateUserAsync(client, "Atomic-Patch", "Unchanged", "original-external")).GetProperty("id").GetString()!;
+
+        using var rejected = await client.PatchAsync($"{Users}/{id}", Patch(
+            Operation("replace", "externalId", "changed-external"),
+            Operation("replace", "active", "false"),
+            Operation("replace", "active", false)));
+        Assert.Equal(HttpStatusCode.BadRequest, rejected.StatusCode);
+        Assert.Equal(ScimConstants.InvalidValue, (await JsonAsync(rejected)).GetProperty("scimType").GetString());
+
+        using var scope = factory.Services.CreateScope();
+        var services = scope.ServiceProvider;
+        var user = await services.GetRequiredService<UserManager<CustomUser>>().FindByIdAsync(id);
+        Assert.NotNull(user);
+        Assert.True(user.AdministrativelyActive);
+        var binding = await services.GetRequiredService<IRepository<ScimProvisioningBinding>>()
+            .SingleOrDefaultAsync(q => q.Where(row => row.EntityUid == user.Uid));
+        Assert.Equal("original-external", binding?.ExternalId);
+    }
+
+    [Theory]
+    [InlineData(Users, ScimConstants.UserSchema, "User")]
+    [InlineData(Groups, ScimConstants.GroupSchema, "Group")]
+    public async Task Primary_Veto_Rejects_Create_Update_And_Delete_And_Preserves_Bindings(string path, string schema, string type) {
+        using var factory = new WebAppFactory("ProviderEfCoreVeto");
+        using var client = Client(factory);
+        var initial = new { schemas = new[] { schema }, userName = "original", displayName = "Original", externalId = "original-key" };
+
+        using var rejectedCreate = await client.PostAsync(path, Json(new {
+            schemas = new[] { schema }, userName = "rejected", displayName = "Vetoed", externalId = "rejected-key",
+        }));
+        Assert.Equal(HttpStatusCode.BadRequest, rejectedCreate.StatusCode);
+
+        using var created = await client.PostAsync(path, Json(initial));
+        Assert.Equal(HttpStatusCode.Created, created.StatusCode);
+        var id = (await JsonAsync(created)).GetProperty("id").GetString()!;
+        using var rejectedUpdate = await client.PatchAsync($"{path}/{id}", Patch(
+            Operation("replace", "displayName", "Vetoed"),
+            Operation("replace", "externalId", "changed-key")));
+        Assert.Equal(HttpStatusCode.BadRequest, rejectedUpdate.StatusCode);
+
+        using (var scope = factory.Services.CreateScope()) {
+            var bindings = scope.ServiceProvider.GetRequiredService<IRepository<ScimProvisioningBinding>>();
+            Assert.Equal("original-key", (await bindings.SingleOrDefaultAsync(q => q.Where(b => b.ResourceType == type)))?.ExternalId);
+            if (type == "User") {
+                var manager = scope.ServiceProvider.GetRequiredService<SchemataUserManager<CustomUser>>();
+                var stored = await manager.FindByIdAsync(id);
+                Assert.NotNull(stored);
+                Assert.Equal("Original", stored.DisplayName);
+                Assert.Null(await manager.FindByNameAsync("rejected"));
+            } else {
+                var manager = scope.ServiceProvider.GetRequiredService<RoleManager<ProviderRole>>();
+                var stored = await manager.FindByIdAsync(id);
+                Assert.NotNull(stored);
+                Assert.Equal("Original", stored.DisplayName);
+            }
+        }
+
+        factory.Services.GetRequiredService<MutationVeto>().Delete = true;
+        using var rejectedDelete = await client.DeleteAsync($"{path}/{id}");
+        Assert.Equal(HttpStatusCode.BadRequest, rejectedDelete.StatusCode);
+        using var read = await client.GetAsync($"{path}/{id}");
+        Assert.Equal(HttpStatusCode.OK, read.StatusCode);
+        Assert.Equal("original-key", (await JsonAsync(read)).GetProperty("externalId").GetString());
+    }
+
+    [Fact]
+    public async Task Native_User_And_Role_Deletion_Release_Their_ExternalIds() {
+        using var factory = new WebAppFactory("ProviderEfCore");
+        using var client = Client(factory);
+        var userId = (await CreateUserAsync(client, "native-delete", externalId: "reusable-user")).GetProperty("id").GetString()!;
+        var groupId = (await CreateGroupAsync(client, "Native delete", "reusable-group", Member(userId))).GetProperty("id").GetString()!;
+
+        using (var scope = factory.Services.CreateScope()) {
+            var manager = scope.ServiceProvider.GetRequiredService<UserManager<CustomUser>>();
+            var user = await manager.FindByIdAsync(userId);
+            Assert.NotNull(user);
+            Assert.True((await manager.DeleteAsync(user)).Succeeded);
+        }
+        using (var scope = factory.Services.CreateScope()) {
+            var manager = scope.ServiceProvider.GetRequiredService<RoleManager<ProviderRole>>();
+            var role = await manager.FindByIdAsync(groupId);
+            Assert.NotNull(role);
+            Assert.True((await manager.DeleteAsync(role)).Succeeded);
+        }
+
+        var replacementUser = await CreateUserAsync(client, "replacement-user", externalId: "reusable-user");
+        var replacementGroup = await CreateGroupAsync(client, "Replacement group", "reusable-group");
+        Assert.NotEqual(userId, replacementUser.GetProperty("id").GetString());
+        Assert.NotEqual(groupId, replacementGroup.GetProperty("id").GetString());
     }
 
     private static HttpClient Client(WebAppFactory factory, string domain = "domain-a") {

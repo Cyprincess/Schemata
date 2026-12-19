@@ -10,6 +10,7 @@ using System.Threading.Tasks;
 using Microsoft.Extensions.Options;
 using Schemata.Abstractions;
 using Schemata.Abstractions.Advisors;
+using Schemata.Abstractions.Entities;
 using Schemata.Advice;
 using Schemata.Authorization.Skeleton.Advisors;
 using Schemata.Abstractions.Exceptions;
@@ -19,6 +20,7 @@ using Schemata.Authorization.Foundation.Services;
 using Schemata.Authorization.Scim.Services;
 using Schemata.Authorization.Skeleton.Entities;
 using Schemata.Authorization.Skeleton.Managers;
+using Schemata.Authorization.Skeleton.Models;
 using Schemata.Authorization.Skeleton.Services;
 using Schemata.Entity.Repository;
 using Schemata.Scim;
@@ -40,8 +42,7 @@ public sealed class ScimApplicationHandler<TApp>(
     IServiceProvider services,
     IOptions<ScimServiceProviderOptions> scimOptions,
     IOptions<JsonSerializerOptions> jsonOptions,
-    IScimApplicationPermissionAuthorizer? permissionAuthorizer = null,
-    ScimAuthorizationPolicy? authorization = null
+    IScimApplicationPermissionAuthorizer permissionAuthorizer
 ) : IScimResourceHandler
     where TApp : SchemataApplication, new()
 {
@@ -152,14 +153,14 @@ public sealed class ScimApplicationHandler<TApp>(
     private async Task<ScimResource> CreateCoreAsync(JsonObject body, ClaimsPrincipal principal, CancellationToken ct) {
         var input = ScimApplicationMapper.Read(body, jsonOptions.Value);
         var domain = await domains.GetDomainAsync(principal, ct);
-        await AuthorizePermissionsAsync(principal, input, null, ct);
-
         var application = await RegistrationMetadataMapper.ToApplicationAsync<TApp>(input.Metadata, options, http, ct);
+        var change = PermissionChange(application, Operations.Create, domain, false, input);
+        await AuthorizeChangeAsync(principal, application, change, ct);
         if (await Advisor.For<IRegistrationRequestAdvisor<TApp>>()
                 .RunAsync(new AdviceContext(services), input.Metadata, application, ct) != AdviseResult.Continue) {
             throw new ScimProtocolException(400, ScimConstants.InvalidValue, "The Application registration metadata is invalid.");
         }
-        if (input.PermissionsSpecified) {
+        if (HasPermissionDelta(change)) {
             application.Permissions = input.Permissions;
         }
 
@@ -169,8 +170,9 @@ public sealed class ScimApplicationHandler<TApp>(
             ?? throw new InvalidOperationException("The application was not staged.");
         await security.ReplaceAsync(created, input.Metadata, transaction, ct);
         await bindings.SyncAsync(ResourceType.Name, created.Uid, domain, input.ExternalId, null, transaction, ct);
-        await transaction.CommitAsync(ct);
-        return await MapResultAsync(created, input.ExternalId, ct);
+        var result = await MapWriteResultAsync(created, input, ct);
+        await CommitAsync(transaction, ct);
+        return result;
     }
 
     private async Task<ScimResource?> ReplaceCoreAsync(
@@ -179,14 +181,16 @@ public sealed class ScimApplicationHandler<TApp>(
         ClaimsPrincipal principal,
         CancellationToken ct
     ) {
-        var application = await FindEntityAsync(id, ct);
+        var domain = await domains.GetDomainAsync(principal, ct);
+        await using var transaction = applications.BeginProvisioning();
+        var application = await FindEntityAsync(id, ct, transaction);
         if (application is null) {
             return null;
         }
+
+        var binding = await WritableBindingAsync(application, domain, transaction, ct);
         var input = ScimApplicationMapper.Read(body, jsonOptions.Value);
-        var domain = await domains.GetDomainAsync(principal, ct);
-        await WritableBindingAsync(application, domain, null, ct);
-        return await UpdateAsync(application, input, domain, principal, ct);
+        return await UpdateAsync(application, input, domain, principal, binding, transaction, ct);
     }
 
     private async Task<ScimResource?> PatchCoreAsync(
@@ -195,12 +199,14 @@ public sealed class ScimApplicationHandler<TApp>(
         ClaimsPrincipal principal,
         CancellationToken ct
     ) {
-        var application = await FindEntityAsync(id, ct);
+        var domain = await domains.GetDomainAsync(principal, ct);
+        await using var transaction = applications.BeginProvisioning();
+        var application = await FindEntityAsync(id, ct, transaction);
         if (application is null) {
             return null;
         }
-        var domain = await domains.GetDomainAsync(principal, ct);
-        var binding = await WritableBindingAsync(application, domain, null, ct);
+
+        var binding = await WritableBindingAsync(application, domain, transaction, ct);
         var current = await MapResultAsync(application, binding?.ExternalId, ct);
         var json = ScimProjection.Apply(current, Schemas, null, null);
         var patched = ScimPatchProcessor.Apply(
@@ -212,7 +218,10 @@ public sealed class ScimApplicationHandler<TApp>(
             scimOptions.Value.MaxFilterDepth,
             scimOptions.Value.MaxFilterNodes);
         var input = ScimApplicationMapper.Read(patched, jsonOptions.Value);
-        return await UpdateAsync(application, input, domain, principal, ct);
+        if (!input.PermissionsSpecified && json.ContainsKey(ScimApplicationSchema.AuthorizationUri)) {
+            input = input with { PermissionsSpecified = true };
+        }
+        return await UpdateAsync(application, input, domain, principal, binding, transaction, ct);
     }
 
     private async Task<ScimResource> UpdateAsync(
@@ -220,60 +229,80 @@ public sealed class ScimApplicationHandler<TApp>(
         ScimApplicationInput input,
         string domain,
         ClaimsPrincipal principal,
+        ScimProvisioningBinding? binding,
+        IUnitOfWork transaction,
         CancellationToken ct
     ) {
-        await AuthorizePermissionsAsync(principal, input, application.Permissions, ct);
+        var change = PermissionChange(application, Operations.Update, domain, binding is null, input);
+        await AuthorizeChangeAsync(principal, application, change, ct);
         await RegistrationMetadataMapper.ApplyAsync(application, input.Metadata, options, http, ct);
         if (await Advisor.For<IRegistrationRequestAdvisor<TApp>>()
                 .RunAsync(new AdviceContext(services), input.Metadata, application, ct) != AdviseResult.Continue) {
             throw new ScimProtocolException(400, ScimConstants.InvalidValue, "The Application registration metadata is invalid.");
         }
-        if (input.PermissionsSpecified) {
+        if (HasPermissionDelta(change)) {
             application.Permissions = input.Permissions;
         }
 
-        await using var transaction = applications.BeginProvisioning();
-        var binding = await WritableBindingAsync(application, domain, transaction, ct);
         await bindings.EnsureAvailableAsync(ResourceType.Name, domain, input.ExternalId, application.Uid, transaction, ct);
         await applications.UpdateAsync(application, transaction, ct);
         await security.ReplaceAsync(application, input.Metadata, transaction, ct);
         await bindings.SyncAsync(ResourceType.Name, application.Uid, domain, input.ExternalId, binding, transaction, ct);
-        await transaction.CommitAsync(ct);
-        return await MapResultAsync(application, input.ExternalId, ct);
+        var result = await MapWriteResultAsync(application, input, ct);
+        await CommitAsync(transaction, ct);
+        return result;
     }
 
     private async Task<bool> DeleteCoreAsync(string id, ClaimsPrincipal principal, CancellationToken ct) {
-        var application = await FindEntityAsync(id, ct);
+        var domain = await domains.GetDomainAsync(principal, ct);
+        await using var transaction = applications.BeginProvisioning();
+        var application = await FindEntityAsync(id, ct, transaction);
         if (application is null) {
             return false;
         }
-        var domain = await domains.GetDomainAsync(principal, ct);
-        await using var transaction = applications.BeginProvisioning();
+
         var binding = await WritableBindingAsync(application, domain, transaction, ct);
-        await applications.DeleteAsync(application, transaction, ct);
-        if (binding is not null) {
-            await bindings.RemoveAsync(binding, transaction, ct);
+        if (binding is null) {
+            await AuthorizeChangeAsync(principal, application, PermissionChange(application, Operations.Delete, domain, true, null), ct);
         }
-        await transaction.CommitAsync(ct);
+
+        await applications.DeleteAsync(application, transaction, ct);
+        await CommitAsync(transaction, ct);
         return true;
     }
 
-    private Task<TApp?> FindEntityAsync(string id, CancellationToken ct) {
+    private static async Task CommitAsync(IUnitOfWork transaction, CancellationToken ct) {
+        var committed = false;
+        transaction.AddCommitSink(CommitOrders.Domain, _ => {
+            committed = true;
+            return Task.CompletedTask;
+        });
+        try {
+            await transaction.CommitAsync(ct);
+        } catch (Exception error) when (committed) {
+            throw new InvalidOperationException("The application provisioning write was committed, but a post-commit operation failed.", error);
+        }
+    }
+
+    private Task<TApp?> FindEntityAsync(string id, CancellationToken ct, IUnitOfWork? transaction = null) {
         if (!Guid.TryParse(id, out var uid)) {
             return Task.FromResult<TApp?>(null);
         }
-        return repository.SingleOrDefaultAsync(query => query.Where(application => application.Uid == uid), ct).AsTask();
+        if (transaction is not null) {
+            repository.Join(transaction);
+        }
+
+        return repository.SingleOrDefaultAsync(query => query.Where(application => application.Uid == uid), ct,
+            new(IgnoreCache: transaction is not null)).AsTask();
     }
 
     private async Task<ScimProvisioningBinding?> WritableBindingAsync(
         TApp application,
         string domain,
-        IUnitOfWork? transaction,
+        IUnitOfWork transaction,
         CancellationToken ct
     ) {
-        var entityBindings = transaction is null
-            ? await bindings.ListByEntityUidAsync(ResourceType.Name, application.Uid, ct)
-            : await bindings.ListByEntityUidAsync(ResourceType.Name, application.Uid, transaction, ct);
+        var entityBindings = await bindings.ListByEntityUidAsync(ResourceType.Name, application.Uid, transaction, ct);
         if (entityBindings.Any(binding => !string.Equals(binding.ProvisioningDomain, domain, StringComparison.Ordinal))) {
             throw new ScimProtocolException(403, null, "The application is provisioned in another domain.");
         }
@@ -299,30 +328,52 @@ public sealed class ScimApplicationHandler<TApp>(
         return !hasOther;
     }
 
-    private async Task AuthorizePermissionsAsync(
-        ClaimsPrincipal principal,
-        ScimApplicationInput input,
-        IEnumerable<string>? current,
-        CancellationToken ct
+    private static ScimApplicationChange PermissionChange(
+        TApp application, Operations operation, string domain, bool unbound, ScimApplicationInput? input
     ) {
-        if (authorization is null) {
-            return;
+        if (input is not { PermissionsSpecified: true }) {
+            return new(operation, domain, unbound, input?.ExternalId, input?.Metadata, [], []);
         }
 
-        if (!input.PermissionsSpecified
-            || current is null == input.Permissions is null
-            && (current ?? []).SequenceEqual(input.Permissions ?? [])) {
-            return;
-        }
-        if (permissionAuthorizer is null || !await permissionAuthorizer.AuthorizeAsync(principal, ct)) {
-            throw new ScimProtocolException(403, null, "The Application permissions change is not permitted.");
+        var current = application.Permissions ?? [];
+        var proposed = input.Permissions ?? [];
+        return new(operation, domain, unbound, input.ExternalId, input.Metadata,
+            proposed.Except(current, StringComparer.Ordinal).ToArray(),
+            current.Except(proposed, StringComparer.Ordinal).ToArray());
+    }
+
+    private static bool HasPermissionDelta(ScimApplicationChange change) {
+        return change.AddedPermissions.Count != 0 || change.RemovedPermissions.Count != 0;
+    }
+
+    private async Task AuthorizeChangeAsync(
+        ClaimsPrincipal principal, TApp application, ScimApplicationChange change, CancellationToken ct
+    ) {
+        if ((change.IsUnbound || HasPermissionDelta(change))
+            && !await permissionAuthorizer.AuthorizeAsync(principal, application, change, ct)) {
+            throw new ScimProtocolException(403, null, "The Application provisioning change is not permitted.");
         }
     }
 
-
-
     private async Task<ScimApplicationResource> MapResultAsync(TApp application, string? externalId, CancellationToken ct) {
         var registration = await RegistrationMetadataMapper.ToResponse(application, security, ct);
+        return await MapResultAsync(application, registration, externalId, ct);
+    }
+
+    private Task<ScimApplicationResource> MapWriteResultAsync(TApp application, ScimApplicationInput input, CancellationToken ct) {
+        var registration = RegistrationMetadataMapper.ToResponse(application);
+        if (input.Metadata.Jwks is { ValueKind: JsonValueKind.Object } jwks) {
+            registration.Jwks = jwks;
+        }
+        if (!string.IsNullOrWhiteSpace(input.Metadata.JwksUri)) {
+            registration.JwksUri = input.Metadata.JwksUri;
+        }
+        return MapResultAsync(application, registration, input.ExternalId, ct);
+    }
+
+    private async Task<ScimApplicationResource> MapResultAsync(
+        TApp application, RegistrationResponse registration, string? externalId, CancellationToken ct
+    ) {
         if (await Advisor.For<IRegistrationResponseAdvisor<TApp>>()
                 .RunAsync(new AdviceContext(services), application, registration, ct) != AdviseResult.Continue) {
             throw new ScimProtocolException(400, ScimConstants.InvalidValue, "The Application registration metadata is invalid.");
@@ -336,8 +387,10 @@ public sealed class ScimApplicationHandler<TApp>(
             return await operation();
         } catch (OAuthException error) {
             throw new ScimProtocolException(error.Code, ScimConstants.InvalidValue, "The Application registration metadata is invalid.");
-        } catch (Exception error) when (error is AlreadyExistsException or AbortedException) {
+        } catch (AlreadyExistsException) {
             throw new ScimProtocolException(409, ScimConstants.Uniqueness, "The application conflicts with an existing resource.");
+        } catch (AbortedException) {
+            throw new ScimProtocolException(409, null, "The application mutation did not apply.");
         } catch (FormatException) {
             throw new ScimProtocolException(400, ScimConstants.InvalidValue, "The Application representation is invalid.");
         }

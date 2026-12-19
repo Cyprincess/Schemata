@@ -23,7 +23,7 @@ namespace Schemata.Scim.Tests;
 [Trait("Layer", "Integration")]
 public sealed class ScimDiscoveryShould
 {
-    private const string ProbeSchema = "urn:example:params:scim:schemas:2.0:Probe";
+    private const string ProbeSchema = "https://example.test/scim/schemas/2.0/Probe";
 
     private static readonly ScimSchema Probe = new() {
         Id          = ProbeSchema,
@@ -165,7 +165,7 @@ public sealed class ScimDiscoveryShould
             Assert.Equal(ScimConstants.SchemaSchema, resource.GetProperty("schemas")[0].GetString());
             Assert.Equal("Schema", resource.GetProperty("meta").GetProperty("resourceType").GetString());
             Assert.EndsWith(
-                "/scim/v2/Schemas/" + resource.GetProperty("id").GetString(),
+                "/scim/v2/Schemas/" + Uri.EscapeDataString(resource.GetProperty("id").GetString()!),
                 resource.GetProperty("meta").GetProperty("location").GetString());
             Assert.False(resource.GetProperty("meta").TryGetProperty("version", out _));
             ids.Add(resource.GetProperty("id").GetString()!);
@@ -175,6 +175,11 @@ public sealed class ScimDiscoveryShould
         Assert.Contains(ScimConstants.ResourceTypeSchema, ids);
         Assert.Contains(ScimConstants.SchemaSchema, ids);
         Assert.Contains(ProbeSchema, ids);
+
+        var custom = Assert.Single(resources.EnumerateArray(), resource => resource.GetProperty("id").GetString() == ProbeSchema);
+        using var followed = await client.GetAsync(custom.GetProperty("meta").GetProperty("location").GetString());
+        Assert.Equal(HttpStatusCode.OK, followed.StatusCode);
+        Assert.Equal(ProbeSchema, (await ReadAsync(followed)).GetProperty("id").GetString());
     }
 
     [Fact]

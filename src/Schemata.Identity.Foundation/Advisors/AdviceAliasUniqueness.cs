@@ -30,31 +30,32 @@ public sealed class AdviceAliasUniqueness<TUser> : IIdentityAliasUniquenessAdvis
 
         var users = context.ServiceProvider.GetRequiredService<IRepository<TUser>>();
         users.Join(transaction);
+        var options = new QueryOptions(IgnoreCache: true);
         Guid? excluded = operation == Operations.Update ? user.Uid : null;
         if (!string.IsNullOrWhiteSpace(user.NormalizedUserName)) {
             var duplicateName = excluded is { } userUid
                 ? await users.FirstOrDefaultAsync(query => query.Where(row =>
-                    row.NormalizedUserName == user.NormalizedUserName && row.Uid != userUid), ct)
+                    row.NormalizedUserName == user.NormalizedUserName && row.Uid != userUid), ct, options)
                 : await users.FirstOrDefaultAsync(query => query.Where(row =>
-                    row.NormalizedUserName == user.NormalizedUserName), ct);
+                    row.NormalizedUserName == user.NormalizedUserName), ct, options);
             if (duplicateName is not null) throw SchemataResourceErrors.AlreadyExists<TUser>(duplicateName.CanonicalName);
         }
 
         if (!string.IsNullOrWhiteSpace(user.NormalizedEmail)) {
             var duplicate = excluded is { } uid
                 ? await users.FirstOrDefaultAsync(query => query.Where(row =>
-                    row.NormalizedEmail == user.NormalizedEmail && row.Uid != uid), ct)
+                    row.NormalizedEmail == user.NormalizedEmail && row.Uid != uid), ct, options)
                 : await users.FirstOrDefaultAsync(query => query.Where(row =>
-                    row.NormalizedEmail == user.NormalizedEmail), ct);
+                    row.NormalizedEmail == user.NormalizedEmail), ct, options);
             if (duplicate is not null) throw SchemataResourceErrors.AlreadyExists<TUser>(duplicate.CanonicalName);
         }
 
         if (string.IsNullOrWhiteSpace(user.PhoneNumber)) return AdviseResult.Continue;
         var conflict = excluded is { } excludedUid
             ? await users.FirstOrDefaultAsync(query => query.Where(row =>
-                row.PhoneNumber == user.PhoneNumber && row.Uid != excludedUid), ct)
+                row.PhoneNumber == user.PhoneNumber && row.Uid != excludedUid), ct, options)
             : await users.FirstOrDefaultAsync(query => query.Where(row =>
-                row.PhoneNumber == user.PhoneNumber), ct);
+                row.PhoneNumber == user.PhoneNumber), ct, options);
         if (conflict is not null) throw SchemataResourceErrors.AlreadyExists<TUser>(conflict.CanonicalName);
         return AdviseResult.Continue;
     }

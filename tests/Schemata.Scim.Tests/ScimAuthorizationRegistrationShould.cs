@@ -73,7 +73,7 @@ public sealed class ScimAuthorizationRegistrationShould
         Assert.Equal(HttpStatusCode.OK, list.StatusCode);
 
         using var create = await client.PostAsync("/scim/v2/Users",
-            new StringContent("{\"userName\":\"anon\"}", Encoding.UTF8, ScimConstants.MediaType));
+            new StringContent($"{{\"schemas\":[\"{ScimConstants.UserSchema}\"],\"userName\":\"anon\"}}", Encoding.UTF8, ScimConstants.MediaType));
         Assert.Equal(HttpStatusCode.Created, create.StatusCode);
 
         authorizer.VerifyNoOtherCalls();
@@ -129,6 +129,7 @@ public sealed class ScimAuthorizationRegistrationShould
         Assert.Equal(ScimConstants.MediaType, anonymous.Content.Headers.ContentType?.MediaType);
         var unauthBody = JsonNode.Parse(await anonymous.Content.ReadAsStringAsync())!.AsObject();
         Assert.Equal("401", unauthBody["status"]?.GetValue<string>());
+        Assert.Equal("CustomScheme", Assert.Single(anonymous.Headers.WwwAuthenticate).Scheme);
 
         using var me = await client.GetAsync("/scim/v2/Me");
         Assert.Equal(HttpStatusCode.NotImplemented, me.StatusCode);
@@ -147,7 +148,7 @@ public sealed class ScimAuthorizationRegistrationShould
         Assert.Equal(HttpStatusCode.OK, authedList.StatusCode);
 
         using var authedCreate = await client.PostAsync("/scim/v2/Users",
-            new StringContent("{\"userName\":\"alice\"}", Encoding.UTF8, ScimConstants.MediaType));
+            new StringContent($"{{\"schemas\":[\"{ScimConstants.UserSchema}\"],\"userName\":\"alice\"}}", Encoding.UTF8, ScimConstants.MediaType));
         Assert.Equal(HttpStatusCode.Created, authedCreate.StatusCode);
     }
 
@@ -175,6 +176,11 @@ public sealed class ScimAuthorizationRegistrationShould
 
             var principal = new ClaimsPrincipal(new ClaimsIdentity([new Claim("sub", subject)], "CustomScheme"));
             return Task.FromResult(Microsoft.AspNetCore.Authentication.AuthenticateResult.Success(new(principal, "CustomScheme")));
+        }
+
+        protected override Task HandleChallengeAsync(Microsoft.AspNetCore.Authentication.AuthenticationProperties properties) {
+            Response.Headers.WWWAuthenticate = "CustomScheme";
+            return base.HandleChallengeAsync(properties);
         }
     }
 

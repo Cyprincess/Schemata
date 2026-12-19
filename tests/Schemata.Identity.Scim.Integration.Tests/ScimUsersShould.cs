@@ -114,6 +114,41 @@ public sealed class ScimUsersShould
     }
 
     [Fact]
+    public async Task Username_Equality_Rejects_A_Value_Out_Of_Profile_As_InvalidFilter() {
+        using var factory = new WebAppFactory();
+        using var client = CreateClient(factory);
+        var filter = Uri.EscapeDataString("userName eq \" leading\"");
+        using var response = await client.GetAsync($"{Users}?filter={filter}");
+        Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
+        AssertScimError(await ReadJsonAsync(response), "400", ScimConstants.InvalidFilter);
+    }
+
+    [Fact]
+    public async Task Username_Equality_Uses_The_Configured_Normalizer_In_Every_Predicate() {
+        using var factory = new WebAppFactory("CustomNormalizer");
+        using var client = CreateClient(factory);
+        var created = await CreateUserAsync(client, "CaseUser");
+        var id = created.GetProperty("id").GetString();
+
+        foreach (var filter in new[] { "userName eq \"CaseUser\"", "userName eq \"CaseUser\" or active eq false" }) {
+            using var response = await client.GetAsync($"{Users}?filter={Uri.EscapeDataString(filter)}");
+            Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+            Assert.Equal(id, Assert.Single((await ReadJsonAsync(response)).GetProperty("Resources").EnumerateArray()).GetProperty("id").GetString());
+        }
+
+        foreach (var filter in new[] { "userName eq \"caseuser\"", "userName eq \"caseuser\" or active eq false" }) {
+            using var response = await client.GetAsync($"{Users}?filter={Uri.EscapeDataString(filter)}");
+            Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+            Assert.Empty((await ReadJsonAsync(response)).GetProperty("Resources").EnumerateArray());
+        }
+
+        using var scope = factory.Services.CreateScope();
+        var users = scope.ServiceProvider.GetRequiredService<SchemataUserManager<SchemataUser>>();
+        Assert.Equal(id, (await users.FindByNameAsync("CaseUser"))?.Uid.ToString());
+        Assert.Null(await users.FindByNameAsync("caseuser"));
+    }
+
+    [Fact]
     public async Task External_Ids_Are_Independent_In_Each_Provisioning_Domain() {
         using var factory = new WebAppFactory();
         using var first = CreateClient(factory, domain: "domain-a");
@@ -275,6 +310,7 @@ public sealed class ScimUsersShould
             Assert.Null(stored.LockoutEnd);
             initialStamp = stored.SecurityStamp;
             stored.LockoutEnd = lockout;
+            stored.PhoneNumber = "+15550001111";
             Assert.True((await manager.UpdateAsync(stored)).Succeeded);
         }
 
@@ -282,17 +318,28 @@ public sealed class ScimUsersShould
             Assert.True((await ReadJsonAsync(activated)).GetProperty("active").GetBoolean());
         }
 
+        string? activatedStamp;
         using (var scope = factory.Services.CreateScope()) {
             var stored = await scope.ServiceProvider.GetRequiredService<SchemataUserManager<SchemataUser>>().FindByIdAsync(id);
             Assert.NotNull(stored);
             Assert.True(stored.AdministrativelyActive);
             Assert.Equal(lockout, stored.LockoutEnd);
-            Assert.NotEqual(initialStamp, stored.SecurityStamp);
+            Assert.Equal("15550001111", stored.PhoneNumber);
+            activatedStamp = stored.SecurityStamp;
+            Assert.NotEqual(initialStamp, activatedStamp);
         }
 
-        using var list = await client.GetAsync(Users);
-        var resource = (await ReadJsonAsync(list)).GetProperty("Resources")[0];
-        Assert.True(resource.GetProperty("active").GetBoolean());
+        using var disabled = await client.PatchAsync($"{Users}/{id}", PatchContent(Operation("replace", "active", false)));
+        Assert.Equal(HttpStatusCode.OK, disabled.StatusCode);
+        Assert.False((await ReadJsonAsync(disabled)).GetProperty("active").GetBoolean());
+
+        using var verification = factory.Services.CreateScope();
+        var reloaded = await verification.ServiceProvider.GetRequiredService<SchemataUserManager<SchemataUser>>().FindByIdAsync(id);
+        Assert.NotNull(reloaded);
+        Assert.False(reloaded.AdministrativelyActive);
+        Assert.Equal(lockout, reloaded.LockoutEnd);
+        Assert.Equal("15550001111", reloaded.PhoneNumber);
+        Assert.NotEqual(activatedStamp, reloaded.SecurityStamp);
     }
 
     [Theory]

@@ -29,7 +29,8 @@ public interface IScimBindingStore
         string resourceType, string provisioningDomain, CancellationToken ct);
 
     Task<IReadOnlyDictionary<Guid, ScimProvisioningBinding>> ListByEntityUidsAsync(
-        string resourceType, string provisioningDomain, IReadOnlyCollection<Guid> entityUids, CancellationToken ct);
+        string resourceType, string provisioningDomain, IReadOnlyCollection<Guid> entityUids, CancellationToken ct,
+        IUnitOfWork? transaction = null);
 
     Task<IReadOnlyList<ScimProvisioningBinding>> ListByEntityUidsAsync(
         string resourceType, IReadOnlyCollection<Guid> entityUids, CancellationToken ct);

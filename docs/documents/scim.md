@@ -27,8 +27,8 @@ schema.UseIdentity()
 using Microsoft.AspNetCore.Builder;
 
 // Inside the UseSchemata callback:
+schema.UseSecurity();
 schema.UseAuthorization(options => options.Issuer = "https://auth.example.com")
-      .UseAuthorizationCodeFlow()
       .UseScim(scim => scim.WithAuthentication().WithAuthorization());
 ```
 
@@ -40,22 +40,22 @@ The feature calls `AddSchemataScim()` for services and controller discovery and 
 
 Provide these host dependencies before exposing SCIM:
 
-- Configure a host authentication scheme and activate `WithAuthentication()` on the SCIM builder. Pass a scheme name to authenticate explicitly; without one, the controller checks the current `HttpContext.User`. Activation is independent of the domain provider.
+- Configure a host authentication scheme and activate `WithAuthentication()` on the SCIM builder. Pass a scheme name to authenticate explicitly; without one, the controller checks `HttpContext.User`. On failure the controller invokes the selected or default challenge scheme and returns a SCIM `401` body when the scheme leaves the response open. Configure the scheme to supply `WWW-Authenticate` for this HTTP surface. Activation is independent of the domain provider.
 - Activate `WithAuthorization()` on the SCIM builder. It checks create, replace, patch and delete using `IScimProvisioningAuthorizer.CanWriteAsync` if registered. Otherwise it checks the authenticated caller with `IPermissionMatcher` for `scim.<resource-type>.<operation>`, using a lower-case type name (`user`, `group` or `application`) and the operation `create`, `replace`, `patch` or `delete`. With neither service, the write is denied. These settings apply to the shared SCIM resource controller, not just the adapter whose callback configured it. They do not protect discovery or the unsupported-operation stubs. Registering either policy service by itself does not activate its shared check.
-- Supply an `IScimProvisioningDomainProvider` that derives a permitted domain from the caller. The shared write check provides no read permission checks; enforce read admission through host policy and domain resolution. Scope repositories separately if needed. In particular, domain binding does not restrict access to unbound Applications.
+- Supply an `IScimProvisioningDomainProvider` that derives a permitted domain from the caller. The shared write gate does not authorize reads; enforce read admission through host policy and domain resolution. Scope repositories separately if needed. Unbound Applications are visible to admitted callers, but writes require the Application-specific policy.
 - Register `IRepository<ScimProvisioningBinding>` and include the binding entity in the same provider context as the relevant domain entities and dependent repositories. The provider must support a shared unit of work and the isolation requested by the built-in managers. Register repository add advisors to supply `Name` for the selected User, Role and/or Application types. `Name` and the derived canonical name are independent of SCIM `id`.
 
 ## Provisioning domains and bindings
 
 `ScimProvisioningBinding` stores `ResourceType`, `ProvisioningDomain`, `EntityUid` and nullable `ExternalId`. The first three form the primary key. `externalId` is supplied by the caller. On writes, the binding store checks `(resourceType, provisioningDomain, externalId)` inside the transaction and rejects a non-null external ID used by another entity with `409 uniqueness`. The lookup index for that triple is not declared unique. The same identifier can be used in another domain or for a different resource type. Omitting `externalId` can leave an ownership-only binding.
 
-The binding store joins the caller's `IUnitOfWork`; it does not open or commit one. It requires an `Applied` result when staging a binding change. The built-in adapters join domain writes and binding changes and commit once. A failure before commit rolls back staged changes under the built-in providers' unit-of-work contract; the HTTP response itself is not part of the transaction. The SCIM handler owns binding removal. Native manager deletion does not remove the binding, so use the SCIM delete path to deprovision a bound resource without leaving its external ID reserved by a stale binding.
+The binding store joins the caller's `IUnitOfWork`, and the built-in adapters commit domain writes and binding changes together. A primary write must return `Applied` before dependent writes can proceed. A veto of the primary write or failure to stage a binding change rejects the operation. When the SCIM adapter is installed, the domain deletion lifecycle also removes the resource's bindings in the same unit of work, including deletes through the native manager. A confirmed pre-commit rollback preserves the original records. A response or notification failure after commit does not undo the write.
 
 | Existing entity | Users and Groups | Applications |
 | --- | --- | --- |
 | Bound to the caller's domain only | Read and write admitted by the binding check | Read and write admitted by the binding check |
 | Bound only to another domain | Omitted from lists; `404` by ID; existing target writes get `403` | Same |
-| Unbound | Omitted from lists; `404` by ID; existing target writes get `403` | Visible and writable to an admitted caller. Successful PUT or PATCH attaches a binding, even without `externalId`; DELETE can remove the unbound record. |
+| Unbound | Omitted from lists; `404` by ID; existing target writes get `403` | Visible to an admitted caller. PUT, PATCH and DELETE require explicit authorization for the unbound target. A successful PUT or PATCH attaches a binding, even without `externalId`. |
 
 If a host inserts bindings for one entity in several domains, the read paths can show that entity in each matching domain, while writes reject the presence of a foreign binding. The adapters do not adopt Users, Groups or Applications by matching a display name.
 
@@ -65,9 +65,9 @@ If a host inserts bindings for one entity in several domains, the read paths can
 
 `ScimGroupHandler<TUser, TRole>` maps Identity roles to Groups with `displayName` and direct `members`. `displayName` is required on create and PUT. Renaming updates the role lookup key without renaming the underlying canonical resource. Group creation uses the shared write policy, not the Application permission-delegation policy. It accepts no role claims. Treat membership writes as administrative operations: Identity uses the same role links.
 
-Each supplied `members.value` must be the `id` of an existing User in the same provisioning domain and repository scope. An optional `type` must be `User`; an optional `$ref` is checked for an absolute URI or path ending `/Users/{value}`, without fetching it. Missing and foreign Users, nested Groups, and inconsistent references return `400 invalidValue`. Duplicate IDs are coalesced. User `groups` and Group `members` are projected from the direct links visible in the domain. A Group PUT replaces the membership set; omitting `members` clears it. Because the update compares against the native role's current links, provisioning can remove native links that are not visible in SCIM. Use SCIM-owned groups for memberships you want the client to reconcile.
+Each supplied `members.value` must be the `id` of an existing User in the same provisioning domain and repository scope. An optional `type` must be `User`; an optional `$ref` is checked for an absolute URI or path ending `/Users/{value}`, without fetching it. Missing and foreign Users, nested Groups, and inconsistent references return `400 invalidValue`. Duplicate IDs are coalesced. User `groups` and Group `members` are projected from the direct links visible in the domain. A Group PUT replaces the visible membership set; omitting `members` clears those links. Native memberships outside the caller's provisioning domain are not affected by a membership replacement.
 
-Identity writes stage through the managers and require `IUserProvisioningStore<TUser>` or `IRoleProvisioningStore<TRole>` on the selected stores as applicable. For Group membership writes, the user and role stores must join the same unit of work. User deletion through SCIM removes its binding and invokes the manager's dependent cleanup; Group deletion does the same for role claims and role links.
+Identity writes stage through the managers and require `IUserProvisioningStore<TUser>` or `IRoleProvisioningStore<TRole>` on the selected stores as applicable. A store without the required capability cannot provision the resource. For Group membership writes, the user and role stores join the same unit of work. User deletion includes Identity's dependent cleanup; Group deletion includes role claims and links.
 
 ## Authorization applications
 
@@ -78,15 +78,9 @@ Identity writes stage through the managers and require `IUserProvisioningStore<T
 
 The server generates the OAuth `clientId` on create. It is read-only and separate from SCIM `id` and canonical resource name. `grantTypes`, `responseTypes` and `scope` set typed registration metadata; they do not add `Permissions` entries or enable server protocol features. The adapter uses the shared `RegistrationMetadataMapper` and installed registration advisors. Send `jwks` as an array of public keys; the adapter wraps it in the [JWK Set `keys` member](https://www.rfc-editor.org/rfc/rfc7517#section-5.1) for registration metadata. Supply either `jwks` or `jwksUri`, consistent with [RFC 7591 §2](https://www.rfc-editor.org/rfc/rfc7591#section-2). The inline check rejects `kty: "oct"` and known private JWK members. Application responses omit client secrets, registration access tokens, registration management URIs and OAuth tokens.
 
-The ApplicationAuthorization extension contains `permissions`. A PUT that omits the extension preserves existing permissions. When `WithAuthorization()` is active, a change to the collection must also pass `IScimApplicationPermissionAuthorizer`; its default checks `scim.applications.write_permissions` on an authenticated principal via `IPermissionMatcher`. Without activation, that extra check is skipped. An admitted caller can clear permissions with an explicit empty collection. Treat permission reads separately: the extension is projected from stored permissions without a separate delegation check on reads.
+The ApplicationAuthorization extension contains `permissions`. PUT without the extension preserves existing permissions. Changes to permissions and writes against unbound Applications are checked by `IScimApplicationPermissionAuthorizer`, independently of `WithAuthorization()`. The policy receives the current Application, operation, provisioning domain, unbound status, proposed metadata and external ID, and the added and removed permissions. The default requires an authenticated principal and an `IPermissionMatcher` match for `scim.applications.take_over` on an unbound target and `scim.applications.write_permissions` on a nonempty permission delta. When both apply, the caller needs both permissions. Register a custom authorizer to restrict which clients or permission deltas a caller can administer. An authorized caller can clear permissions with an explicit empty collection. Reading stored permissions does not invoke this delegation policy.
 
 `IApplicationManager<TApp>.BeginProvisioning()` opens the built-in serializable write transaction. The Application, its public security metadata and the binding are staged together. Delete invokes the Application mutation owner and its dependent token, grant, subject-mapping and security-row cleanup. Use [Authorization](authorization.md) for dynamic client registration and credentials, and [Transport surfaces](transport-surfaces.md) to choose between native managers, SCIM and application-owned Resource APIs.
-
-## Caveats
-
-### Repository advisor outcomes
-
-An exception raised before commit can abort the provisioning write. A repository advisor that suppresses a write without raising an error can instead produce `NoWrite`. The built-in User and Role stores currently treat that result as success on the primary entity mutation. The Application manager checks for `Applied` on update but not on create or delete. A suppressed delete can therefore remove a SCIM binding without removing the native record. Do not use silent suppression as a provisioning policy; deny writes through the SCIM authorizer instead.
 
 ## Query and write configuration
 
@@ -105,11 +99,34 @@ Set `ScimServiceProviderOptions` through the host's options registration:
 | `DocumentationUri` | unset | Optional documentation link in ServiceProviderConfig. |
 | `AuthenticationSchemes` | empty | Descriptions in ServiceProviderConfig; does not activate authentication. |
 
-List and `.search` share `filter`, `startIndex`, `count` and response projection. Filters resolve against the installed schema and support `eq`, `ne`, `co`, `sw`, `ew`, `pr`, `gt`, `ge`, `lt`, `le`, logical operators, grouping, and value paths like `members[value eq "<user-id>"]`. Compare only advertised attributes: the minimal User schema does not provide `emails` or `name.givenName`. Attribute names and operators are case-insensitive; extension URI keys match exactly. Numeric and date comparisons use typed values; relational operators on Boolean or binary attributes return `400 invalidFilter`. The User handler prepares `userName` comparison values separately; see [username normalization](identity.md#username-normalization).
+List and `.search` share `filter`, `startIndex`, `count` and response projection. A `startIndex` below 1 starts at 1. Zero or negative `count` returns the match count and an empty `Resources` array. Filters resolve against the installed schema and support `eq`, `ne`, `co`, `sw`, `ew`, `pr`, `gt`, `ge`, `lt`, `le`, logical operators, grouping, and value paths like `members[value eq "<user-id>"]`. Compare only advertised attributes: the minimal User schema does not provide `emails` or `name.givenName`. Attribute names and operators are case-insensitive; extension URI keys match exactly. Numeric and date comparisons use typed values; relational operators on Boolean or binary attributes return `400 invalidFilter`.
 
-Use either `attributes` to select response fields or `excludedAttributes` to remove defaults. Projection follows mapping, supports sub-attributes, retains always-returned attributes such as `id` and `schemas`, and strips never-returned attributes. The built-in domain handlers order by `Uid` before slicing their matches. `MaxPageSize` bounds the response, not the number of candidates loaded to evaluate a filter.
+User `userName` comparisons use the Identity manager's configured normalizer for both operands and compare the results ordinally, including in compound filters. [RFC 7644 §5](https://www.rfc-editor.org/rfc/rfc7644.html#section-5) cites the PRECIS rules in RFC 7613; the built-in [username normalizer](identity.md#username-normalization) uses the successor [RFC 8265 UsernameCaseMapped](https://www.rfc-editor.org/rfc/rfc8265.html#section-3.3) profile with pinned Unicode 6.3 data. It accepts exactly one ASCII space between userparts, rejects leading, trailing or consecutive spaces for full usernames, and applies lowercase mappings without contextual special casing. For `co`, `sw` and `ew` literals it prepares fragments without requiring a complete username.
 
-Create and PUT discard unknown and read-only attributes, except that `schemas` is retained. PATCH requires a PatchOp document with ordered `add`, `remove` or `replace` operations. The processor modifies a copy before the handler stages the domain write. Use `add` or `replace` with an attribute path, or with an object value at the root; `remove` requires a path. Removal of an absent ordinary attribute or an unmatched member is a no-op. An unmatched filtered replacement returns `400 noTarget`. There are no array indexes or JSON Patch `move` operations.
+Use either `attributes` to select response fields or `excludedAttributes` to remove defaults. The same rules apply to individual resources and list entries. Sibling sub-attribute selections are combined, including selections under `meta`. Projection retains always-returned attributes such as `id` and `schemas`, and strips never-returned attributes. Write requests validate projection paths before staging a mutation. The built-in domain handlers order by `Uid` before slicing their matches. `MaxPageSize` bounds the response, not the number of candidates loaded to evaluate a filter.
+
+Create and PUT require a `schemas` array containing the resource's primary schema and any required extension schemas. They discard unknown and read-only attributes other than `schemas`. PUT replaces an existing resource and returns `404` for a missing target. PATCH requires a PatchOp document with ordered `add`, `remove` or `replace` operations. Each operation is checked against the schema and applied to the evolving copy. The handler stages a single write only after all operations succeed. Use `add` or `replace` with an attribute path, or with an object value at the root; `remove` requires a path. Removal of an absent ordinary attribute or an unmatched member is a no-op. An unmatched filtered replacement returns `400 noTarget`. There are no array indexes or JSON Patch `move` operations. Discovery schema locations can be followed directly, including those for custom HTTPS schema identifiers. ETag support is advertised as false, and resource responses omit `meta.version`; repository concurrency checks still apply.
+
+## Supported profile and verification
+
+SCIM is the HTTP provisioning API. The framework does not map SCIM RPCs or native raw
+Identity/Authorization manager CRUD. Discovery describes the installed resource handlers.
+Collection paging is numeric (`startIndex`, `count`); the server does not implement a SCIM
+cursor or events endpoint. Bulk, sorting, password provisioning, nested Groups, the Enterprise
+User schema, and ETag preconditions are outside the supported profile. See the
+[SCIM surface matrix](scim-surface-matrix.md#discovery-and-unsupported-paths) for HTTP outcomes.
+
+The Identity and Authorization `ScimProviderLifecycleShould` fixtures use SQLite with both
+EF Core and LinqToDB. Source cases cover derived Users, Roles and Applications, fresh-scope
+manager readback, projection, numeric paging, provisioning-domain checks, rollback after
+failed writes or membership changes, and credential redaction. The Authorization fixture
+follows DCR through manager and SCIM updates to a token request and checks cross-client
+registration-token denial. A separate combined EF Core case exchanges a code for an active
+User, then checks that PATCH to `active=false` or DELETE prevents exchange of a previously
+unused code. That endpoint-level deactivation case does not cover LinqToDB.
+
+These are in-repository test scenarios, not external interoperability results. External SCIM
+client certification has not been run.
 
 ## Common provisioning tasks
 

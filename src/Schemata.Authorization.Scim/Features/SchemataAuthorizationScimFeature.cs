@@ -6,6 +6,7 @@ using Schemata.Authorization.Scim.Handlers;
 using Schemata.Authorization.Scim.Services;
 using Schemata.Authorization.Foundation.Features;
 using Schemata.Authorization.Skeleton.Entities;
+using Schemata.Authorization.Skeleton.Managers;
 using Schemata.Core;
 using Schemata.Core.Features;
 using Schemata.Scim.Features;
@@ -31,6 +32,7 @@ public sealed class SchemataAuthorizationScimFeature<TApp> : FeatureBase where T
     ) {
         services.TryAddScoped<IScimApplicationPermissionAuthorizer, DefaultScimApplicationPermissionAuthorizer>();
         services.TryAddEnumerable(ServiceDescriptor.Scoped<IScimResourceHandler, ScimApplicationHandler<TApp>>());
+        services.TryAddEnumerable(ServiceDescriptor.Scoped<IApplicationDeletion<TApp>, ScimApplicationBindingCleanup<TApp>>());
     }
 }
 

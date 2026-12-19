@@ -108,9 +108,8 @@ public static class ServiceCollectionExtensions
                 .ConfigureApplicationPartManager(manager => {
                      manager.FeatureProviders.Add(new IdentityControllerFeatureProvider(typeof(AuthenticateController<TUser>)));
                  });
-        services.TryAddSingleton<IdentityCapabilityRegistry>();
         services.AddOptions<Microsoft.AspNetCore.Mvc.MvcOptions>()
-            .Configure<IdentityCapabilityRegistry>((mvc, capabilities) => mvc.Conventions.Add(new IdentityControllerConvention<TUser>(capabilities)));
+            .Configure<IServiceProviderIsService>((mvc, installed) => mvc.Conventions.Add(new IdentityControllerConvention<TUser>(installed)));
 
         AddIdentityExecution<TUser>(services);
 

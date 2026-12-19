@@ -18,6 +18,19 @@ public static class ScimApplicationSchema
         SchemaExtensions = [new() { Schema = AuthorizationUri, Required = false }],
     };
 
+    internal const string Sha256CertificateThumbprint = "x5tS256";
+
+    internal static readonly ScimAttribute[] PublicJwkAttributes = [
+        String("kty"), String("kid"), String("use"), String("alg"),
+        String("n"), String("e"), String("crv"), String("x"), String("y"),
+        Strings("key_ops"), Strings("x5c"), String("x5u"), String("x5t"), String(Sha256CertificateThumbprint),
+    ];
+
+    internal static readonly ScimAttribute[] JwkAttributes = [
+        .. PublicJwkAttributes,
+        Secret("d"), Secret("k"), Secret("p"), Secret("q"), Secret("dp"), Secret("dq"), Secret("qi"), Secret("oth"),
+    ];
+
     public static readonly ScimSchema Application = new() {
         Id = ApplicationUri,
         Name = "Application",
@@ -43,12 +56,7 @@ public static class ScimApplicationSchema
                 Type = ScimConstants.ComplexType,
                 MultiValued = true,
                 Mutability = ScimConstants.ReadWrite,
-                SubAttributes = [
-                    String("kty"), String("kid"), String("use"), String("alg"),
-                    String("n"), String("e"), String("crv"), String("x"), String("y"),
-                    Strings("key_ops"), Strings("x5c"),
-                    Secret("d"), Secret("k"), Secret("p"), Secret("q"), Secret("dp"), Secret("dq"), Secret("qi"), Secret("oth"),
-                ],
+                SubAttributes = JwkAttributes,
             },
             String("applicationType"),
             String("sectorIdentifierUri"),

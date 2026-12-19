@@ -9,6 +9,7 @@ using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Options;
 using Moq;
 using Schemata.Abstractions;
+using Schemata.Identity.Foundation;
 using Schemata.Identity.Foundation.Commands;
 using Schemata.Identity.Foundation.Handlers;
 using Schemata.Identity.Foundation.Queries;
@@ -52,7 +53,12 @@ internal sealed class IdentityHandlerTestHost : IDisposable
             Options.Create(options),
             NullLogger<SignInManager<SchemataUser>>.Instance,
             Mock.Of<IAuthenticationSchemeProvider>(),
-            Mock.Of<IUserConfirmation<SchemataUser>>());
+            Mock.Of<IUserConfirmation<SchemataUser>>(),
+            new DisabledUserAliasResolver(),
+            Array.Empty<IHostSignInObserver>(),
+            null);
+        SignIn.SetupGet(manager => manager.Logger).Returns(NullLogger<SignInManager<SchemataUser>>.Instance);
+        SignIn.Setup(manager => manager.CanSignInAsync(It.IsAny<SchemataUser>())).CallBase();
         Users.Setup(manager => manager.IsAdministrativelyActiveAsync(
                 It.IsAny<SchemataUser>(), It.IsAny<CancellationToken>()))
              .ReturnsAsync(true);
@@ -61,7 +67,7 @@ internal sealed class IdentityHandlerTestHost : IDisposable
 
         var services = new ServiceCollection();
         services.AddSingleton(Users.Object);
-        services.AddSingleton(SignIn.Object);
+        services.AddSingleton<SignInManager<SchemataUser>>(SignIn.Object);
         services.AddSingleton(Mail.Object);
         services.AddSingleton(Message.Object);
         services.AddSingleton<IUserAliasResolver, DisabledUserAliasResolver>();
@@ -122,7 +128,7 @@ internal sealed class IdentityHandlerTestHost : IDisposable
 
     internal Mock<IMessageSender<SchemataUser>> Message { get; }
 
-    internal Mock<SignInManager<SchemataUser>> SignIn { get; }
+    internal Mock<SchemataSignInManager<SchemataUser>> SignIn { get; }
 
     internal IdentityOperationHandler<SchemataUser> Operations =>
         _services.GetRequiredService<IdentityOperationHandler<SchemataUser>>();

@@ -98,7 +98,7 @@ public sealed class UserAliasResolverShould
     }
 
     [Fact]
-    public void Split_Phone_Registration_Assembles_E164_And_Assigns_Canonical_Digits() {
+    public void Split_Phone_Registration_Assembles_E164_For_The_Manager() {
         var resolver = Resolver(UserNameAliasMode.Enabled);
         var request = new RegisterRequest { PhoneRegion = "+44", PhoneNumber = "1234567890123", Password = "password" };
 
@@ -106,7 +106,7 @@ public sealed class UserAliasResolverShould
 
         Assert.Equal(UserAliasType.PhoneNumber, selected.Type);
         Assert.Equal("+441234567890123", selected.Value);
-        Assert.Equal("441234567890123", selected.RegistrationName);
+        Assert.Equal("+441234567890123", selected.RegistrationName);
         Assert.Equal("+441234567890123", request.PhoneNumber);
     }
 
@@ -235,8 +235,8 @@ public sealed class UserAliasResolverShould
     private static IUserAliasResolver Resolver(UserNameAliasMode mode) {
         return mode switch {
             UserNameAliasMode.Disabled => new DisabledUserAliasResolver(),
-            UserNameAliasMode.Enabled  => new EnabledUserAliasResolver(new E164PhoneNumberNormalizer()),
-            UserNameAliasMode.Explicit => new ExplicitUserAliasResolver(new E164PhoneNumberNormalizer()),
+            UserNameAliasMode.Enabled  => new EnabledUserAliasResolver(),
+            UserNameAliasMode.Explicit => new ExplicitUserAliasResolver(),
             var _                      => throw new ArgumentOutOfRangeException(nameof(mode), mode, null),
         };
     }
@@ -255,7 +255,7 @@ public sealed class UserAliasLoginShould
             new IdentityErrorDescriber(), NullLogger<SchemataUserManager<SchemataUser>>.Instance);
         using var services = new ServiceCollection().BuildServiceProvider();
         var context = new DefaultHttpContext { RequestServices = services };
-        var resolver = new ExplicitUserAliasResolver(new E164PhoneNumberNormalizer());
+        var resolver = new ExplicitUserAliasResolver();
         var sign = new SchemataSignInManager<SchemataUser>(users.Object, new HttpContextAccessor { HttpContext = context },
             Mock.Of<IUserClaimsPrincipalFactory<SchemataUser>>(), options, NullLogger<SignInManager<SchemataUser>>.Instance,
             Mock.Of<IAuthenticationSchemeProvider>(), Mock.Of<IUserConfirmation<SchemataUser>>(), resolver, []);

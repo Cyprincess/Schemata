@@ -75,6 +75,27 @@ public sealed class UserManagerNormalizationShould
         transaction.Verify(value => value.DisposeAsync(), Times.Once);
     }
 
+    [Theory]
+    [InlineData("canonical-phone-1", "canonical-phone-1")]
+    [InlineData("+15550002222", "phone:+15550002222")]
+    [InlineData(null, null)]
+    public async Task Updates_Preserve_Stored_Phone_Keys_And_Normalize_New_Input(string? phoneNumber, string? expected) {
+        var store = new Mock<IUserStore<SchemataUser>>();
+        var provisioning = store.As<IUserProvisioningStore<SchemataUser>>();
+        var transaction = new Mock<IUnitOfWork>();
+        var user = new SchemataUser { Uid = Guid.NewGuid(), UserName = "FinalUser", PhoneNumber = phoneNumber };
+        provisioning.Setup(value => value.GetPersistedPhoneNumberAsync(user.Uid, transaction.Object, It.IsAny<CancellationToken>()))
+                    .ReturnsAsync("canonical-phone-1");
+        string? staged = null;
+        provisioning.Setup(value => value.UpdateAsync(user, transaction.Object, It.IsAny<CancellationToken>()))
+                    .Callback(() => staged = user.PhoneNumber)
+                    .ReturnsAsync(IdentityResult.Success);
+        using var manager = Manager(store.Object, [], out _, out _, out _);
+
+        Assert.True((await manager.UpdateAsync(user, transaction.Object)).Succeeded);
+        Assert.Equal(expected, staged);
+    }
+
     [Fact]
     public async Task Raw_Lookups_Use_Their_Own_Normalizers() {
         var store = new Mock<IUserStore<SchemataUser>>();

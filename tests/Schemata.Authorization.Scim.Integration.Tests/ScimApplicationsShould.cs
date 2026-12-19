@@ -12,8 +12,11 @@ using Schemata.Authorization.Foundation.Services;
 using Schemata.Authorization.Skeleton.Exceptions;
 using Schemata.Authorization.Skeleton.Models;
 using Schemata.Authorization.Skeleton.Entities;
+using Schemata.Authorization.Skeleton.Advisors;
+using Schemata.Abstractions.Advisors;
 using System.Text;
 using System.Text.Json;
+using System.Threading;
 using System.Threading.Tasks;
 using System.Web;
 using Microsoft.AspNetCore.Hosting;
@@ -26,6 +29,7 @@ using static Schemata.Authorization.Skeleton.AuthorizationConstants;
 
 namespace Schemata.Authorization.Scim.Integration.Tests;
 
+[Trait("Layer", "Integration")]
 public class ScimApplicationsShould
 {
     private const string ApplicationSchema = "https://github.com/Cyprincess/Schemata/scim/schemas/2.0/Application";
@@ -86,7 +90,7 @@ public class ScimApplicationsShould
 
 
     [Fact]
-    public async Task Dcr_Key_Restrictions_Survive_Scim_Get_And_Put() {
+    public async Task Dcr_Takeover_Requires_Delegation_And_Public_Jwk_Fields_Roundtrip() {
         using var host = new WebAppFactory();
         using var client = Client(host);
         using var rsa = RSA.Create(2048);
@@ -96,8 +100,12 @@ public class ScimApplicationsShould
             grant_types = new[] { GrantTypes.AuthorizationCode }, response_types = new[] { ResponseTypes.Code },
             redirect_uris = new[] { "https://localhost/callback" }, token_endpoint_auth_method = ClientAuthMethods.None,
             id_token_encrypted_response_alg = "RSA-OAEP",
-            jwks = new { keys = new[] { new { kty = "RSA", kid = "restricted", use = "enc", alg = "RSA-OAEP",
-                n = Base64UrlEncoder.Encode(parameters.Modulus!), e = Base64UrlEncoder.Encode(parameters.Exponent!), key_ops = new[] { "verify" } } } },
+            jwks = new { keys = new[] { new Dictionary<string, object?> {
+                ["kty"] = "RSA", ["kid"] = "restricted", ["use"] = "enc", ["alg"] = "RSA-OAEP",
+                ["n"] = Base64UrlEncoder.Encode(parameters.Modulus!), ["e"] = Base64UrlEncoder.Encode(parameters.Exponent!),
+                ["key_ops"] = new[] { "verify" }, ["x5u"] = "https://localhost/keys.pem", ["x5t"] = "certificate",
+                ["x5t#S256"] = "certificate-sha256", ["unknownNativeField"] = "not in the SCIM schema",
+            } } },
         });
         Assert.Equal(HttpStatusCode.Created, registered.StatusCode);
         string id;
@@ -106,12 +114,38 @@ public class ScimApplicationsShould
             id = (await context.Applications.SingleAsync()).Uid.ToString();
         }
         var get = await SendAsync(client, HttpMethod.Get, "/scim/v2/Applications/" + id);
-        Assert.Equal("verify", get.Json().RootElement.GetProperty("jwks")[0].GetProperty("key_ops")[0].GetString());
-        var put = await SendAsync(client, HttpMethod.Put, "/scim/v2/Applications/" + id, get.Json().RootElement);
+        Assert.Equal(HttpStatusCode.OK, get.Status);
+        using var representation = get.Json();
+        var uri = "/scim/v2/Applications/" + id;
+        using var unboundScope = host.Services.CreateScope();
+        await using var unbound = await unboundScope.ServiceProvider.GetRequiredService<IDbContextFactory<AuthorizationScimDbContext>>().CreateDbContextAsync();
+        var key = representation.RootElement.GetProperty("jwks")[0];
+        Assert.Equal("verify", key.GetProperty("key_ops")[0].GetString());
+        Assert.False(key.TryGetProperty("unknownNativeField", out _));
+
+        var denied = await SendAsync(client, HttpMethod.Put, uri, representation.RootElement);
+        Assert.Equal(HttpStatusCode.Forbidden, denied.Status);
+        var delete = await SendAsync(client, HttpMethod.Delete, uri);
+        Assert.Equal(HttpStatusCode.Forbidden, delete.Status);
+        Assert.Empty(await unbound.ProvisioningBindings.AsNoTracking().ToListAsync());
+        Assert.Equal(id, (await unbound.Applications.AsNoTracking().SingleAsync()).Uid.ToString());
+
+        var put = await SendAsync(client, HttpMethod.Put, uri, representation.RootElement, privileged: true);
         Assert.True(put.Status == HttpStatusCode.OK, put.Body);
+        using var reread = (await SendAsync(client, HttpMethod.Get, uri)).Json();
+        foreach (var document in new[] { representation, reread }) {
+            var publicKey = document.RootElement.GetProperty("jwks")[0];
+            Assert.Equal("https://localhost/keys.pem", publicKey.GetProperty("x5u").GetString());
+            Assert.Equal("certificate", publicKey.GetProperty("x5t").GetString());
+            Assert.Equal("certificate-sha256", publicKey.GetProperty("x5tS256").GetString());
+        }
         using var fresh = host.Services.CreateScope();
         await using var freshContext = await fresh.ServiceProvider.GetRequiredService<IDbContextFactory<AuthorizationScimDbContext>>().CreateDbContextAsync();
         var application = await freshContext.Applications.AsNoTracking().SingleAsync();
+        var keySet = await freshContext.Securities.AsNoTracking().SingleAsync(row => row.Parent == application.CanonicalName
+            && row.Kind == SecurityConstants.Kinds.Jwks && row.Status == SecurityConstants.Statuses.Valid);
+        using var native = JsonDocument.Parse(keySet.Value!);
+        Assert.Equal("certificate-sha256", native.RootElement.GetProperty("keys")[0].GetProperty("x5t#S256").GetString());
         await Assert.ThrowsAsync<InvalidOperationException>(() => fresh.ServiceProvider.GetRequiredService<IIdTokenResponseProtector>()
             .ProtectAsync(application, "signed.token.value"));
     }
@@ -131,6 +165,33 @@ public class ScimApplicationsShould
         using var scope = host.Services.CreateScope();
         await using var context = await scope.ServiceProvider.GetRequiredService<IDbContextFactory<AuthorizationScimDbContext>>().CreateDbContextAsync();
         Assert.Empty(context.Applications);
+    }
+
+    [Fact]
+    public async Task Invalid_Display_Url_Rejects_Provisioning_And_Preserves_The_Previous_Value() {
+        using var host = new WebAppFactory();
+        using var client = Client(host);
+        var body = ValidBody();
+        body["logoUri"] = "/relative.png";
+        var invalid = await SendAsync(client, HttpMethod.Post, "/scim/v2/Applications", body);
+        Assert.Equal(HttpStatusCode.BadRequest, invalid.Status);
+        Assert.Equal("invalidValue", invalid.Json().RootElement.GetProperty("scimType").GetString());
+
+        const string valid = "http://localhost/logo.png";
+        body["logoUri"] = valid;
+        var created = await SendAsync(client, HttpMethod.Post, "/scim/v2/Applications", body);
+        Assert.Equal(HttpStatusCode.Created, created.Status);
+        var id = created.Json().RootElement.GetProperty("id").GetString();
+        var uri = "/scim/v2/Applications/" + id;
+        body["logoUri"] = "/relative.png";
+
+        var rejected = await SendAsync(client, HttpMethod.Put, uri, body);
+        Assert.Equal(HttpStatusCode.BadRequest, rejected.Status);
+        Assert.Equal("invalidValue", rejected.Json().RootElement.GetProperty("scimType").GetString());
+
+        var existing = await SendAsync(client, HttpMethod.Get, uri);
+        Assert.Equal(HttpStatusCode.OK, existing.Status);
+        Assert.Equal(valid, existing.Json().RootElement.GetProperty("logoUri").GetString());
     }
 
     [Fact]
@@ -337,9 +398,80 @@ public class ScimApplicationsShould
         Assert.Equal(HttpStatusCode.Forbidden, denied.Status);
         Assert.Equal("Ordinary replace", (await SendAsync(client, HttpMethod.Get, $"/scim/v2/Applications/{id}")).Json().RootElement.GetProperty("clientName").GetString());
 
+        var before = await SnapshotAsync(host);
+        escalation[AuthorizationSchema] = new { permissions = new[] { "e:/Connect/Introspect", "e:/Connect/Admin" } };
+        escalation["externalId"] = "policy-escalation";
+        escalation["jwks"] = PublicKeys("forbidden-policy-key");
+        var forbiddenSubset = await SendAsync(client, HttpMethod.Put, $"/scim/v2/Applications/{id}", escalation, privileged: true);
+        Assert.Equal(HttpStatusCode.Forbidden, forbiddenSubset.Status);
+        Assert.Equal(before, await SnapshotAsync(host));
+
+        escalation[AuthorizationSchema] = new { permissions = new[] { "e:/Connect/Introspect" } };
         var delegated = await SendAsync(client, HttpMethod.Put, $"/scim/v2/Applications/{id}", escalation, privileged: true);
         Assert.Equal(HttpStatusCode.OK, delegated.Status);
         Assert.Equal("e:/Connect/Introspect", delegated.Json().RootElement.GetProperty(AuthorizationSchema).GetProperty("permissions")[0].GetString());
+    }
+
+    [Fact]
+    public async Task Permission_Removal_Is_Authorized_Against_The_Original_Target() {
+        using var host = new WebAppFactory();
+        using var client = Client(host);
+        var body = ValidBody();
+        body["clientName"] = "Protected Application";
+        body[AuthorizationSchema] = new { permissions = new[] { "e:/Connect/Protected" } };
+
+        var created = await SendAsync(client, HttpMethod.Post, "/scim/v2/Applications", body, privileged: true);
+        Assert.Equal(HttpStatusCode.Created, created.Status);
+        using var representation = created.Json();
+        var uri = "/scim/v2/Applications/" + representation.RootElement.GetProperty("id").GetString();
+        var before = await SnapshotAsync(host);
+        var changed = await SendAsync(client, HttpMethod.Patch, uri, new {
+            schemas = new[] { PatchSchema },
+            Operations = new object[] {
+                new { op = "replace", path = "clientName", value = "Unprotected label" },
+                new { op = "remove", path = $"{AuthorizationSchema}:permissions" },
+            },
+        }, privileged: true);
+
+        Assert.Equal(HttpStatusCode.Forbidden, changed.Status);
+        Assert.Equal(before, await SnapshotAsync(host));
+    }
+
+    [Fact]
+    public async Task Rejected_Registration_Response_Leaves_Application_Key_And_Binding_Unchanged() {
+        using var host = new WebAppFactory(configure: services =>
+            services.AddScoped<IRegistrationResponseAdvisor<SchemataApplication>, RejectRegistrationResponse>());
+        using var client = Client(host);
+        var body = ValidBody();
+        body["externalId"] = "original";
+        body["jwks"] = PublicKeys("original-key");
+        var created = await SendAsync(client, HttpMethod.Post, "/scim/v2/Applications", body);
+        Assert.Equal(HttpStatusCode.Created, created.Status);
+        using var representation = created.Json();
+        var id = representation.RootElement.GetProperty("id").GetString();
+        var before = await SnapshotAsync(host);
+
+        body["clientName"] = "Projection rejected";
+        var invalidQuery = await SendAsync(client, HttpMethod.Put, $"/scim/v2/Applications/{id}?attributes=unknownAttribute", body);
+        Assert.Equal(HttpStatusCode.BadRequest, invalidQuery.Status);
+        Assert.Equal(before, await SnapshotAsync(host));
+
+        body["clientName"] = "Response veto";
+        body["externalId"] = "replacement";
+        body["jwks"] = PublicKeys("replacement-key");
+        var rejected = await SendAsync(client, HttpMethod.Put, $"/scim/v2/Applications/{id}", body);
+        Assert.Equal(HttpStatusCode.BadRequest, rejected.Status);
+        Assert.Equal(before, await SnapshotAsync(host));
+    }
+
+    private sealed class RejectRegistrationResponse : IRegistrationResponseAdvisor<SchemataApplication>
+    {
+        public int Order => 0;
+
+        public Task<AdviseResult> AdviseAsync(AdviceContext context, SchemataApplication application,
+            RegistrationResponse response, CancellationToken ct = default) {
+            return Task.FromResult(response.ClientName == "Response veto" ? AdviseResult.Block : AdviseResult.Continue);
+        }
     }
 
     [Fact]
@@ -362,13 +494,15 @@ public class ScimApplicationsShould
 
         var crossDomain = ValidBody();
         crossDomain["clientName"] = "Cross-domain write";
-        var denied = await SendAsync(client, HttpMethod.Put, $"/scim/v2/Applications/{id}", crossDomain, domain: "domain-b");
+        var denied = await SendAsync(client, HttpMethod.Put, $"/scim/v2/Applications/{id}", crossDomain,
+            privileged: true, domain: "domain-b");
         Assert.Equal(HttpStatusCode.Forbidden, denied.Status);
         Assert.Equal("Example Application", (await SendAsync(client, HttpMethod.Get, $"/scim/v2/Applications/{id}")).Json().RootElement.GetProperty("clientName").GetString());
     }
 
     [Theory]
     [InlineData("""[{"kty":"RSA","kid":"private","n":"x","e":"AQAB","d":"private-value"}]""")]
+    [InlineData("""[{"kty":"RSA","kid":"private","n":"x","e":"AQAB","D":"private-value"}]""")]
     [InlineData("""[{"kty":"oct","kid":"symmetric","k":"secret-value"}]""")]
     public async Task Private_Or_Symmetric_Jwks_Is_Rejected_Without_Persistence(string keys) {
         using var host = new WebAppFactory();
@@ -696,7 +830,7 @@ public class ScimApplicationsShould
     }
 
     [Fact]
-    public async Task Unprotected_Host_Allows_Application_Creation_With_Permissions_Without_Authorization_OptIn() {
+    public async Task Missing_General_Gate_Does_Not_Bypass_Permission_Delegation() {
         using var host = new WebAppFactory("Unprotected");
         using var anonymous = host.CreateClient(new() { AllowAutoRedirect = false });
         var body = ValidBody();
@@ -704,9 +838,10 @@ public class ScimApplicationsShould
 
         var created = await SendAsync(anonymous, HttpMethod.Post, "/scim/v2/Applications", body);
 
-        Assert.Equal(HttpStatusCode.Created, created.Status);
-        var json = created.Json();
-        Assert.Equal("e:/Connect/Authorize", json.RootElement.GetProperty(AuthorizationSchema).GetProperty("permissions")[0].GetString());
+        Assert.Equal(HttpStatusCode.Forbidden, created.Status);
+        using var scope = host.Services.CreateScope();
+        await using var database = await scope.ServiceProvider.GetRequiredService<IDbContextFactory<AuthorizationScimDbContext>>().CreateDbContextAsync();
+        Assert.Empty(await database.Applications.ToListAsync());
     }
 
     [Fact]
@@ -787,7 +922,7 @@ public class ScimApplicationsShould
                                     .OrderBy(row => row.Kind).ThenBy(row => row.CreateTime)
                                     .Select(row => $"{row.Kind}|{row.Status}|{row.Value}")
                                     .ToArrayAsync();
-        return $"{application.Uid}|{application.ClientId}|{application.ClientName}|{binding.ExternalId}|{string.Join(";", security)}";
+        return $"{application.Uid}|{application.ClientId}|{application.ClientName}|{binding.ExternalId}|{string.Join(",", application.Permissions ?? [])}|{string.Join(";", security)}";
     }
 
     private static void AssertRedacted(JsonElement root) {
@@ -807,11 +942,15 @@ public class ScimApplicationsShould
         public JsonDocument Json() => JsonDocument.Parse(Body);
     }
 
-    private sealed class WebAppFactory(string environment = "Testing") : WebApplicationFactory<Program>
+    private sealed class WebAppFactory(string environment = "Testing", Action<IServiceCollection>? configure = null)
+        : WebApplicationFactory<Program>
     {
         protected override void ConfigureWebHost(IWebHostBuilder builder) {
             builder.UseEnvironment(environment);
             builder.UseContentRoot(Path.GetDirectoryName(typeof(WebAppFactory).Assembly.Location)!);
+            if (configure is not null) {
+                builder.ConfigureServices(configure);
+            }
         }
     }
 }

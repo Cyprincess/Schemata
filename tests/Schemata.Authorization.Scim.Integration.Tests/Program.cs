@@ -1,5 +1,6 @@
 using System;
 using System.Linq;
+using System.Net;
 using System.Security.Claims;
 using System.ComponentModel.DataAnnotations.Schema;
 using System.Security.Cryptography;
@@ -24,7 +25,10 @@ using Schemata.Authorization.Foundation;
 using Schemata.Authorization.Foundation.Services;
 using Schemata.Authorization.Scim.Integration.Tests;
 using Schemata.Authorization.Scim.Services;
+using Schemata.Authorization.Skeleton.Advisors;
 using Schemata.Authorization.Skeleton.Entities;
+using Schemata.Authorization.Skeleton.Exceptions;
+using Schemata.Authorization.Skeleton.Models;
 using Schemata.Authorization.Skeleton.Services;
 using Schemata.Entity.EntityFrameworkCore;
 using Schemata.Entity.LinqToDB;
@@ -66,6 +70,16 @@ builder.UseSchemata(schema => {
     }
     schema.Services.AddScoped<IAuthenticationContextProvider, TestAuthenticationContextProvider>();
     schema.Services.AddSingleton<IInitialAccessTokenValidator, TestInitialAccessTokenValidator>();
+    if (environment == "ProviderEfCoreVeto") {
+        schema.Services.AddSingleton<ApplicationMutationVeto>();
+        schema.Services.TryAddEnumerable(ServiceDescriptor.Scoped<IRepositoryAddAdvisor<ProviderApplication>, VetoApplicationMutation>());
+        schema.Services.TryAddEnumerable(ServiceDescriptor.Scoped<IRepositoryUpdateAdvisor<ProviderApplication>, VetoApplicationMutation>());
+        schema.Services.TryAddEnumerable(ServiceDescriptor.Scoped<IRepositoryRemoveAdvisor<ProviderApplication>, VetoApplicationMutation>());
+    }
+    if (environment == "ProviderEfCoreRegistrationVeto") {
+        schema.Services.TryAddEnumerable(ServiceDescriptor.Scoped<IRegistrationResponseAdvisor<ProviderApplication>, VetoRegistrationResponse>());
+        schema.Services.TryAddEnumerable(ServiceDescriptor.Scoped<IResourceMutationCommittedAdvisor<ProviderApplication>, FailAfterRegistrationCommit>());
+    }
 
     schema.UseMapster().Map<SchemataApplication, SchemataApplication>();
     schema.UseMapster().Map<SchemataScope, SchemataScope>();
@@ -125,6 +139,7 @@ builder.UseSchemata(schema => {
         schema.UseAuthorization<ProviderApplication, SchemataAuthorization, SchemataScope, SchemataSubjectMapping>(options => {
                   options.Issuer = "https://localhost";
                   options.InteractionUri = "https://localhost/interact";
+                  options.RotateRegistrationTokens = environment == "ProviderEfCoreRegistrationVeto";
               })
               .UseAuthorizationCodeFlow()
               .UseRefreshTokenFlow()
@@ -147,6 +162,9 @@ builder.UseSchemata(schema => {
               .UseScim(scim => {
                   if (!unprotected) scim.WithAuthentication().WithAuthorization();
               });
+        if (environment == "Combined") {
+            authorization.UseIdentity<SchemataUser>();
+        }
         if (environment != "WithoutJar") {
             authorization.UseJwtSecuredAuthorizationRequests(options => {
                 options.SigningAlgorithms.Add("RS256");
@@ -278,6 +296,41 @@ namespace Schemata.Authorization.Scim.Integration.Tests
         }
     }
 
+    internal sealed class ApplicationMutationVeto
+    {
+        public bool Delete { get; set; }
+    }
+
+    internal sealed class VetoApplicationMutation(ApplicationMutationVeto veto) :
+        IRepositoryAddAdvisor<ProviderApplication>, IRepositoryUpdateAdvisor<ProviderApplication>, IRepositoryRemoveAdvisor<ProviderApplication>
+    {
+        public int Order => -100;
+
+        public Task<AdviseResult> AdviseAsync(
+            AdviceContext ctx, IRepository<ProviderApplication> repository, ProviderApplication application, MutationOptions options,
+            CancellationToken ct
+        ) => Task.FromResult(application.ClientName == "Vetoed" || veto.Delete ? AdviseResult.Handle : AdviseResult.Continue);
+    }
+
+    internal sealed class VetoRegistrationResponse : IRegistrationResponseAdvisor<ProviderApplication>
+    {
+        public int Order => 0;
+
+        public Task<AdviseResult> AdviseAsync(AdviceContext ctx, ProviderApplication application, RegistrationResponse response, CancellationToken ct)
+            => Task.FromResult(application.ClientName == "Vetoed" ? AdviseResult.Block : AdviseResult.Continue);
+    }
+
+    internal sealed class FailAfterRegistrationCommit : IResourceMutationCommittedAdvisor<ProviderApplication>
+    {
+        public int Order => 0;
+
+        public Func<CancellationToken, Task>? Prepare(ProviderApplication entity, Operations operation) =>
+            entity.ClientName == "Confirmed commit"
+                ? _ => Task.FromException(new OAuthException(OAuthErrors.InvalidToken, "The post-commit observation failed.",
+                    code: (int)HttpStatusCode.Unauthorized))
+                : null;
+    }
+
     internal sealed class FailingBindingAdvisor : IRepositoryAddAdvisor<ScimProvisioningBinding>, IRepositoryUpdateAdvisor<ScimProvisioningBinding>
     {
         public int Order => 0;
@@ -332,8 +385,13 @@ namespace Schemata.Authorization.Scim.Integration.Tests
 
     internal sealed class TestApplicationPermissionAuthorizer(bool denied) : IScimApplicationPermissionAuthorizer
     {
-        public Task<bool> AuthorizeAsync(ClaimsPrincipal principal, CancellationToken ct) {
-            return Task.FromResult(!denied && principal.HasClaim("scim_permissions", "allow"));
+        public Task<bool> AuthorizeAsync(ClaimsPrincipal principal, SchemataApplication application,
+            ScimApplicationChange change, CancellationToken ct) {
+            return Task.FromResult(!denied && principal.HasClaim("scim_permissions", "allow")
+                && (change.Operation == Operations.Create || !string.IsNullOrEmpty(application.ClientId))
+                && principal.HasClaim("scim_domain", change.ProvisioningDomain)
+                && !change.AddedPermissions.Contains("e:/Connect/Admin")
+                && (application.ClientName != "Protected Application" || !change.RemovedPermissions.Contains("e:/Connect/Protected")));
         }
     }
 
@@ -355,7 +413,7 @@ namespace Schemata.Authorization.Scim.Integration.Tests
             var permissions = Request.Headers["X-Test-Permissions"].FirstOrDefault();
             var claims = new[] {
                 new Claim(ClaimTypes.Name, "provisioner"),
-                new Claim("sub", "users/u-1"),
+                new Claim("sub", Request.Headers["X-Test-Subject"].FirstOrDefault() ?? "users/u-1"),
                 new Claim("scim_domain", domain),
             }.Concat(permissions == "allow" ? [new Claim("scim_permissions", "allow")] : [])
              .Concat(permissions == "role" ? [new Claim(Schemata.Abstractions.SchemataConstants.IdentityClaims.Role, "scim.applications.write_permissions")] : []);

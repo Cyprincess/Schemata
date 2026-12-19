@@ -86,8 +86,9 @@ public class SchemataRoleStore<TRole, TRoleClaim, TUserRole> : IRoleClaimStore<T
         ThrowIfDisposed();
         ArgumentNullException.ThrowIfNull(role);
         ArgumentNullException.ThrowIfNull(transaction);
-        await _mutation.CreateAsync(role, transaction, ct);
-        return IdentityResult.Success;
+        return await _mutation.CreateAsync(role, transaction, ct) == MutationResult.Applied
+            ? IdentityResult.Success
+            : IdentityResult.Failed(ErrorDescriber.DefaultError());
     }
 
     public virtual async Task<IdentityResult> UpdateAsync(TRole role, CancellationToken ct = default) {
@@ -117,12 +118,12 @@ public class SchemataRoleStore<TRole, TRoleClaim, TUserRole> : IRoleClaimStore<T
         ArgumentNullException.ThrowIfNull(role);
         ArgumentNullException.ThrowIfNull(transaction);
         try {
-            await _mutation.UpdateAsync(role, transaction, Operations.Update, ct);
+            return await _mutation.UpdateAsync(role, transaction, Operations.Update, ct) == MutationResult.Applied
+                ? IdentityResult.Success
+                : IdentityResult.Failed(ErrorDescriber.DefaultError());
         } catch (AbortedException) {
             return IdentityResult.Failed(ErrorDescriber.ConcurrencyFailure());
         }
-
-        return IdentityResult.Success;
     }
 
     public virtual async Task<IdentityResult> DeleteAsync(TRole role, CancellationToken ct = default) {
@@ -152,12 +153,12 @@ public class SchemataRoleStore<TRole, TRoleClaim, TUserRole> : IRoleClaimStore<T
         ArgumentNullException.ThrowIfNull(role);
         ArgumentNullException.ThrowIfNull(transaction);
         try {
-            await _mutation.DeleteAsync(role, transaction, Operations.Delete, ct);
+            return await _mutation.DeleteAsync(role, transaction, Operations.Delete, ct) == MutationResult.Applied
+                ? IdentityResult.Success
+                : IdentityResult.Failed(ErrorDescriber.DefaultError());
         } catch (AbortedException) {
             return IdentityResult.Failed(ErrorDescriber.ConcurrencyFailure());
         }
-
-        return IdentityResult.Success;
     }
 
     public virtual Task<string> GetRoleIdAsync(TRole role, CancellationToken ct = default) {

@@ -1,3 +1,4 @@
+using System;
 using System.Collections.Generic;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Mvc;
@@ -67,7 +68,7 @@ public sealed class ScimDiscoveryController(
     [AcceptVerbs("POST", "PUT", "PATCH", "DELETE", Route = "ResourceTypes")]
     [AcceptVerbs("POST", "PUT", "PATCH", "DELETE", Route = "ResourceTypes/{id}")]
     [AcceptVerbs("POST", "PUT", "PATCH", "DELETE", Route = "Schemas")]
-    [AcceptVerbs("POST", "PUT", "PATCH", "DELETE", Route = "Schemas/{id}")]
+    [AcceptVerbs("POST", "PUT", "PATCH", "DELETE", Route = "Schemas/{**id}")]
     public IActionResult RejectDiscoveryWrite() {
         return Error(StatusCodes.Status405MethodNotAllowed, detail: "The HTTP method is not supported for this SCIM endpoint.");
     }
@@ -78,7 +79,7 @@ public sealed class ScimDiscoveryController(
         var resources = new List<ScimSchema>(registry.Schemas.Count);
         foreach (var schema in registry.Schemas) {
             resources.Add(schema with {
-                Meta = Meta("Schema", "Schemas", schema.Id),
+                Meta = Meta("Schema", "Schemas", schema.Id is { } id ? Uri.EscapeDataString(id) : null),
             });
         }
 
@@ -87,15 +88,15 @@ public sealed class ScimDiscoveryController(
 
     /// <summary>Returns one installed schema.</summary>
     /// <param name="id">The schema URI.</param>
-    [HttpGet("Schemas/{id}")]
+    [HttpGet("Schemas/{**id}")]
     public IActionResult GetSchema(string id) {
-        var schema = registry.FindSchema(id);
+        var schema = registry.FindSchema(id) ?? registry.FindSchema(Uri.UnescapeDataString(id));
         if (schema is null) {
             return Error(StatusCodes.Status404NotFound, detail: $"Schema '{id}' was not found.");
         }
 
         return Scim(schema with {
-            Meta = Meta("Schema", "Schemas", schema.Id),
+            Meta = Meta("Schema", "Schemas", Uri.EscapeDataString(schema.Id ?? id)),
         });
     }
 

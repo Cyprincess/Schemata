@@ -14,6 +14,43 @@ namespace Schemata.Identity.Integration.Tests;
 [Trait("Layer", "Integration")]
 public class IdentityAssociationsShould
 {
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task Failed_Native_User_Update_Rolls_Back_Membership(bool add) {
+        using var factory = new WebAppFactory();
+        using var client = factory.CreateClient();
+        var user = new SchemataUser { UserName = "membership-user" };
+        const string role = "Membership Role";
+        using (var scope = factory.Services.CreateScope()) {
+            var services = scope.ServiceProvider;
+            var users = services.GetRequiredService<UserManager<SchemataUser>>();
+            Assert.True((await users.CreateAsync(user)).Succeeded);
+            Assert.True((await services.GetRequiredService<RoleManager<SchemataRole>>().CreateAsync(
+                new SchemataRole { DisplayName = role })).Succeeded);
+            if (!add) {
+                Assert.True((await users.AddToRoleAsync(user, role)).Succeeded);
+            }
+        }
+        using (var scope = factory.Services.CreateScope()) {
+            var users = scope.ServiceProvider.GetRequiredService<UserManager<SchemataUser>>();
+            users.UserValidators.Add(new RejectUserUpdate());
+            var result = add ? await users.AddToRoleAsync(user, role) : await users.RemoveFromRoleAsync(user, role);
+            Assert.Contains(result.Errors, error => error.Code == "UserUpdateRejected");
+        }
+
+        using var verification = factory.Services.CreateScope();
+        var manager = verification.ServiceProvider.GetRequiredService<UserManager<SchemataUser>>();
+        Assert.Equal(!add, await manager.IsInRoleAsync(user, role));
+    }
+
+    private sealed class RejectUserUpdate : IUserValidator<SchemataUser>
+    {
+        public Task<IdentityResult> ValidateAsync(UserManager<SchemataUser> manager, SchemataUser user) {
+            return Task.FromResult(IdentityResult.Failed(new IdentityError { Code = "UserUpdateRejected" }));
+        }
+    }
+
     [Fact]
     public async Task Same_User_And_Role_Stores_Read_Current_Detached_Updates() {
         using var factory = new WebAppFactory();

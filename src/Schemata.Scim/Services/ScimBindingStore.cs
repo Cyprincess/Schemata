@@ -15,9 +15,15 @@ public sealed class ScimBindingStore(IRepository<ScimProvisioningBinding> reposi
     public Task<ScimProvisioningBinding?> FindByExternalIdAsync(
         string resourceType, string provisioningDomain, string externalId, CancellationToken ct
     ) {
+        return FindByExternalIdAsync(resourceType, provisioningDomain, externalId, ct, default);
+    }
+
+    private Task<ScimProvisioningBinding?> FindByExternalIdAsync(
+        string resourceType, string provisioningDomain, string externalId, CancellationToken ct, QueryOptions options
+    ) {
         return repository.SingleOrDefaultAsync(q => q.Where(binding => binding.ResourceType == resourceType
                                                                    && binding.ProvisioningDomain == provisioningDomain
-                                                                   && binding.ExternalId == externalId), ct)
+                                                                   && binding.ExternalId == externalId), ct, options)
                        .AsTask();
     }
 
@@ -40,8 +46,14 @@ public sealed class ScimBindingStore(IRepository<ScimProvisioningBinding> reposi
     public async Task<IReadOnlyList<ScimProvisioningBinding>> ListByEntityUidAsync(
         string resourceType, Guid entityUid, CancellationToken ct
     ) {
+        return await ListByEntityUidAsync(resourceType, entityUid, ct, default);
+    }
+
+    private async Task<IReadOnlyList<ScimProvisioningBinding>> ListByEntityUidAsync(
+        string resourceType, Guid entityUid, CancellationToken ct, QueryOptions options
+    ) {
         return await repository.ListAsync(q => q.Where(binding => binding.ResourceType == resourceType
-                                                               && binding.EntityUid == entityUid), ct)
+                                                               && binding.EntityUid == entityUid), ct, options)
                                .ToListAsync(ct);
     }
 
@@ -49,7 +61,7 @@ public sealed class ScimBindingStore(IRepository<ScimProvisioningBinding> reposi
         string resourceType, Guid entityUid, IUnitOfWork transaction, CancellationToken ct
     ) {
         repository.Join(transaction);
-        return ListByEntityUidAsync(resourceType, entityUid, ct);
+        return ListByEntityUidAsync(resourceType, entityUid, ct, new(IgnoreCache: true));
     }
 
     public async Task<IReadOnlyDictionary<Guid, ScimProvisioningBinding>> ListByDomainAsync(
@@ -62,17 +74,22 @@ public sealed class ScimBindingStore(IRepository<ScimProvisioningBinding> reposi
     }
 
     public async Task<IReadOnlyDictionary<Guid, ScimProvisioningBinding>> ListByEntityUidsAsync(
-        string resourceType, string provisioningDomain, IReadOnlyCollection<Guid> entityUids, CancellationToken ct
+        string resourceType, string provisioningDomain, IReadOnlyCollection<Guid> entityUids, CancellationToken ct,
+        IUnitOfWork? transaction = null
     ) {
         if (entityUids.Count == 0) {
             return new Dictionary<Guid, ScimProvisioningBinding>();
         }
 
+        if (transaction is not null) {
+            repository.Join(transaction);
+        }
+
         var uids = entityUids is Guid[] existing ? existing : [.. entityUids];
         var rows = await repository.ListAsync(q => q.Where(binding => binding.ResourceType == resourceType
                                                                    && binding.ProvisioningDomain == provisioningDomain
-                                                                   && uids.Contains(binding.EntityUid)), ct)
-                                   .ToListAsync(ct);
+                                                                   && uids.Contains(binding.EntityUid)), ct,
+            new(IgnoreCache: transaction is not null)).ToListAsync(ct);
         return rows.ToDictionary(binding => binding.EntityUid);
     }
 
@@ -97,7 +114,7 @@ public sealed class ScimBindingStore(IRepository<ScimProvisioningBinding> reposi
         }
 
         repository.Join(transaction);
-        var existing = await FindByExternalIdAsync(resourceType, provisioningDomain, externalId, ct);
+        var existing = await FindByExternalIdAsync(resourceType, provisioningDomain, externalId, ct, new(IgnoreCache: true));
         if (existing is not null && existing.EntityUid != entityUid) {
             throw new ScimProtocolException(409, ScimConstants.Uniqueness,
                 "The externalId is already provisioned in this domain.");

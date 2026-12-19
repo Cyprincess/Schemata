@@ -12,6 +12,7 @@ using Schemata.Entity.Repository;
 using Schemata.Identity.Scim.Services;
 using Schemata.Identity.Skeleton.Entities;
 using Schemata.Identity.Skeleton.Managers;
+using Schemata.Identity.Skeleton.Services;
 using Schemata.Identity.Skeleton.Stores;
 using Schemata.Scim;
 using Schemata.Scim.Entities;
@@ -104,10 +105,14 @@ public sealed class ScimUserHandler<TUser>(
         CancellationToken ct
     ) {
         var domain = await domains.GetDomainAsync(principal, ct);
-        var filter = request.FilterExpression is null ? null : NormalizeFilter(request.FilterExpression);
-        var userNames = new List<string>();
+        ScimFilterExpression? filter;
+        var normalizeUserName = false;
+        try {
+            filter = request.FilterExpression is { } expression ? NormalizeFilter(expression, ref normalizeUserName) : null;
+        } catch (FormatException) {
+            throw new ScimProtocolException(400, ScimConstants.InvalidFilter, "The username filter value is invalid.");
+        }
         var externalIds = new List<string>();
-        ScimFilterPushdown.CollectEqualities(filter, "userName", userNames);
         ScimFilterPushdown.CollectEqualities(filter, "externalId", externalIds);
 
         IReadOnlyDictionary<Guid, ScimProvisioningBinding> domainBindings;
@@ -131,15 +136,8 @@ public sealed class ScimUserHandler<TUser>(
         }
 
         var boundUids = domainBindings.Keys.ToArray();
-        var entities = await repository.ListAsync(query => {
-            query = query.Where(user => boundUids.Contains(user.Uid));
-            foreach (var userName in userNames) {
-                var normalized = userName;
-                query = query.Where(user => user.NormalizedUserName == normalized);
-            }
-
-            return query.OrderBy(user => user.Uid);
-        }, ct).ToListAsync(ct);
+        var entities = await repository.ListAsync(
+            query => query.Where(user => boundUids.Contains(user.Uid)).OrderBy(user => user.Uid), ct).ToListAsync(ct);
         if (entities.Count == 0) {
             return ScimFilterPushdown.EmptyResult(request);
         }
@@ -149,7 +147,9 @@ public sealed class ScimUserHandler<TUser>(
         foreach (var entity in entities) {
             var resource = ScimUserMapper.Map(entity, domainBindings[entity.Uid].ExternalId, groups.GetValueOrDefault(entity.Uid) ?? []);
             if (filter is not null) {
-                var comparison = resource with { UserName = users.NormalizeName(resource.UserName) ?? resource.UserName };
+                var comparison = normalizeUserName
+                    ? resource with { UserName = users.NormalizeName(resource.UserName) ?? resource.UserName }
+                    : resource;
                 var json = ScimProjection.Apply(comparison, Schemas, null, null);
                 if (!ScimFilterEvaluator.Matches(filter, json)) {
                     continue;
@@ -262,9 +262,8 @@ public sealed class ScimUserHandler<TUser>(
 
         var domain = await domains.GetDomainAsync(principal, ct);
         await using var transaction = BeginProvisioning();
-        var binding = await WritableBindingAsync(user, domain, transaction, ct);
+        await WritableBindingAsync(user, domain, transaction, ct);
         ThrowIfFailed(await users.DeleteAsync(user, transaction, ct));
-        await bindings.RemoveAsync(binding, transaction, ct);
 
         await transaction.CommitAsync(ct);
         return true;
@@ -314,21 +313,29 @@ public sealed class ScimUserHandler<TUser>(
         return groupReader.ListAsync(entities, domain, ct);
     }
 
-    private ScimFilterExpression NormalizeFilter(ScimFilterExpression expression) {
-        return expression switch {
-            ScimAttributeExpression attribute when string.Equals(attribute.Path.Name, "userName", StringComparison.OrdinalIgnoreCase)
-                && attribute.Value is JsonValue scalar && scalar.TryGetValue<string>(out var value) => attribute with {
-                Value = JsonValue.Create(attribute.Operator is ScimComparisonOperator.Co or ScimComparisonOperator.Sw or ScimComparisonOperator.Ew
-                    ? Schemata.Identity.Skeleton.Services.UsernameCaseMappedNormalizer.PrepareComparison(value)
-                    : users.NormalizeName(value)),
-            },
-            ScimLogicalExpression logical => logical with {
-                Left = NormalizeFilter(logical.Left),
-                Right = NormalizeFilter(logical.Right),
-            },
-            ScimNotExpression negation => negation with { Operand = NormalizeFilter(negation.Operand) },
-            _ => expression,
-        };
+    private ScimFilterExpression NormalizeFilter(ScimFilterExpression expression, ref bool normalizeUserName) {
+        switch (expression) {
+            case ScimAttributeExpression attribute when attribute.Path.Name == "userName"
+                && attribute.Value is JsonValue scalar && scalar.TryGetValue<string>(out var value):
+                normalizeUserName = true;
+                return attribute with {
+                    Path = attribute.Path with { Attribute = attribute.Path.Attribute with { CaseExact = true } },
+                    Value = JsonValue.Create(users.KeyNormalizer is UsernameCaseMappedNormalizer
+                        && attribute.Operator is (ScimComparisonOperator.Co or ScimComparisonOperator.Sw or ScimComparisonOperator.Ew)
+                        ? UsernameCaseMappedNormalizer.PrepareComparison(value)
+                        : users.NormalizeName(value)),
+                };
+            case ScimLogicalExpression logical:
+                var left = NormalizeFilter(logical.Left, ref normalizeUserName);
+                var right = NormalizeFilter(logical.Right, ref normalizeUserName);
+                return ReferenceEquals(left, logical.Left) && ReferenceEquals(right, logical.Right)
+                    ? logical : logical with { Left = left, Right = right };
+            case ScimNotExpression negation:
+                var operand = NormalizeFilter(negation.Operand, ref normalizeUserName);
+                return ReferenceEquals(operand, negation.Operand) ? negation : negation with { Operand = operand };
+            default:
+                return expression;
+        }
     }
 
     private static async Task<T> GuardAsync<T>(Func<Task<T>> operation) {
