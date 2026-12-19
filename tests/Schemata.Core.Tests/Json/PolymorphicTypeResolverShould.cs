@@ -1,6 +1,8 @@
 using System;
 using System.Collections.Generic;
+using System.IO;
 using System.Reflection;
+using System.Reflection.Emit;
 using System.Runtime.Loader;
 using System.Text.Json;
 using System.Text.Json.Serialization.Metadata;
@@ -29,8 +31,11 @@ public class PolymorphicTypeResolverShould
         Assert.Equal("snapshot", detail.Value);
     }
 
-    [Fact]
-    public async Task Cold_Singleton_Waits_For_Initial_Discovery_And_Retains_Derived_Type() {
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    [Trait("Layer", "Integration")]
+    public async Task First_Resolver_RoundTrips_A_Type_Loaded_During_Discovery(bool warm) {
         var context = new AssemblyLoadContext(null);
         var common = context.LoadFromAssemblyPath(typeof(AppDomainTypeCache).Assembly.Location);
         var enumerate = common.GetType(typeof(AppDomainTypeCache).FullName!, true)!
@@ -39,6 +44,9 @@ public class PolymorphicTypeResolverShould
         var getResolver = common.GetType(typeof(PolymorphicTypeResolver).FullName!, true)!
                                 .GetProperty(nameof(PolymorphicTypeResolver.Instance))!.GetMethod!
                                 .CreateDelegate<Func<IJsonTypeInfoResolver>>();
+        if (warm) {
+            Assert.Contains(typeof(string), enumerate());
+        }
         var scope = "Plugins.P" + Guid.NewGuid().ToString("N");
         var dependency = scope + ".Dependency";
         var plugin = TypeDiscoveryAssembly.Load(context, scope + ".Plugin", scope, ["Derived"], dependency);
@@ -47,28 +55,43 @@ public class PolymorphicTypeResolverShould
         var loaderEntered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         context.Resolving += ResolveDependency;
 
+        var detailName = scope + ".LateDetail";
         var discovery = Task.Run(enumerate);
-        Task<string>? serialize = null;
+        Task<(string Discriminator, string Value)>? roundTrip = null;
         try {
             await loaderEntered.Task.WaitAsync(timeout);
+
+            var derived = LoadLateDetail(detailName);
+            var original = Assert.IsAssignableFrom<LateContract>(Activator.CreateInstance(derived));
+            original.Value = "late";
+
+            if (warm) {
+                var preceding = await Task.Run(enumerate).WaitAsync(timeout);
+                Assert.Contains(typeof(string), preceding);
+                Assert.DoesNotContain(derived, preceding);
+            }
+
             var readerStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-            serialize = Task.Factory.StartNew(() => {
+            roundTrip = Task.Factory.StartNew(() => {
                 readerStarted.SetResult();
                 var options = new JsonSerializerOptions { TypeInfoResolver = getResolver() };
-                return JsonSerializer.Serialize<ProbeContract>(new ProbeDetail { Value = "cold" }, options);
+                var json = JsonSerializer.Serialize(original, options);
+                using var document = JsonDocument.Parse(json);
+                var discriminator = document.RootElement.GetProperty("@type").GetString()!;
+                var result = Assert.IsAssignableFrom<LateContract>(JsonSerializer.Deserialize<LateContract>(json, options));
+                Assert.IsType(derived, result);
+                return (discriminator, result.Value);
             }, CancellationToken.None, TaskCreationOptions.LongRunning, TaskScheduler.Default);
             await readerStarted.Task.WaitAsync(timeout);
 
-            Assert.NotSame(serialize, await Task.WhenAny(serialize, Task.Delay(TimeSpan.FromSeconds(1))));
+            Assert.NotSame(roundTrip, await Task.WhenAny(roundTrip, Task.Delay(TimeSpan.FromSeconds(1))));
         } finally {
             release.Set();
-            await discovery.WaitAsync(timeout);
             context.Resolving -= ResolveDependency;
+            await discovery.WaitAsync(timeout);
         }
 
-        var json = await serialize.WaitAsync(timeout);
-        Assert.Contains("\"@type\":\"quality-probe\"", json);
-        Assert.Contains("\"Value\":\"cold\"", json);
+        Assert.Equal((detailName, "late"), await roundTrip.WaitAsync(timeout));
 
         Assembly? ResolveDependency(AssemblyLoadContext sender, AssemblyName name) {
             if (name.Name != dependency) {
@@ -78,11 +101,32 @@ public class PolymorphicTypeResolverShould
             Assert.DoesNotContain(enumerate(), type => type.Assembly == plugin);
             loaderEntered.SetResult();
             if (!release.Wait(timeout)) {
-                throw new TimeoutException("Initial discovery was not released.");
+                throw new TimeoutException("Type discovery was not released.");
             }
 
             return TypeDiscoveryAssembly.Load(sender, dependency, scope, ["Base"]);
         }
+    }
+
+    private static Type LoadLateDetail(string name) {
+        var builder = new PersistedAssemblyBuilder(new AssemblyName(name), typeof(object).Assembly);
+        var module = builder.DefineDynamicModule(name);
+        var type = module.DefineType(name, TypeAttributes.Public | TypeAttributes.Sealed, typeof(LateContract));
+        type.SetCustomAttribute(new CustomAttributeBuilder(
+            typeof(PolymorphicAttribute).GetConstructor([typeof(Type)])!, [typeof(LateContract)],
+            [typeof(PolymorphicAttribute).GetProperty(nameof(PolymorphicAttribute.Name))!], [name]));
+        type.DefineDefaultConstructor(MethodAttributes.Public);
+        type.CreateType();
+
+        using var image = new MemoryStream();
+        builder.Save(image);
+        image.Position = 0;
+        return AssemblyLoadContext.Default.LoadFromStream(image).GetType(name, true)!;
+    }
+
+    public class LateContract
+    {
+        public string Value { get; set; } = string.Empty;
     }
 
     public interface ProbeContract

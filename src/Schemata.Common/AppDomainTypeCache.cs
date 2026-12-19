@@ -30,6 +30,13 @@ public static class AppDomainTypeCache
     public static IEnumerable<Type> GetAllTypes() { return TypeIndex.Refresh().ExportedTypes; }
 
     /// <summary>
+    ///     Captures a read-only snapshot after pending type discovery is published. Assemblies that
+    ///     cannot be reflected remain eligible for discovery on subsequent calls.
+    /// </summary>
+    /// <exception cref="InvalidOperationException">Called from within type discovery.</exception>
+    public static IEnumerable<Type> CaptureTypes() { return TypeIndex.Refresh(waitForPublication: true).ExportedTypes; }
+
+    /// <summary>
     ///     Resolves a type by full or assembly-qualified name, discovering late-loaded assemblies
     ///     on a cache miss. The first indexed type retains its unqualified name when names collide.
     /// </summary>
@@ -166,7 +173,7 @@ public static class AppDomainTypeCache
     {
         private static readonly object PublicationLock = new();
         private static readonly object DiscoveryLock = new();
-        private static readonly AsyncLocal<InitialDiscovery?> InitialScope = new();
+        private static readonly AsyncLocal<Discovery?> DiscoveryScope = new();
 
         private static volatile Snapshot _snapshot = new(
             ImmutableDictionary<string, Type>.Empty, ImmutableDictionary<string, Type>.Empty, [], [], [], -1);
@@ -206,60 +213,61 @@ public static class AppDomainTypeCache
             }
         }
 
-        public static Snapshot Refresh() {
+        public static Snapshot Refresh(bool waitForPublication = false) {
             var start = _snapshot;
-            if (start.Generation < 0) {
-                return Initialize();
-            }
-            if (start.Generation == Volatile.Read(ref _loadGeneration) && start.IncompleteAssemblies.IsEmpty) {
+            if (IsCurrent(start)) {
                 return start;
             }
 
-            if (Monitor.IsEntered(DiscoveryLock) || !Monitor.TryEnter(DiscoveryLock)) {
+            // A loader callback can reenter discovery through a flowed execution context.
+            if (DiscoveryScope.Value is { IsActive: true } || Monitor.IsEntered(DiscoveryLock)) {
+                if (waitForPublication) {
+                    throw new InvalidOperationException("Cannot capture a type snapshot from within type discovery.");
+                }
+
+                return start;
+            }
+
+            if (waitForPublication || start.Generation < 0) {
+                Monitor.Enter(DiscoveryLock);
+            } else if (!Monitor.TryEnter(DiscoveryLock)) {
                 return _snapshot;
             }
 
             try {
-                return Discover();
+                var current = _snapshot;
+                if (IsCurrent(current)) {
+                    return current;
+                }
+
+                var scope = new Discovery();
+                DiscoveryScope.Value = scope;
+                try {
+                    return Discover();
+                } finally {
+                    scope.IsActive = false;
+                    DiscoveryScope.Value = null;
+                }
             } finally {
                 Monitor.Exit(DiscoveryLock);
             }
         }
 
-        private static Snapshot Initialize() {
-            // A loader callback can recurse into the cache, including through a flowed execution
-            // context. Only independent cold readers wait for the first complete publication.
-            if (InitialScope.Value is { IsActive: true }) {
-                return _snapshot;
-            }
-
-            lock (DiscoveryLock) {
-                if (_snapshot.Generation >= 0) {
-                    return _snapshot;
-                }
-
-                var scope = new InitialDiscovery();
-                InitialScope.Value = scope;
-                try {
-                    return Discover();
-                } finally {
-                    scope.IsActive = false;
-                    InitialScope.Value = null;
-                }
-            }
+        private static bool IsCurrent(Snapshot snapshot) {
+            return snapshot.Generation == Volatile.Read(ref _loadGeneration) && snapshot.IncompleteAssemblies.IsEmpty;
         }
 
         private static Snapshot Discover() {
             var start = _snapshot;
             var assemblies = start.Assemblies.ToBuilder();
-            var attempted = new HashSet<Assembly>();
             var additions = new List<Type>();
             var incomplete = ImmutableList.CreateBuilder<Assembly>();
             long generation;
             do {
                 generation = Volatile.Read(ref _loadGeneration);
+                incomplete.Clear();
                 foreach (var assembly in AppDomain.CurrentDomain.GetAssemblies()) {
-                    if (assembly.IsDynamic || assemblies.Contains(assembly) || !attempted.Add(assembly)) {
+                    if (assembly.IsDynamic || assemblies.Contains(assembly)) {
                         continue;
                     }
 
@@ -300,7 +308,7 @@ public static class AppDomainTypeCache
             }
         }
 
-        private sealed class InitialDiscovery
+        private sealed class Discovery
         {
             public volatile bool IsActive = true;
         }

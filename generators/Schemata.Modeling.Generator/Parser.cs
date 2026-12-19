@@ -235,7 +235,7 @@ internal static partial class Parser
                 return (EquatableArray<PointerOption>)builder.MoveToImmutable();
             });
 
-        // ── Use ───────────────────────────────────────────────────────
+        // ── Interface contracts ────────────────────────────────────────
 
         var contract = Deferred<string>();
         var typeArguments = Between(Terms.Char('<'), Separated(comma, contract), Terms.Char('>'))
@@ -556,7 +556,7 @@ internal static partial class Parser
         // ── Name list (for inheritance) ──────────────────────────────────
 
         var colon = Terms.Char(':');
-        var bases = colon.SkipAnd(Separated(comma, QualifiedName)).Optional();
+        var bases = colon.SkipAnd(names).Optional();
 
         // ── Trait ────────────────────────────────────────────────────────
 

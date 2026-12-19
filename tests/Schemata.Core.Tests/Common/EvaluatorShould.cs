@@ -51,11 +51,12 @@ public class EvaluatorShould
 
     [Fact]
     public void PartialEval_WithPrimitiveArithmetic_FoldsToConstant() {
-        Expression<Func<int>> expr = () => 3 + 4 * 2;
+        var seed = 4;
+        Expression<Func<int>> expr = () => 3 + seed * 2;
 
-        var result = Evaluator.PartialEval(expr);
+        var result = Assert.IsAssignableFrom<LambdaExpression>(Evaluator.PartialEval(expr));
 
-        var constant = Assert.IsAssignableFrom<ConstantExpression>(((LambdaExpression)result!).Body);
+        var constant = Assert.IsAssignableFrom<ConstantExpression>(result.Body);
         Assert.Equal(11, constant.Value);
     }
 

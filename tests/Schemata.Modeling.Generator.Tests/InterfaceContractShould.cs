@@ -33,6 +33,45 @@ public class InterfaceContractShould
         Assert.Equal("generated:generated:1", Execute(compilation));
     }
 
+    [Theory]
+    [InlineData("Trait Marker { string first } Trait IMarker { string second }")]
+    [InlineData("Trait IMarker { string second } Trait Marker { string first }")]
+    [Trait("Layer", "Integration")]
+    public void Prefer_Exact_Local_Names_And_Compile_Nested_Generic_Contracts_In_Both_Base_Forms(string traits) {
+        var (compilation, result) = Generate("Namespace Consumer\n" + traits + "\n" + """
+            Trait Exact : IMarker, Contracts.Outer<System.Int32>.IValue<System.String?[]> { }
+            Trait Transit { Use Exact }
+            Entity Based : Transit, Marker, Contracts.Outer<System.Int32>.IValue<System.String?[]> { }
+            Entity Used { Use IIMarker, ITransit, Marker, Contracts.Outer<System.Int32>.IValue<System.String?[]> }
+            """, """
+            #nullable enable
+            namespace Contracts {
+                public class Outer<T> {
+                    public interface IValue<U> { T Number { get; set; } U Items { get; set; } }
+                }
+            }
+            public static class Probe {
+                public static string Run() {
+                    var based = new Consumer.Based { First = "raw", Second = "exact" };
+                    Consumer.IExact exact = based;
+                    Consumer.IIMarker exactMarker = exact;
+                    Contracts.Outer<int>.IValue<string?[]> basedContract = exact;
+                    basedContract.Number = 42;
+                    basedContract.Items = [null, "based"];
+                    var used = new Consumer.Used { First = "marker", Second = "generated" };
+                    Consumer.IIMarker generated = used;
+                    Contracts.Outer<int>.IValue<string?[]> usedContract = used;
+                    usedContract.Items = [null, "used"];
+                    return based.First + ":" + exactMarker.Second + ":" + based.Number + ":" + based.Items[1]
+                        + ":" + used.First + ":" + generated.Second + ":" + used.Items[1];
+                }
+            }
+            """);
+
+        Assert.Empty(result.Diagnostics.Where(diagnostic => diagnostic.Severity == DiagnosticSeverity.Error));
+        Assert.Equal("raw:exact:42:based:marker:generated:used", Execute(compilation));
+    }
+
     [Fact]
     public void Resolve_Identically_Named_Traits_Within_Their_Own_Documents() {
         var (compilation, result) = Generate(
