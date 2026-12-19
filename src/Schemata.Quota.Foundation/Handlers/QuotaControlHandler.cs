@@ -2,9 +2,11 @@ using System.Collections.Generic;
 using System.Security.Claims;
 using System.Threading;
 using System.Threading.Tasks;
+using Microsoft.Extensions.DependencyInjection;
 using Schemata.Abstractions.Advisors;
 using Schemata.Abstractions.Exceptions;
 using Schemata.Messaging.Skeleton;
+using Schemata.Quota.Foundation.Runtime;
 using Schemata.Quota.Skeleton;
 using Schemata.Quota.Skeleton.Control;
 using Schemata.Quota.Skeleton.Entities;
@@ -26,6 +28,7 @@ public sealed class QuotaControlHandler(
         CancellationToken ct = default
     ) {
         var boundary = await BoundaryAsync(request.Principal, request.RequestedSubject, ct);
+        context.ServiceProvider.GetService<QuotaPolicyAdmission>()?.RequireAllowed(request.Charges);
         return await accounting.ReserveAsync(new(boundary.Scope, boundary.Subject, request.OperationId,
             request.Charges, request.ExpiresAt), transaction: null, ct);
     }

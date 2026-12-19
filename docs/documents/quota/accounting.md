@@ -21,6 +21,14 @@ The reservation key is `(Scope, Subject, OperationId)`. The fingerprint covers s
 
 A matching replay returns the stored reservation's current state and current persisted account views, without charging again. A mismatched fingerprint for the same key reports `AlreadyExists`. A concurrency error from an overlapping first insert can still reach the caller; the reserve path does not automatically retry a lost race.
 
+## Policy identity
+
+`SchemataQuotaAccount.PolicyFingerprint` records the policy definition used to initialize
+the account. Reusing the same account key with a different policy fingerprint fails with
+`FAILED_PRECONDITION`, including for a new operation ID. Choose a new policy version for a
+different definition. [Remote policy admission](transports.md#activation-and-trust-boundary)
+is a separate opt-in check before accounting.
+
 ## Transactions and concurrency
 
 Standalone reserve and settlement own a serializable unit of work. Enlisted calls join the supplied unit of work without changing its isolation level. The repository store joins all five repositories, uses the loaded account and reservation concurrency stamps, and requires an applied result for writes that return a mutation outcome. Item and ledger inserts use `AddRangeAsync`, which does not expose per-row outcomes. Avoid advisors that suppress writes to these records.

@@ -144,6 +144,142 @@ public sealed class QuotaPersistenceShould
         Assert.Equal(QuotaReservationState.Released, (await fixture.ReservationAsync(first.Uid))?.State);
     }
 
+    [Theory]
+    [MemberData(nameof(QuotaExpiryShould.Providers), MemberType = typeof(QuotaExpiryShould))]
+    public async Task Reuse_Accounting_For_Independent_Reservations_And_Settlements(QuotaProvider provider) {
+        await using var fixture = new QuotaProviderFixture(provider, configure: services => {
+            services.AddScoped<ReservationPermission>();
+            services.AddScoped<IRepositoryAddAdvisor<SchemataQuotaReservation>, RequireReservationPermission>();
+        });
+        await fixture.InitializeAsync();
+        using var scope = fixture.CreateScope();
+        scope.ServiceProvider.GetRequiredService<ReservationPermission>().Granted = true;
+        var accounting = scope.ServiceProvider.GetRequiredService<IQuotaAccounting>();
+        var request = QuotaProviderFixture.Request("commit", amount: 3, limit: 5);
+        var reserved = await accounting.ReserveAsync(request);
+        var commit = new QuotaSettlementRequest(null, new("subject"), reserved.Uid);
+        Assert.Equal(QuotaReservationState.Committed, (await accounting.CommitAsync(commit)).State);
+        Assert.Equal(reserved.Uid, (await accounting.ReserveAsync(request)).Uid);
+        Assert.Equal(QuotaReservationState.Committed, (await accounting.CommitAsync(commit)).State);
+
+        var release = request with { OperationId = "release" };
+        await Assert.ThrowsAsync<Schemata.Abstractions.Exceptions.QuotaExceededException>(() => accounting.ReserveAsync(release).AsTask());
+        release = QuotaProviderFixture.Request("release", amount: 2, limit: 5);
+        var other = await accounting.ReserveAsync(release);
+        var settlement = new QuotaSettlementRequest(null, new("subject"), other.Uid);
+        Assert.Equal(QuotaReservationState.Released, (await accounting.ReleaseAsync(settlement)).State);
+        Assert.Equal(QuotaReservationState.Released, (await accounting.ReserveAsync(release)).State);
+
+        var balance = Assert.Single(await fixture.AccountsAsync());
+        Assert.Equal(3, balance.Committed);
+        Assert.Equal(0, balance.Reserved);
+        Assert.Collection((await fixture.LedgerAsync()).OrderBy(row => row.Kind),
+            row => {
+                Assert.Equal(reserved.Uid, row.ReservationUid);
+                Assert.Equal(QuotaSettlementKind.Commit, row.Kind);
+                Assert.Equal(3, row.Amount);
+            },
+            row => {
+                Assert.Equal(other.Uid, row.ReservationUid);
+                Assert.Equal(QuotaSettlementKind.Release, row.Kind);
+                Assert.Equal(2, row.Amount);
+            });
+    }
+
+    [Theory]
+    [InlineData(QuotaProvider.EntityFrameworkCore, false)]
+    [InlineData(QuotaProvider.EntityFrameworkCore, true)]
+    [InlineData(QuotaProvider.LinqToDb, false)]
+    [InlineData(QuotaProvider.LinqToDb, true)]
+    public async Task Ledger_Veto_Rolls_Back_All_Settlement_Writes(QuotaProvider provider, bool borrowed) {
+        var veto = new RejectSecondAdd<SchemataQuotaLedgerEntry>();
+        await using var fixture = new QuotaProviderFixture(provider, configure: services =>
+            services.AddSingleton<IRepositoryAddAdvisor<SchemataQuotaLedgerEntry>>(veto));
+        await fixture.InitializeAsync();
+        var reservation = await fixture.ReserveAsync(MultiMetricRequest());
+        using var scope = fixture.CreateScope();
+        var accounting = scope.ServiceProvider.GetRequiredService<IQuotaAccounting>();
+        var settle = new QuotaSettlementRequest(null, new("subject"), reservation.Uid);
+
+        if (borrowed) {
+            await using var transaction = scope.ServiceProvider.GetRequiredService<IRepository<SchemataQuotaAccount>>()
+                .Begin(IsolationLevel.Unspecified);
+            await Assert.ThrowsAsync<Schemata.Abstractions.Exceptions.FailedPreconditionException>(
+                () => accounting.CommitAsync(settle, transaction).AsTask());
+            await transaction.RollbackAsync();
+        } else {
+            await Assert.ThrowsAsync<Schemata.Abstractions.Exceptions.FailedPreconditionException>(
+                () => accounting.CommitAsync(settle).AsTask());
+        }
+
+        Assert.Equal(QuotaReservationState.Pending, (await fixture.ReservationAsync(reservation.Uid))?.State);
+        Assert.Equal(new long[] { 2, 3 }, (await fixture.AccountsAsync()).OrderBy(row => row.Metric).Select(row => row.Reserved));
+        Assert.All(await fixture.AccountsAsync(), row => Assert.Equal(0, row.Committed));
+        Assert.Empty(await fixture.LedgerAsync());
+
+        Assert.Equal(QuotaReservationState.Committed, (await accounting.CommitAsync(settle)).State);
+        Assert.Equal(new long[] { 2, 3 }, (await fixture.LedgerAsync()).OrderBy(row => row.Amount).Select(row => row.Amount));
+    }
+
+    [Theory]
+    [MemberData(nameof(QuotaExpiryShould.Providers), MemberType = typeof(QuotaExpiryShould))]
+    public async Task Item_Veto_Rolls_Back_All_Reservation_Writes(QuotaProvider provider) {
+        var veto = new RejectSecondAdd<SchemataQuotaReservationItem>();
+        await using var fixture = new QuotaProviderFixture(provider, configure: services =>
+            services.AddSingleton<IRepositoryAddAdvisor<SchemataQuotaReservationItem>>(veto));
+        await fixture.InitializeAsync();
+        using var scope = fixture.CreateScope();
+        var accounting = scope.ServiceProvider.GetRequiredService<IQuotaAccounting>();
+        var request = MultiMetricRequest();
+
+        await Assert.ThrowsAsync<Schemata.Abstractions.Exceptions.FailedPreconditionException>(
+            () => accounting.ReserveAsync(request).AsTask());
+
+        Assert.Empty(await fixture.AccountsAsync());
+        Assert.Empty(await fixture.ReservationsAsync());
+        Assert.Empty(await fixture.LedgerAsync());
+        var items = scope.ServiceProvider.GetRequiredService<IRepository<SchemataQuotaReservationItem>>();
+        var segments = scope.ServiceProvider.GetRequiredService<IRepository<SchemataQuotaSegment>>();
+        Assert.Equal(0, await items.CountAsync<SchemataQuotaReservationItem>(null));
+        Assert.Equal(0, await segments.CountAsync<SchemataQuotaSegment>(null));
+
+        var retried = await accounting.ReserveAsync(request);
+        var persisted = await fixture.ReservationAsync(retried.Uid);
+        Assert.NotNull(persisted);
+        Assert.Equal(new long[] { 2, 3 }, persisted.Items.OrderBy(item => item.Metric).Select(item => item.Amount));
+    }
+
+    private static QuotaReservationRequest MultiMetricRequest() {
+        var request = QuotaProviderFixture.Request("multi", amount: 2, algorithm: QuotaConstants.Algorithms.SlidingWindow);
+        return request with { Charges = [request.Charges[0], request.Charges[0] with { Metric = new("tokens"), Amount = 3 }] };
+    }
+
+    private sealed class ReservationPermission
+    {
+        public bool Granted { get; set; }
+    }
+
+    private sealed class RequireReservationPermission(ReservationPermission permission) : IRepositoryAddAdvisor<SchemataQuotaReservation>
+    {
+        public int Order => AdviceAddValidation.DefaultOrder + 1;
+
+        public Task<AdviseResult> AdviseAsync(AdviceContext ctx, IRepository<SchemataQuotaReservation> repository,
+            SchemataQuotaReservation entity, MutationOptions options, CancellationToken ct) {
+            return Task.FromResult(permission.Granted ? AdviseResult.Continue : AdviseResult.Block);
+        }
+    }
+
+    private sealed class RejectSecondAdd<TEntity> : IRepositoryAddAdvisor<TEntity> where TEntity : class
+    {
+        private int _calls;
+        public int Order => AdviceAddValidation.DefaultOrder + 1;
+
+        public Task<AdviseResult> AdviseAsync(AdviceContext ctx, IRepository<TEntity> repository,
+            TEntity entity, MutationOptions options, CancellationToken ct) {
+            return Task.FromResult(Interlocked.Increment(ref _calls) == 2 ? AdviseResult.Block : AdviseResult.Continue);
+        }
+    }
+
     private sealed class InPlaceAlgorithm : IQuotaAlgorithm
     {
         public void ValidatePolicy(QuotaPolicy policy) {

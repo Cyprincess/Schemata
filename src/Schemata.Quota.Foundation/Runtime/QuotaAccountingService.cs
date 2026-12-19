@@ -17,7 +17,6 @@ using Schemata.Scheduling.Skeleton;
 namespace Schemata.Quota.Foundation.Runtime;
 
 public sealed class QuotaAccountingService(
-    IQuotaStore store,
     QuotaReservationSettlement settlement,
     IServiceProvider services,
     TimeProvider time,
@@ -35,21 +34,27 @@ public sealed class QuotaAccountingService(
         if (string.IsNullOrWhiteSpace(request.OperationId)) throw new InvalidArgumentException();
         var charges = Canonicalize(request.Charges);
         var algorithms = new IQuotaAlgorithm[charges.Count];
+        QuotaPolicy? previous = null;
         for (var i = 0; i < charges.Count; i++) {
             var policy = charges[i].Policy;
-            var algorithm = services.GetRequiredKeyedService<IQuotaAlgorithm>(policy.Algorithm);
+            if (previous is not null && previous.Name == policy.Name && previous.Version == policy.Version && previous != policy) {
+                throw new InvalidArgumentException();
+            }
+
+            previous = policy;
+            var algorithm = services.GetKeyedService<IQuotaAlgorithm>(policy.Algorithm) ?? throw new InvalidArgumentException();
             algorithm.ValidatePolicy(policy);
             algorithm.ValidateReservation(policy, request.ExpiresAt);
             algorithms[i] = algorithm;
         }
         var fingerprint = QuotaRequestFingerprint.Compute(scope, request.Subject, charges, request.ExpiresAt);
+        var store = services.GetRequiredService<IQuotaStore>();
 
         var outcome = await TransactAsync<(QuotaReservationView? View, QuotaExceededException? Rejection)>(store, transaction, async uow => {
             var now = time.GetUtcNow();
             var changes = new QuotaAccountChanges(store);
             var expired = await store.ListExpiredPendingAsync(scope, request.Subject, now, ExpiryBatchSize, ct,
                 preferredOperationId: request.OperationId).ToListAsync(ct);
-            var expiryProgress = await settlement.ExpireBatchAsync(expired, now, changes, ct);
             var existing = expired.Find(row => row.OperationId == request.OperationId)
                         ?? await store.FindReservationAsync(scope, request.Subject, request.OperationId, ct);
             if (existing is not null) {
@@ -57,16 +62,22 @@ public sealed class QuotaAccountingService(
                     throw new AlreadyExistsException();
                 }
 
+                await settlement.ExpireBatchAsync(store, expired, now, changes, ct);
                 await changes.SaveAsync(ct);
                 return (await settlement.ViewAsync(existing, changes, ct), null);
             }
 
             var accepted = new (QuotaAccountChanges.AccountChange Change, Guid AllocationUid, QuotaDecision Decision)[charges.Count];
+            for (var i = 0; i < charges.Count; i++) {
+                accepted[i].Change = await changes.ForChargeAsync(scope, request.Subject, charges[i], algorithms[i], now, ct);
+            }
+
+            var expiryProgress = await settlement.ExpireBatchAsync(store, expired, now, changes, ct);
             List<(QuotaCharge Charge, QuotaDecision Decision)>? rejected = null;
             for (var i = 0; i < charges.Count; i++) {
                 var charge = charges[i];
                 var algorithm = algorithms[i];
-                var change = await changes.ForChargeAsync(scope, request.Subject, charge, algorithm, now, ct);
+                var change = accepted[i].Change;
                 var allocationUid = Guid.NewGuid();
                 var decision = change.Evaluate(algorithm, charge, now, allocationUid);
                 if (!decision.Allowed) {
@@ -160,17 +171,14 @@ public sealed class QuotaAccountingService(
         int count;
         do {
             ct.ThrowIfCancellationRequested();
-            count = await InScopeAsync(async provider => {
-                var batchStore = provider.GetRequiredService<IQuotaStore>();
-                var batchSettlement = provider.GetRequiredService<QuotaReservationSettlement>();
-                return await TransactAsync(batchStore, null, async _ => {
-                    var batch = await batchStore.ListExpiredPendingAsync(null, null, now, ExpiryBatchSize, ct).ToListAsync(ct);
-                    var changes = new QuotaAccountChanges(batchStore);
-                    var progress = await batchSettlement.ExpireBatchAsync(batch, now, changes, ct);
-                    await changes.SaveAsync(ct);
-                    return progress;
-                }, ct);
-            });
+            var store = services.GetRequiredService<IQuotaStore>();
+            count = await TransactAsync(store, null, async _ => {
+                var batch = await store.ListExpiredPendingAsync(null, null, now, ExpiryBatchSize, ct).ToListAsync(ct);
+                var changes = new QuotaAccountChanges(store);
+                var progress = await settlement.ExpireBatchAsync(store, batch, now, changes, ct);
+                await changes.SaveAsync(ct);
+                return progress;
+            }, ct);
             settled += count;
         } while (count == ExpiryBatchSize);
         return settled;
@@ -186,8 +194,8 @@ public sealed class QuotaAccountingService(
             throw new InvalidArgumentException();
         }
 
-        return await InScopeAsync(async provider =>
-            await provider.GetRequiredService<IQuotaStore>().ListLedgerAsync(query, ct).ToListAsync(ct));
+        var store = services.GetRequiredService<IQuotaStore>();
+        return await store.ListLedgerAsync(query, ct).ToListAsync(ct);
     }
 
     private async ValueTask<QuotaReservationView> SettleAsync(
@@ -210,21 +218,16 @@ public sealed class QuotaAccountingService(
         QuotaScope? expectedScope = null,
         QuotaSubject? expectedSubject = null
     ) {
+        var store = services.GetRequiredService<IQuotaStore>();
         return TransactAsync(store, transaction, async _ =>
-            await settlement.SettleAsync(reservationUid, kind, ct, expectedScope, expectedSubject) ?? throw new NotFoundException(),
-            ct, async () => await InScopeAsync<QuotaReservationView?>(async provider => {
-                var currentStore = provider.GetRequiredService<IQuotaStore>();
+            await settlement.SettleAsync(store, reservationUid, kind, ct, expectedScope, expectedSubject) ?? throw new NotFoundException(),
+            ct, async () => {
+                var currentStore = services.GetRequiredService<IQuotaStore>();
                 var reservation = await currentStore.GetReservationAsync(reservationUid, ct);
                 if (reservation is null || reservation.State == QuotaReservationState.Pending) return null;
                 QuotaReservationSettlement.RequireBoundary(reservation, expectedScope, expectedSubject);
-                return await provider.GetRequiredService<QuotaReservationSettlement>()
-                                     .ViewAsync(reservation, new QuotaAccountChanges(currentStore), ct);
-            }));
-    }
-
-    private async Task<TResult> InScopeAsync<TResult>(Func<IServiceProvider, Task<TResult>> run) {
-        var scope = services.GetRequiredService<IServiceScopeFactory>().CreateAsyncScope();
-        return await WithCleanupAsync(() => run(scope.ServiceProvider), scope.DisposeAsync);
+                return await settlement.ViewAsync(reservation, new QuotaAccountChanges(currentStore), ct);
+            });
     }
 
     private static async Task<TResult> TransactAsync<TResult>(
@@ -256,18 +259,6 @@ public sealed class QuotaAccountingService(
         }
 
         await owned.DisposeAsync();
-        return result;
-    }
-
-    private static async Task<TResult> WithCleanupAsync<TResult>(Func<Task<TResult>> run, Func<ValueTask> dispose) {
-        TResult result;
-        try {
-            result = await run();
-        } catch (Exception error) {
-            await DisposeAfterFailureAsync(dispose, error);
-            throw;
-        }
-        await dispose();
         return result;
     }
 
@@ -333,7 +324,7 @@ public sealed class QuotaAccountingService(
         }
 
         var error = new QuotaExceededException(violations);
-        if (retry is { } value) (error.Details ??= []).Add(new RetryInfoDetail { RetryDelay = value < TimeSpan.Zero ? TimeSpan.Zero : value });
+        if (RetryInfoDetail.IsRepresentable(retry)) (error.Details ??= []).Add(new RetryInfoDetail { RetryDelay = retry });
         return error;
     }
 }

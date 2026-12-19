@@ -85,12 +85,53 @@ public class QuotaConcurrencyShould
 
     [Theory]
     [MemberData(nameof(Providers))]
+    public async Task Reject_A_Conflicting_Policy_Version_Without_Writing_Even_In_The_Caller_Transaction(QuotaProvider provider) {
+        await using var fixture = new QuotaProviderFixture(provider);
+        await fixture.InitializeAsync();
+        var original = QuotaProviderFixture.Request("original", amount: 2, expiresAt: fixture.Clock.GetUtcNow().AddMinutes(1));
+        var first = await fixture.ReserveAsync(original);
+        fixture.Clock.Advance(TimeSpan.FromMinutes(2));
+        var charge = Assert.Single(original.Charges);
+
+        foreach (var conflicting in new[] {
+            charge.Policy with { Limit = 11 },
+            charge.Policy with { Algorithm = QuotaConstants.Algorithms.SlidingWindow },
+            charge.Policy with { Period = TimeSpan.FromMinutes(2) },
+            charge.Policy with { Burst = 11 },
+        }) {
+            using var scope = fixture.CreateScope();
+            var store = scope.ServiceProvider.GetRequiredService<IQuotaStore>();
+            var accounting = scope.ServiceProvider.GetRequiredService<IQuotaAccounting>();
+            await using var transaction = store.Begin(IsolationLevel.Unspecified);
+            var request = original with { OperationId = "conflicting", Charges = [charge with { Policy = conflicting }] };
+
+            await Assert.ThrowsAsync<FailedPreconditionException>(() => accounting.ReserveAsync(request, transaction).AsTask());
+            await transaction.CommitAsync();
+        }
+
+        var reservation = Assert.Single(await fixture.ReservationsAsync());
+        Assert.Equal(first.Uid, reservation.Uid);
+        Assert.Equal(QuotaReservationState.Pending, reservation.State);
+        Assert.Equal(2, Assert.Single(await fixture.AccountsAsync()).Reserved);
+        Assert.Empty(await fixture.LedgerAsync());
+
+        var nextVersion = original with {
+            OperationId = "next-version", Charges = [charge with { Policy = charge.Policy with { Version = 2, Limit = 11 } }],
+            ExpiresAt = null,
+        };
+        var next = await fixture.ReserveAsync(nextVersion);
+        Assert.Equal(9, Assert.Single(next.Accounts).Available);
+        Assert.Equal(2, (await fixture.AccountsAsync()).Count);
+    }
+
+    [Theory]
+    [MemberData(nameof(Providers))]
     public async Task Roll_Back_Every_Metric_When_One_Charge_Overflows(QuotaProvider provider) {
         await using var fixture = new QuotaProviderFixture(provider);
         await fixture.InitializeAsync();
         var request = new QuotaReservationRequest(null, new("subject"), "atomic", [
             new(new("requests", 1, QuotaConstants.Algorithms.FixedWindow, 10, TimeSpan.FromMinutes(1), 10), new("calls"), 4),
-            new(new("requests", 1, QuotaConstants.Algorithms.FixedWindow, 5, TimeSpan.FromMinutes(1), 5), new("tokens"), 6),
+            new(new("tokens", 1, QuotaConstants.Algorithms.FixedWindow, 5, TimeSpan.FromMinutes(1), 5), new("tokens"), 6),
         ], null);
 
         var error = await Assert.ThrowsAsync<QuotaExceededException>(() => fixture.ReserveAsync(request).AsTask());
@@ -179,7 +220,7 @@ public class QuotaConcurrencyShould
         var accounting = scope.ServiceProvider.GetRequiredService<IQuotaAccounting>();
         var request = new QuotaReservationRequest(null, new("subject"), "enlisted-atomic", [
             new(new("requests", 1, QuotaConstants.Algorithms.FixedWindow, 10, TimeSpan.FromMinutes(1), 10), new("calls"), 4),
-            new(new("requests", 1, QuotaConstants.Algorithms.FixedWindow, 5, TimeSpan.FromMinutes(1), 5), new("tokens"), 6),
+            new(new("tokens", 1, QuotaConstants.Algorithms.FixedWindow, 5, TimeSpan.FromMinutes(1), 5), new("tokens"), 6),
         ], null);
         var transaction = store.Begin(IsolationLevel.Unspecified);
         await using (transaction) {

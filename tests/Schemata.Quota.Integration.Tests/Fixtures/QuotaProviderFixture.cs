@@ -81,7 +81,7 @@ public sealed class QuotaProviderFixture : IAsyncLifetime
         }
 
         if (_contended) {
-            services.AddScoped<IQuotaStore>(provider => new ContendedQuotaStore(
+            services.AddTransient<IQuotaStore>(provider => new ContendedQuotaStore(
                 new RepositoryQuotaStore(
                     provider.GetRequiredService<IRepository<SchemataQuotaAccount>>(),
                     provider.GetRequiredService<IRepository<SchemataQuotaSegment>>(),

@@ -35,23 +35,34 @@ internal sealed class QuotaAccountChanges(IQuotaStore store)
         QuotaScope scope, QuotaSubject subject, QuotaCharge charge, IQuotaAlgorithm algorithm,
         DateTimeOffset now, CancellationToken ct
     ) {
-        if (_byKey.TryGetValue((scope.Value, subject.Value, charge.Metric.Value, charge.Policy.Name, charge.Policy.Version),
-            out var loaded)) return loaded;
+        var policy = charge.Policy;
+        var fingerprint = QuotaRequestFingerprint.ComputePolicy(policy);
+        if (_byKey.TryGetValue((scope.Value, subject.Value, charge.Metric.Value, policy.Name, policy.Version), out var loaded)) {
+            RequirePolicy(loaded.Account, fingerprint);
+            return loaded;
+        }
 
-        var account = await store.FindAccountAsync(scope, subject, charge.Metric, charge.Policy.Name, charge.Policy.Version, ct);
+        var account = await store.FindAccountAsync(scope, subject, charge.Metric, policy.Name, policy.Version, ct);
         if (account is null) {
             return Track(new() {
                 Uid = Guid.NewGuid(), Scope = scope.Value, Subject = subject.Value, Metric = charge.Metric.Value,
-                PolicyName = charge.Policy.Name, PolicyVersion = charge.Policy.Version,
-                Available = algorithm.ComputeInitialAvailable(charge.Policy), WindowStart = now,
+                PolicyName = policy.Name, PolicyVersion = policy.Version, PolicyFingerprint = fingerprint,
+                Available = algorithm.ComputeInitialAvailable(policy), WindowStart = now,
             }, isNew: true);
         }
 
+        RequirePolicy(account, fingerprint);
         var change = Track(account);
         var segments = await store.ListSegmentsAsync([account.Uid], ct).ToListAsync(ct);
         segments.Sort(static (left, right) => left.StartTime.CompareTo(right.StartTime));
         change.LoadSegments(segments);
         return change;
+    }
+
+    private static void RequirePolicy(SchemataQuotaAccount account, string fingerprint) {
+        if (!string.Equals(account.PolicyFingerprint, fingerprint, StringComparison.Ordinal)) {
+            throw new FailedPreconditionException();
+        }
     }
 
     internal AccountChange ForItem(SchemataQuotaReservation reservation, SchemataQuotaReservationItem item) {
@@ -96,7 +107,8 @@ internal sealed class QuotaAccountChanges(IQuotaStore store)
         internal QuotaDecision Evaluate(IQuotaAlgorithm algorithm, QuotaCharge charge, DateTimeOffset now, Guid allocationUid) {
             var account = IsNew ? Account : new SchemataQuotaAccount {
                 Uid = Account.Uid, Scope = Account.Scope, Subject = Account.Subject, Metric = Account.Metric,
-                PolicyName = Account.PolicyName, PolicyVersion = Account.PolicyVersion, Timestamp = Account.Timestamp,
+                PolicyName = Account.PolicyName, PolicyVersion = Account.PolicyVersion,
+                PolicyFingerprint = Account.PolicyFingerprint, Timestamp = Account.Timestamp,
                 CreateTime = Account.CreateTime, UpdateTime = Account.UpdateTime, Committed = Account.Committed,
                 Reserved = Account.Reserved, Available = Account.Available, WindowStart = Account.WindowStart,
             };

@@ -16,6 +16,8 @@ public class SchemataQuotaAccount : IIdentifier, IConcurrency, ITimestamp
     public virtual string Metric { get; set; } = string.Empty;
     public virtual string PolicyName { get; set; } = string.Empty;
     public virtual int PolicyVersion { get; set; }
+    /// <summary>Canonical policy fingerprint bound to this account's policy version.</summary>
+    public virtual string PolicyFingerprint { get; set; } = string.Empty;
     public virtual long Committed { get; set; }
     public virtual long Reserved { get; set; }
     public virtual decimal Available { get; set; }

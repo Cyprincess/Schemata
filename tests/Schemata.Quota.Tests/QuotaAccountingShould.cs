@@ -59,6 +59,32 @@ public class QuotaAccountingShould
     }
 
     [Fact]
+    public async Task Reject_An_Unknown_Algorithm_Before_Beginning_A_Transaction() {
+        var store = new Mock<IQuotaStore>(MockBehavior.Strict);
+        await using var services = CreateServices(store, new StaticScopeResolver(new("scope")));
+
+        var error = await Assert.ThrowsAsync<InvalidArgumentException>(() =>
+            services.GetRequiredService<IQuotaAccounting>().ReserveAsync(Request(algorithm: "unknown")).AsTask());
+
+        Assert.Equal("INVALID_ARGUMENT", error.Status);
+        store.Verify(value => value.Begin(It.IsAny<System.Data.IsolationLevel>()), Times.Never);
+    }
+
+    [Fact]
+    public async Task Reject_Conflicting_Policies_For_One_Version_In_A_Single_Request() {
+        var store = new Mock<IQuotaStore>(MockBehavior.Strict);
+        await using var services = CreateServices(store, new StaticScopeResolver(new("scope")));
+        var request = Request();
+        var charge = Assert.Single(request.Charges);
+        request = request with { Charges = [charge, new(charge.Policy with { Limit = 15 }, new("tokens"), 1)] };
+
+        await Assert.ThrowsAsync<InvalidArgumentException>(() =>
+            services.GetRequiredService<IQuotaAccounting>().ReserveAsync(request).AsTask());
+
+        store.Verify(value => value.Begin(It.IsAny<System.Data.IsolationLevel>()), Times.Never);
+    }
+
+    [Fact]
     public async Task Require_Concurrency_Expiry_Before_Beginning_A_Transaction() {
         var store = new Mock<IQuotaStore>(MockBehavior.Strict);
         await using var services = CreateServices(store, new StaticScopeResolver(new("scope")));
@@ -340,7 +366,9 @@ public class QuotaAccountingShould
     private static SchemataQuotaAccount Account() {
         return new() {
             Uid = Guid.NewGuid(), Scope = "scope", Subject = "subject", Metric = "calls",
-            PolicyName = "requests", PolicyVersion = 1, Available = 10, WindowStart = DateTimeOffset.UtcNow,
+            PolicyName = "requests", PolicyVersion = 1,
+            PolicyFingerprint = QuotaRequestFingerprint.ComputePolicy(Request().Charges[0].Policy),
+            Available = 10, WindowStart = DateTimeOffset.UtcNow,
             Timestamp = Guid.NewGuid(), CreateTime = DateTime.UtcNow, UpdateTime = DateTime.UtcNow,
         };
     }

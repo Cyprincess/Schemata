@@ -22,13 +22,16 @@ namespace Schemata.Quota.Grpc.Integration.Tests;
 [Trait("Layer", "Integration")]
 public sealed class QuotaControlGrpcShould
 {
-    private sealed class Factory(string environment = "Testing") : WebApplicationFactory<Program>
+    private sealed class Factory(string environment = "Testing", Action<IServiceCollection>? configure = null)
+        : WebApplicationFactory<Program>
     {
         public List<GrpcChannel> Channels { get; } = [];
         public List<HttpClient> Clients { get; } = [];
 
-        protected override void ConfigureWebHost(IWebHostBuilder builder) =>
+        protected override void ConfigureWebHost(IWebHostBuilder builder) {
             builder.UseEnvironment(environment).UseContentRoot(AppContext.BaseDirectory);
+            if (configure is not null) builder.ConfigureServices(configure);
+        }
 
         protected override void Dispose(bool disposing) {
             if (disposing) {
@@ -87,18 +90,21 @@ public sealed class QuotaControlGrpcShould
         Assert.Equal(QuotaReservationState.Pending, reserved.State);
     }
 
-    [Fact]
-    public async Task Mixed_Transport_Retry_Reuses_State_And_Rejects_Changed_Charges() {
-
-        using var factory = new Factory();
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Mixed_Transport_Retry_Reuses_State_And_Rejects_Changed_Charges(bool grpcFirst) {
+        using var factory = new Factory(configure: services => services.AddQuotaPolicy(new("calls"),
+            new("requests", 1, QuotaConstants.Algorithms.FixedWindow, 10, TimeSpan.FromMinutes(1), 10)));
         using var http = Http(factory, "alice", AllPermissions());
         var grpc = Grpc(factory, http);
+        var firstGrpc = grpcFirst ? await grpc.ReserveAsync(Command("shared", amount: 2)) : null;
         using var firstResponse = await http.PostAsync("/v1/quota:reserve", HttpReservePayload("shared", amount: 2));
         Assert.Equal(HttpStatusCode.OK, firstResponse.StatusCode);
         using var firstBody = JsonDocument.Parse(await firstResponse.Content.ReadAsStringAsync());
         var firstUid = firstBody.RootElement.GetProperty("reservation_uid").GetGuid();
 
-        var second = await grpc.ReserveAsync(Command("shared", amount: 2));
+        var second = firstGrpc ?? await grpc.ReserveAsync(Command("shared", amount: 2));
         Assert.Equal(firstUid.ToString(), second.ReservationUid);
         Assert.Equal(1, await CountReservationItemsAsync(factory, firstUid));
         Assert.Equal(1, await CountReservationsAsync(factory));
@@ -130,6 +136,145 @@ public sealed class QuotaControlGrpcShould
         Assert.Equal(HttpStatusCode.OK, httpLedger.StatusCode);
         using var ledgerBody = JsonDocument.Parse(await httpLedger.Content.ReadAsStringAsync());
         Assert.Equal(2, ledgerBody.RootElement.GetProperty("entries").GetArrayLength());
+    }
+
+    [Fact]
+    public async Task Admission_Rejects_Unapproved_Policies_Metrics_And_Subjects_On_Both_Transports() {
+        using var factory = new Factory(configure: services => services.AddQuotaPolicy(new("calls"),
+            new("requests", 1, QuotaConstants.Algorithms.FixedWindow, 10, TimeSpan.FromMinutes(1), 10)));
+        using var http = Http(factory, "alice", QuotaPolicies.Reserve);
+        var grpc = Grpc(factory, http);
+
+        var changed = Command("grpc-limit", limit: 11);
+        var unknown = Command("grpc-version");
+        unknown.Charges[0].Policy.Version = 2;
+        var wrongMetric = Command("grpc-metric");
+        wrongMetric.Charges[0].Metric = "unregistered";
+        var wrongAlgorithm = Command("grpc-policy-algorithm");
+        wrongAlgorithm.Charges[0].Policy.Algorithm = QuotaConstants.Algorithms.SlidingWindow;
+        foreach (var request in new[] { changed, unknown, wrongMetric, wrongAlgorithm, Command("grpc-subject", requestedSubject: "bob") }) {
+            var error = await Assert.ThrowsAsync<RpcException>(() => grpc.ReserveAsync(request));
+            Assert.Equal(StatusCode.PermissionDenied, error.StatusCode);
+        }
+
+        using var httpLimit = await http.PostAsync("/v1/quota:reserve", HttpReservePayload("http-limit", amount: 1, limit: 11));
+        using var httpVersion = await http.PostAsync("/v1/quota:reserve", HttpReservePayload("http-version", amount: 1, version: 2));
+        using var httpMetric = await http.PostAsync("/v1/quota:reserve", HttpReservePayload("http-metric", amount: 1, metric: "unregistered"));
+        using var httpAlgorithm = await http.PostAsync("/v1/quota:reserve", HttpReservePayload("http-policy-algorithm", amount: 1,
+            algorithm: QuotaConstants.Algorithms.SlidingWindow));
+        using var httpSubject = await http.PostAsync("/v1/quota:reserve", HttpReservePayload("http-subject", amount: 1, requestedSubject: "bob"));
+        Assert.Equal(HttpStatusCode.Forbidden, httpLimit.StatusCode);
+        Assert.Equal(HttpStatusCode.Forbidden, httpVersion.StatusCode);
+        Assert.Equal(HttpStatusCode.Forbidden, httpMetric.StatusCode);
+        Assert.Equal(HttpStatusCode.Forbidden, httpAlgorithm.StatusCode);
+        Assert.Equal(HttpStatusCode.Forbidden, httpSubject.StatusCode);
+        Assert.Equal(0, await CountReservationsAsync(factory));
+        Assert.Empty(await AccountsAsync(factory));
+    }
+
+    [Theory]
+    [InlineData("unregistered", 10)]
+    [InlineData(QuotaConstants.Algorithms.FixedWindow, -1)]
+    public async Task Trusted_Caller_Mode_Rejects_Invalid_Policies_On_Both_Transports(string algorithm, long limit) {
+        using var factory = new Factory();
+        using var http = Http(factory, "alice", QuotaPolicies.Reserve);
+        var grpc = Grpc(factory, http);
+        var request = Command("grpc-invalid", limit: limit);
+        request.Charges[0].Policy.Algorithm = algorithm;
+
+        var grpcError = await Assert.ThrowsAsync<RpcException>(() => grpc.ReserveAsync(request));
+        using var httpError = await http.PostAsync("/v1/quota:reserve", HttpReservePayload("http-invalid", amount: 1,
+            limit: limit, algorithm: algorithm));
+
+        Assert.Equal(StatusCode.InvalidArgument, grpcError.StatusCode);
+        Assert.Equal(HttpStatusCode.BadRequest, httpError.StatusCode);
+        Assert.Equal(0, await CountReservationsAsync(factory));
+        Assert.Empty(await AccountsAsync(factory));
+    }
+
+    [Fact]
+    public async Task New_Operations_Cannot_Change_An_Accounts_Policy_Version_On_Either_Transport() {
+        using var factory = new Factory();
+        using var http = Http(factory, "alice", QuotaPolicies.Reserve);
+        var grpc = Grpc(factory, http);
+        await grpc.ReserveAsync(Command("initial", amount: 2));
+
+        var grpcError = await Assert.ThrowsAsync<RpcException>(() => grpc.ReserveAsync(Command("grpc-changed", limit: 11)));
+        using var httpError = await http.PostAsync("/v1/quota:reserve", HttpReservePayload("http-changed", amount: 1,
+            limit: 11));
+
+        Assert.Equal(StatusCode.FailedPrecondition, grpcError.StatusCode);
+        Assert.Equal(HttpStatusCode.PreconditionFailed, httpError.StatusCode);
+        Assert.Equal(1, await CountReservationsAsync(factory));
+        Assert.Equal(2, Assert.Single(await AccountsAsync(factory)).Reserved);
+    }
+
+    [Theory]
+    [InlineData(2L, 172800L, "2.00:00:00")]
+    [InlineData(30_000L, 2_592_000_000L, "30000.00:00:00")]
+    [InlineData(11_000_000L, null, null)]
+    public async Task Tells_Both_Transports_About_Capacity_And_Only_Representable_Retry(
+        long burst, long? expectedSeconds, string? expectedJsonDelay
+    ) {
+        var period = TimeSpan.FromDays(1);
+        using var factory = new Factory(configure: services => {
+            services.AddSingleton<TimeProvider, FixedQuotaTime>();
+            services.AddQuotaPolicy(new("calls"), new("requests", 1, QuotaConstants.Algorithms.TokenBucket, 1, period, burst));
+        });
+        using var http = Http(factory, "alice", QuotaPolicies.Reserve);
+        var grpc = Grpc(factory, http);
+        _ = await grpc.ReserveAsync(Request("full"));
+
+        var error = await Assert.ThrowsAsync<RpcException>(() => grpc.ReserveAsync(Request("grpc-overflow")));
+        Assert.Equal(StatusCode.ResourceExhausted, error.StatusCode);
+        var status = Google.Rpc.Status.Parser.ParseFrom(error.Trailers.GetValueBytes("grpc-status-details-bin"));
+        var quota = Assert.Single(status.Details, item => item.Is(QuotaFailure.Descriptor)).Unpack<QuotaFailure>();
+        var violation = Assert.Single(quota.Violations);
+        Assert.Equal("scope/alice", violation.Subject);
+        Assert.Equal("calls", violation.QuotaMetric);
+        Assert.Equal("requests:1", violation.QuotaId);
+        var rpcRetries = status.Details.Where(item => item.Is(RetryInfo.Descriptor)).ToArray();
+
+        using var payload = HttpReservePayload("http-overflow", burst, limit: 1, algorithm: QuotaConstants.Algorithms.TokenBucket,
+            period: period, burst: burst);
+        using var rejected = await http.PostAsync("/v1/quota:reserve", payload);
+        Assert.Equal(HttpStatusCode.TooManyRequests, rejected.StatusCode);
+        using var body = JsonDocument.Parse(await rejected.Content.ReadAsStringAsync());
+        var details = body.RootElement.GetProperty("error").GetProperty("details").EnumerateArray().ToArray();
+        var httpQuota = Assert.Single(details, item => item.TryGetProperty("violations", out _));
+        var httpViolation = Assert.Single(httpQuota.GetProperty("violations").EnumerateArray());
+        Assert.Equal(violation.Subject, httpViolation.GetProperty("subject").GetString());
+        Assert.Equal(violation.QuotaMetric, httpViolation.GetProperty("quota_metric").GetString());
+        Assert.Equal(violation.QuotaId, httpViolation.GetProperty("quota_id").GetString());
+        var httpRetries = details.Where(item => item.TryGetProperty("retry_delay", out _)).ToArray();
+
+        if (expectedSeconds is { } seconds) {
+            var retry = Assert.Single(rpcRetries).Unpack<RetryInfo>();
+            Assert.Equal(seconds, retry.RetryDelay.Seconds);
+            Assert.Equal(0, retry.RetryDelay.Nanos);
+            Assert.Equal(expectedJsonDelay, Assert.Single(httpRetries).GetProperty("retry_delay").GetString());
+            Assert.Equal(seconds.ToString(System.Globalization.CultureInfo.InvariantCulture),
+                Assert.Single(rejected.Headers.GetValues("Retry-After")));
+        } else {
+            Assert.Empty(rpcRetries);
+            Assert.Empty(httpRetries);
+            Assert.False(rejected.Headers.Contains("Retry-After"));
+        }
+
+        Assert.Equal(1, await CountReservationsAsync(factory));
+
+        ReserveQuotaCommand Request(string id) {
+            var command = Command(id, amount: burst, limit: 1);
+            command.Charges[0].Policy.Algorithm = QuotaConstants.Algorithms.TokenBucket;
+            command.Charges[0].Policy.Period = period;
+            command.Charges[0].Policy.Burst = burst;
+            return command;
+        }
+    }
+
+    private sealed class FixedQuotaTime : TimeProvider
+    {
+        public override DateTimeOffset GetUtcNow() => new(2026, 1, 5, 12, 0, 0, TimeSpan.Zero);
     }
 
     [Fact]
@@ -269,16 +414,18 @@ public sealed class QuotaControlGrpcShould
     private static SettleQuotaCommand Settle(string uid) => new() { ReservationUid = uid };
 
 
-    private static StringContent HttpReservePayload(string operationId, long amount) {
+    private static StringContent HttpReservePayload(string operationId, long amount, long limit = 10, int version = 1,
+        string metric = "calls", string algorithm = QuotaConstants.Algorithms.FixedWindow, string? requestedSubject = null,
+        TimeSpan? period = null, long burst = 10) {
         var payload = new Dictionary<string, object?> {
             ["operation_id"] = operationId,
+            ["requested_subject"] = requestedSubject,
             ["charges"] = new[] {
                 new {
                     policy = new {
-                        name = "requests", version = 1, algorithm = QuotaConstants.Algorithms.FixedWindow,
-                        limit = 10, period = "00:01:00", burst = 10,
+                        name = "requests", version, algorithm, limit, period = period ?? TimeSpan.FromMinutes(1), burst,
                     },
-                    metric = "calls", amount,
+                    metric, amount,
                 },
             },
         };

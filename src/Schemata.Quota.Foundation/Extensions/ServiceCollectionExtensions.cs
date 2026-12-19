@@ -13,9 +13,23 @@ namespace Microsoft.Extensions.DependencyInjection;
 
 public static class ServiceCollectionExtensions
 {
+    /// <summary>
+    ///     Enables policy admission for remote reservations and accepts this exact policy for the given metric.
+    ///     Call for each allowed policy and metric. Local <see cref="IQuotaAccounting" /> calls are unaffected.
+    /// </summary>
+    /// <param name="services">The service collection.</param>
+    /// <param name="metric">The metric for which the policy is accepted.</param>
+    /// <param name="policy">The policy definition supplied by the application.</param>
+    /// <returns>The service collection.</returns>
+    public static IServiceCollection AddQuotaPolicy(this IServiceCollection services, QuotaMetric metric, QuotaPolicy policy) {
+        services.TryAddScoped<QuotaPolicyAdmission>();
+        services.AddKeyedSingleton(QuotaPolicyAdmission.Key(metric, policy), policy);
+        return services;
+    }
+
     public static IServiceCollection AddSchemataQuotaAccounting(this IServiceCollection services) {
         services.AddInProcessRequestDispatcher();
-        services.TryAddScoped<IQuotaStore, RepositoryQuotaStore>();
+        services.TryAddTransient<IQuotaStore, RepositoryQuotaStore>();
 
         services.TryAddScoped<QuotaReservationSettlement>();
         services.TryAddScoped<IQuotaAccounting, QuotaAccountingService>();

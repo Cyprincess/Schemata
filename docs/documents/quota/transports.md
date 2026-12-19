@@ -17,6 +17,12 @@ Both adapters attach the host principal and dispatch the shared control requests
 
 Commit and release bind the supplied reservation UID to the resolved scope and subject. A nonexistent or out-of-boundary UID produces `NOT_FOUND`. Local trusted accounting calls do not pass through these permission advisors.
 
+To opt in to remote policy admission, call `services.AddQuotaPolicy(metric, policy)` for each
+allowed definition before serving requests. Either transport then rejects a Reserve charge
+with `PERMISSION_DENIED` before accounting unless its full definition matches the registered
+policy for the metric, name, and version. Without this registration there is no policy
+allowlist. Direct `IQuotaAccounting` calls are unaffected; account fingerprint checks still apply.
+
 ## Operations
 
 The gRPC service is `schemata.quota.v1.QuotaControl`. With reflection enabled, the mapped methods are described from the same `QuotaGrpcModel` that backs server marshalling.
@@ -36,9 +42,9 @@ List accepts an optional `metric` and `requested_subject`. The page size default
 
 ## Errors and retry guidance
 
-Quota exhaustion reports `RESOURCE_EXHAUSTED` with the rejected metric violations. When an algorithm supplies a delay, the error includes structured retry guidance. HTTP maps the shared exception to `429` and rounds the delay up for the `Retry-After` header, capped at `Int32.MaxValue` seconds for header parser interoperability. The cap does not shorten the structured delay. This is the delta-seconds form of [RFC 9110 §10.2.3](https://www.rfc-editor.org/rfc/rfc9110.html#section-10.2.3).
+Quota exhaustion reports `RESOURCE_EXHAUSTED` with rejected metric violations. HTTP maps the exception to `429`; the first valid retry delay becomes decimal `Retry-After` seconds rounded up, without `Int32` truncation. See [Error model](../core/error-model.md#http-transport) for omission rules.
 
-The gRPC interceptor packs `google.rpc.QuotaFailure` and, when present, `google.rpc.RetryInfo` into `google.rpc.Status`. Large token-bucket delays can exceed the standard [`google.protobuf.Duration`](https://github.com/protocolbuffers/protobuf/blob/main/src/google/protobuf/duration.proto) range; clients that enforce the standard may reject the retry detail. A capacity error is not a reservation view and has no reservation UID to settle.
+The gRPC interceptor packs `google.rpc.QuotaFailure` and representable `google.rpc.RetryInfo` into `google.rpc.Status`. A capacity error is not a reservation view and has no reservation UID to settle. Retry guidance gives a delay, not permission to repeat an operation whose commit outcome is unknown.
 
 ## Extension points
 

@@ -240,13 +240,11 @@ public sealed class QuotaControlShould
         Assert.Equal(HttpStatusCode.TooManyRequests, response.StatusCode);
         using var body = await JsonAsync(response);
         Assert.Equal("RESOURCE_EXHAUSTED", body.RootElement.GetProperty("error").GetProperty("status").GetString());
-        Assert.NotNull(response.Headers.RetryAfter);
-        Assert.Equal(TimeSpan.FromSeconds(int.MaxValue), response.Headers.RetryAfter.Delta);
-        Assert.Equal(int.MaxValue.ToString(System.Globalization.CultureInfo.InvariantCulture), Assert.Single(response.Headers.GetValues("Retry-After")));
-        var details = body.RootElement.GetProperty("error").GetProperty("details").EnumerateArray();
-        Assert.Single(details, detail => detail.TryGetProperty("retry_delay", out _));
-        var retry = details.Single(detail => detail.TryGetProperty("retry_delay", out _));
-        Assert.Equal(TimeSpan.MaxValue, TimeSpan.Parse(retry.GetProperty("retry_delay").GetString()!, System.Globalization.CultureInfo.InvariantCulture));
+        Assert.Null(response.Headers.RetryAfter);
+        Assert.False(response.Headers.Contains("Retry-After"));
+        var details = body.RootElement.GetProperty("error").GetProperty("details").EnumerateArray().ToArray();
+        Assert.DoesNotContain(details, detail => detail.TryGetProperty("retry_delay", out _));
+        Assert.Single(details, detail => detail.TryGetProperty("violations", out _));
         Assert.Empty(await AccountsAsync(factory));
     }
 
