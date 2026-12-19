@@ -27,7 +27,10 @@ public static class SchemataMappingBuilderExtensions
             var options = sp.GetRequiredService<IOptions<SchemataMappingOptions>>();
             var logging = sp.GetRequiredService<ILoggerFactory>();
 
-            return new MapperConfiguration(mapper => { AutoMapperConfigurator.Configure(mapper, options.Value); }, logging);
+            var config = new MapperConfiguration(mapper => { AutoMapperConfigurator.Configure(mapper, options.Value); }, logging);
+            var masked = new MapperConfiguration(mapper => { AutoMapperConfigurator.Configure(mapper, options.Value, ignoreNulls: false); }, logging);
+            SimpleMapper.RegisterMasked(config, masked);
+            return config;
         });
 
         builder.Schemata.AddFeature<SchemataMappingFeature<SimpleMapper>>();

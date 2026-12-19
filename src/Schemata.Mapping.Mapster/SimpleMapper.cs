@@ -1,4 +1,5 @@
 using System.Collections.Generic;
+using System.Runtime.CompilerServices;
 using Mapster;
 using MapsterMapper;
 using Schemata.Mapping.Foundation;
@@ -11,13 +12,19 @@ namespace Schemata.Mapping.Mapster;
 /// </summary>
 public sealed class SimpleMapper : ISimpleMapper
 {
+    private static readonly ConditionalWeakTable<TypeAdapterConfig, Mapper> MaskedMappers = new();
+
+    private readonly TypeAdapterConfig _config;
     private readonly Mapper _mapper;
 
     /// <summary>
     ///     Initializes a new instance wrapping the given Mapster configuration.
     /// </summary>
     /// <param name="config">The Mapster type adapter configuration.</param>
-    public SimpleMapper(TypeAdapterConfig config) { _mapper = new(config); }
+    public SimpleMapper(TypeAdapterConfig config) {
+        _config = config;
+        _mapper = new(config);
+    }
 
     #region ISimpleMapper Members
 
@@ -36,7 +43,11 @@ public sealed class SimpleMapper : ISimpleMapper
             destination,
             fields,
             (s, d) => SimpleMapperHelper.ReconcileReplacement(_mapper.Map(s, d), d),
-            s => _mapper.Map<TSource, TDestination>(s));
+            s => MaskedMappers.GetValue(_config, static config => {
+                var masked = config.Clone();
+                masked.Default.IgnoreNullValues(false);
+                return new(masked);
+            }).Map<TSource, TDestination>(s));
     }
 
     #endregion

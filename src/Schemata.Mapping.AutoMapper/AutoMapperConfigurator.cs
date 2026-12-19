@@ -16,7 +16,7 @@ public static class AutoMapperConfigurator
 {
     private static readonly MethodInfo MapMethod =
         typeof(AutoMapperConfigurator).GetMethod(nameof(Map), 2, BindingFlags.Static | BindingFlags.NonPublic,
-            null, [typeof(IMapperConfigurationExpression), typeof(IEnumerable<IMapping>)], null)
+            null, [typeof(IMapperConfigurationExpression), typeof(IEnumerable<IMapping>), typeof(bool)], null)
         ?? throw new InvalidOperationException("Missing AutoMapper mapping registration method.");
 
     /// <summary>
@@ -24,14 +24,19 @@ public static class AutoMapperConfigurator
     /// </summary>
     /// <param name="config">The AutoMapper configuration expression.</param>
     /// <param name="options">The Schemata mapping options containing compiled mapping definitions.</param>
+    /// <param name="ignoreNulls">
+    ///     Whether null source members are ignored during merge mapping. Masked projection passes
+    ///     <see langword="false" /> so explicit null leaves overwrite destination property initializers.
+    /// </param>
     /// <returns>The configuration expression for chaining.</returns>
     public static IMapperConfigurationExpression Configure(
         IMapperConfigurationExpression config,
-        SchemataMappingOptions         options
+        SchemataMappingOptions         options,
+        bool                           ignoreNulls = true
     ) {
         foreach (var group in options.Mappings.GroupBy(m => (m.SourceType, m.DestinationType))) {
             var invoke = MapMethod.MakeGenericMethod(group.Key.SourceType, group.Key.DestinationType);
-            invoke.Invoke(null, [config, group]);
+            invoke.Invoke(null, [config, group, ignoreNulls]);
         }
 
         return config;
@@ -39,11 +44,14 @@ public static class AutoMapperConfigurator
 
     private static void Map<TSource, TDestination>(
         IMapperConfigurationExpression config,
-        IEnumerable<IMapping>          mappings
+        IEnumerable<IMapping>          mappings,
+        bool                           ignoreNulls
     ) {
         var setter = config.CreateMap<TSource, TDestination>();
 
-        setter.ForAllMembers(opts => opts.Condition((_, _, srcMember) => srcMember != null));
+        if (ignoreNulls) {
+            setter.ForAllMembers(opts => opts.Condition((_, _, srcMember) => srcMember != null));
+        }
         setter.PreserveReferences();
 
         foreach (var mapping in mappings) {

@@ -2,7 +2,7 @@ namespace Schemata.Mapping.AutoMapper.Integration.Tests.Fixtures;
 
 public sealed class DestinationProfile
 {
-    public string? DisplayName { get; set; }
+    public string? DisplayName { get; set; } = "unset";
 
     public string? Bio { get; set; }
 

@@ -28,6 +28,7 @@ public class MapsterFieldSelectiveShould
                        map.For(d => d.Bio).From(s => s.Bio);
                        map.For(d => d.Locale).From(s => s.Locale);
                    })
+                  .Map<Coordinates, Coordinates>(map => map.For(d => d.Point).From(s => s.Point))
                   .Map<Source, Destination>(map => {
                        map.For(d => d.DisplayName)
                           .From(s => (s.Sex == Sex.Male ? "Mr." : "Ms.") + " " + s.Name);
@@ -63,6 +64,31 @@ public class MapsterFieldSelectiveShould
         Assert.Equal("Old", profile.DisplayName);
         Assert.Equal("Old Bio", profile.Bio);
         Assert.Equal("en", profile.Locale);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void Map_Updates_Selected_Nullable_Struct_Leaf_Without_Replacing_Its_Sibling(bool existing) {
+        var mapper = CreateMapper();
+        var source = new Coordinates { Point = new Point { X = 7, Y = 8 } };
+        var destination = new Coordinates { Point = existing ? new Point { X = 1, Y = 2 } : null };
+
+        mapper.Map(source, destination, ["Point.X"]);
+
+        Assert.Equal(7, destination.Point?.X);
+        Assert.Equal(existing ? 2 : 0, destination.Point?.Y);
+    }
+
+    public sealed class Coordinates
+    {
+        public Point? Point { get; set; }
+    }
+
+    public struct Point
+    {
+        public int X { get; set; }
+        public int Y { get; set; }
     }
 
     [Fact]
