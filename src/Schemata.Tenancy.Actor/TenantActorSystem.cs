@@ -87,13 +87,10 @@ public sealed class TenantActorSystem<TActor>(
         return await runner.RunAsync(context, (provider, _) => ValueTask.FromResult(MessageContexts.Capture(provider)));
     }
 
-    public Task StopAsync(TenantIdentity identity, IServiceProvider invocation, ActorId id) => WithRuntimeAsync(identity, async runtime => {
-        var context = await CaptureAsync(identity);
-        await _runner.RunAsync(context, async (_, token) => {
-            await runtime.StopAsync(id);
-            return true;
-        });
-    });
+    public Task StopAsync(TenantIdentity identity, IServiceProvider invocation, ActorId id) {
+        Validate(identity, invocation);
+        return WithRuntimeAsync(identity, runtime => runtime.StopAsync(id, invocation));
+    }
 
     public Task BeginShutdown() {
         lock (_gate) {

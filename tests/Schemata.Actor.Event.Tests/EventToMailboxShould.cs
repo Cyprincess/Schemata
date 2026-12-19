@@ -49,7 +49,7 @@ public class EventToMailboxShould
         builder.Invoke(services);
 
         await using var root = services.BuildServiceProvider();
-        await using var lifetime = (IActorSystemLifetime)root.GetRequiredService<IActorSystem>();
+        await using var lifetime = root.GetRequiredService<IActorSystemLifetime>();
 
         var @event = new OrderPlaced("order-1");
         await using (var scope = root.CreateAsyncScope()) {
@@ -96,7 +96,7 @@ public class EventToMailboxShould
         builder.Invoke(services);
 
         await using var root = services.BuildServiceProvider();
-        await using var lifetime = (IActorSystemLifetime)root.GetRequiredService<IActorSystem>();
+        await using var lifetime = root.GetRequiredService<IActorSystemLifetime>();
 
         var @event = new OrderPlaced("order-7");
         await using (var scope = root.CreateAsyncScope()) {

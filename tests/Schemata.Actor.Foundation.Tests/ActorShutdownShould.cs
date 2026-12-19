@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
@@ -55,7 +56,7 @@ public class ActorShutdownShould
     public async Task Host_Deadline_Faults_Asks_But_Retains_Running_Turn_Until_Released() {
         using var host = new HostBuilder().ConfigureServices(services => services.AddSchemataActor()).Build();
         await host.StartAsync();
-        var system = (InProcessActorSystem<SchemataActor>)host.Services.GetRequiredService<IActorSystem>();
+        var system = (InProcessActorSystem<SchemataActor>)host.Services.GetRequiredService<IActorSystemLifetime>();
         var gate = new ManualGate();
         var actor = await SpawnActivation(host.Services, system, new("deadline", "one"), new(typeof(GatedActor), [gate]));
         var executing = actor.AskAsync<GateAndWait, string>(host.Services, new()).AsTask();
@@ -143,6 +144,66 @@ public class ActorShutdownShould
     }
 
     private static TaskCompletionSource Signal() => new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+    [Theory]
+    [Trait("Layer", "Integration")]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Failed_Restore_Does_Not_Skip_Release_And_Keeps_Ordered_Failures(bool replacement) {
+        var restore = new InvalidOperationException("restore");
+        var release = new InvalidOperationException("actor release");
+        var cleanup = new InvalidOperationException("scope release");
+        var receive = new InvalidOperationException("restart");
+        var disposeCalls = 0;
+        var startCalls = 0;
+        var failNextRestore = 0;
+        var resource = new Mock<IAsyncDisposable>();
+        resource.Setup(value => value.DisposeAsync()).Throws(cleanup);
+        var propagator = new Mock<IMessageContextPropagator>();
+        propagator.Setup(value => value.RestoreAsync(It.IsAny<IReadOnlyDictionary<string, string?>>(),
+                       It.IsAny<IServiceProvider>(), It.IsAny<CancellationToken>()))
+                  .Returns((IReadOnlyDictionary<string, string?> _, IServiceProvider scope, CancellationToken _) => {
+                      if (Interlocked.Exchange(ref failNextRestore, 0) == 1) {
+                          scope.GetRequiredService<IAsyncDisposable>();
+                          throw restore;
+                      }
+                      return ValueTask.CompletedTask;
+                  });
+        var (system, _, root) = ActorSystemFactory.Create(services => {
+            services.AddSingleton(propagator.Object);
+            services.AddScoped(_ => resource.Object);
+        });
+        await using var provider = (ServiceProvider)root;
+        var actor = new Mock<IActor>();
+        var released = actor.As<IAsyncDisposable>();
+        released.Setup(value => value.DisposeAsync()).Returns(() => {
+            if (Interlocked.Increment(ref disposeCalls) == 1) throw release;
+            return ValueTask.CompletedTask;
+        });
+        actor.Setup(value => value.OnStartedAsync(It.IsAny<IActorContext>())).Returns(() => {
+            if (replacement && Interlocked.Increment(ref startCalls) == 2) Volatile.Write(ref failNextRestore, 1);
+            return ValueTask.CompletedTask;
+        });
+        actor.Setup(value => value.OnStoppedAsync(It.IsAny<IActorContext>())).Returns(() => {
+            if (!replacement) Volatile.Write(ref failNextRestore, 1);
+            return ValueTask.CompletedTask;
+        });
+        actor.Setup(value => value.OnReceiveAsync(It.IsAny<IActorContext>(), It.IsAny<Envelope>())).Throws(receive);
+        actor.Setup(value => value.OnFailedAsync(It.IsAny<IActorContext>(), receive)).Returns(ValueTask.FromResult(true));
+        var activation = await SpawnActivation(root, system, new("restore", "failure"), new(typeof(AsyncForwardActor), [actor.Object]));
+
+        if (replacement) {
+            Assert.Same(receive, await Assert.ThrowsAsync<InvalidOperationException>(
+                () => activation.AskAsync<Increment, int>(root, new()).AsTask().WaitAsync(TimeSpan.FromSeconds(5))));
+        } else {
+            activation.RequestStop(graceful: true);
+        }
+
+        var error = await Assert.ThrowsAsync<AggregateException>(() => activation.Completion.WaitAsync(TimeSpan.FromSeconds(5)));
+        Assert.Equal(new[] { restore, release, cleanup }, error.InnerExceptions);
+        Assert.Equal(replacement ? 2 : 1, disposeCalls);
+        resource.Verify(value => value.DisposeAsync(), Times.Once);
+    }
 
     [Fact]
     public async Task Disposed_Root_Disposes_Synchronous_Actor_Exactly_Once() {

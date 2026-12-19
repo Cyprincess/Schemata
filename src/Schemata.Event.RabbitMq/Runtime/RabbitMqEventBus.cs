@@ -107,7 +107,7 @@ public sealed class RabbitMqEventBus : IEventBus
         var adviceCtx = new AdviceContext(provider);
 
         switch (await Advisor.For<IEventPublishAdvisor>()
-                             .RunAsync(adviceCtx, eventCtx, ct)) {
+                             .RunAsync(adviceCtx, eventCtx, token)) {
             case AdviseResult.Continue:
                 break;
             case AdviseResult.Handle:
@@ -119,13 +119,13 @@ public sealed class RabbitMqEventBus : IEventBus
 
         var observers = provider.GetServices<IEventLifecycleObserver>().ToList();
         foreach (var observer in observers) {
-            await observer.OnPublishedAsync(eventCtx, ct);
+            await observer.OnPublishedAsync(eventCtx, token);
         }
 
         // Publisher confirms hold BasicPublishAsync until the broker accepts the message, so a
         // completed publish is durable.
-        var connection = await _connections.GetConnectionAsync(ct);
-        await using var channel = await connection.CreateChannelAsync(new(true, true), ct);
+        var connection = await _connections.GetConnectionAsync(token);
+        await using var channel = await connection.CreateChannelAsync(new(true, true), token);
 
         var exchange = _options.Value.ExchangeName;
         var body     = Encoding.UTF8.GetBytes(eventCtx.Payload ?? string.Empty);
@@ -137,12 +137,12 @@ public sealed class RabbitMqEventBus : IEventBus
             Headers       = WriteHeaders(message.Items, eventCtx.Correlation),
         };
 
-        await channel.ExchangeDeclareAsync(exchange, _options.Value.ExchangeType, true, cancellationToken: ct);
-        await channel.BasicPublishAsync(exchange, routingKey, true, props, body, ct);
+        await channel.ExchangeDeclareAsync(exchange, _options.Value.ExchangeType, true, cancellationToken: token);
+        await channel.BasicPublishAsync(exchange, routingKey, true, props, body, token);
 
         // The audit observer runs last so the audit row reflects the application observers' outcome.
         foreach (var observer in observers.OrderBy(observer => observer.Order)) {
-            await observer.OnDeliveredAsync(eventCtx, ct);
+            await observer.OnDeliveredAsync(eventCtx, token);
         }
         return true;
         }, ct);

@@ -88,9 +88,10 @@ internal sealed class RabbitMqRequestTransport : IAsyncDisposable
 
         try {
             _replyTypes[correlationId]           = typeof(TResponse);
-            _pendingCancellations[correlationId] = new(replySession, () => {
+            _pendingCancellations[correlationId] = new(replySession, failure => {
                 if (_correlation.Abandon(correlationId)) {
-                    tcs.TrySetCanceled();
+                    if (failure is null) tcs.TrySetCanceled();
+                    else tcs.TrySetException(failure);
                 }
             });
 
@@ -146,6 +147,8 @@ internal sealed class RabbitMqRequestTransport : IAsyncDisposable
             // observes any more.
             if (_correlation.Abandon(correlationId)) {
                 tcs.TrySetCanceled(ct);
+            } else {
+                _ = tcs.Task.Exception;
             }
         }
     }
@@ -169,9 +172,8 @@ internal sealed class RabbitMqRequestTransport : IAsyncDisposable
 
             var connection = await _connections.GetConnectionAsync(ct);
 
-            IChannel?                             channel    = null;
-            AsyncEventingBasicConsumer?           consumer   = null;
-            AsyncEventHandler<ShutdownEventArgs>? onShutdown = null;
+            IChannel? channel = null;
+            ReplySession? createdSession = null;
             try {
                 channel = await connection.CreateChannelAsync(cancellationToken: ct);
                 var replyQueueName = $"reply.{Guid.NewGuid():n}";
@@ -181,35 +183,18 @@ internal sealed class RabbitMqRequestTransport : IAsyncDisposable
                 // binding and no response-side wire name are needed.
                 await channel.QueueDeclareAsync(replyQueueName, false, true, true, cancellationToken: ct);
 
-                consumer = new AsyncEventingBasicConsumer(channel);
+                var consumer = new AsyncEventingBasicConsumer(channel);
+                createdSession = new ReplySession(channel, replyQueueName, consumer, CancelPendingRequests);
                 consumer.ReceivedAsync += HandleReplyAsync;
-
-                ReplySession? createdSession = null;
-                onShutdown = (_, _) => {
-                    if (createdSession is not null && createdSession.TryMarkClosed()) {
-                        CancelPendingRequests(createdSession);
-                    }
-
-                    return Task.CompletedTask;
-                };
-                createdSession = new(channel, replyQueueName, consumer, onShutdown);
-                channel.ChannelShutdownAsync += onShutdown;
+                channel.ChannelShutdownAsync += createdSession.OnShutdown;
+                consumer.UnregisteredAsync += createdSession.OnUnregistered;
 
                 await channel.BasicConsumeAsync(replyQueueName, true, consumer, ct);
                 Volatile.Write(ref _replySession, createdSession);
                 return createdSession;
             } catch {
-                if (consumer is not null) {
-                    consumer.ReceivedAsync -= HandleReplyAsync;
-                }
-
-                if (channel is not null) {
-                    if (onShutdown is not null) {
-                        channel.ChannelShutdownAsync -= onShutdown;
-                    }
-
-                    await DisposeChannelQuietlyAsync(channel);
-                }
+                if (createdSession is not null) DetachReplySession(createdSession);
+                if (channel is not null) await DisposeChannelQuietlyAsync(channel);
 
                 throw;
             }
@@ -273,7 +258,7 @@ internal sealed class RabbitMqRequestTransport : IAsyncDisposable
         }
     }
 
-    private void CancelPendingRequests(ReplySession? session = null) {
+    private void CancelPendingRequests(ReplySession? session = null, Exception? failure = null) {
         foreach (var (key, entry) in _pendingCancellations) {
             if (session is not null && !ReferenceEquals(entry.Session, session)) {
                 continue;
@@ -281,15 +266,19 @@ internal sealed class RabbitMqRequestTransport : IAsyncDisposable
 
             if (_pendingCancellations.TryRemove(key, out var removed)) {
                 _replyTypes.TryRemove(key, out _);
-                removed.Cancel();
+                removed.Cancel(failure);
             }
         }
     }
 
-    private async ValueTask DisposeReplySessionAsync(ReplySession session) {
+    private void DetachReplySession(ReplySession session) {
         session.Consumer.ReceivedAsync       -= HandleReplyAsync;
-        session.Channel.ChannelShutdownAsync -= session.Shutdown;
+        session.Consumer.UnregisteredAsync   -= session.OnUnregistered;
+        session.Channel.ChannelShutdownAsync -= session.OnShutdown;
+    }
 
+    private async ValueTask DisposeReplySessionAsync(ReplySession session) {
+        DetachReplySession(session);
         try {
             await session.Channel.CloseAsync();
         } catch (Exception ex) {
@@ -361,36 +350,32 @@ internal sealed class RabbitMqRequestTransport : IAsyncDisposable
         }
     }
 
-    private readonly record struct PendingCancellation(ReplySession Session, Action Cancel);
+    private readonly record struct PendingCancellation(ReplySession Session, Action<Exception?> Cancel);
 
-    private sealed class ReplySession
+    private sealed class ReplySession(IChannel channel, string queueName, AsyncEventingBasicConsumer consumer,
+        Action<ReplySession, Exception?> retire)
     {
         private int _closed;
 
-        public ReplySession(
-            IChannel                             channel,
-            string                               queueName,
-            AsyncEventingBasicConsumer           consumer,
-            AsyncEventHandler<ShutdownEventArgs> shutdown
-        ) {
-            Channel   = channel;
-            QueueName = queueName;
-            Consumer  = consumer;
-            Shutdown  = shutdown;
+        public IChannel Channel { get; } = channel;
+
+        public string QueueName { get; } = queueName;
+
+        public AsyncEventingBasicConsumer Consumer { get; } = consumer;
+
+        public bool IsActive => Volatile.Read(ref _closed) == 0 && Channel.IsOpen;
+
+        public Task OnShutdown(object sender, ShutdownEventArgs args) {
+            if (Interlocked.Exchange(ref _closed, 1) == 0) retire(this, null);
+            return Task.CompletedTask;
         }
 
-        public IChannel Channel { get; }
-
-        public string QueueName { get; }
-
-        public AsyncEventingBasicConsumer Consumer { get; }
-
-        public AsyncEventHandler<ShutdownEventArgs> Shutdown { get; }
-
-        public bool IsClosed => Volatile.Read(ref _closed) != 0;
-
-        public bool IsActive => !IsClosed && Channel.IsOpen;
-
-        public bool TryMarkClosed() => Interlocked.Exchange(ref _closed, 1) == 0;
+        public Task OnUnregistered(object sender, ConsumerEventArgs args) {
+            if (Interlocked.Exchange(ref _closed, 1) == 0) {
+                retire(this, new InvalidOperationException(
+                    "RabbitMQ cancelled the reply consumer; the remote request outcome is unknown."));
+            }
+            return Task.CompletedTask;
+        }
     }
 }

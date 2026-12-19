@@ -64,8 +64,8 @@ public class TenantReminderShould
         new SchemataTenancyBuilder<SchemataTenant>(services).UseRepositories(builder => {
             builder.Services.AddScoped<IJobExecutionStore<TenantJob, TenantJobExecution>, RepositoryJobExecutionStore<TenantJob, TenantJobExecution>>();
             builder.Services.AddSchemataScheduling<TenantJob, TenantJobExecution>();
-            builder.Services.AddScoped<ActorReminderJob>();
-            builder.Services.AddScoped<IActorReminders, ActorReminders<TenantJob, TenantJobExecution>>();
+            new SchemataActorSchedulingFeature<TenantJob, TenantJobExecution>().ConfigureServices(
+                builder.Services, new(), new(), new ConfigurationBuilder().Build(), null!);
             builder.Services.AddTransient<IRepository<TenantJob>, EfCoreRepository<Database, TenantJob>>();
             builder.Services.AddTransient<IRepository<TenantJobExecution>, EfCoreRepository<Database, TenantJobExecution>>();
             builder.Services.AddScoped<IResourceMutation<TenantJob>, ResourceMutation<TenantJob>>();
@@ -94,10 +94,15 @@ public class TenantReminderShould
         var tenants = root.GetRequiredService<ITenantServiceScopeFactory<SchemataTenant>>();
         foreach (var tenant in new[] { a, b }) {
             await using var scope = await tenants.CreateAsync(new(tenant.Uid));
-            scope.ServiceProvider.GetRequiredService<IScheduledJobRegistry>().Register<ActorReminderJob>();
+            scope.ServiceProvider.GetRequiredService<IScheduledJobRegistry>().Register<ActorReminderJob<TenantJob>>();
             await scope.ServiceProvider.GetRequiredService<IScheduler<TenantJob, TenantJobExecution>>().StartAsync(default);
-            await scope.ServiceProvider.GetRequiredService<IActorReminders>().ScheduleAsync(
-                new("counter", "same"), new Ping(), TimeSpan.FromMinutes(5), "same");
+            var target = new ActorId("counter", "same");
+            var actors = scope.ServiceProvider.GetRequiredService<IActorSystem>();
+            var actor = await actors.GetAsync(target);
+            var context = MessageContexts.Capture(scope.ServiceProvider);
+            var reminder = await actor.AskAsync<Schedule, ActorReminder>(scope.ServiceProvider, new(), context,
+                TimeSpan.FromSeconds(5));
+            Assert.Equal(new ActorReminder(target, "same"), reminder);
         }
         await using (var verify = root.CreateAsyncScope()) {
             var jobs = await verify.ServiceProvider.GetRequiredService<Database>().Set<TenantJob>().ToListAsync();
@@ -112,13 +117,21 @@ public class TenantReminderShould
             var jobs = await scope.ServiceProvider.GetRequiredService<IRepository<TenantJob>>().ListAsync<TenantJob>(null).ToListAsync();
             var scheduler = scope.ServiceProvider.GetRequiredService<IScheduler<TenantJob, TenantJobExecution>>();
             foreach (var job in jobs) {
+                var prior = new JobContext {
+                    Job = job.CanonicalName,
+                    Variables = job.Variables!,
+                    Execution = new TenantJobExecution { ScheduleVersion = job.ScheduleVersion },
+                };
                 job.ScheduleType = ScheduleType.Periodic;
                 job.IntervalTicks = TimeSpan.FromMinutes(5).Ticks;
                 job.AnchorTime = clock.GetUtcNow().UtcDateTime;
-                await scheduler.RescheduleAsync(job, null, default);
+                await scheduler.ScheduleAsync(job, job.Variables, default);
                 Assert.Equal(tenant.Uid, job.TenantUid);
+                await scope.ServiceProvider.GetRequiredService<ActorReminderJob<TenantJob>>().ExecuteAsync(prior, default);
+                await scope.ServiceProvider.GetRequiredService<IActorSystem>().StopAsync(new("counter", "same"));
             }
         }
+        Assert.False(received.Reader.TryRead(out _));
         clock.Advance(TimeSpan.FromMinutes(5));
         foreach (var tenant in new[] { a, b }) {
             await using var scope = await tenants.CreateAsync(new(tenant.Uid));
@@ -149,16 +162,21 @@ public class TenantReminderShould
     }
 
     public sealed record Ping : IMessage;
+    public sealed record Schedule : IRequest<ActorReminder>;
     public sealed class Counter(ChannelWriter<Guid> received) : IActor
     {
         public ValueTask OnStartedAsync(IActorContext context) => ValueTask.CompletedTask;
         public ValueTask OnStoppedAsync(IActorContext context) => ValueTask.CompletedTask;
         public ValueTask<bool> OnFailedAsync(IActorContext context, Exception error) => ValueTask.FromResult(false);
-        public ValueTask OnReceiveAsync(IActorContext context, Envelope envelope) {
-            if (context.Services.GetRequiredService<TenantIdentity>().Uid is not { } uid) {
-                return ValueTask.FromException(new InvalidOperationException("A tenant execution identity is required."));
+        public async ValueTask OnReceiveAsync(IActorContext context, Envelope envelope) {
+            if (envelope.Payload is Schedule) {
+                var reminder = await context.ScheduleAsync(new Ping(), TimeSpan.FromMinutes(5), "same");
+                await context.ReplyAsync(reminder);
+                return;
             }
-            return received.WriteAsync(uid);
+            var uid = context.Services.GetRequiredService<TenantIdentity>().Uid
+                ?? throw new InvalidOperationException("A tenant execution identity is required.");
+            await received.WriteAsync(uid);
         }
     }
     public sealed class Database(DbContextOptions<Database> options) : DbContext(options)

@@ -14,13 +14,10 @@ using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
 using RabbitMQ.Client;
 using RabbitMQ.Client.Events;
-using Schemata.Abstractions.Advisors;
-using Schemata.Advice;
 using Schemata.Entity.Repository;
 using Schemata.Event.Foundation;
 using Schemata.Event.Foundation.Runtime;
 using Schemata.Event.Skeleton;
-using Schemata.Event.Skeleton.Advisors;
 using Schemata.Event.Skeleton.Entities;
 using Schemata.Transport.RabbitMq;
 
@@ -92,6 +89,7 @@ public sealed class RabbitMqConsumerHost : BackgroundService
         IChannel?                                 channel              = null;
         AsyncEventingBasicConsumer?               consumer             = null;
         AsyncEventHandler<BasicDeliverEventArgs>? onReceived           = null;
+        AsyncEventHandler<ConsumerEventArgs>?      onUnregistered       = null;
         AsyncEventHandler<ShutdownEventArgs>?     onChannelShutdown    = null;
         AsyncEventHandler<ShutdownEventArgs>?     onConnectionShutdown = null;
 
@@ -166,6 +164,13 @@ public sealed class RabbitMqConsumerHost : BackgroundService
                 }
             };
             consumer.ReceivedAsync += onReceived;
+            onUnregistered = (_, _) => {
+                if (!ct.IsCancellationRequested) {
+                    sessionEnded.TrySetException(new InvalidOperationException("RabbitMQ cancelled the event consumer."));
+                }
+                return Task.CompletedTask;
+            };
+            consumer.UnregisteredAsync += onUnregistered;
 
             await channel.BasicConsumeAsync(queue, false, consumer, sessionToken);
             onConnected();
@@ -174,8 +179,9 @@ public sealed class RabbitMqConsumerHost : BackgroundService
         } finally {
             sessionCts.Cancel();
 
-            if (consumer is not null && onReceived is not null) {
-                consumer.ReceivedAsync -= onReceived;
+            if (consumer is not null) {
+                if (onReceived is not null) consumer.ReceivedAsync -= onReceived;
+                if (onUnregistered is not null) consumer.UnregisteredAsync -= onUnregistered;
             }
 
             if (channel is not null && onChannelShutdown is not null) {
@@ -227,7 +233,7 @@ public sealed class RabbitMqConsumerHost : BackgroundService
 
         var correlation = EventCorrelationHeaders.Read(ea.BasicProperties.Headers);
         var matched     = new List<SchemataEventSubscription>();
-        await foreach (var sub in subscriptions.ListMatchingAsync(eventTypeName, correlation, ct)) {
+        await foreach (var sub in subscriptions.ListMatchingAsync(eventTypeName, correlation, token)) {
             matched.Add(sub);
         }
 
@@ -260,81 +266,14 @@ public sealed class RabbitMqConsumerHost : BackgroundService
             Correlation   = correlation,
         };
 
-        try {
-            object? invoked;
+        await EventConsumption.RunAsync(provider, eventCtx, async () => {
             try {
-                invoked = genericMethod.Invoke(resolver, [eventInstance, routing, ct]);
-            } catch (TargetInvocationException tie) when (tie.InnerException is not null) {
-                // Reflection wraps a synchronous throw from the resolver method; surface the real
-                // handler failure.
-                ExceptionDispatchInfo.Capture(tie.InnerException).Throw();
-                throw;
+                if (genericMethod.Invoke(resolver, [eventInstance, routing, token]) is Task task) await task;
+            } catch (TargetInvocationException error) when (error.InnerException is not null) {
+                ExceptionDispatchInfo.Capture(error.InnerException).Throw();
             }
-
-            if (invoked is Task task) {
-                await task;
-            }
-
-            eventCtx.Result = true;
-        } catch (Exception ex) {
-            eventCtx.Exception = ex;
-            throw;
-        } finally {
-            // The outcome advisors and observers see is the failure recorded by handler dispatch, if
-            // any; later finalize failures attach to it instead of replacing it.
-            var outcome = eventCtx.Exception;
-            Exception? advisorFailure = null;
-            var consumeAdviceCtx = new AdviceContext(provider);
-            try {
-                switch (await Advisor.For<IEventConsumeAdvisor>()
-                                     .RunAsync(consumeAdviceCtx, eventCtx, ct)) {
-                    case AdviseResult.Continue:
-                    case AdviseResult.Handle:
-                    case AdviseResult.Block:
-                    default:
-                        break;
-                }
-            } catch (Exception ex) {
-                // A throwing advisor joins finalization: every observer still runs, and when the
-                // handler succeeded the advisor failure becomes the recorded outcome.
-                advisorFailure = ex;
-                eventCtx.Exception ??= ex;
-            }
-
-            Exception? observerFailure = null;
-            // Audit-last ordering is enforced here regardless of DI registration order: application
-            // observers run before SchemataEventAuditObserver so the audit record sees their outcome.
-            var observers = provider.GetServices<IEventLifecycleObserver>()
-                                .OrderBy(observer => observer.Order);
-            foreach (var observer in observers) {
-                try {
-                    await observer.OnConsumedAsync(eventCtx, ct);
-                } catch (Exception ex) {
-                    // The audit observer runs last in the enforced audit-last order, so it persists the
-                    // first failure through EventContext.Exception before it escapes to the consumer loop.
-                    if (observerFailure is null) {
-                        observerFailure    = ex;
-                        eventCtx.Exception = ex;
-                    }
-                }
-            }
-
-            // Finalize failures escape without swallowing each other or the original outcome.
-            List<Exception>? finalize = null;
-            if (advisorFailure is not null) (finalize ??= []).Add(advisorFailure);
-            if (observerFailure is not null) (finalize ??= []).Add(observerFailure);
-            if (finalize is not null) {
-                Exception escaped;
-                if (outcome is null) {
-                    escaped = finalize.Count == 1 ? finalize[0] : new AggregateException(finalize);
-                } else {
-                    finalize.Insert(0, outcome);
-                    escaped = new AggregateException(finalize);
-                }
-
-                ExceptionDispatchInfo.Capture(escaped).Throw();
-            }
-        }
+            return true;
+        }, provider.GetServices<IEventLifecycleObserver>(), token);
 
         return true;
         }, ct);

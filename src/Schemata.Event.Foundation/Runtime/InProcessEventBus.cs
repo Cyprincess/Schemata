@@ -93,7 +93,7 @@ public sealed class InProcessEventBus : IEventBus
         var adviceCtx = new AdviceContext(provider);
 
         switch (await Advisor.For<IEventPublishAdvisor>()
-                             .RunAsync(adviceCtx, ctx, ct)) {
+                             .RunAsync(adviceCtx, ctx, token)) {
             case AdviseResult.Continue:
                 break;
             case AdviseResult.Handle:
@@ -104,66 +104,16 @@ public sealed class InProcessEventBus : IEventBus
         }
 
         var observers = provider.GetServices<IEventLifecycleObserver>().ToList();
-        await NotifyPublishedAsync(observers, ctx, ct);
+        await NotifyPublishedAsync(observers, ctx, token);
 
         var subscriptions = provider.GetRequiredService<IRepository<SchemataEventSubscription>>();
         var matched       = new List<SchemataEventSubscription>();
-        await foreach (var sub in subscriptions.ListMatchingAsync(name, ctx.Correlation, ct)) {
+        await foreach (var sub in subscriptions.ListMatchingAsync(name, ctx.Correlation, token)) {
             matched.Add(sub);
         }
 
-        var consumeAdviceCtx = new AdviceContext(provider);
-        try {
-            switch (await Advisor.For<IEventConsumeAdvisor>()
-                                 .RunAsync(consumeAdviceCtx, ctx, ct)) {
-                case AdviseResult.Continue:
-                    try {
-                        // A publish with no subscribers succeeds silently; the consume callbacks are skipped.
-                        if (!await DispatchHandlersAsync(provider, type, @event, matched, ct)) {
-                            return true;
-                        }
-
-                        ctx.Result = true;
-                    } catch (Exception ex) {
-                        // Rethrown below so the audit observer records the failure first.
-                        ctx.Exception = ex;
-                    }
-
-                    break;
-                case AdviseResult.Handle:
-                    ctx.Result ??= true;
-                    break;
-                case AdviseResult.Block:
-                default:
-                    ctx.Exception = new InvalidOperationException("Event consume blocked by advisor.");
-                    break;
-            }
-        } catch (Exception ex) {
-            ctx.Exception ??= ex;
-        }
-
-        // The audit observer runs last so the audit row reflects the application observers' outcome;
-        // every failure is collected so handler and observer exceptions aggregate without loss.
-        var consumeObservers = observers.OrderBy(observer => observer.Order)
-                                        .ToList();
-        List<Exception>? failures = ctx.Exception is { } initial ? [initial] : null;
-        foreach (var observer in consumeObservers) {
-            try {
-                await observer.OnConsumedAsync(ctx, ct);
-            } catch (Exception ex) {
-                (failures ??= []).Add(ex);
-                ctx.Exception ??= ex;
-            }
-        }
-
-        if (failures is { Count: 1 }) {
-            ExceptionDispatchInfo.Capture(failures[0]).Throw();
-        }
-
-        if (failures is { Count: > 1 }) {
-            throw new AggregateException(failures);
-        }
-
+        await EventConsumption.RunAsync(provider, ctx,
+            () => DispatchHandlersAsync(provider, type, @event, matched, token), observers, token);
         return true;
         }, ct);
     }

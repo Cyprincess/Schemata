@@ -168,10 +168,28 @@ public class TenantActorShould
     {
         private int _count;
         private TenantIdentity _identity;
-        public ValueTask OnStartedAsync(IActorContext context) { _identity = context.Services.GetRequiredService<TenantIdentity>(); return ValueTask.CompletedTask; }
-        public ValueTask OnStoppedAsync(IActorContext context) { Assert.Equal(_identity, context.Services.GetRequiredService<TenantIdentity>()); return ValueTask.CompletedTask; }
+        public async ValueTask OnStartedAsync(IActorContext context) {
+            _identity = context.Services.GetRequiredService<TenantIdentity>();
+            await RejectSelfStopAsync(context);
+        }
+
+        public async ValueTask OnStoppedAsync(IActorContext context) {
+            Assert.Equal(_identity, context.Services.GetRequiredService<TenantIdentity>());
+            await RejectSelfStopAsync(context);
+        }
+
         public ValueTask<bool> OnFailedAsync(IActorContext context, Exception error) => ValueTask.FromResult(false);
-        public async ValueTask OnReceiveAsync(IActorContext context, Envelope envelope) { Assert.Equal(_identity, context.Services.GetRequiredService<TenantIdentity>()); observations.Add((_identity.Uid, _count)); await context.ReplyAsync(++_count); }
+
+        public async ValueTask OnReceiveAsync(IActorContext context, Envelope envelope) {
+            Assert.Equal(_identity, context.Services.GetRequiredService<TenantIdentity>());
+            await RejectSelfStopAsync(context);
+            observations.Add((_identity.Uid, _count));
+            await context.ReplyAsync(++_count);
+        }
+
+        private static Task RejectSelfStopAsync(IActorContext context) =>
+            Assert.ThrowsAsync<InvalidOperationException>(() => context.Services.GetRequiredService<IActorSystem>()
+                .StopAsync(context.Self).WaitAsync(TimeSpan.FromSeconds(3)));
         public ValueTask LoadStateAsync(IActorContext context, byte[] state, CancellationToken ct) { _count = BitConverter.ToInt32(state); return ValueTask.CompletedTask; }
         public ValueTask<byte[]?> SaveStateAsync(IActorContext context) => ValueTask.FromResult<byte[]?>(BitConverter.GetBytes(_count));
     }

@@ -36,11 +36,11 @@ public class ActorEntityChoiceShould
         await using var root = services.BuildServiceProvider();
 
         var system = root.GetRequiredService<IActorSystem>();
-        Assert.IsType<InProcessActorSystem<SessionActor>>(system);
+        var lifetime = Assert.IsType<InProcessActorSystem<SessionActor>>(root.GetRequiredService<IActorSystemLifetime>());
 
         var actor = await system.GetAsync(new("recorder", "entity-choice"));
         Assert.Null(await actor.AskAsync<GetReceived, IMessage?>(root, new()));
-        await ((IActorSystemLifetime)system).ShutdownAsync(CancellationToken.None);
+        await lifetime.ShutdownAsync(CancellationToken.None);
     }
 
     public sealed class SessionActor : SchemataActor;

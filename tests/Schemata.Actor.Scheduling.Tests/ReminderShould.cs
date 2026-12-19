@@ -76,7 +76,7 @@ public sealed class ReminderShould
         } finally {
             await dispatcher.StopAsync(CancellationToken.None);
             await scheduler.StopAsync(CancellationToken.None);
-            await ((IActorSystemLifetime)root.GetRequiredService<IActorSystem>()).ShutdownAsync(CancellationToken.None);
+            await root.GetRequiredService<IActorSystemLifetime>().ShutdownAsync(CancellationToken.None);
         }
     }
 
@@ -172,7 +172,7 @@ public sealed class ReminderShould
             Assert.NotEqual(version, current.ScheduleVersion);
         } finally {
             await scheduler.StopAsync(CancellationToken.None);
-            await ((IActorSystemLifetime)root.GetRequiredService<IActorSystem>()).ShutdownAsync(CancellationToken.None);
+            await root.GetRequiredService<IActorSystemLifetime>().ShutdownAsync(CancellationToken.None);
         }
     }
 
@@ -230,6 +230,22 @@ public sealed class ReminderShould
         } finally {
             await scheduler.StopAsync(default);
         }
+    }
+
+    [Fact]
+    [Trait("Layer", "Integration")]
+    public async Task Bridge_Without_A_Scheduler_Rejects_Schedule_And_Cancel() {
+        var services = new ServiceCollection();
+        new SchemataActorSchedulingFeature<SchemataJob, SchemataJobExecution>().ConfigureServices(
+            services, new(), new(), new ConfigurationBuilder().Build(), null!);
+        await using var root = services.BuildServiceProvider();
+        await using var scope = root.CreateAsyncScope();
+        var reminders = scope.ServiceProvider.GetRequiredService<IActorReminders>();
+        var actor = new ActorId("recorder", "missing-scheduler");
+
+        await Assert.ThrowsAsync<FailedPreconditionException>(() =>
+            reminders.ScheduleAsync(actor, new ReminderPayload("never"), TimeSpan.Zero, "reminder"));
+        await Assert.ThrowsAsync<FailedPreconditionException>(() => reminders.CancelAsync(new(actor, "reminder")));
     }
 
     private sealed class ReminderWriteVeto : IRepositoryAddAdvisor<SchemataJob>, IRepositoryUpdateAdvisor<SchemataJob>

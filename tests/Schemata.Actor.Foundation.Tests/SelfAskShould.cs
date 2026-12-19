@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Threading.Tasks;
+using Microsoft.Extensions.DependencyInjection;
 using Schemata.Actor.Foundation.Tests.Fixtures;
 using Schemata.Actor.Skeleton;
 using Schemata.Messaging.Skeleton;
@@ -63,6 +64,42 @@ public class SelfAskShould
         } finally {
             await system.ShutdownAsync(default);
             if (root is IAsyncDisposable disposable) await disposable.DisposeAsync();
+        }
+    }
+
+    [Fact]
+    [Trait("Layer", "Integration")]
+    public async Task Scoped_Host_Facade_Rejects_Self_Stop_In_Receive_And_Lifecycle_Callbacks() {
+        await using var root = new ServiceCollection().AddSchemataActor().BuildServiceProvider();
+        await using var caller = root.CreateAsyncScope();
+        var system = caller.ServiceProvider.GetRequiredService<IActorSystem>();
+        var phases = new List<string>();
+        var actor = await system.SpawnAsync(new("probe", "stop"), new(typeof(StopProbe), [phases]));
+
+        Assert.Equal("alive", await actor.AskAsync<Ping, string>(caller.ServiceProvider, new(),
+            timeout: TimeSpan.FromSeconds(5)));
+        await system.StopAsync(actor.Id).WaitAsync(TimeSpan.FromSeconds(5));
+
+        Assert.Equal(["start", "receive", "stop"], phases);
+    }
+
+    public sealed class StopProbe(List<string> phases) : IActor
+    {
+        public ValueTask OnStartedAsync(IActorContext ctx) => RejectAsync(ctx, "start");
+
+        public ValueTask OnStoppedAsync(IActorContext ctx) => RejectAsync(ctx, "stop");
+
+        public ValueTask<bool> OnFailedAsync(IActorContext ctx, Exception error) => ValueTask.FromResult(false);
+
+        public async ValueTask OnReceiveAsync(IActorContext ctx, Envelope envelope) {
+            await RejectAsync(ctx, "receive");
+            await ctx.ReplyAsync("alive");
+        }
+
+        private async ValueTask RejectAsync(IActorContext ctx, string phase) {
+            var actors = ctx.Services.GetRequiredService<IActorSystem>();
+            await Assert.ThrowsAsync<InvalidOperationException>(() => actors.StopAsync(ctx.Self).WaitAsync(TimeSpan.FromSeconds(3)));
+            phases.Add(phase);
         }
     }
 

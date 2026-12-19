@@ -15,9 +15,10 @@ namespace Schemata.Actor.Scheduling.Features;
 
 /// <summary>
 ///     Registers the <see cref="IActorReminders" /> implementation and its backing
-///     <see cref="ActorReminderJob" />, satisfying <c>Schemata.Actor.Foundation</c>'s
+///     <see cref="ActorReminderJob{TJob}" />, satisfying <c>Schemata.Actor.Foundation</c>'s
 ///     <c>IActorContext.ScheduleAsync</c> once this bridge is installed.
 /// </summary>
+/// <remarks>Register this bridge and its scheduling services in each service boundary that owns reminders.</remarks>
 /// <typeparam name="TJob">The persisted job entity type registered by the host.</typeparam>
 /// <typeparam name="TExecution">The persisted execution entity type registered by the host.</typeparam>
 [DependsOn<SchemataActorFeature>]
@@ -40,7 +41,7 @@ public sealed class SchemataActorSchedulingFeature<TJob, TExecution> : FeatureBa
         IWebHostEnvironment environment
     ) {
         LocalizedMessageFormatter.Register(ActorResources.ResourceManager);
-        services.TryAddSingleton<IActorReminders, ActorReminders<TJob, TExecution>>();
-        services.AddScheduledJob<ActorReminderJob>();
+        services.TryAddScoped<IActorReminders, ActorReminders<TJob, TExecution>>();
+        services.AddScheduledJob<ActorReminderJob<TJob>>();
     }
 }

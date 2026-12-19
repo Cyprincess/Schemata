@@ -95,6 +95,7 @@ internal sealed class RabbitMqRequestConsumerHost : BackgroundService
         IChannel?                            channel              = null;
         AsyncEventingBasicConsumer?          consumer             = null;
         AsyncEventHandler<BasicDeliverEventArgs>? onReceived      = null;
+        AsyncEventHandler<ConsumerEventArgs>? onUnregistered       = null;
         AsyncEventHandler<ShutdownEventArgs>? onChannelShutdown   = null;
         AsyncEventHandler<ShutdownEventArgs>? onConnectionShutdown = null;
 
@@ -157,6 +158,13 @@ internal sealed class RabbitMqRequestConsumerHost : BackgroundService
                 }
             };
             consumer.ReceivedAsync += onReceived;
+            onUnregistered = (_, _) => {
+                if (!ct.IsCancellationRequested) {
+                    sessionEnded.TrySetException(new InvalidOperationException("RabbitMQ cancelled the request consumer."));
+                }
+                return Task.CompletedTask;
+            };
+            consumer.UnregisteredAsync += onUnregistered;
 
             await channel.BasicConsumeAsync(queue, false, consumer, sessionToken);
             onConnected();
@@ -165,8 +173,9 @@ internal sealed class RabbitMqRequestConsumerHost : BackgroundService
         } finally {
             sessionCts.Cancel();
 
-            if (consumer is not null && onReceived is not null) {
-                consumer.ReceivedAsync -= onReceived;
+            if (consumer is not null) {
+                if (onReceived is not null) consumer.ReceivedAsync -= onReceived;
+                if (onUnregistered is not null) consumer.UnregisteredAsync -= onUnregistered;
             }
 
             if (channel is not null && onChannelShutdown is not null) {

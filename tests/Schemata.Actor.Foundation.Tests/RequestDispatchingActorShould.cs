@@ -138,6 +138,82 @@ public class RequestDispatchingActorShould
         }
     }
 
+    [Fact]
+    public async Task Ask_Repeated_Contracts_Resolve_And_Dispose_One_Fresh_Scope_Per_Turn() {
+        var lifetime = new TurnLifetime();
+        var (system, registry, root) = ActorSystemFactory.Create(services => {
+            services.AddScoped(_ => new TurnDependency(lifetime));
+            services.AddKeyedScoped<IRequestHandler<ScopedCredit, CreditReceipt>>("selected",
+                (services, _) => new ScopedHandler(services.GetRequiredService<TurnDependency>()));
+            services.AddKeyedScoped<IRequestHandler<ScopedLabel, LabelReceipt>>("selected",
+                (services, _) => new ScopedHandler(services.GetRequiredService<TurnDependency>()));
+        });
+        registry.Register("ledger", new(typeof(RequestDispatchingActor), ["selected"]));
+        var timeout = TimeSpan.FromSeconds(30);
+        try {
+            var actor = await system.GetAsync(new("ledger", "scoped"));
+            Assert.Equal(new CreditReceipt(7, 1, 0), await actor.AskAsync<ScopedCredit, CreditReceipt>(root, new(7), timeout: timeout));
+            Assert.Equal(new LabelReceipt("second", 2, 1), await actor.AskAsync<ScopedLabel, LabelReceipt>(root, new("second"), timeout: timeout));
+            Assert.Equal(new CreditReceipt(19, 3, 2), await actor.AskAsync<ScopedCredit, CreditReceipt>(root, new(19), timeout: timeout));
+            Assert.Equal(new LabelReceipt("fourth", 4, 3), await actor.AskAsync<ScopedLabel, LabelReceipt>(root, new("fourth"), timeout: timeout));
+
+            await lifetime.FourthDisposal.Task.WaitAsync(timeout);
+            Assert.Equal(4, lifetime.Created);
+            Assert.Equal(4, lifetime.Disposed);
+            Assert.Equal(4, lifetime.Invocations);
+        } finally {
+            await system.ShutdownAsync(default);
+            if (root is IAsyncDisposable disposable) await disposable.DisposeAsync();
+        }
+    }
+
+    private sealed record ScopedCredit(int Amount) : IRequest<CreditReceipt>;
+    private sealed record CreditReceipt(int Amount, int Scope, int PreviouslyDisposed);
+    private sealed record ScopedLabel(string Text) : IRequest<LabelReceipt>;
+    private sealed record LabelReceipt(string Text, int Scope, int PreviouslyDisposed);
+
+    private sealed class TurnLifetime
+    {
+        public int Created;
+        public int Disposed;
+        public int Invocations;
+        public TaskCompletionSource FourthDisposal { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+    }
+
+    private sealed class TurnDependency(TurnLifetime lifetime) : IDisposable
+    {
+        public int Id { get; } = ++lifetime.Created;
+        public int PreviouslyDisposed => lifetime.Disposed;
+        public bool IsDisposed { get; private set; }
+
+        public void Invoke() => lifetime.Invocations++;
+
+        public void Dispose() {
+            IsDisposed = true;
+            if (++lifetime.Disposed == 4) lifetime.FourthDisposal.SetResult();
+        }
+    }
+
+    private sealed class ScopedHandler(TurnDependency dependency) :
+        IRequestHandler<ScopedCredit, CreditReceipt>, IRequestHandler<ScopedLabel, LabelReceipt>
+    {
+        public Task<CreditReceipt> HandleAsync(ScopedCredit request, AdviceContext context, CancellationToken ct = default) {
+            ObserveTurn(context);
+            return Task.FromResult(new CreditReceipt(request.Amount, dependency.Id, dependency.PreviouslyDisposed));
+        }
+
+        public Task<LabelReceipt> HandleAsync(ScopedLabel request, AdviceContext context, CancellationToken ct = default) {
+            ObserveTurn(context);
+            return Task.FromResult(new LabelReceipt(request.Text, dependency.Id, dependency.PreviouslyDisposed));
+        }
+
+        private void ObserveTurn(AdviceContext context) {
+            Assert.Same(dependency, context.ServiceProvider.GetRequiredService<TurnDependency>());
+            Assert.False(dependency.IsDisposed);
+            dependency.Invoke();
+        }
+    }
+
     private sealed class Ledger
     {
         public int Balance { get; set; }

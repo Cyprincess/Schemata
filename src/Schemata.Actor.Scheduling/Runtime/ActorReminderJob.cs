@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Linq;
 using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
@@ -10,9 +11,11 @@ using Schemata.Abstractions.Errors;
 using Schemata.Abstractions.Exceptions;
 using Schemata.Actor.Skeleton;
 using Schemata.Common;
+using Schemata.Entity.Repository;
 using Schemata.Messaging.Skeleton;
 using Schemata.Scheduling.Skeleton;
 using Schemata.Scheduling.Skeleton.Attributes;
+using Schemata.Scheduling.Skeleton.Entities;
 
 namespace Schemata.Actor.Scheduling.Runtime;
 
@@ -23,8 +26,10 @@ namespace Schemata.Actor.Scheduling.Runtime;
 ///     single registered job type serves every reminder - what changes per fire travels entirely in
 ///     the variables <c>ActorReminders&lt;TJob,TExecution&gt;</c> wrote when it scheduled this occurrence.
 /// </summary>
+/// <typeparam name="TJob">The persisted scheduler registration type for this reminder.</typeparam>
 [ScheduledJob(JobKey)]
-public sealed class ActorReminderJob(IActorSystem actors, IServiceProvider services) : IScheduledJob
+public sealed class ActorReminderJob<TJob>(IActorSystem actors, IRepository<TJob> jobs, IServiceProvider services) : IScheduledJob
+    where TJob : SchemataJob
 {
     static ActorReminderJob() {
         LocalizedMessageFormatter.Register(ActorResources.ResourceManager);
@@ -33,22 +38,19 @@ public sealed class ActorReminderJob(IActorSystem actors, IServiceProvider servi
     /// <summary>Stable scheduler key persisted on every actor-reminder job and execution row.</summary>
     public const string JobKey = "schemata.actor.reminder";
 
-    /// <summary>Variable key carrying the target <see cref="ActorId.Type" />.</summary>
-    internal const string ActorTypeVariable = "actorType";
-
-    /// <summary>Variable key carrying the target <see cref="ActorId.Key" />.</summary>
-    internal const string ActorKeyVariable = "actorKey";
-
-    /// <summary>Variable key carrying the payload's <see cref="Type.FullName" />, resolved back through <see cref="AppDomainTypeCache" />.</summary>
-    internal const string PayloadTypeVariable = "payloadType";
-
-    /// <summary>Variable key carrying the payload serialized with <see cref="SchemataJson.Default" />.</summary>
-    internal const string PayloadJsonVariable = "payloadJson";
-
     #region IScheduledJob Members
 
     public async Task ExecuteAsync(JobContext context, CancellationToken ct) {
-        var target  = new ActorId(RequireVariable(context, ActorTypeVariable), RequireVariable(context, ActorKeyVariable));
+        if (context is not { Job: { } name, Execution.ScheduleVersion: var version }
+         || !await jobs.AnyAsync(query => query.Where(job => job.CanonicalName == name
+                    && job.JobKey == JobKey && job.State == JobState.Active && job.ScheduleVersion == version),
+                ct, new(IgnoreCache: true))) {
+            return;
+        }
+
+        var target = new ActorId(
+            RequireVariable(context, ActorSchedulingConstants.ReminderVariables.ActorType),
+            RequireVariable(context, ActorSchedulingConstants.ReminderVariables.ActorKey));
         var payload = DeserializePayload(context);
 
         var messageContext = context.Execution?.MessageContext is { } captured
@@ -62,13 +64,13 @@ public sealed class ActorReminderJob(IActorSystem actors, IServiceProvider servi
     #endregion
 
     private IMessage DeserializePayload(JobContext context) {
-        var typeName = RequireVariable(context, PayloadTypeVariable);
+        var typeName = RequireVariable(context, ActorSchedulingConstants.ReminderVariables.PayloadType);
         var payloadType = AppDomainTypeCache.GetType(typeName)
             ?? throw new FailedPreconditionException(
                 ActorResources.ACTOR_REMINDER_PAYLOAD_TYPE_UNRESOLVED,
                 new Dictionary<string, string?> { ["type"] = typeName });
 
-        var json = RequireVariable(context, PayloadJsonVariable);
+        var json = RequireVariable(context, ActorSchedulingConstants.ReminderVariables.PayloadJson);
         var serializerOptions = services.GetRequiredService<IOptions<JsonSerializerOptions>>().Value;
         return JsonSerializer.Deserialize(json, payloadType, serializerOptions) as IMessage
             ?? throw new FailedPreconditionException(

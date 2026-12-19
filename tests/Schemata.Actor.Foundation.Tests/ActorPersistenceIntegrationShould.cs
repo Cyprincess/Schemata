@@ -99,7 +99,7 @@ public sealed class ActorPersistenceIntegrationShould
         Assert.Equal($"consumer-{row.Uid:N}", row.Name);
         Assert.Equal($"actors/{row.Name}", row.CanonicalName);
         Assert.Equal(3, BitConverter.ToInt32(row.State!, 0));
-        await ((IActorSystemLifetime)system).ShutdownAsync(CancellationToken.None);
+        await root.GetRequiredService<IActorSystemLifetime>().ShutdownAsync(CancellationToken.None);
     }
 
     [Fact]
@@ -156,7 +156,7 @@ public sealed class ActorPersistenceIntegrationShould
         await using var verifyScope = root.CreateAsyncScope();
         var database = verifyScope.ServiceProvider.GetRequiredService<TestDbContext>();
         Assert.Empty(await database.Actors.ToListAsync());
-        await ((IActorSystemLifetime)system).ShutdownAsync(CancellationToken.None);
+        await root.GetRequiredService<IActorSystemLifetime>().ShutdownAsync(CancellationToken.None);
     }
 
     [Fact]
@@ -198,7 +198,7 @@ public sealed class ActorPersistenceIntegrationShould
         Assert.Equal(id.Key, row.ActorKey);
         Assert.StartsWith("session-", row.Name, StringComparison.Ordinal);
         Assert.Equal(1, BitConverter.ToInt32(row.State!, 0));
-        await ((IActorSystemLifetime)system).ShutdownAsync(CancellationToken.None);
+        await root.GetRequiredService<IActorSystemLifetime>().ShutdownAsync(CancellationToken.None);
     }
 
     [Theory]

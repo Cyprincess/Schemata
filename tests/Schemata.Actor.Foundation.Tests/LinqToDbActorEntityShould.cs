@@ -95,7 +95,7 @@ public sealed class LinqToDbActorEntityShould : IAsyncLifetime
         Assert.NotNull(row);
         Assert.StartsWith("session-", row.Name, StringComparison.Ordinal);
         Assert.Equal(1, BitConverter.ToInt32(row.State!, 0));
-        await ((IActorSystemLifetime)system).ShutdownAsync(CancellationToken.None);
+        await _root!.GetRequiredService<IActorSystemLifetime>().ShutdownAsync(CancellationToken.None);
     }
 
     private sealed class SessionConnection(DataOptions options) : DataConnection(options);

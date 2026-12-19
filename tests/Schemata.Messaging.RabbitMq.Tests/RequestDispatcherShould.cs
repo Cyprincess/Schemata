@@ -308,11 +308,14 @@ public class RequestDispatcherShould
             It.IsAny<BasicProperties>(), It.IsAny<ReadOnlyMemory<byte>>(), It.IsAny<CancellationToken>()), Times.Exactly(2));
     }
 
-    [Fact]
-    [Trait("Layer", "Unit")]
-    public async Task Closed_Reply_Channel_Cancels_InFlight_Requests_And_AutoRecovers_And_Cleans_Up_On_Next_Send() {
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    [Trait("Layer", "Integration")]
+    public async Task Lost_Reply_Consumer_Retires_Waiters_And_Only_Later_Sends_Recover(bool cancelled) {
         using var tracker = new CorrelationTracker();
         AsyncEventHandler<ShutdownEventArgs>? shutdownHandler = null;
+        IAsyncBasicConsumer? consumer = null;
         var replyOpen1 = true;
 
         var replyChannel1 = new Mock<IChannel>();
@@ -329,7 +332,10 @@ public class RequestDispatcherShould
         replyChannel1.Setup(c => c.BasicConsumeAsync(
             It.IsAny<string>(), It.IsAny<bool>(), It.IsAny<string>(), It.IsAny<bool>(),
             It.IsAny<bool>(), It.IsAny<IDictionary<string, object?>?>(),
-            It.IsAny<IAsyncBasicConsumer>(), It.IsAny<CancellationToken>())).ReturnsAsync("tag-1");
+            It.IsAny<IAsyncBasicConsumer>(), It.IsAny<CancellationToken>()))
+                     .Callback<string, bool, string, bool, bool, IDictionary<string, object?>?, IAsyncBasicConsumer, CancellationToken>(
+                         (_, _, _, _, _, _, instance, _) => consumer = instance)
+                     .ReturnsAsync("tag-1");
 
         var replyChannel2 = new Mock<IChannel>();
         replyChannel2.SetupGet(c => c.IsOpen).Returns(true);
@@ -380,12 +386,22 @@ public class RequestDispatcherShould
         await firstPublished.Task.WaitAsync(TimeSpan.FromSeconds(5));
         Assert.NotNull(shutdownHandler);
 
-        replyOpen1 = false;
-        await shutdownHandler!(replyChannel1.Object, new ShutdownEventArgs(ShutdownInitiator.Peer, 320, "closed"));
+        if (cancelled) {
+            Assert.NotNull(consumer);
+            await consumer.HandleBasicConsumeOkAsync("tag-1", CancellationToken.None);
+            await consumer.HandleBasicCancelAsync("tag-1", CancellationToken.None);
+            var loss = await Assert.ThrowsAsync<InvalidOperationException>(() => inFlight.WaitAsync(TimeSpan.FromSeconds(5)));
+            Assert.Contains("outcome is unknown", loss.Message, StringComparison.Ordinal);
+            Assert.True(replyChannel1.Object.IsOpen);
+        } else {
+            replyOpen1 = false;
+            await shutdownHandler(replyChannel1.Object, new ShutdownEventArgs(ShutdownInitiator.Peer, 320, "closed"));
+            await Assert.ThrowsAnyAsync<OperationCanceledException>(() => inFlight.WaitAsync(TimeSpan.FromSeconds(5)));
+        }
+        Assert.Equal(1, publishedCount);
 
-        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => inFlight.WaitAsync(TimeSpan.FromSeconds(5)));
-
-        var recovered = await dispatcher.SendAsync<PingRequest, string>(new());
+        var recovered = await dispatcher.SendAsync<PingRequest, string>(new()).WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.Equal(2, publishedCount);
         Assert.Equal("recovered", recovered);
         replyChannel1.VerifyRemove(c => c.ChannelShutdownAsync -= It.IsAny<AsyncEventHandler<ShutdownEventArgs>>(), Times.Once);
         replyChannel1.Verify(c => c.DisposeAsync(), Times.Once);

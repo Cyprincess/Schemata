@@ -1,4 +1,5 @@
 using System;
+using System.Linq;
 using Microsoft.Extensions.DependencyInjection.Extensions;
 using Microsoft.Extensions.Options;
 using Schemata.Abstractions.Errors;
@@ -42,11 +43,16 @@ public static class ServiceCollectionExtensions
         services.AddOptions<SchemataActorOptions>();
 
         services.TryAddSingleton<IActorSystemFactory, InProcessActorSystemFactory<TActor>>();
-        services.TryAddSingleton<IActorSystem>(sp => sp.GetRequiredService<IActorSystemFactory>().Create(sp));
-        services.TryAddSingleton<IActorSystemLifetime>(sp =>
-            sp.GetRequiredService<IActorSystem>() is IActorSystemLifetime lifetime
-                ? lifetime
-                : throw new InvalidOperationException("The actor system does not expose its lifetime."));
+        if (services.Any(static descriptor => descriptor.ServiceType == typeof(IActorSystem) && !descriptor.IsKeyedService)) {
+            services.TryAddSingleton<IActorSystemLifetime>(sp => RequireLifetime(sp.GetRequiredService<IActorSystem>()));
+        } else {
+            services.TryAddSingleton<IActorSystemLifetime>(sp =>
+                RequireLifetime(sp.GetRequiredService<IActorSystemFactory>().Create(sp)));
+            services.TryAddScoped<IActorSystem>(sp =>
+                sp.GetRequiredService<IActorSystemLifetime>() is IActorSystem system
+                    ? new ScopedActorSystem<TActor>(system, sp)
+                    : throw new InvalidOperationException("The actor lifetime does not expose an actor system."));
+        }
         services.AddHostedService<ActorHostedService>();
 
         services.TryAddSingleton<IActorRegistry>(sp => {
@@ -67,6 +73,11 @@ public static class ServiceCollectionExtensions
 
         return services;
     }
+
+    private static IActorSystemLifetime RequireLifetime(IActorSystem system) =>
+        system is IActorSystemLifetime lifetime
+            ? lifetime
+            : throw new InvalidOperationException("The actor system does not expose its lifetime.");
 
     /// <summary>
     ///     Registers <typeparamref name="TFactory" /> as the factory that creates the host

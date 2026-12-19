@@ -137,14 +137,18 @@ public class RequestConsumerHostShould
         channel.Verify(c => c.BasicAckAsync(It.IsAny<ulong>(), It.IsAny<bool>(), It.IsAny<CancellationToken>()), Times.Never);
     }
 
-    [Fact]
-    [Trait("Layer", "Unit")]
-    public async Task Channel_Shutdown_Unsubscribes_Disposes_And_Reconnects() {
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(true, false)]
+    [InlineData(true, true)]
+    [Trait("Layer", "Integration")]
+    public async Task Closed_Or_Cancelled_Request_Consumer_Reconnects_Only_When_Running(bool cancelled, bool stopping) {
         var ready1 = new TaskCompletionSource<IAsyncBasicConsumer>(TaskCreationOptions.RunContinuationsAsynchronously);
         var ready2 = new TaskCompletionSource<IAsyncBasicConsumer>(TaskCreationOptions.RunContinuationsAsynchronously);
         AsyncEventHandler<ShutdownEventArgs>? shutdown1 = null;
 
         var channel1 = CreateChannelMock(ready1);
+        channel1.SetupGet(c => c.IsOpen).Returns(true);
         channel1.SetupAdd(c => c.ChannelShutdownAsync += It.IsAny<AsyncEventHandler<ShutdownEventArgs>>())
                 .Callback<AsyncEventHandler<ShutdownEventArgs>>(h => shutdown1 = h);
 
@@ -172,18 +176,36 @@ public class RequestConsumerHostShould
             new MessageExecutionScopeRunner(new MessageExecutionScopeFactory(provider.GetRequiredService<IServiceScopeFactory>())));
 
         await host.StartAsync(CancellationToken.None);
-        await ready1.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        var consumer = await ready1.Task.WaitAsync(TimeSpan.FromSeconds(5));
         Assert.NotNull(shutdown1);
 
-        await shutdown1!(channel1.Object, new ShutdownEventArgs(ShutdownInitiator.Peer, 320, "channel closed"));
+        if (cancelled) {
+            await consumer.HandleBasicConsumeOkAsync("consumer-tag", CancellationToken.None);
+        }
 
-        await ready2.Task.WaitAsync(TimeSpan.FromSeconds(5));
-        await host.StopAsync(CancellationToken.None);
+        if (stopping) {
+            var shutdown = host.StopAsync(CancellationToken.None);
+            await consumer.HandleBasicCancelAsync("consumer-tag", CancellationToken.None);
+            await shutdown.WaitAsync(TimeSpan.FromSeconds(5));
+        } else {
+            if (cancelled) {
+                await consumer.HandleBasicCancelAsync("consumer-tag", CancellationToken.None);
+                Assert.True(channel1.Object.IsOpen);
+            } else {
+                await shutdown1(channel1.Object, new ShutdownEventArgs(ShutdownInitiator.Peer, 320, "channel closed"));
+            }
+
+            await ready2.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            await host.StopAsync(CancellationToken.None);
+        }
+
+        connection.Verify(c => c.CreateChannelAsync(It.IsAny<CreateChannelOptions>(), It.IsAny<CancellationToken>()),
+            Times.Exactly(stopping ? 1 : 2));
 
         channel1.VerifyRemove(c => c.ChannelShutdownAsync -= It.IsAny<AsyncEventHandler<ShutdownEventArgs>>(), Times.Once);
         connection.VerifyRemove(c => c.ConnectionShutdownAsync -= It.IsAny<AsyncEventHandler<ShutdownEventArgs>>(), Times.AtLeastOnce);
         channel1.Verify(c => c.DisposeAsync(), Times.Once);
-        channel2.Verify(c => c.DisposeAsync(), Times.Once);
+        channel2.Verify(c => c.DisposeAsync(), Times.Exactly(stopping ? 0 : 1));
     }
 
     private static Mock<IChannel> CreateChannelMock(TaskCompletionSource<IAsyncBasicConsumer> ready) {

@@ -541,19 +541,26 @@ internal sealed class ActorInstance<TActor> : IActorRef
         try {
             scope = await _turnScopeFactory.CreateAsync(_activationContext, CancellationToken.None);
         } catch (ObjectDisposedException) {
-            if (actor is IAsyncDisposable asyncDisposable) await asyncDisposable.DisposeAsync();
-            else ((IDisposable)actor).Dispose();
+            await ReleaseAsync(actor);
             return;
         }
-        Exception? failure = null;
-        try {
-            await scope.RestoreAsync(_activationContext);
-            if (actor is IAsyncDisposable asyncDisposable) await asyncDisposable.DisposeAsync();
-            else ((IDisposable)actor).Dispose();
-        } catch (Exception error) { failure = error; }
+
+        List<Exception>? failures = null;
+        try { await scope.RestoreAsync(_activationContext); }
+        catch (Exception error) { (failures ??= []).Add(error); }
+        try { await ReleaseAsync(actor); }
+        catch (Exception error) { (failures ??= []).Add(error); }
         try { await scope.DisposeAsync(); }
-        catch (Exception cleanup) { failure = failure is null ? cleanup : new AggregateException(failure, cleanup); }
-        if (failure is not null) ExceptionDispatchInfo.Capture(failure).Throw();
+        catch (Exception error) { (failures ??= []).Add(error); }
+
+        if (failures is { Count: 1 }) ExceptionDispatchInfo.Capture(failures[0]).Throw();
+        if (failures is not null) throw new AggregateException(failures);
+
+        static ValueTask ReleaseAsync(IActor activation) {
+            if (activation is IAsyncDisposable asynchronous) return asynchronous.DisposeAsync();
+            if (activation is IDisposable synchronous) synchronous.Dispose();
+            return ValueTask.CompletedTask;
+        }
     }
 
     private async Task<bool> StartActorAsync(IActor actor) {
