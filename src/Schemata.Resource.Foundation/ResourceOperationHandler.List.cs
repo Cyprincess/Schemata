@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Collections.Immutable;
 using System.Linq;
+using System.Linq.Expressions;
 using System.Security.Claims;
 using System.Threading;
 using System.Threading.Tasks;
@@ -32,6 +33,8 @@ public sealed partial class ResourceOperationHandler<TEntity, TRequest, TDetail,
     where TDetail : class, ICanonicalName
     where TSummary : class, ICanonicalName
 {
+    private static readonly string CollectionIdentity = $"{typeof(TEntity).Assembly.GetName().Name}:{typeof(TEntity).FullName}";
+
     /// <summary>
     ///     Lists resources with filtering
     ///     per <seealso href="https://google.aip.dev/160">AIP-160: Filtering</seealso>, ordering, and pagination
@@ -51,6 +54,8 @@ public sealed partial class ResourceOperationHandler<TEntity, TRequest, TDetail,
         ct ??= CancellationToken.None;
 
         var container = new ResourceRequestContainer<TEntity>();
+        var parent    = request.Parent;
+        ResourceIdentifiers.ApplyParent(container, parent);
 
         var requestOutput = new HandledResponse<ListResultBase<TEntity, TSummary>>();
         var requestResult = await HandledResponseRunner.RunAsync(
@@ -61,21 +66,21 @@ public sealed partial class ResourceOperationHandler<TEntity, TRequest, TDetail,
             return requestResult;
         }
 
-        ResourceIdentifiers.ApplyParent(container, request.Parent);
-
         var caller = ProtectedContinuationCaller.Bind(principal);
 
         var token = PageToken.FromString(request.PageToken, Protector)
                  ?? new PageToken {
-                        Parent      = request.Parent,
+                        Collection  = CollectionIdentity,
+                        Parent      = parent,
                         Filter      = request.Filter,
                         Language    = request.Language,
                         OrderBy     = request.OrderBy,
                         ShowDeleted = request.ShowDeleted,
                         Caller      = caller,
                     };
-        if (token.Caller != caller
-         || token.Parent != request.Parent
+        if (token.Collection != CollectionIdentity
+         || token.Caller != caller
+         || token.Parent != parent
          || token.Filter != request.Filter
          || token.Language != request.Language
          || token.OrderBy != request.OrderBy
@@ -132,27 +137,39 @@ public sealed partial class ResourceOperationHandler<TEntity, TRequest, TDetail,
         if (!string.IsNullOrWhiteSpace(request.Filter)) {
             resolved = ResolveFilterLanguage(request.Language);
             var compiler = _sp.GetRequiredKeyedService<IExpressionCompiler>(resolved.Language);
+            IExpressionTree tree;
             try {
-                var tree = compiler.Parse(request.Filter);
-                if (resolved.Filtering is FilteringMode.Residual) {
-                    var planner = _sp.GetRequiredKeyedService<IExpressionPushdownPlanner>(resolved.Language);
-                    var plan = planner.Plan(tree, ExpressionCapabilities.Relational, typeof(TEntity));
-                    if (plan.Pushed is not null) {
-                        container.ApplyWhere(compiler.Compile<TEntity, bool>(plan.Pushed));
-                    }
-
-                    if (plan.Residual is not null) {
-                        residual = ExpressionCache.GetOrAddDelegate(compiler.Compile<TEntity, bool>(plan.Residual));
-                    }
-                } else {
-                    container.ApplyWhere(compiler.Compile<TEntity, bool>(tree));
-                }
+                tree = compiler.Parse(request.Filter);
             } catch (Exception ex) when (ex is ExpressionException or ArgumentException) {
-                throw new ValidationException([new() {
-                    Field = nameof(request.Filter).Underscore(),
-                    Description = string.Format(SchemataResources.GetResourceString(SchemataResources.INVALID_EXPRESSION), "filter"),
-                    Reason = ResourceResources.INVALID_FILTER,
-                }]);
+                throw PurgeFilter.InvalidFilter();
+            }
+
+            var predicate = Compile(tree);
+            var provider = _repository as IExpressionPredicateProvider<TEntity>;
+            if (provider?.CanPush(predicate) is true) {
+                container.ApplyWhere(predicate);
+            } else if (resolved.Filtering is FilteringMode.Residual) {
+                var planner = _sp.GetRequiredKeyedService<IExpressionPushdownPlanner>(resolved.Language);
+                var capabilities = new ExpressionCapabilities {
+                    AcceptPredicate = candidate => provider?.CanPush(Compile(candidate)) is true,
+                };
+                var plan = planner.Plan(tree, capabilities, typeof(TEntity));
+                if (plan is { Pushed: { } pushed, Residual: { } remainder }) {
+                    container.ApplyWhere(Compile(pushed));
+                    predicate = Compile(remainder);
+                }
+
+                residual = ExpressionCache.GetOrAddDelegate(predicate);
+            } else {
+                throw PurgeFilter.InvalidFilter();
+            }
+
+            Expression<Func<TEntity, bool>> Compile(IExpressionTree candidate) {
+                try {
+                    return compiler.Compile<TEntity, bool>(candidate);
+                } catch (Exception ex) when (ex is ExpressionException or ArgumentException) {
+                    throw PurgeFilter.InvalidFilter();
+                }
             }
         }
 

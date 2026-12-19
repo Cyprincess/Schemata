@@ -164,6 +164,32 @@ public class ResourceInstallationReplayShould
     }
 
     [Fact]
+    public async Task Custom_Tag_From_Get_Governs_Update_Delete_And_Method_Without_Timestamp() {
+        await using var app = BuildHost(disableFreshness: false, customProvider: true);
+        using var scope = app.Services.CreateScope();
+        var dispatcher = new InProcessRequestDispatcher(scope.ServiceProvider);
+        var read = await dispatcher.SendAsync<GetResourceQueryRequest<Widget, Widget>, GetResultBase<Widget>>(
+            new(new() { CanonicalName = Name }, null));
+        var tag = Assert.IsType<Widget>(read.Detail).EntityTag;
+        Assert.Equal("W/\"domain\"", tag);
+
+        Task<UpdateResultBase<Widget>> Update(string? value) => dispatcher.SendAsync<UpdateResourceRequest<Widget, Widget, Widget>, UpdateResultBase<Widget>>(
+            new(Name, new() { EntityTag = value }, null));
+        Task<DeleteResultBase<Widget>> Delete(string? value) => dispatcher.SendAsync<DeleteResourceRequest<Widget, Widget>, DeleteResultBase<Widget>>(
+            new(Name, value, null));
+        Task<Widget> Inspect(string? value) => dispatcher.SendAsync<ResourceMethodRequest<Widget, InspectRequest, Widget>, Widget>(
+            new("inspect", Name, new() { EntityTag = value }, null));
+
+        await Assert.ThrowsAsync<AbortedException>(() => Update(StaleTag));
+        await Assert.ThrowsAsync<AbortedException>(() => Delete(StaleTag));
+        await Assert.ThrowsAsync<AbortedException>(() => Inspect(StaleTag));
+
+        Assert.Equal(Name, (await Update(tag)).Detail?.CanonicalName);
+        Assert.Equal(Name, (await Inspect(tag)).CanonicalName);
+        await Delete(tag);
+    }
+
+    [Fact]
     public async Task WithoutFreshness_PublicHostReplay_PreservesCustomEntityTagProvider() {
         await using var app = BuildHost(customProvider: true);
         using var scope = app.Services.CreateScope();
@@ -250,7 +276,10 @@ public class ResourceInstallationReplayShould
     private static WebApplication BuildHost(bool withoutFirst = true, bool repeatInstall = false, bool disableFreshness = true, bool customProvider = false, bool deferred = false, Mock<ICacheProvider>? cache = null, bool methodIdempotency = true) {
         var builder = WebApplication.CreateBuilder();
         SchemataBuilder? configured = null;
-        var entity = new Widget { Name = "one", CanonicalName = Name, Timestamp = Guid.Parse("8f31e3b2-89a2-44c9-9227-0ee9c2cd024f") };
+        var entity = new Widget {
+            Name = "one", CanonicalName = Name,
+            Timestamp = customProvider ? Guid.Empty : Guid.Parse("8f31e3b2-89a2-44c9-9227-0ee9c2cd024f"),
+        };
         var repository = new Mock<IRepository<Widget>>();
         repository.Setup(r => r.Begin()).Returns(() => UnitOfWorkMock.Create().Object);
         repository.Setup(r => r.SingleOrDefaultAsync(It.IsAny<Func<IQueryable<Widget>, IQueryable<Widget>>>(), It.IsAny<CancellationToken>(), It.IsAny<QueryOptions>()))

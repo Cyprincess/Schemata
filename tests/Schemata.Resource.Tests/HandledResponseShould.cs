@@ -379,7 +379,9 @@ public class HandledResponseShould
         var services = new ServiceCollection();
         services.AddSingleton(repository ?? Mock.Of<IRepository<MethodEntity>>(MockBehavior.Strict));
         services.AddSingleton(Registry());
-        services.AddSingleton<IRequestHandler<MethodRequest, MethodResponse>>(handler);
+        services.AddInProcessRequestDispatcher();
+        services.AddKeyedSingleton<IRequestHandler<MethodRequest, MethodResponse>>((typeof(MethodEntity), "archive"), handler);
+        services.AddKeyedSingleton<IRequestHandler<MethodRequest, MethodResponse>>((typeof(MethodEntity), "batchArchive"), handler);
         services.AddSingleton(provider => new ResourceMethodOperationHandler<MethodEntity, MethodRequest, MethodResponse>(
             provider.GetRequiredService<IRepository<MethodEntity>>(), provider, new InProcessRequestDispatcher(provider)));
         services.AddSingleton<

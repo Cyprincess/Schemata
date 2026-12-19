@@ -7,19 +7,17 @@ using Microsoft.Extensions.DependencyInjection;
 using Moq;
 using Schemata.Abstractions.Advisors;
 using Schemata.Abstractions.Entities;
+using Schemata.Abstractions.Exceptions;
 using Schemata.Abstractions.Resource;
 using Schemata.Entity.Repository;
 using Schemata.Mapping.Skeleton;
 using Schemata.Messaging.Skeleton;
-using Schemata.Messaging.Skeleton.Advisors;
 using Schemata.Messaging.Skeleton.Runtime;
 using Schemata.Resource.Foundation;
 using Schemata.Resource.Foundation.Advisors;
 using Schemata.Resource.Skeleton.Advisors;
 using Schemata.Resource.Skeleton.Commands;
-using Schemata.Resource.Foundation.Handlers;
 using Schemata.Resource.Tests.Fixtures;
-using Schemata.Security.Skeleton;
 using Xunit;
 
 namespace Schemata.Resource.Tests;
@@ -77,7 +75,7 @@ public class ResourceDetailResponsePipelineAdvisorShould
         var detail = MappedDetail();
         detail.Timestamp = Guid.Empty;
 
-        using var services = BuildServices<Detail>(CreateRepository(), CreateMapper(detail));
+        using var services = BuildServices<Detail>(CreateRepository(Guid.Empty), CreateMapper(detail));
         var result = await DispatchGetAsync<Detail>(services);
 
         Assert.NotNull(result.Detail);
@@ -90,7 +88,6 @@ public class ResourceDetailResponsePipelineAdvisorShould
         var detail = MappedDetail();
 
         using var services = BuildServices<Detail>(CreateRepository(), CreateMapper(detail), services => {
-            // The last IEntityTagProvider registration wins.
             services.AddSingleton<IEntityTagProvider>(new FixedEntityTagProvider("W/\"custom\""));
         });
         var result = await DispatchGetAsync<Detail>(services);
@@ -144,60 +141,86 @@ public class ResourceDetailResponsePipelineAdvisorShould
         Assert.Equal(expected, detail.Parent);
     }
 
-    [Fact]
-    public void Orders_Anchor_Above_ListWrap_And_Idempotency() {
-        Assert.Equal(SecurityOrders.ResponseFamily + 10_000_000,
-            new ResourceGetResponsePipelineAdvisor<Entity, Detail>().Order);
+    [Theory]
+    [Trait("Layer", "Unit")]
+    [InlineData("organizations/o/projects/p/datasets/d", "organizations/o/projects/p")]
+    [InlineData("companies/c/divisions/d/records/r", "companies/c/divisions/d")]
+    [InlineData("accounts/a", null)]
+    public async Task Method_Response_Uses_Returned_Resource_Identity(string canonical, string? parent) {
+        using var provider = MethodResponseServices();
+        var response = new Detail { CanonicalName = canonical, Parent = "stale/parent" };
+        var advisor = new ResourceMethodResponsePipelineAdvisor<Entity, MethodRequest, Detail>();
 
-        // The dispatcher composes the wrap in ascending Order, so after segments run in reverse:
-        // staying above SecurityOrders.Idempotency keeps an idempotency wrap's commit behind the
-        // shaping, and above ResponseFamily keeps the detail wrap behind the list wrap.
-        Assert.True(ResourceDetailResponsePipelineAdvisor.DefaultOrder > SecurityOrders.Idempotency);
-        Assert.True(ResourceDetailResponsePipelineAdvisor.DefaultOrder
-            > new ResourceListResponsePipelineAdvisor<Entity, Summary>().Order);
+        var result = await advisor.AdviseAsync(new(provider),
+            new("inspect", "organizations/other/projects/other/datasets/other", new(), null),
+            _ => Task.FromResult(response), CancellationToken.None);
+
+        Assert.Equal(canonical, result.CanonicalName);
+        Assert.Equal(parent, result.Parent);
     }
 
     [Fact]
-    public void AddResource_Registers_ClosedDetailAdvisors_ForAllVerbs() {
-        var services = new ServiceCollection();
+    [Trait("Layer", "Unit")]
+    public async Task Method_Response_Rejects_An_Unpaired_Prefix_Without_Repeating_The_Handler() {
+        using var provider = MethodResponseServices();
+        var advisor = new ResourceMethodResponsePipelineAdvisor<Entity, MethodRequest, Detail>();
+        var calls = 0;
+
+        await Assert.ThrowsAsync<InvalidArgumentException>(() => advisor.AdviseAsync(new(provider),
+            new("inspect", "organizations/o/projects/p/datasets/d", new(), null),
+            _ => {
+                calls++;
+                return Task.FromResult(new Detail { CanonicalName = "unpaired/companies/c/divisions/d/records/r" });
+            }, CancellationToken.None));
+
+        Assert.Equal(1, calls);
+    }
+
+    private static ServiceProvider MethodResponseServices() {
         var registry = new ResourceRegistry();
-
-        services.AddResource(new ResourceAttribute<Entity, Request, Detail, Summary>(), registry);
-
-        Assert.Contains(services, service =>
-            service.ServiceType
-         == typeof(IRequestPipelineAdvisor<GetResourceQueryRequest<Entity, Detail>, GetResultBase<Detail>>)
-            && service.ImplementationType == typeof(ResourceGetResponsePipelineAdvisor<Entity, Detail>)
-            && service.Lifetime == ServiceLifetime.Scoped);
-        Assert.Contains(services, service =>
-            service.ServiceType
-         == typeof(IRequestPipelineAdvisor<CreateResourceRequest<Entity, Request, Detail>, CreateResultBase<Detail>>)
-            && service.ImplementationType == typeof(ResourceCreateResponsePipelineAdvisor<Entity, Request, Detail>)
-            && service.Lifetime == ServiceLifetime.Scoped);
-        Assert.Contains(services, service =>
-            service.ServiceType
-         == typeof(IRequestPipelineAdvisor<UpdateResourceRequest<Entity, Request, Detail>, UpdateResultBase<Detail>>)
-            && service.ImplementationType == typeof(ResourceUpdateResponsePipelineAdvisor<Entity, Request, Detail>)
-            && service.Lifetime == ServiceLifetime.Scoped);
-        Assert.Contains(services, service =>
-            service.ServiceType
-         == typeof(IRequestPipelineAdvisor<DeleteResourceRequest<Entity, Detail>, DeleteResultBase<Detail>>)
-            && service.ImplementationType == typeof(ResourceDeleteResponsePipelineAdvisor<Entity, Detail>)
-            && service.Lifetime == ServiceLifetime.Scoped);
+        registry.Add(new ResourceAttribute<Entity, Request, Detail, Summary>(), []);
+        registry.Add(new ResourceAttribute<ForeignEntity, Request, Detail, Summary>(), []);
+        registry.Add(new ResourceAttribute<RootEntity, Request, Detail, Summary>(), []);
+        return new ServiceCollection().AddSingleton<IResourceTypeResolver>(new DefaultResourceTypeResolver(registry)).BuildServiceProvider();
     }
 
+    [CanonicalName("companies/{company}/divisions/{division}/records/{record}")]
+    public sealed class ForeignEntity : ICanonicalName
+    {
+        public string? Name { get; set; }
+        public string? CanonicalName { get; set; }
+    }
+
+    [CanonicalName("accounts/{account}")]
+    public sealed class RootEntity : ICanonicalName
+    {
+        public string? Name { get; set; }
+        public string? CanonicalName { get; set; }
+    }
+
+    private sealed class MethodRequest : IRequest<Detail>;
+
     [Fact]
-    public void AddSchemataResources_TryAdds_DefaultEntityTagProvider() {
-        var services = new ServiceCollection();
+    public async Task Delete_Dispatch_Shapes_The_Overridden_Handler_Detail_Once() {
+        var detail = MappedDetail();
+        var handler = new Mock<IRequestHandler<DeleteResourceRequest<Entity, Detail>, DeleteResultBase<Detail>>>(MockBehavior.Strict);
+        handler.Setup(h => h.HandleAsync(
+                    It.Is<DeleteResourceRequest<Entity, Detail>>(request => request.Name == "organizations/o/projects/p/datasets/d"),
+                    It.IsAny<AdviceContext>(), It.IsAny<CancellationToken>()))
+               .ReturnsAsync(new DeleteResultBase<Detail> { Detail = detail });
+        using var services = BuildServices<Detail>(CreateRepository(), CreateMapper(detail), s => s.AddSingleton(handler.Object));
+        using var scope = services.CreateScope();
 
-        services.AddSchemataResources();
+        var result = await scope.ServiceProvider.GetRequiredService<IRequestDispatcher>()
+            .SendAsync<DeleteResourceRequest<Entity, Detail>, DeleteResultBase<Detail>>(
+                new("organizations/o/projects/p/datasets/d", null, null));
 
-        Assert.Contains(services, service =>
-            service.ServiceType == typeof(IEntityTagProvider)
-            && service.ImplementationType == typeof(DefaultEntityTagProvider));
-
-        using var provider = services.BuildServiceProvider();
-        Assert.IsType<DefaultEntityTagProvider>(provider.GetRequiredService<IEntityTagProvider>());
+        Assert.NotNull(result.Detail);
+        Assert.Equal("organizations/o/projects/p/datasets/d", result.Detail.CanonicalName);
+        Assert.Equal("organizations/o/projects/p", result.Detail.Parent);
+        Assert.Equal("W/\"W62PD8vZn0amZghblpFJ-w\"", result.Detail.EntityTag);
+        handler.Verify(h => h.HandleAsync(
+            It.IsAny<DeleteResourceRequest<Entity, Detail>>(), It.IsAny<AdviceContext>(), It.IsAny<CancellationToken>()), Times.Once);
     }
 
     #region Dispatch helpers
@@ -228,13 +251,15 @@ public class ResourceDetailResponsePipelineAdvisorShould
         };
     }
 
-    private static Mock<IRepository<Entity>> CreateRepository() {
+    private static Mock<IRepository<Entity>> CreateRepository(Guid? timestamp = null) {
         var repository = new Mock<IRepository<Entity>>();
         repository.Setup(r => r.Begin()).Returns(() => UnitOfWorkMock.Create().Object);
         repository.Setup(r => r.SingleOrDefaultAsync(
                           It.IsAny<Func<IQueryable<Entity>, IQueryable<Entity>>>(),
                           It.IsAny<CancellationToken>(), It.IsAny<QueryOptions>()))
-                  .Returns(new ValueTask<Entity?>(new Entity { Name = "e1", CanonicalName = "organizations/o/projects/p/datasets/e1" }));
+                  .Returns(new ValueTask<Entity?>(new Entity {
+                      Name = "e1", CanonicalName = "organizations/o/projects/p/datasets/e1", Timestamp = timestamp ?? Timestamp,
+                  }));
 
         return repository;
     }
@@ -274,27 +299,10 @@ public class ResourceDetailResponsePipelineAdvisorShould
         services.AddSingleton(repository.Object);
         services.AddSingleton(mapper.Object);
         services.AddSingleton(ResourceMutationMock.Create<Entity>().Object);
-        services.AddSingleton<
-            IRequestHandler<GetResourceQueryRequest<Entity, TDetailView>, GetResultBase<TDetailView>>,
-            DefaultGetResourceHandler<Entity, Request, TDetailView, Summary>>();
-        services.AddSingleton<
-            IRequestHandler<CreateResourceRequest<Entity, Request, TDetailView>, CreateResultBase<TDetailView>>,
-            DefaultCreateResourceHandler<Entity, Request, TDetailView, Summary>>();
-        services.AddSingleton<
-            IRequestHandler<UpdateResourceRequest<Entity, Request, TDetailView>, UpdateResultBase<TDetailView>>,
-            DefaultUpdateResourceHandler<Entity, Request, TDetailView, Summary>>();
-        services.AddSingleton<ResourceOperationHandler<Entity, Request, TDetailView, Summary>>();
-        services.AddSingleton<IEntityTagProvider, DefaultEntityTagProvider>();
-        services.AddSingleton<
-            IRequestPipelineAdvisor<GetResourceQueryRequest<Entity, TDetailView>, GetResultBase<TDetailView>>,
-            ResourceGetResponsePipelineAdvisor<Entity, TDetailView>>();
-        services.AddSingleton<
-            IRequestPipelineAdvisor<CreateResourceRequest<Entity, Request, TDetailView>, CreateResultBase<TDetailView>>,
-            ResourceCreateResponsePipelineAdvisor<Entity, Request, TDetailView>>();
-        services.AddSingleton<
-            IRequestPipelineAdvisor<UpdateResourceRequest<Entity, Request, TDetailView>, UpdateResultBase<TDetailView>>,
-            ResourceUpdateResponsePipelineAdvisor<Entity, Request, TDetailView>>();
         configure?.Invoke(services);
+        var registry = new ResourceRegistry();
+        services.AddSingleton(registry);
+        services.AddResource(new ResourceAttribute<Entity, Request, TDetailView, Summary>(), registry);
 
         return services.BuildServiceProvider();
     }
@@ -317,8 +325,9 @@ public class ResourceDetailResponsePipelineAdvisorShould
     #region Fixtures
 
     [CanonicalName("organizations/{organization}/projects/{project}/datasets/{dataset}")]
-    public sealed class Entity : ICanonicalName
+    public sealed class Entity : ICanonicalName, IConcurrency
     {
+        public Guid Timestamp { get; set; }
         public string? Organization  { get; set; }
         public string? Project       { get; set; }
         public string? Name          { get; set; }

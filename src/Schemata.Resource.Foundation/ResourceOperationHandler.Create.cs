@@ -1,5 +1,4 @@
 using System;
-using System.Linq;
 using System.Security.Claims;
 using System.Threading;
 using System.Threading.Tasks;
@@ -12,7 +11,6 @@ using Schemata.Abstractions.Resource;
 using Schemata.Advice;
 using Schemata.Common;
 using Schemata.Entity.Repository;
-using Schemata.Entity.Repository.Advisors;
 using Schemata.Resource.Foundation.Advisors;
 using Schemata.Resource.Skeleton.Advisors;
 using Schemata.Validation.Skeleton;
@@ -99,13 +97,12 @@ public sealed partial class ResourceOperationHandler<TEntity, TRequest, TDetail,
             return entityResult;
         }
 
-        if (request is IValidation { ValidateOnly: true }) {
-            await ValidateCreateDryRunAsync(ctx, entity, ct);
-            execution?.MarkNotWritten();
-            return new();
-        }
-
         var mutation = _sp.GetRequiredService<IResourceMutation<TEntity>>();
+        if (request is IValidation { ValidateOnly: true }) {
+            var outcome = await mutation.ValidateAsync(entity, Operations.Create, ct);
+            execution?.MarkNotWritten();
+            return outcome == AdviseResult.Continue ? new() { Detail = MapPreview(entity, Operations.Create) } : new();
+        }
 
         var transaction = _repository.Begin(mutation.GetIsolationLevel(Operations.Create));
         execution?.MarkReached();

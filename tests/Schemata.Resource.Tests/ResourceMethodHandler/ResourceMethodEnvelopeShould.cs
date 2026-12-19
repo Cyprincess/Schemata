@@ -56,7 +56,7 @@ public class ResourceMethodEnvelopeShould
         var principal  = new ClaimsPrincipal(new ClaimsIdentity());
         using var services = BuildServices(handler: handler);
 
-        var response = await DispatchAsync(services, "batchArchive", null, request, principal);
+        var response = await DispatchAsync(services, "batchArchive", null, request, principal, "tenants/t1");
 
         Assert.Same(handler.Response, response);
         Assert.Equal(1, handler.Invocations);
@@ -114,7 +114,7 @@ public class ResourceMethodEnvelopeShould
                 ResourceMethodResponsePipelineAdvisor<MethodEntity, MethodRequest, MethodResponse>>();
         });
 
-        var response = await DispatchAsync(services, "batchArchive", null, new(), null);
+        var response = await DispatchAsync(services, "batchArchive", null, new(), null, "tenants/t1");
 
         Assert.Equal("tenants/t1", response.Parent);
         Assert.Equal(WeakTag(Timestamp), response.EntityTag);
@@ -230,10 +230,10 @@ public class ResourceMethodEnvelopeShould
     public async Task Nested_And_Replayed_Dispatches_Preserve_Execution_Evidence() {
         var failingRequest = new MethodRequest { RequestId = "failing" };
         var failing = new ResourceMethodRequest<MethodEntity, MethodRequest, MethodResponse>(
-            "batchArchive", null, failingRequest, null);
+            "batchArchive", null, failingRequest, null, Parent: "tenants/t1");
         var handler = new NestedMethodHandler(failingRequest, failing);
         var outer = new ResourceMethodRequest<MethodEntity, MethodRequest, MethodResponse>(
-            "batchArchive", null, new() { RequestId = "outer" }, null);
+            "batchArchive", null, new() { RequestId = "outer" }, null, Parent: "tenants/t1");
         var store    = new Dictionary<string, byte[]>();
         var reserved = new List<byte[]>();
         var replaced = new List<byte[]>();
@@ -271,6 +271,76 @@ public class ResourceMethodEnvelopeShould
         Assert.Single(replaced);
     }
 
+    [Theory]
+    [Trait("Layer", "Unit")]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Shared_Business_Dto_Keeps_Nested_And_Concurrent_Reservations_Independent(bool nested) {
+        var request = new MethodRequest { RequestId = "shared" };
+        var cache = StatefulCache([], [], []);
+        var firstValidating = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var resumeFirst = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var handler = new Mock<IRequestHandler<MethodRequest, MethodResponse>>();
+        var failure = new InvalidOperationException("handler failed after reaching its write boundary");
+        handler.SetupSequence(h => h.HandleAsync(request, It.IsAny<AdviceContext>(), It.IsAny<CancellationToken>()))
+               .ReturnsAsync(new MethodResponse { CanonicalName = "tenants/second/hosts/written" })
+               .ThrowsAsync(failure);
+        var inner = new Mock<IRequestPipelineAdvisor<MethodRequest, MethodResponse>>();
+        var validations = 0;
+        inner.Setup(a => a.AdviseAsync(It.IsAny<AdviceContext>(), request,
+                 It.IsAny<RequestHandlerContinuation<MethodResponse>>(), It.IsAny<CancellationToken>()))
+             .Returns(async (AdviceContext ctx, MethodRequest dto, RequestHandlerContinuation<MethodResponse> next, CancellationToken ct) => {
+                 if (Interlocked.Increment(ref validations) == 1) {
+                    if (nested) {
+                        await Call(ctx.ServiceProvider, "tenants/second");
+                    } else {
+                         firstValidating.SetResult();
+                         await resumeFirst.Task.WaitAsync(TimeSpan.FromSeconds(5), ct);
+                     }
+                 }
+                 return await next(ct);
+             });
+
+        using var services = BuildRegisteredCollectionMethod(handler.Object, cache.Object, inner.Object);
+        var first = Call(services, "tenants/first");
+        if (!nested) {
+            await firstValidating.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            try {
+                Assert.Equal("tenants/second/hosts/written", (await Call(services, "tenants/second")).CanonicalName);
+            } finally {
+                resumeFirst.SetResult();
+            }
+        }
+
+        Assert.Same(failure, await Assert.ThrowsAsync<InvalidOperationException>(() => first));
+        await Assert.ThrowsAsync<AbortedException>(() => Call(services, "tenants/first"));
+        Assert.Equal("tenants/second/hosts/written", (await Call(services, "tenants/second")).CanonicalName);
+        handler.Verify(h => h.HandleAsync(request, It.IsAny<AdviceContext>(), It.IsAny<CancellationToken>()), Times.Exactly(2));
+
+        Task<MethodResponse> Call(IServiceProvider provider, string parent) =>
+            DispatchAsync(provider, "batchArchive", null, request, null, parent);
+    }
+
+    [Fact]
+    [Trait("Layer", "Unit")]
+    public async Task Method_Reply_Lost_After_Handler_Return_Does_Not_Repeat_The_Write() {
+        var cache = StatefulCache([], [], []);
+        var handler = new MethodHandler();
+        var loseReply = new Mock<IRequestPipelineAdvisor<MethodRequest, MethodResponse>>();
+        loseReply.Setup(a => a.AdviseAsync(It.IsAny<AdviceContext>(), It.IsAny<MethodRequest>(),
+                     It.IsAny<RequestHandlerContinuation<MethodResponse>>(), It.IsAny<CancellationToken>()))
+                 .Returns(async (AdviceContext ctx, MethodRequest dto, RequestHandlerContinuation<MethodResponse> next, CancellationToken ct) => {
+                     await next(ct);
+                     throw new TimeoutException("reply lost");
+                 });
+        using var services = BuildRegisteredCollectionMethod(handler, cache.Object, loseReply.Object);
+
+        Task<MethodResponse> Call() => DispatchAsync(services, "batchArchive", null, new() { RequestId = "lost" }, null, "tenants/t1");
+        await Assert.ThrowsAsync<TimeoutException>(Call);
+        await Assert.ThrowsAsync<AbortedException>(Call);
+        Assert.Equal(1, handler.Invocations);
+    }
+
     [Fact]
     public async Task Method_Idempotency_Releases_Reservation_When_Validation_Rejects_Before_Handler() {
         var request = new MethodRequest { RequestId = "req-invalid" };
@@ -288,10 +358,6 @@ public class ResourceMethodEnvelopeShould
                             It.IsAny<RequestHandlerContinuation<MethodResponse>>(), It.IsAny<CancellationToken>()))
                  .ThrowsAsync(new ValidationException([new() { Field = "name", Description = "invalid" }]));
         using var services = BuildServices(repository: LoadedRepository().Object, handler: handler, configure: services => {
-            services.AddScoped<ResourceMethodDispatchAccessor>();
-            services.AddScoped<
-                IRequestPipelineAdvisor<MethodRequest, MethodResponse>,
-                ResourceMethodReachedPipelineAdvisor<MethodRequest, MethodResponse>>();
             services.AddSingleton(cache.Object);
             services.AddSingleton(validator.Object);
             services.AddSingleton<
@@ -307,8 +373,8 @@ public class ResourceMethodEnvelopeShould
     }
 
     [Fact]
-    public async Task Decorated_Dispatcher_Marks_Reached_After_Inner_Validation_With_Isolated_AdviceContext() {
-        var outerRequest = new MethodRequest { RequestId = "req-decorated" };
+    public async Task Keyed_Dispatcher_Marks_Reached_After_Inner_Validation_With_Isolated_AdviceContext() {
+        var outerRequest = new MethodRequest { RequestId = "req-keyed" };
         var events       = new List<string>();
         AdviceContext? outerContext = null;
         AdviceContext? innerContext = null;
@@ -350,15 +416,11 @@ public class ResourceMethodEnvelopeShould
         var handler = new RecordingHandler(events);
         var services = new ServiceCollection();
         services.AddSingleton(LoadedRepository().Object);
-        services.AddSingleton<IRequestHandler<MethodRequest, MethodResponse>>(handler);
+        services.AddInProcessRequestDispatcher();
+        services.AddKeyedSingleton<IRequestHandler<MethodRequest, MethodResponse>>((typeof(MethodEntity), "archive"), handler);
         services.AddSingleton(Registry());
-        services.AddScoped<ResourceDispatchExecutionAccessor>();
-        services.AddScoped<ResourceMethodDispatchAccessor>();
-        services.AddScoped<
-            IRequestPipelineAdvisor<MethodRequest, MethodResponse>,
-            ResourceMethodReachedPipelineAdvisor<MethodRequest, MethodResponse>>();
         services.AddSingleton<IResourceMethodRequestAdvisor<MethodEntity, MethodRequest, MethodResponse>>(outerProbe.Object);
-        services.AddSingleton(innerValidator.Object);
+        services.AddKeyedSingleton<IRequestPipelineAdvisor<MethodRequest, MethodResponse>>(RequestPipelineStages.Validation, innerValidator.Object);
         services.AddSingleton(cache.Object);
         services.AddSingleton<
             IRequestPipelineAdvisor<ResourceMethodRequest<MethodEntity, MethodRequest, MethodResponse>, MethodResponse>,
@@ -366,7 +428,7 @@ public class ResourceMethodEnvelopeShould
         services.AddScoped(sp => new ResourceMethodOperationHandler<MethodEntity, MethodRequest, MethodResponse>(
             sp.GetRequiredService<IRepository<MethodEntity>>(),
             sp,
-            new DecoratedDispatcher(new InProcessRequestDispatcher(sp), events)));
+            sp.GetRequiredService<IRequestDispatcher>()));
         services.AddScoped<
             IRequestHandler<ResourceMethodRequest<MethodEntity, MethodRequest, MethodResponse>, MethodResponse>,
             ResourceMethodDispatchHandler<MethodEntity, MethodRequest, MethodResponse>>();
@@ -374,28 +436,16 @@ public class ResourceMethodEnvelopeShould
 
         await Assert.ThrowsAsync<ValidationException>(() =>
             DispatchAsync(provider, "archive", "tenants/t1/hosts/e1", new() { RequestId = "req-reject" }, null));
-        Assert.Equal(["decorated", "validate:req-reject"], events);
+        Assert.Equal(["validate:req-reject"], events);
         cache.Verify(c => c.TryRemoveAsync(It.IsAny<string>(), It.IsAny<byte[]>(), It.IsAny<CancellationToken>()), Times.Once);
 
         events.Clear();
         var response = await DispatchAsync(provider, "archive", "tenants/t1/hosts/e1", outerRequest, null);
         Assert.Equal("tenants/t1/hosts/recorded", response.CanonicalName);
-        Assert.Equal(["decorated", "validate:req-decorated", "handler"], events);
+        Assert.Equal(["validate:req-keyed", "handler"], events);
         Assert.NotNull(outerContext);
         Assert.NotNull(innerContext);
         Assert.NotSame(outerContext, innerContext);
-    }
-
-    private sealed class DecoratedDispatcher(IRequestDispatcher inner, List<string> events) : IRequestDispatcher
-    {
-        public Task<TResponse> SendAsync<TRequest, TResponse>(TRequest request, CancellationToken ct = default)
-            where TRequest : IRequest<TResponse> {
-            if (request is MethodRequest) {
-                events.Add("decorated");
-            }
-
-            return inner.SendAsync<TRequest, TResponse>(request, ct);
-        }
     }
 
     private sealed class RecordingHandler(List<string> events) : IRequestHandler<MethodRequest, MethodResponse>
@@ -407,7 +457,7 @@ public class ResourceMethodEnvelopeShould
     }
 
     [Fact]
-    public async Task Host_Constructed_Reached_Advisor_Across_Composite_Scope_Retains_Reservation_On_Handler_Failure() {
+    public async Task Composite_Scope_Retains_Reservation_On_Handler_Failure() {
         var store    = new Dictionary<string, byte[]>();
         var reserved = new List<byte[]>();
         var replaced = new List<byte[]>();
@@ -425,9 +475,10 @@ public class ResourceMethodEnvelopeShould
         hostServices.AddSchemataResources();
         hostServices.AddSingleton(registry);
         hostServices.AddSingleton(cache.Object);
-        hostServices.AddScoped<
-            IRequestPipelineAdvisor<MethodRequest, MethodResponse>,
-            ResourceMethodReachedPipelineAdvisor<MethodRequest, MethodResponse>>();
+        var hostAdvisor = new Mock<IRequestPipelineAdvisor<MethodRequest, MethodResponse>>();
+        hostAdvisor.Setup(a => a.AdviseAsync(It.IsAny<AdviceContext>(), It.IsAny<MethodRequest>(),
+                      It.IsAny<RequestHandlerContinuation<MethodResponse>>(), It.IsAny<CancellationToken>()))
+                   .Returns((AdviceContext _, MethodRequest _, RequestHandlerContinuation<MethodResponse> next, CancellationToken ct) => next(ct));
         hostServices.AddSingleton<
             IRequestPipelineAdvisor<ResourceMethodRequest<MethodEntity, MethodRequest, MethodResponse>, MethodResponse>,
             ResourceMethodIdempotencyPipelineAdvisor<MethodEntity, MethodRequest, MethodResponse>>();
@@ -436,18 +487,15 @@ public class ResourceMethodEnvelopeShould
         var tenantServices = new ServiceCollection();
         tenantServices.AddLogging();
         tenantServices.AddResourceExecution(registration);
-        Assert.DoesNotContain(tenantServices, d => d.ServiceType == typeof(ResourceMethodDispatchAccessor));
         tenantServices.AddSingleton(registry);
         tenantServices.AddSingleton(LoadedRepository().Object);
-        tenantServices.Replace(ServiceDescriptor.Singleton<IRequestHandler<MethodRequest, MethodResponse>>(new ThrowingMethodHandler()));
-        // Simulate a child scope with its own accessor while the pipeline advisor itself is resolved from hostRoot.
-        tenantServices.AddScoped<ResourceMethodDispatchAccessor>();
+        tenantServices.Replace(ServiceDescriptor.KeyedSingleton<IRequestHandler<MethodRequest, MethodResponse>>(
+            (typeof(MethodEntity), "archive"), new ThrowingMethodHandler()));
         await using var tenantRoot = tenantServices.BuildServiceProvider();
 
         await using var hostScope   = hostRoot.CreateAsyncScope();
         await using var tenantScope = tenantRoot.CreateAsyncScope();
-        var hostAdvisor = hostScope.ServiceProvider.GetRequiredService<IRequestPipelineAdvisor<MethodRequest, MethodResponse>>();
-        var composite   = new CompositeServiceProvider(tenantScope.ServiceProvider, hostScope.ServiceProvider, hostAdvisor);
+        var composite   = new CompositeServiceProvider(tenantScope.ServiceProvider, hostScope.ServiceProvider, hostAdvisor.Object);
 
         var envelope = new ResourceMethodRequest<MethodEntity, MethodRequest, MethodResponse>(
             "archive", "tenants/t1/hosts/e1", new() { RequestId = "req-composite-fail" }, null);
@@ -500,7 +548,7 @@ public class ResourceMethodEnvelopeShould
         }
 
         public object? GetService(Type serviceType) {
-            if (serviceType == typeof(IRequestDispatcher)) {
+            if (serviceType == typeof(IRequestDispatcher) || serviceType == typeof(InProcessRequestDispatcher)) {
                 return new InProcessRequestDispatcher(this);
             }
 
@@ -607,15 +655,35 @@ public class ResourceMethodEnvelopeShould
     }
 
     private static Task<MethodResponse> DispatchAsync(
-        ServiceProvider    services,
+        IServiceProvider   services,
         string             verb,
         string?            name,
         MethodRequest      request,
-        ClaimsPrincipal?   principal
+        ClaimsPrincipal?   principal,
+        string?            parent = null
     ) {
         var dispatcher = new InProcessRequestDispatcher(services);
         return dispatcher.SendAsync<ResourceMethodRequest<MethodEntity, MethodRequest, MethodResponse>, MethodResponse>(
-            new(verb, name, request, principal), CancellationToken.None);
+            new(verb, name, request, principal, parent), CancellationToken.None);
+    }
+
+    private static ServiceProvider BuildRegisteredCollectionMethod(
+        IRequestHandler<MethodRequest, MethodResponse> handler,
+        ICacheProvider cache,
+        IRequestPipelineAdvisor<MethodRequest, MethodResponse> advisor
+    ) {
+        var registry = new ResourceRegistry();
+        var services = new ServiceCollection();
+        services.AddSingleton(registry);
+        services.AddSingleton(cache);
+        services.AddSingleton(advisor);
+        services.AddSingleton(Mock.Of<IRepository<MethodEntity>>());
+        services.Configure<SchemataResourceOptions>(options => options.IdempotencyPendingWait = TimeSpan.Zero);
+        services.AddResource(new ResourceAttribute<MethodEntity, MethodRequest, MethodResponse, MethodResponse> {
+            Methods = [new("batchArchive", typeof(MethodHandler), ResourceMethodScope.Collection)],
+        }, registry);
+        services.AddKeyedSingleton<IRequestHandler<MethodRequest, MethodResponse>>((typeof(MethodEntity), "batchArchive"), handler);
+        return services.BuildServiceProvider();
     }
 
     private static ServiceProvider BuildServices(
@@ -625,9 +693,11 @@ public class ResourceMethodEnvelopeShould
     ) {
         var services = new ServiceCollection();
         services.AddSingleton(repository ?? Mock.Of<IRepository<MethodEntity>>());
-        services.AddSingleton<IRequestHandler<MethodRequest, MethodResponse>>(handler ?? new MethodHandler());
+        services.AddInProcessRequestDispatcher();
+        var installed = handler ?? new MethodHandler();
+        services.AddKeyedSingleton<IRequestHandler<MethodRequest, MethodResponse>>((typeof(MethodEntity), "archive"), installed);
+        services.AddKeyedSingleton<IRequestHandler<MethodRequest, MethodResponse>>((typeof(MethodEntity), "batchArchive"), installed);
         services.AddSingleton(Registry());
-        services.AddScoped<ResourceDispatchExecutionAccessor>();
         services.AddSingleton(sp => new ResourceMethodOperationHandler<MethodEntity, MethodRequest, MethodResponse>(
             sp.GetRequiredService<IRepository<MethodEntity>>(), sp, new InProcessRequestDispatcher(sp)));
         services.AddSingleton<
@@ -810,7 +880,7 @@ public class ResourceMethodEnvelopeShould
             RequestHandlerContinuation<MethodResponse>                          next,
             CancellationToken                                                   ct = default
         ) {
-            Observed[request] = ctx.ServiceProvider.GetService<ResourceDispatchExecutionAccessor>()?.GetFor(request);
+            Observed[request] = request.Dispatch;
             return next(ct);
         }
 

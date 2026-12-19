@@ -26,9 +26,7 @@ public sealed class ResourceEntitlementUpdateAdvisor<TEntity, TRequest, TDetail>
         HandledResponse<UpdateResultBase<TDetail>> handled,
         CancellationToken                          ct = default
     ) {
-        var expression = await entitlement.GenerateEntitlementExpressionAsync(
-            new() { Operation = nameof(Operations.Update), Request = request }, principal, ct);
-        container.ApplyWhere(expression);
+        await ResourceAccessStage.ApplyEntitlementAsync(entitlement, container, nameof(Operations.Update), request, principal, ct);
         return AdviseResult.Continue;
     }
 }

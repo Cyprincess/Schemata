@@ -20,6 +20,7 @@ using Schemata.Abstractions.Resource;
 using Schemata.Core;
 using Schemata.Core.Building;
 using Schemata.Entity.Repository;
+using Schemata.Entity.Repository.Advisors;
 using Schemata.Mapping.Skeleton;
 using Schemata.Resource.Foundation.Advisors;
 using Schemata.Resource.Skeleton.Advisors;
@@ -54,9 +55,13 @@ public sealed class SelectedRequestValidationShould
                               It.IsAny<ResourceEntity>(), It.IsAny<CancellationToken>(), It.IsAny<QueryOptions>()))
                   .Returns(new ValueTask<ResourceEntity?>((ResourceEntity?)null));
         services.AddSingleton(repository.Object);
+        services.AddScoped<IResourceMutation<ResourceEntity>, ResourceMutation<ResourceEntity>>();
+        services.AddSingleton<IRepositoryAddAdvisor<ResourceEntity>, AdviceAddCanonicalName<ResourceEntity>>();
         var mapper = new Mock<ISimpleMapper>();
         mapper.Setup(m => m.Map<ResourcePayload, ResourceEntity>(It.IsAny<ResourcePayload>()))
               .Returns((ResourcePayload value) => new() { Name = value.Name, CanonicalName = value.CanonicalName });
+        mapper.Setup(m => m.Map<ResourceEntity, ResourceEntity>(It.IsAny<ResourceEntity>()))
+              .Returns((ResourceEntity entity) => entity);
         services.AddSingleton(mapper.Object);
         var naming = new Mock<IResourceCreateAdvisor<ResourceEntity, ResourcePayload, ResourceEntity>>();
         naming.Setup(a => a.AdviseAsync(
@@ -71,7 +76,7 @@ public sealed class SelectedRequestValidationShould
         using var provider = services.BuildServiceProvider();
         var result = await new InProcessRequestDispatcher(provider)
             .SendAsync<CreateResourceRequest<ResourceEntity, ResourcePayload, ResourceEntity>, CreateResultBase<ResourceEntity>>(new(new() { ValidateOnly = true }, null));
-        Assert.Null(result.Detail);
+        Assert.Equal("validation-resources/resource", result.Detail?.CanonicalName);
         Assert.Equal(1, runs);
         Assert.Equal(1, ResourceValidator.Runs);
     }
@@ -131,9 +136,13 @@ public sealed class SelectedRequestValidationShould
         repository.Setup(r => r.GetAsync(It.IsAny<ResourceEntity>(), It.IsAny<CancellationToken>(), It.IsAny<QueryOptions>()))
                   .Returns(new ValueTask<ResourceEntity?>((ResourceEntity?)null));
         services.AddSingleton(repository.Object);
+        services.AddScoped<IResourceMutation<ResourceEntity>, ResourceMutation<ResourceEntity>>();
+        services.AddSingleton<IRepositoryAddAdvisor<ResourceEntity>, AdviceAddCanonicalName<ResourceEntity>>();
         var mapper = new Mock<ISimpleMapper>();
         mapper.Setup(m => m.Map<ResourcePayload, ResourceEntity>(It.IsAny<ResourcePayload>()))
               .Returns((ResourcePayload value) => new() { Name = value.Name, CanonicalName = value.CanonicalName });
+        mapper.Setup(m => m.Map<ResourceEntity, ResourceEntity>(It.IsAny<ResourceEntity>()))
+              .Returns((ResourceEntity entity) => entity);
         services.AddSingleton(mapper.Object);
         var naming = new Mock<IResourceCreateAdvisor<ResourceEntity, ResourcePayload, ResourceEntity>>();
         naming.Setup(a => a.AdviseAsync(
@@ -151,7 +160,7 @@ public sealed class SelectedRequestValidationShould
             .SendAsync<CreateResourceRequest<ResourceEntity, ResourcePayload, ResourceEntity>, CreateResultBase<ResourceEntity>>(
                 new(new() { ValidateOnly = true }, null));
 
-        Assert.Null(result.Detail);
+        Assert.Equal("validation-resources/resource", result.Detail?.CanonicalName);
         Assert.Equal(1, customCalls);
     }
 

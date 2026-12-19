@@ -284,7 +284,7 @@ public class SchemataResourceFeatureRegisterMethodShould
         var dispatcher = new InProcessRequestDispatcher(provider);
         Assert.Equal("run", Assert.Single(provider.GetRequiredService<ResourceRegistry>().GetMethods(typeof(SoftEntity))).Verb);
         var response = await dispatcher.SendAsync<ResourceMethodRequest<SoftEntity, PlainRunRequest, RunResponse>, RunResponse>(
-            new("run", null, new() { Amount = 7 }, null));
+            new("run", null, new() { Amount = 7 }, null, Parent: "accounts/one"));
         Assert.Equal(12, response.Value);
         Assert.Equal("accounts/one", response.Parent);
                 var expunge = await Assert.ThrowsAsync<InvalidOperationException>(() => dispatcher.SendAsync<
@@ -311,7 +311,7 @@ public class SchemataResourceFeatureRegisterMethodShould
         using var provider = services.BuildServiceProvider();
         var response = await new InProcessRequestDispatcher(provider).SendAsync<
             ResourceMethodRequest<PlainEntity, PlainRunRequest, RunResponse>, RunResponse>(
-                new("run", null, new() { Amount = 9 }, null));
+                new("run", null, new() { Amount = 9 }, null, Parent: "accounts/one"));
         Assert.Equal(14, response.Value);
         Assert.Equal("accounts/one", response.Parent);
         Assert.Equal(typeof(PlainRunHandler), Assert.Single(provider.GetRequiredService<ResourceRegistry>().GetMethods(typeof(PlainEntity))).Handler);
@@ -370,7 +370,7 @@ public class SchemataResourceFeatureRegisterMethodShould
         Assert.Equal("removeArchived", Assert.Single(registry.GetMethods(typeof(PlainEntity))).Verb);
         var dispatcher = new InProcessRequestDispatcher(provider);
         await dispatcher.SendAsync<ResourceMethodRequest<PlainEntity, ExpungeResourceRequest<SoftEntity>, EmptyResourceResponse>, EmptyResourceResponse>(
-            new("removeArchived", null, new() { CanonicalName = "accounts/one/softResults/archived" }, null));
+            new("removeArchived", null, new() { CanonicalName = "accounts/one/softResults/archived" }, null, Parent: "accounts/one"));
         mutation.Verify(m => m.DeleteAsync(archived, unit.Object, Operations.Expunge, It.IsAny<CancellationToken>()), Times.Once);
         unit.Verify(u => u.CommitAsync(It.IsAny<CancellationToken>()), Times.Once);
         var expunge = await Assert.ThrowsAsync<InvalidOperationException>(() => dispatcher.SendAsync<
@@ -409,7 +409,7 @@ public class SchemataResourceFeatureRegisterMethodShould
         var dispatcher = new InProcessRequestDispatcher(provider);
         Assert.Equal("run", Assert.Single(provider.GetRequiredService<ResourceRegistry>().GetMethods(typeof(SoftEntity))).Verb);
         var response = await dispatcher.SendAsync<ResourceMethodRequest<SoftEntity, PlainRunRequest, RunResponse>, RunResponse>(
-            new("run", null, new() { Amount = 11 }, null));
+            new("run", null, new() { Amount = 11 }, null, Parent: "accounts/one"));
         Assert.Equal(16, response.Value);
         Assert.Equal("accounts/one", response.Parent);
         var expunge = await Assert.ThrowsAsync<InvalidOperationException>(() => dispatcher.SendAsync<

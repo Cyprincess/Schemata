@@ -63,6 +63,44 @@ public class LinkHeaderShould(WebAppFactory factory)
     private sealed class Note;
 
     [Fact]
+    public async Task Create_And_Update_Link_To_The_Actual_Readable_Resource() {
+        using var channel = factory.CreateGrpcChannel();
+        var descriptor = ResourceNameDescriptor.ForType<Student>();
+        var service = GrpcResourceNaming.ServiceFullName(typeof(Student));
+        var invoker = channel.CreateCallInvoker();
+        var model = RuntimeTypeModel.Create();
+        model.DefaultCompatibilityLevel = CompatibilityLevel.Level300;
+        SchemataProtoModelConfigurator.ConfigureType(model, typeof(Student));
+        SchemataProtoModelConfigurator.ConfigureType(model, typeof(GetRequest));
+        var student = GrpcMarshallers.Create<Student>(model);
+        var get = new Method<GetRequest, Student>(MethodType.Unary, service,
+            GrpcResourceNaming.MethodName(descriptor, Operations.Get), GrpcMarshallers.Create<GetRequest>(model), student);
+
+        var created = await Write(Operations.Create, new Student { FullName = $"Links-{Guid.NewGuid():n}" });
+        Assert.StartsWith("students/", created.CanonicalName);
+        var updated = await Write(Operations.Update, new Student {
+            FullName = "Linked", CanonicalName = created.CanonicalName, UpdateMask = "full_name",
+        });
+        Assert.Equal(created.Uid, updated.Uid);
+        using var fetched = invoker.AsyncUnaryCall(get, null, new(), new GetRequest { CanonicalName = updated.CanonicalName });
+        Assert.Equal("Linked", (await fetched.ResponseAsync).FullName);
+
+        async Task<Student> Write(Operations operation, Student request) {
+            var method = new Method<Student, Student>(MethodType.Unary, service,
+                GrpcResourceNaming.MethodName(descriptor, operation), student, student);
+            using var call = invoker.AsyncUnaryCall(method, null, new(), request);
+            var result = await call.ResponseAsync;
+            var links = LinkHeader.Parse(Assert.Single(call.GetTrailers(), entry => entry.Key == "link").Value);
+            Assert.Equal(new[] { "self", "canonical" }, links.Select(link => link.Rel));
+            Assert.All(links, link => {
+                Assert.Equal(get.FullName, link.Target);
+                Assert.Equal(result.CanonicalName, link.Extensions!["name"]);
+            });
+            return result;
+        }
+    }
+
+    [Fact]
     public async Task Read_And_List_Project_FullRpc_And_Typed_Inputs() {
         var (channel, clients) = factory.CreateGrpcChannelWithClient();
         using (channel) {

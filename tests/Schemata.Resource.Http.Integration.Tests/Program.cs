@@ -18,8 +18,11 @@ using Schemata.Expressions.Order;
 using Schemata.Flow.Skeleton.Entities;
 using Schemata.Caching.Memory;
 using Schemata.Resource.Skeleton.Advisors;
+using Schemata.Resource.Http.Integration.Tests;
 using Schemata.Resource.Http.Integration.Tests.Fixtures;
 using Schemata.Scheduling.Skeleton.Entities;
+using Schemata.Security.Foundation;
+using Schemata.Security.Skeleton;
 using Schemata.Tenancy.Skeleton;
 using Schemata.Tenancy.Skeleton.Entities;
 
@@ -47,7 +50,7 @@ builder.UseSchemata(schema => {
     if (builder.Configuration["ResourceExclusionsFirst"] == "true") {
         resource.WithoutCreateValidation().WithoutUpdateValidation().WithoutFreshness();
     }
-    resource.UseAip().UseOrdering();
+    resource.UseAip(entry => entry.Filtering = Schemata.Expressions.Skeleton.FilteringMode.Residual).UseOrdering();
     resource.UseCel(entry => entry.Filtering = Schemata.Expressions.Skeleton.FilteringMode.Residual);
     if (builder.Configuration["ResourceDeclarations"] == "true") {
         resource.MapHttp().MapGrpc();
@@ -127,6 +130,9 @@ builder.UseSchemata(schema => {
         input.Operations = [];
         method.Method = ResourceHttpMethod.Post;
         schema.Services.AddSingleton(input);
+    } else if (builder.Configuration["ForeignMethod"] == "true") {
+        resource.MapHttp().MapGrpc().Use<Student, Student, Student, Student>(null, registration =>
+            registration.Methods = [new("returnRecord", typeof(ReturnRecordHandler))]);
     } else {
         resource.MapHttp().Use<Student, Student, Student, Student>();
     }
@@ -135,16 +141,39 @@ builder.UseSchemata(schema => {
     resource.MapHttp().Use<Trash, Trash, Trash, Trash>();
     resource.MapHttp().Use<LockedStudent, LockedStudent, LockedStudent, LockedStudent>();
     resource.MapHttp().Use<PagedThing, PagedThing, PagedThing, PagedThing>();
-    resource.MapHttp().Use<ParentedRecord, ParentedRecordRequest, ParentedRecord, ParentedRecord>();
+    resource.MapHttp().Use<ParentedRecord, ParentedRecordRequest, ParentedRecord, ParentedRecord>(null, registration => {
+        if (builder.Configuration["ParentActions"] is not { } order) return;
+        registration.AuthenticationScheme = TestAuthHandler.TestScheme;
+        var mark = new ResourceMethodAttribute("mark", typeof(MarkRecordHandler));
+        var markAll = new ResourceMethodAttribute("markAll", typeof(MarkRecordsHandler), ResourceMethodScope.Collection);
+        registration.Methods = order == "reverse" ? [markAll, mark] : [mark, markAll];
+    });
+    if (builder.Configuration["ParentActions"] is not null) {
+        resource.WithAuthorization<ParentedRecord>();
+        schema.Services.AddScoped<IPermissionMatcher, DefaultPermissionMatcher>();
+        schema.Services.TryAddScoped(typeof(IAccessProvider<,>), typeof(DefaultAccessProvider<,>));
+        schema.Services.TryAddScoped(typeof(IEntitlementProvider<,>), typeof(DefaultEntitlementProvider<,>));
+        schema.Services.AddKeyedSingleton<IResourceTargetPolicy, ParentedRecordTargetPolicy>(typeof(ParentedRecord));
+        schema.Services.AddSingleton<IAccessProvider<ParentedRecord, ParentedRecordAction>, ParentedRecordAccess<ParentedRecordAction>>();
+        schema.Services.AddSingleton<IEntitlementProvider<ParentedRecord, ParentedRecordRequest>, ParentedRecordEntitlement>();
+    }
     resource.MapHttp().Use<IdempotentOrder, IdempotentOrderRequest, IdempotentOrder, IdempotentOrder>();
+    if (builder.Configuration["IdempotencyGrpc"] == "true") {
+        resource.MapGrpc().Use<IdempotentOrder, IdempotentOrderRequest, IdempotentOrder, IdempotentOrder>();
+    }
     if (builder.Configuration["ParentGrpc"] == "true") {
         resource.MapGrpc().Use<ParentedRecord, ParentedRecordRequest, ParentedRecord, ParentedRecord>();
     }
-    schema.Services.AddSingleton<Schemata.Security.Skeleton.IAccessProvider<ParentedRecord, ParentedRecordRequest>, ParentedRecordAccess>();
+    schema.Services.AddSingleton<IAccessProvider<ParentedRecord, ParentedRecordRequest>, ParentedRecordAccess<ParentedRecordRequest>>();
     schema.Services.AddSingleton<Schemata.Security.Skeleton.IPermissionResolver, Schemata.Security.Foundation.DefaultPermissionResolver>();
     schema.Services.TryAddEnumerable(ServiceDescriptor.Scoped<Schemata.Resource.Skeleton.Advisors.IResourceCreateAdvisor<ParentedRecord, ParentedRecordRequest, ParentedRecord>, Schemata.Resource.Foundation.Advisors.ResourceCreateAccessAdvisor<ParentedRecord, ParentedRecordRequest, ParentedRecord>>());
     if (builder.Configuration["ResourceExclusionsFirst"] != "true") {
-        resource.WithoutCreateValidation().WithoutUpdateValidation().WithoutFreshness();
+        resource.WithoutCreateValidation().WithoutUpdateValidation();
+        if (builder.Configuration["CustomFreshness"] == "true") {
+            resource.MapGrpc().Use<Student, Student, Student, Student>();
+        } else {
+            resource.WithoutFreshness();
+        }
     }
     if (builder.Configuration["ResourceRepeatInstall"] == "true") {
         schema.UseResource();

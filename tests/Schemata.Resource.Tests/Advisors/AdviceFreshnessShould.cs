@@ -19,7 +19,7 @@ public class AdviceFreshnessShould
     [Fact]
     public async Task UpdateFreshness_NoEntityTimestamp_Continues() {
         var advisor = new AdviceUpdateFreshness<Student, Student, Student>();
-        var ctx     = new AdviceContext(new ServiceCollection().BuildServiceProvider());
+        var ctx     = new AdviceContext(new ServiceCollection().AddSingleton<IEntityTagProvider, DefaultEntityTagProvider>().BuildServiceProvider());
         var entity  = new Student { Timestamp = Guid.Empty };
         var request = new Student { EntityTag = "W/\"anything\"" };
 
@@ -31,7 +31,7 @@ public class AdviceFreshnessShould
     [Fact]
     public async Task UpdateFreshness_MismatchedETag_ThrowsAborted() {
         var advisor = new AdviceUpdateFreshness<Student, Student, Student>();
-        var ctx     = new AdviceContext(new ServiceCollection().BuildServiceProvider());
+        var ctx     = new AdviceContext(new ServiceCollection().AddSingleton<IEntityTagProvider, DefaultEntityTagProvider>().BuildServiceProvider());
         var entity  = new Student { Timestamp = Guid.NewGuid() };
         var request = new Student { EntityTag = "W/\"intentionally-wrong\"" };
 
@@ -43,7 +43,7 @@ public class AdviceFreshnessShould
     [Fact]
     public async Task UpdateFreshness_MatchingETag_Continues() {
         var advisor   = new AdviceUpdateFreshness<Student, Student, Student>();
-        var ctx       = new AdviceContext(new ServiceCollection().BuildServiceProvider());
+        var ctx       = new AdviceContext(new ServiceCollection().AddSingleton<IEntityTagProvider, DefaultEntityTagProvider>().BuildServiceProvider());
         var timestamp = Guid.NewGuid();
         var etag = $"W/\"{
             Convert.ToBase64String(timestamp.ToByteArray()).TrimEnd('=').Replace('+', '-').Replace('/', '_')
@@ -59,7 +59,7 @@ public class AdviceFreshnessShould
     [Fact]
     public async Task UpdateFreshness_StrongFormatETag_ThrowsAborted() {
         var advisor = new AdviceUpdateFreshness<Student, Student, Student>();
-        var ctx     = new AdviceContext(new ServiceCollection().BuildServiceProvider());
+        var ctx     = new AdviceContext(new ServiceCollection().AddSingleton<IEntityTagProvider, DefaultEntityTagProvider>().BuildServiceProvider());
         var entity  = new Student { Timestamp = Guid.NewGuid() };
         var request = new Student { EntityTag = "\"strong-tag\"" };
 
@@ -71,7 +71,7 @@ public class AdviceFreshnessShould
     [Fact]
     public async Task UpdateFreshness_AbsentETag_Continues() {
         var advisor = new AdviceUpdateFreshness<Student, Student, Student>();
-        var ctx     = new AdviceContext(new ServiceCollection().BuildServiceProvider());
+        var ctx     = new AdviceContext(new ServiceCollection().AddSingleton<IEntityTagProvider, DefaultEntityTagProvider>().BuildServiceProvider());
         var entity  = new Student { Timestamp = Guid.NewGuid() };
         var request = new Student { EntityTag = null };
 
@@ -83,7 +83,7 @@ public class AdviceFreshnessShould
     [Fact]
     public async Task DeleteFreshness_StrongFormatETag_ThrowsAborted() {
         var advisor = new AdviceDeleteFreshness<Student, Student>();
-        var ctx     = new AdviceContext(new ServiceCollection().BuildServiceProvider());
+        var ctx     = new AdviceContext(new ServiceCollection().AddSingleton<IEntityTagProvider, DefaultEntityTagProvider>().BuildServiceProvider());
         var entity  = new Student { Timestamp = Guid.NewGuid() };
 
         var ex = await Assert.ThrowsAsync<AbortedException>(
@@ -100,7 +100,7 @@ public class AdviceFreshnessShould
     [Fact]
     public async Task DeleteFreshness_AbsentETag_Continues() {
         var advisor = new AdviceDeleteFreshness<Student, Student>();
-        var ctx     = new AdviceContext(new ServiceCollection().BuildServiceProvider());
+        var ctx     = new AdviceContext(new ServiceCollection().AddSingleton<IEntityTagProvider, DefaultEntityTagProvider>().BuildServiceProvider());
         var entity  = new Student { Timestamp = Guid.NewGuid() };
 
         var result = await advisor.AdviseAsync(ctx, new() { Etag = null }, entity, null, new HandledResponse<DeleteResultBase<Student>>());
@@ -111,7 +111,7 @@ public class AdviceFreshnessShould
     [Fact]
     public async Task MethodFreshness_StrongFormatETag_ThrowsConcurrencyException() {
         var advisor = new AdviceMethodFreshness<Student, Student, Student>();
-        var ctx     = new AdviceContext(new ServiceCollection().BuildServiceProvider());
+        var ctx     = new AdviceContext(new ServiceCollection().AddSingleton<IEntityTagProvider, DefaultEntityTagProvider>().BuildServiceProvider());
         var entity  = new Student { Timestamp = Guid.NewGuid() };
         var request = new Student { EntityTag = "\"strong-tag\"" };
 
@@ -123,7 +123,7 @@ public class AdviceFreshnessShould
     [Fact]
     public async Task MethodFreshness_MismatchedETag_Carries_The_Resource_Facts() {
         var advisor = new AdviceMethodFreshness<Student, Student, Student>();
-        var ctx     = new AdviceContext(new ServiceCollection().BuildServiceProvider());
+        var ctx     = new AdviceContext(new ServiceCollection().AddSingleton<IEntityTagProvider, DefaultEntityTagProvider>().BuildServiceProvider());
         var entity  = new Student { CanonicalName = "students/concurrent", Timestamp = Guid.NewGuid() };
         var request = new Student { EntityTag = "\"stale\"" };
 

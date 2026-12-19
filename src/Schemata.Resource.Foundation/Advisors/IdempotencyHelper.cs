@@ -1,7 +1,9 @@
 using System;
+using System.Reflection;
 using System.Security.Claims;
 using System.Security.Cryptography;
 using System.Text.Json;
+using System.Text.Json.Serialization.Metadata;
 using System.Threading;
 using System.Threading.Tasks;
 using Microsoft.Extensions.DependencyInjection;
@@ -9,6 +11,7 @@ using Microsoft.Extensions.Options;
 using Schemata.Core.Building;
 using Schemata.Abstractions.Errors;
 using Schemata.Abstractions.Exceptions;
+using Schemata.Abstractions.Resource;
 using Schemata.Caching.Skeleton;
 using static Schemata.Abstractions.SchemataConstants;
 
@@ -19,6 +22,38 @@ namespace Schemata.Resource.Foundation.Advisors;
 /// </summary>
 internal static class IdempotencyHelper
 {
+    private const string IssuerClaimType = "iss";
+
+    private static readonly JsonSerializerOptions PayloadJson = new() {
+        TypeInfoResolver = new DefaultJsonTypeInfoResolver {
+            Modifiers = {
+                static info => {
+                    if (!typeof(IRequestIdentification).IsAssignableFrom(info.Type)) return;
+                    foreach (var property in info.Properties) {
+                        if (property.AttributeProvider is PropertyInfo { Name: nameof(IRequestIdentification.RequestId) }
+                         && property.Get is { } get) {
+                            property.Get = value => get(value) is string id ? CanonicalRequestId(id) : null;
+                        }
+                    }
+                },
+            },
+        },
+    };
+
+    internal static string ValidateRequestId(string id) {
+        if (id.Length > 36 || id.AsSpan().IndexOfAnyExceptInRange(' ', '~') >= 0) {
+            throw new ValidationException([new() {
+                Field = "request_id",
+                Reason = ErrorReasons.InvalidRequestId,
+                Description = "The request_id must contain at most 36 printable ASCII characters.",
+            }]);
+        }
+        return CanonicalRequestId(id);
+    }
+
+    private static string CanonicalRequestId(string id) =>
+        id.Length == 36 && Guid.TryParseExact(id, "D", out var uuid) ? uuid.ToString("D") : id;
+
     /// <summary>Resolves the resource options from the advisor pipeline's service provider, falling back to defaults.</summary>
     public static SchemataResourceOptions ResolveOptions(IServiceProvider sp) {
         return sp.GetService<IOptions<SchemataResourceOptions>>()?.Value ?? new SchemataResourceOptions();
@@ -96,10 +131,21 @@ internal static class IdempotencyHelper
     ///     a cached result is only replayed to the caller that produced it.
     /// </summary>
     public static string PrincipalId(ClaimsPrincipal? principal) {
-        return principal?.FindFirst(IdentityClaims.Subject)?.Value
-            ?? principal?.FindFirst(ClaimTypes.NameIdentifier)?.Value
-            ?? principal?.Identity?.Name
-            ?? Principals.Anonymous;
+        if (principal?.Identity is not ClaimsIdentity { IsAuthenticated: true } identity) {
+            return Principals.Anonymous;
+        }
+
+        var subject = identity.FindFirst(IdentityClaims.Subject)
+                   ?? identity.FindFirst(ClaimTypes.NameIdentifier)
+                   ?? identity.FindFirst(identity.NameClaimType);
+        if (subject is null || string.IsNullOrWhiteSpace(subject.Value)) {
+            throw new UnauthenticatedException();
+        }
+
+        var issuer = subject.Issuer == ClaimsIdentity.DefaultIssuer
+            ? identity.FindFirst(IssuerClaimType)?.Value
+            : subject.Issuer;
+        return JsonSerializer.Serialize(new[] { issuer, subject.Value, issuer is null ? identity.AuthenticationType : null });
     }
 
     /// <summary>
@@ -108,7 +154,7 @@ internal static class IdempotencyHelper
     ///     served another request's cached result.
     /// </summary>
     public static string HashPayload<TRequest>(TRequest request) {
-        var json = JsonSerializer.SerializeToUtf8Bytes(request);
+        var json = JsonSerializer.SerializeToUtf8Bytes(request, PayloadJson);
         return Convert.ToHexString(SHA256.HashData(json));
     }
 }

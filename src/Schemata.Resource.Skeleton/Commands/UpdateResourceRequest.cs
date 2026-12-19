@@ -14,12 +14,16 @@ namespace Schemata.Resource.Skeleton.Commands;
 /// <typeparam name="TRequest">The resource request DTO type.</typeparam>
 /// <typeparam name="TDetail">The resource detail response type.</typeparam>
 public sealed record UpdateResourceRequest<TEntity, TRequest, TDetail>(string Name, TRequest Request, ClaimsPrincipal? Principal)
-    : ICommand<UpdateResultBase<TDetail>>, IRequestPrincipal
+    : ICommand<UpdateResultBase<TDetail>>, IRequestPrincipal, IResourceDispatchEnvelope
     where TEntity : class, ICanonicalName
     where TRequest : class, ICanonicalName
     where TDetail : class, ICanonicalName
 {
     [JsonIgnore]
     public ClaimsPrincipal? Principal { get; set; } = Principal;
+
+    /// <inheritdoc />
+    [JsonIgnore]
+    public ResourceDispatchExecution? Dispatch { get; set; }
 }
 

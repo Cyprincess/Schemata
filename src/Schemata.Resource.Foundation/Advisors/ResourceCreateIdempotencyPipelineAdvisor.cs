@@ -1,3 +1,6 @@
+using System.Threading;
+using System.Threading.Tasks;
+using Schemata.Abstractions.Advisors;
 using Schemata.Abstractions.Entities;
 using Schemata.Abstractions.Resource;
 using Schemata.Resource.Skeleton.Commands;
@@ -24,7 +27,10 @@ public sealed class ResourceCreateIdempotencyPipelineAdvisor<TEntity, TRequest, 
             static envelope => envelope.Request,
             static envelope => envelope.Request.CanonicalName ?? envelope.Request.Name ?? string.Empty,
             static detail => new() { Detail = detail },
-            static response => response.Detail) {
+            static response => response.Detail) { }
 
-    }
+    protected override Task AuthorizeReplayAsync(AdviceContext ctx,
+        CreateResourceRequest<TEntity, TRequest, TDetail> request, TDetail detail, CancellationToken ct) =>
+        ResourceAccessStage.EnsureReplayAsync<TEntity, TRequest>(ctx.ServiceProvider, nameof(Operations.Create),
+            detail.CanonicalName, request.Request, request.Principal, ct);
 }

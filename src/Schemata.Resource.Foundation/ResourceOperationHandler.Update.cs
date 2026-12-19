@@ -15,7 +15,6 @@ using Schemata.Abstractions.Resource;
 using Schemata.Advice;
 using Schemata.Common;
 using Schemata.Entity.Repository;
-using Schemata.Entity.Repository.Advisors;
 using Schemata.Resource.Skeleton;
 using Schemata.Security.Skeleton;
 using Schemata.Mapping.Skeleton;
@@ -145,13 +144,12 @@ public sealed partial class ResourceOperationHandler<TEntity, TRequest, TDetail,
                 }
             });
 
-        if (request is IValidation { ValidateOnly: true }) {
-            await ValidateUpdateDryRunAsync(ctx, entity, ct);
-            execution?.MarkNotWritten();
-            return new();
-        }
-
         var mutation = _sp.GetRequiredService<IResourceMutation<TEntity>>();
+        if (request is IValidation { ValidateOnly: true }) {
+            var outcome = await mutation.ValidateAsync(entity, Operations.Update, ct);
+            execution?.MarkNotWritten();
+            return outcome == AdviseResult.Continue ? new() { Detail = MapPreview(entity, Operations.Update) } : new();
+        }
 
         var transaction = _repository.Begin(mutation.GetIsolationLevel(Operations.Update));
         execution?.MarkReached();
@@ -212,6 +210,7 @@ public sealed partial class ResourceOperationHandler<TEntity, TRequest, TDetail,
         var container = new ResourceRequestContainer<TEntity>();
         ResourceIdentifiers.Apply(container, name);
         var descriptor = ResourceNameDescriptor.ForType<TEntity>();
+        request.CanonicalName = name;
         if (descriptor.HasParent && descriptor.ParseCanonicalName(name) is { } addressed) {
             var routeValues = new Dictionary<string, object?>(addressed.ParentValues.Count);
             foreach (var parent in addressed.ParentValues) routeValues[parent.Key] = parent.Value;
@@ -226,7 +225,7 @@ public sealed partial class ResourceOperationHandler<TEntity, TRequest, TDetail,
             () => Advisor.For<IResourceCreateRequestAdvisor<TEntity, TRequest, TDetail>>()
                          .RunAsync(ctx, request, container, principal, requestOutput, ct), CollectionNotFound);
         if (requestResult is not null) {
-            return new UpdateResultBase<TDetail> { Detail = requestResult.Detail };
+            return AddressedResult(name, requestResult.Detail);
         }
 
         var entity = _mapper.Map<TRequest, TEntity>(request);
@@ -245,16 +244,20 @@ public sealed partial class ResourceOperationHandler<TEntity, TRequest, TDetail,
             () => Advisor.For<IResourceCreateAdvisor<TEntity, TRequest, TDetail>>()
                          .RunAsync(ctx, request, entity, principal, entityOutput, ct), CollectionNotFound);
         if (entityResult is not null) {
-            return new UpdateResultBase<TDetail> { Detail = entityResult.Detail };
-        }
-
-        if (request is IValidation { ValidateOnly: true }) {
-            await ValidateCreateDryRunAsync(ctx, entity, ct);
-            execution?.MarkNotWritten();
-            return new();
+            return AddressedResult(name, entityResult.Detail);
         }
 
         var mutation = _sp.GetRequiredService<IResourceMutation<TEntity>>();
+        if (request is IValidation { ValidateOnly: true }) {
+            var outcome = await mutation.ValidateAsync(entity, Operations.Create, ct);
+            execution?.MarkNotWritten();
+            if (outcome != AdviseResult.Continue) {
+                return new();
+            }
+
+            EnsureAddressedEntity(name, entity);
+            return AddressedResult(name, MapPreview(entity, Operations.Create));
+        }
 
         var transaction = _repository.Begin(mutation.GetIsolationLevel(Operations.Create));
         execution?.MarkReached();
@@ -268,7 +271,7 @@ public sealed partial class ResourceOperationHandler<TEntity, TRequest, TDetail,
 
         Exception? failure = null;
         try {
-            var response = await MutateMissingAsync(mutation, entity, transaction, execution, ct);
+            var response = await MutateMissingAsync(mutation, name, entity, transaction, execution, ct);
             await transaction.CommitAsync(ct);
             return response;
         } catch (Exception error) {
@@ -282,6 +285,7 @@ public sealed partial class ResourceOperationHandler<TEntity, TRequest, TDetail,
 
     private async Task<UpdateResultBase<TDetail>> MutateMissingAsync(
         IResourceMutation<TEntity>  mutation,
+        string                      name,
         TEntity                     entity,
         IUnitOfWork                 transaction,
         ResourceDispatchExecution?  execution,
@@ -294,15 +298,49 @@ public sealed partial class ResourceOperationHandler<TEntity, TRequest, TDetail,
             return new();
         }
 
+        EnsureAddressedEntity(name, entity);
         var detail = RequireDetail(_mapper.Map<TEntity, TDetail>(entity));
+        var response = AddressedResult(name, detail);
         transaction.AddSavePreparation(() => {
             if (entity is IConcurrency source && detail is IConcurrency stamped) {
                 stamped.Timestamp = source.Timestamp;
             }
         });
 
+        return response;
+    }
+
+    private static void EnsureAddressedEntity(string requested, TEntity entity) {
+        var descriptor = ResourceNameDescriptor.ForType<TEntity>();
+        var resolved = descriptor.Resolve(entity);
+        if (!MatchesAddress(descriptor, requested, resolved)
+         || !MatchesAddress(descriptor, resolved, entity.CanonicalName)
+         || (entity is IChild { Parent: { Length: > 0 } parent } && parent != descriptor.ParentOf(resolved))) {
+            throw InvalidAddressedIdentity(requested);
+        }
+    }
+
+    private static UpdateResultBase<TDetail> AddressedResult(string requested, TDetail? detail) {
+        if (detail is not null && !MatchesAddress(ResourceNameDescriptor.ForType<TEntity>(), requested, detail.CanonicalName)) {
+            throw InvalidAddressedIdentity(requested);
+        }
+
         return new() { Detail = detail };
     }
+
+    private static bool MatchesAddress(ResourceNameDescriptor descriptor, string requested, string? actual) {
+        if (actual == requested) {
+            return true;
+        }
+
+        return actual is not null && descriptor.ParseCanonicalName(requested) is { } expected
+            && descriptor.ParseCanonicalName(actual) is { } candidate
+            && candidate.LeafName == expected.LeafName
+            && expected.ParentValues.All(parent => candidate.ParentValues.GetValueOrDefault(parent.Key) == parent.Value);
+    }
+
+    private static InvalidArgumentException InvalidAddressedIdentity(string name) =>
+        new(SchemataResources.INVALID_NAME, new Dictionary<string, string?> { ["name"] = name });
 
     private static List<string> ResolveMaskFields(string mask) {
         try {

@@ -95,6 +95,25 @@ public class ResourceContinuationBindingShould : IClassFixture<WebAppFactory>
         Assert.Equal(visited.Count, visited.Distinct().Count());
     }
 
+    [Fact]
+    public async Task Get_Continuation_Is_Bound_To_The_Collection_But_Not_The_Page_Size() {
+        using var client = _factory.CreateClient();
+        var prefix = $"BindingCollection{Guid.NewGuid():n}";
+        await SeedStudentsAsync(client, prefix, 3);
+        await SeedLockedStudentsAsync(prefix, 1);
+
+        var first = await GetPageAsync(client, StudentsQuery(prefix, 1), subject: "alice");
+        var token = Uri.EscapeDataString(first.GetProperty("next_page_token").GetString()!);
+        var rejected = await SendAsync(client, LockedQuery(prefix, 2) + "&page_token=" + token, subject: "alice");
+        await AssertInvalidPageTokenAsync(rejected);
+
+        var rest = await GetPageAsync(client, StudentsQuery(prefix, 2) + "&page_token=" + token, subject: "alice");
+        var initialName = Assert.Single(first.GetProperty("students").EnumerateArray()).GetProperty("name").GetString();
+        var names = rest.GetProperty("students").EnumerateArray().Select(row => row.GetProperty("name").GetString()).ToArray();
+        Assert.Equal(2, names.Distinct().Count());
+        Assert.DoesNotContain(initialName, names);
+    }
+
     private async Task<List<string>> SeedLockedStudentsAsync(string prefix, int count) {
         using var scope = _factory.Services.CreateScope();
         await using var db = await scope.ServiceProvider.GetRequiredService<IDbContextFactory<TestDbContext>>()

@@ -9,8 +9,7 @@ using Schemata.Resource.Skeleton.Commands;
 namespace Schemata.Resource.Foundation.Advisors;
 
 /// <summary>
-///     Shapes the Get response detail on the wrap pipeline, after the handler loads and maps the
-///     resource.
+///     Derives the Get response parent from the returned resource name.
 /// </summary>
 /// <typeparam name="TEntity">The entity type being read.</typeparam>
 /// <typeparam name="TDetail">The resource detail response type.</typeparam>
@@ -30,7 +29,7 @@ public sealed class ResourceGetResponsePipelineAdvisor<TEntity, TDetail>
         CancellationToken                                  ct
     ) {
         var response = await next(ct);
-        ResourceDetailResponsePipelineAdvisor.Shape<TEntity, TDetail>(ctx, response.Detail);
+        ResourceDetailResponsePipelineAdvisor.ShapeParent(response.Detail, typeof(TEntity));
         return response;
     }
 

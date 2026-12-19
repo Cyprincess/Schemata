@@ -345,16 +345,16 @@ public class ResourceIdempotencyPipelineAdvisorShould
                   It.IsAny<string>(), It.IsAny<byte[]>(), It.IsAny<byte[]>(), It.IsAny<CacheEntryOptions>(),
                   It.IsAny<CancellationToken>()))
              .ReturnsAsync(true);
-        var advisor  = CreateCreateWrap();
-        var accessor = new ResourceDispatchExecutionAccessor();
-        var ctx      = new AdviceContext(new ServiceCollection().AddSingleton(cache.Object).AddSingleton(accessor).BuildServiceProvider());
+        var advisor = CreateCreateWrap();
+        using var services = new ServiceCollection().AddSingleton(cache.Object).BuildServiceProvider();
+        var ctx = new AdviceContext(services);
         var envelope = new CreateResourceRequest<Entity, Request, Detail>(CreateRequest(), null);
         var calls    = 0;
 
         var result = await advisor.AdviseAsync(
             ctx, envelope, _ => {
                 calls++;
-                accessor.GetFor(envelope)!.MarkCommitted();
+                envelope.Dispatch!.MarkCommitted();
                 return Task.FromResult(new CreateResultBase<Detail> { Detail = MappedDetail() });
             }, CancellationToken.None);
 
@@ -395,9 +395,10 @@ public class ResourceIdempotencyPipelineAdvisorShould
         Assert.Equal(2, keys.Count);
         Assert.NotEqual(keys[0], keys[1]);
     }
-    [Fact]
-    public async Task Update_RepeatedRequest_ReplaysCommittedResult() {
-        var request  = CreateRequest();
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Installed_Write_Replays_Shaped_Detail_Without_A_Second_Mutation(bool update) {
         var store    = new Dictionary<string, byte[]>();
         var reserved = new List<(string Key, byte[] Value, CacheEntryOptions Options)>();
         var replaced = new List<(string Key, byte[] Expected, byte[] Replacement, CacheEntryOptions Options)>();
@@ -405,20 +406,49 @@ public class ResourceIdempotencyPipelineAdvisorShould
 
         var (repository, mapper) = CreateDoubles(MappedDetail());
         var owner = ResourceMutationMock.Create<Entity>();
-        using var services = BuildCreateServices(cache, repository, mapper,
-            detailWrap: true, owner: owner);
+        var registry = new ResourceRegistry();
+        var services = new ServiceCollection()
+            .AddSingleton(registry)
+            .AddSingleton(cache.Object)
+            .AddSingleton(repository.Object)
+            .AddSingleton(mapper.Object)
+            .AddSingleton(owner.Object);
+        services.AddResource(new ResourceAttribute<Entity, Request, Detail, Summary>(), registry);
+        using var provider = services.BuildServiceProvider();
 
-        var first  = await DispatchCreateAsync(services, request);
-        var second = await DispatchCreateAsync(services, request);
+        async Task<Detail?> SendAsync() {
+            using var scope = provider.CreateScope();
+            var dispatcher = scope.ServiceProvider.GetRequiredService<IRequestDispatcher>();
+            return update
+                ? (await dispatcher.SendAsync<UpdateResourceRequest<Entity, Request, Detail>, UpdateResultBase<Detail>>(
+                    new("tenants/t1/hosts/e1", CreateRequest(), null))).Detail
+                : (await dispatcher.SendAsync<CreateResourceRequest<Entity, Request, Detail>, CreateResultBase<Detail>>(
+                    new(CreateRequest(), null))).Detail;
+        }
 
-        Assert.Single(reserved);
-        Assert.Single(replaced);
-        owner.Verify(o => o.CreateAsync(It.IsAny<Entity>(), It.IsAny<IUnitOfWork?>(), It.IsAny<CancellationToken>()), Times.Once);
-        Assert.NotNull(first.Detail);
-        Assert.NotNull(second.Detail);
-        Assert.Equal(first.Detail.CanonicalName, second.Detail.CanonicalName);
-        Assert.Equal(first.Detail.Parent, second.Detail.Parent);
-        Assert.Equal(first.Detail.EntityTag, second.Detail.EntityTag);
+        const string tag = "W/\"W62PD8vZn0amZghblpFJ-w\"";
+        var first = await SendAsync();
+        Assert.NotNull(first);
+        Assert.Equal("tenants/t1/hosts/h1", first.CanonicalName);
+        Assert.Equal("tenants/t1", first.Parent);
+        Assert.Equal(tag, first.EntityTag);
+
+        using var committed = JsonDocument.Parse(Assert.Single(replaced).Replacement);
+        var payload = committed.RootElement.GetProperty("Payload");
+        Assert.Equal("tenants/t1", payload.GetProperty("Parent").GetString());
+        Assert.Equal(tag, payload.GetProperty("EntityTag").GetString());
+
+        var replay = await SendAsync();
+        Assert.NotNull(replay);
+        Assert.Equal("tenants/t1/hosts/h1", replay.CanonicalName);
+        Assert.Equal("tenants/t1", replay.Parent);
+        Assert.Equal(tag, replay.EntityTag);
+
+        if (update) {
+            owner.Verify(o => o.UpdateAsync(It.IsAny<Entity>(), It.IsAny<IUnitOfWork?>(), Operations.Update, It.IsAny<CancellationToken>()), Times.Once);
+        } else {
+            owner.Verify(o => o.CreateAsync(It.IsAny<Entity>(), It.IsAny<IUnitOfWork?>(), It.IsAny<CancellationToken>()), Times.Once);
+        }
     }
 
     [Fact]
@@ -442,73 +472,6 @@ public class ResourceIdempotencyPipelineAdvisorShould
     }
 
     [Fact]
-    public void Advisor_Order_AnchorsAtIdempotency_InsideTheDetailShaping() {
-        var advisor = CreateCreateWrap();
-
-        // The dispatcher composes the wrap in ascending Order and unwinds after segments in
-        // reverse, so the commit runs behind the detail wrap's Parent/ETag shaping.
-        Assert.Equal(SecurityOrders.Idempotency, advisor.Order);
-        Assert.True(advisor.Order < ResourceDetailResponsePipelineAdvisor.DefaultOrder);
-    }
-
-    [Fact]
-    public void AddResource_Registers_ClosedIdempotencyWraps_ForCreateAndUpdate() {
-        var services = new ServiceCollection();
-        var registry = new ResourceRegistry();
-
-        services.AddSchemataResources();
-        services.AddSingleton(Mock.Of<ICacheProvider>());
-        services.AddResource(new ResourceAttribute<Entity, Request, Detail, Summary>(), registry);
-
-        using var provider = services.BuildServiceProvider();
-        using var scope    = provider.CreateScope();
-
-        var create = scope.ServiceProvider.GetServices<
-            IRequestPipelineAdvisor<CreateResourceRequest<Entity, Request, Detail>, CreateResultBase<Detail>>>();
-        Assert.Contains(create, a => a is ResourceIdempotencyPipelineAdvisor
-            <Entity, Request, CreateResourceRequest<Entity, Request, Detail>, Detail, CreateResultBase<Detail>>);
-
-        var update = scope.ServiceProvider.GetServices<
-            IRequestPipelineAdvisor<UpdateResourceRequest<Entity, Request, Detail>, UpdateResultBase<Detail>>>();
-        Assert.Contains(update, a => a is ResourceIdempotencyPipelineAdvisor
-            <Entity, Request, UpdateResourceRequest<Entity, Request, Detail>, Detail, UpdateResultBase<Detail>>);
-
-        Assert.Contains(services, s =>
-            s.ServiceType
-         == typeof(IRequestPipelineAdvisor<CreateResourceRequest<Entity, Request, Detail>, CreateResultBase<Detail>>)
-            && s.Lifetime == ServiceLifetime.Scoped);
-        Assert.NotNull(scope.ServiceProvider.GetService<ResourceDispatchExecutionAccessor>());
-
-        var tenantServices = new ServiceCollection();
-        tenantServices.AddResourceExecution(registry.GetResource(typeof(Entity))!);
-        Assert.Contains(tenantServices, d => d.ServiceType == typeof(ResourceDispatchExecutionAccessor)
-                                          && d.Lifetime == ServiceLifetime.Scoped);
-    }
-
-    [Fact]
-    public void ResourceDispatchExecutionAccessor_NestedPushAndDispose_BindsToOwningRequest() {
-        var accessor = new ResourceDispatchExecutionAccessor();
-        var outerReq = new object();
-        var innerReq = new object();
-        var unrelatedReq = new object();
-        var outer = new ResourceDispatchExecution { Key = "outer" };
-        var inner = new ResourceDispatchExecution { Key = "inner" };
-
-        Assert.Null(accessor.GetFor(outerReq));
-        using (accessor.Push(outerReq, outer)) {
-            Assert.Same(outer, accessor.GetFor(outerReq));
-            Assert.Null(accessor.GetFor(unrelatedReq));
-            using (accessor.Push(innerReq, inner)) {
-                Assert.Same(inner, accessor.GetFor(innerReq));
-                Assert.Null(accessor.GetFor(outerReq));
-            }
-            Assert.Same(outer, accessor.GetFor(outerReq));
-            Assert.Null(accessor.GetFor(innerReq));
-        }
-        Assert.Null(accessor.GetFor(outerReq));
-    }
-
-    [Fact]
     public async Task Standalone_CreateAsync_WithoutIdempotencyWrap_SucceedsWithNullExecution() {
         var (repository, mapper) = CreateDoubles(MappedDetail());
         var owner = ResourceMutationMock.Create<Entity>();
@@ -516,7 +479,6 @@ public class ResourceIdempotencyPipelineAdvisorShould
             .AddSingleton(repository.Object)
             .AddSingleton(mapper.Object)
             .AddSingleton(owner.Object)
-            .AddScoped<ResourceDispatchExecutionAccessor>()
             .BuildServiceProvider();
         var handler = new ResourceOperationHandler<Entity, Request, Detail, Summary>(
             services, repository.Object, mapper.Object);
@@ -525,7 +487,7 @@ public class ResourceIdempotencyPipelineAdvisorShould
         var result = await handler.CreateAsync(request, null, new AdviceContext(services), CancellationToken.None);
 
         Assert.NotNull(result.Detail);
-        Assert.Null(services.GetRequiredService<ResourceDispatchExecutionAccessor>().GetFor(request));
+        Assert.Equal("tenants/t1/hosts/h1", result.Detail.CanonicalName);
     }
 
     [Fact]
@@ -643,22 +605,6 @@ public class ResourceIdempotencyPipelineAdvisorShould
         Assert.Equal("DONE", Kind(Assert.Single(replaced).Replacement));
         cache.Verify(c => c.TryRemoveAsync(It.IsAny<string>(), It.IsAny<byte[]>(), It.IsAny<CancellationToken>()), Times.Never);
     }
-
-    [Fact]
-    public async Task Missing_Accessor_Fails_Before_Reserving_Idempotency_Key() {
-        var cache = new Mock<ICacheProvider>(MockBehavior.Strict);
-        var advisor = CreateCreateWrap();
-        using var emptyServices = new ServiceCollection().AddSingleton(cache.Object).BuildServiceProvider();
-        var ctx = new AdviceContext(emptyServices);
-        var envelope = new CreateResourceRequest<Entity, Request, Detail>(CreateRequest(), null);
-
-        await Assert.ThrowsAsync<InvalidOperationException>(
-            () => advisor.AdviseAsync(ctx, envelope, _ => Task.FromResult(new CreateResultBase<Detail>()), CancellationToken.None));
-
-        cache.VerifyNoOtherCalls();
-    }
-
-
 
     [Fact]
     public async Task Create_NoWrite_FreesReservation_SoRetryReRunsHandler() {
@@ -1021,7 +967,6 @@ public class ResourceIdempotencyPipelineAdvisorShould
         services.AddSingleton(repository.Object);
         services.AddSingleton(mapper.Object);
         services.AddSingleton(owner.Object);
-        services.AddScoped<ResourceDispatchExecutionAccessor>();
         services.AddSingleton<ResourceOperationHandler<Entity, Request, Detail, Summary>>();
 
         services.AddSingleton<
@@ -1058,7 +1003,6 @@ public class ResourceIdempotencyPipelineAdvisorShould
         services.AddSingleton(repository.Object);
         services.AddSingleton(mapper.Object);
         services.AddSingleton(owner.Object);
-        services.AddScoped<ResourceDispatchExecutionAccessor>();
         services.AddSingleton<ResourceOperationHandler<Entity, Request, Detail, Summary>>();
 
         services.AddSingleton<

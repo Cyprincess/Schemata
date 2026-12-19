@@ -26,9 +26,8 @@ public sealed class ResourceEntitlementMethodAdvisor<TEntity, TRequest, TRespons
             return AdviseResult.Continue;
         }
 
-        var expression = await entitlement.GenerateEntitlementExpressionAsync(
-            new() { Operation = execution.Verb, Request = execution.Request }, execution.Principal, ct);
-        container.ApplyWhere(expression);
+        await ResourceAccessStage.ApplyEntitlementAsync(entitlement, container,
+            execution.Verb, execution.Request, execution.Principal, ct);
         return AdviseResult.Continue;
     }
 }

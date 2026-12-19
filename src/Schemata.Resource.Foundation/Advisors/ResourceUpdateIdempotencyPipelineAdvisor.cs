@@ -1,5 +1,9 @@
+using System.Threading;
+using System.Threading.Tasks;
+using Schemata.Abstractions.Advisors;
 using Schemata.Abstractions.Entities;
 using Schemata.Abstractions.Resource;
+using Schemata.Common;
 using Schemata.Resource.Skeleton.Commands;
 
 namespace Schemata.Resource.Foundation.Advisors;
@@ -25,7 +29,11 @@ public sealed class ResourceUpdateIdempotencyPipelineAdvisor<TEntity, TRequest, 
             static envelope => envelope.Request,
             static envelope => envelope.Name,
             static detail => new() { Detail = detail },
-            static response => response.Detail) {
+            static response => response.Detail) { }
 
-    }
+    protected override Task AuthorizeReplayAsync(AdviceContext ctx,
+        UpdateResourceRequest<TEntity, TRequest, TDetail> request, TDetail detail, CancellationToken ct) =>
+        ResourceAccessStage.EnsureReplayAsync<TEntity, TRequest>(ctx.ServiceProvider, nameof(Operations.Update),
+            request.Name, request.Request, request.Principal, ct,
+            static dto => ResourceNameDescriptor.ForType<TEntity>().ClearParentProperties(dto));
 }

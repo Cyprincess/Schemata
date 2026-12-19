@@ -60,7 +60,9 @@ public class CommandHandlersShould
         Assert.Equal(typeof(RunHandler), descriptor.Handler);
         Assert.Contains(services, service =>
             service.ServiceType == typeof(IRequestHandler<RunResourceRequest, Detail>)
-         && service.ImplementationType == typeof(RunHandler)
+         && service.IsKeyedService
+         && Equals(service.ServiceKey, (typeof(Entity), "run"))
+         && service.KeyedImplementationType == typeof(RunHandler)
          && service.Lifetime == ServiceLifetime.Scoped);
     }
 
@@ -91,16 +93,20 @@ public class CommandHandlersShould
 
         Assert.Contains(services, service =>
             service.ServiceType
-         == typeof(IRequestHandler<ExpungeResourceRequest<SoftEntity>, EmptyResourceResponse>));
+         == typeof(IRequestHandler<ExpungeResourceRequest<SoftEntity>, EmptyResourceResponse>)
+         && Equals(service.ServiceKey, (typeof(SoftEntity), "expunge")));
         Assert.Contains(services, service =>
             service.ServiceType
-         == typeof(IRequestHandler<ExpungeResourceRequest<SecondSoftEntity>, EmptyResourceResponse>));
+         == typeof(IRequestHandler<ExpungeResourceRequest<SecondSoftEntity>, EmptyResourceResponse>)
+         && Equals(service.ServiceKey, (typeof(SecondSoftEntity), "expunge")));
         Assert.Contains(services, service =>
             service.ServiceType
-         == typeof(IRequestHandler<PurgeResourceRequest<SoftEntity>, Operation>));
+         == typeof(IRequestHandler<PurgeResourceRequest<SoftEntity>, Operation>)
+         && Equals(service.ServiceKey, (typeof(SoftEntity), "purge")));
         Assert.Contains(services, service =>
             service.ServiceType
-         == typeof(IRequestHandler<PurgeResourceRequest<SecondSoftEntity>, Operation>));
+         == typeof(IRequestHandler<PurgeResourceRequest<SecondSoftEntity>, Operation>)
+         && Equals(service.ServiceKey, (typeof(SecondSoftEntity), "purge")));
     }
 
 

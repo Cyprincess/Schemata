@@ -12,7 +12,7 @@ using Schemata.Common;
 namespace Schemata.Resource.Foundation.Models;
 
 /// <summary>
-///     Encodes the caller identity and list query parameters (filter,
+///     Encodes the collection, caller identity and list query parameters (filter,
 ///     order-by, parent, show-deleted, page size, skip) into a Brotli-compressed, data-protected,
 ///     Base64 URL-safe token
 ///     per <seealso href="https://google.aip.dev/158">AIP-158: Pagination</seealso>. Tokens are
@@ -26,6 +26,9 @@ public class PageToken : IPagination
     ///     from other protected payloads.
     /// </summary>
     public const string ProtectionPurpose = "Schemata.Resource.Foundation.PageToken";
+
+    /// <summary>The registered entity identity of the collection that issued the token.</summary>
+    public virtual string? Collection { get; set; }
 
     /// <summary>
     ///     The caller identity that issued the token; a continuation replayed by a different

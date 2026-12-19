@@ -1,5 +1,4 @@
 using System;
-using System.Linq;
 using System.Security.Claims;
 using System.Threading;
 using System.Threading.Tasks;
@@ -11,10 +10,9 @@ using Schemata.Abstractions.Resource;
 using Schemata.Advice;
 using Schemata.Common;
 using Schemata.Common.Errors;
-using Schemata.Core.Building;
 using Schemata.Entity.Repository;
 using Schemata.Messaging.Skeleton;
-using Schemata.Messaging.Skeleton.Advisors;
+using Schemata.Messaging.Skeleton.Runtime;
 using Schemata.Resource.Foundation.Advisors;
 using Schemata.Resource.Skeleton.Advisors;
 using Schemata.Resource.Skeleton.Commands;
@@ -65,6 +63,7 @@ public sealed class ResourceMethodOperationHandler<TEntity, TRequest, TResponse>
     ///     <see langword="null" /> for anonymous calls.
     /// </param>
     /// <param name="ct">A cancellation token.</param>
+    /// <param name="parent">The addressed parent for a nested collection method.</param>
     /// <returns>The method's response.</returns>
     /// <exception cref="NotFoundException">
     ///     An advisor stage blocked the invocation.
@@ -73,44 +72,28 @@ public sealed class ResourceMethodOperationHandler<TEntity, TRequest, TResponse>
         string            verb,
         string?           name,
         TRequest          request,
-        ClaimsPrincipal?  principal,
-        CancellationToken? ct
+        ClaimsPrincipal?   principal,
+        CancellationToken? ct,
+        string?            parent = null
     ) {
         return _dispatcher.SendAsync<ResourceMethodRequest<TEntity, TRequest, TResponse>, TResponse>(
-            new(verb, name, request, principal), ct ?? CancellationToken.None);
+            new(verb, name, request, principal, parent), ct ?? CancellationToken.None);
     }
 
     /// <summary>
     ///     Runs the full custom-method resource advisor pipeline, then dispatches the request
     ///     through the command or query pipeline.
     /// </summary>
-    /// <param name="verb">
-    ///     The verb in lowerCamelCase as declared by
-    ///     <see cref="Schemata.Abstractions.Resource.ResourceMethodAttribute" />.
-    /// </param>
-    /// <param name="name">
-    ///     The canonical name of the target resource. Used only when the registered method is
-    ///     <see cref="ResourceMethodScope.Instance" />-scoped; a collection-scoped method ignores it.
-    /// </param>
-    /// <param name="request">The incoming request payload.</param>
-    /// <param name="principal">The authenticated caller, or <see langword="null" /> for anonymous calls.</param>
-    /// <param name="ctx">The advisor context shared with the caller.</param>
-    /// <param name="ct">A cancellation token.</param>
-    /// <param name="dispatch">The dispatch execution bound to the calling envelope, if identified.</param>
-    /// <returns>The method's response.</returns>
     internal async Task<TResponse> InvokeCoreAsync(
-        string                     verb,
-        string?                    name,
-        TRequest                   request,
-        ClaimsPrincipal?           principal,
-        AdviceContext              ctx,
-        CancellationToken          ct,
-        ResourceDispatchExecution? dispatch = null
+        ResourceMethodRequest<TEntity, TRequest, TResponse> envelope,
+        AdviceContext ctx,
+        CancellationToken ct
     ) {
-        var scope = ResolveScope(verb);
+        var (verb, name, request, principal, parent) = envelope;
+        var method = ResourceMethodBinding.Resolve<TEntity, TRequest, TResponse>(_sp, verb);
 
         var container = new ResourceRequestContainer<TEntity>();
-        var instance  = scope == ResourceMethodScope.Instance;
+        var instance  = method.Scope == ResourceMethodScope.Instance;
         if (instance) {
             // An instance-scoped method requires its target; ResourceIdentifiers.Apply rejects a
             // missing or malformed name before any business handler can run.
@@ -121,6 +104,9 @@ public sealed class ResourceMethodOperationHandler<TEntity, TRequest, TResponse>
             if (request is ICanonicalName canonical) {
                 canonical.CanonicalName = name;
             }
+        } else {
+            ResourceIdentifiers.ApplyParent(container, parent, allowReadAcross: method.Method == ResourceHttpMethod.Get);
+            ResourceMethodBinding.SetParent<TEntity>(request, parent);
         }
 
         var execution = new ResourceMethodExecution<TEntity, TRequest, TResponse> {
@@ -130,7 +116,6 @@ public sealed class ResourceMethodOperationHandler<TEntity, TRequest, TResponse>
             Target    = instance ? name : null,
             Request   = request,
             Principal = principal,
-            Dispatch  = dispatch,
         };
 
 
@@ -175,46 +160,8 @@ public sealed class ResourceMethodOperationHandler<TEntity, TRequest, TResponse>
         }
 
         request.Principal = principal;
-        TResponse response;
-        if (_sp.GetService<ResourceMethodDispatchAccessor>() is { } accessor
-         && request is ICommand or ICommand<TResponse> or IQuery<TResponse>
-         && _sp.GetServices<IRequestPipelineAdvisor<TRequest, TResponse>>()
-               .OfType<ResourceMethodReachedPipelineAdvisor<TRequest, TResponse>>()
-               .Any()) {
-            accessor.Enter(request, execution.Dispatch);
-            try {
-                response = await _dispatcher.SendAsync<TRequest, TResponse>(request, ct);
-            } finally {
-                accessor.Exit(request);
-            }
-        } else {
-            execution.Dispatch?.MarkReached();
-            response = await _dispatcher.SendAsync<TRequest, TResponse>(request, ct);
-        }
-
-        SettleDispatch(execution.Dispatch, response);
-        return response;
-    }
-
-    private static void SettleDispatch(ResourceDispatchExecution? dispatch, object? response) {
-        if (response is null) {
-            dispatch?.MarkNotWritten();
-        } else {
-            dispatch?.MarkCommitted();
-        }
-    }
-
-    private ResourceMethodScope ResolveScope(string verb) {
-        var method = _sp.GetService<ResourceRegistry>()
-                       ?.GetMethods(typeof(TEntity))
-                        .FirstOrDefault(candidate => candidate.Verb == verb);
-        if (method is null) {
-            throw new InvalidOperationException(
-                $"Custom method '{verb}' is not registered for resource '{typeof(TEntity).FullName}'; "
-                + "register it on the resource before dispatch.");
-        }
-
-        return method.Scope;
+        var inner = ctx.ServiceProvider.GetRequiredService<InProcessRequestDispatcher>();
+        return await envelope.DispatchInnerAsync(inner, (typeof(TEntity), verb), ct);
     }
 
     private static NotFoundException Blocked(string? name) {

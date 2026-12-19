@@ -2,9 +2,7 @@ using System.Threading;
 using System.Threading.Tasks;
 using Schemata.Abstractions.Entities;
 using Schemata.Abstractions.Resource;
-using Microsoft.Extensions.DependencyInjection;
 using Schemata.Messaging.Skeleton;
-using Schemata.Resource.Skeleton.Advisors;
 using Schemata.Resource.Skeleton.Commands;
 
 using Schemata.Abstractions.Advisors;
@@ -24,8 +22,7 @@ internal sealed class DefaultUpdateResourceHandler<TEntity, TRequest, TDetail, T
         AdviceContext                                     context,
         CancellationToken                                 ct = default
     ) {
-        var execution = context.ServiceProvider.GetService<ResourceDispatchExecutionAccessor>()?.GetFor(request);
-        return operation.UpdateAsync(request.Name, request.Request, request.Principal, context, ct, execution);
+        return operation.UpdateAsync(request.Name, request.Request, request.Principal, context, ct, request.Dispatch);
     }
 
 }

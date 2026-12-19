@@ -21,8 +21,7 @@ public Guid Timestamp { get; set; }
 public CoursePublicationState State { get; set; } = CoursePublicationState.Draft;
 ```
 
-Import `System.ComponentModel.DataAnnotations` for `ConcurrencyCheck`. Apply the schema change before use;
-recreate the sample database only when you can discard its contents. Keep publication state off `CourseRequest`.
+Import `System.ComponentModel.DataAnnotations` for `ConcurrencyCheck`. Start with a fresh sample database initialized with the current `Course` model. Keep publication state off `CourseRequest`.
 Add `public CoursePublicationState State { get; set; }` to `CourseDetail` and `CourseSummary`.
 
 Add `IFreshness` and `IConcurrency` to `CourseDetail` and add these fields. The standard Course mapping must carry `Timestamp` from the entity so that `DefaultEntityTagProvider` can populate `EntityTag` on a Get response. The serializers hide `Timestamp` through `[JsonIgnore]` while exposing the string tag as `etag`.

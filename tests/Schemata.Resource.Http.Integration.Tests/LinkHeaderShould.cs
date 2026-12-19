@@ -66,6 +66,7 @@ public class LinkHeaderShould : IClassFixture<WebAppFactory>
         var protection = new EphemeralDataProtectionProvider();
         var protector = protection.CreateProtector(PageToken.ProtectionPurpose);
         var original = new PageToken {
+            Collection = "example:Example.Student",
             Filter = "full_name=one", Language = "aip", Parent = "schools/one", OrderBy = "name desc",
             Caller = new ProtectedContinuationCaller(true, "test", "users/one", null),
             ShowDeleted = true, PageSize = 7, Skip = 14,
@@ -83,6 +84,30 @@ public class LinkHeaderShould : IClassFixture<WebAppFactory>
         Assert.Equal(original.OrderBy, first.OrderBy);
         Assert.Equal(original.ShowDeleted, first.ShowDeleted);
         Assert.Equal(original.Caller, first.Caller);
+        Assert.Equal("example:Example.Student", first.Collection);
+    }
+
+    [Fact]
+    public async Task Create_And_Update_Link_To_The_Actual_Readable_Resource() {
+        using var client = _factory.CreateClient();
+        using var created = await client.PostAsJsonAsync("/v1/students", new { full_name = $"Links-{Guid.NewGuid():n}" });
+        Assert.Equal(HttpStatusCode.Created, created.StatusCode);
+        var resource = await created.Content.ReadFromJsonAsync<JsonElement>();
+        var path = $"/v1/{resource.GetProperty("name").GetString()}";
+        using var updated = await client.PatchAsJsonAsync(path, new { full_name = "Linked", update_mask = "full_name" });
+        Assert.Equal(HttpStatusCode.OK, updated.StatusCode);
+
+        foreach (var response in new[] { created, updated }) {
+            var links = Links(response);
+            Assert.Equal(new[] { "self", "canonical", "related" }, links.Select(link => link.Rel));
+            Assert.All(links.Where(link => link.Rel is "self" or "canonical"),
+                link => Assert.EndsWith(path, link.Target, StringComparison.Ordinal));
+            var notes = Assert.Single(links, link => link.Rel == "related");
+            Assert.EndsWith($"{path}/notes", notes.Target, StringComparison.Ordinal);
+        }
+        using var fetched = await client.GetAsync(Links(updated).Single(link => link.Rel == "canonical").Target);
+        Assert.Equal(HttpStatusCode.OK, fetched.StatusCode);
+        Assert.Equal("Linked", (await fetched.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("full_name").GetString());
     }
 
     [Fact]

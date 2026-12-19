@@ -1,3 +1,4 @@
+using System;
 using System.Threading;
 using System.Threading.Tasks;
 using Schemata.Abstractions.Advisors;
@@ -20,13 +21,9 @@ public sealed class ResourceMethodAccessAdvisor<TEntity, TRequest, TResponse>(IA
         ResourceMethodExecution<TEntity, TRequest, TResponse> execution,
         CancellationToken                                     ct = default
     ) {
-        if (AnonymousAccess.IsAnonymous<TEntity>(execution.Verb)) {
-            return AdviseResult.Continue;
-        }
-
-        var entity = execution.Entity!;
-        await AuthorizeHelper.EnsureAsync(access, permissions, entity,
-                                          new() { Operation = execution.Verb, Request = execution.Request, Stage = AccessStage.Instance, Name = entity.CanonicalName }, entity.CanonicalName ?? string.Empty, execution.Principal, ct);
+        var entity = execution.Entity ?? throw new InvalidOperationException("Instance authorization requires a loaded resource.");
+        await ResourceAccessStage.EnsureInstanceAsync(access, permissions, entity,
+            execution.Verb, execution.Request, execution.Principal, ct);
         return AdviseResult.Continue;
     }
 }

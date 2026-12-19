@@ -32,7 +32,7 @@ public sealed class ResourceCreateAccessPipelineShould
     [InlineData("allowed", true, true)]
     public async Task Create_AuthorizesFinalStructuralParent_BeforePersistence(string parent, bool allowed, bool upsert) {
         var request = new Child { Name = "c1", Parent = $"parents/{parent}", ParentId = "allowed" };
-        var entity = new Child { Name = "c1", ParentId = "allowed" };
+        var entity = new Child { Name = "c1", ParentId = "allowed", CanonicalName = "parents/allowed/children/c1" };
         var unit       = UnitOfWorkMock.Create();
         var repository = new Mock<IRepository<Child>>(MockBehavior.Strict);
         repository.Setup(r => r.Begin()).Returns(unit.Object);

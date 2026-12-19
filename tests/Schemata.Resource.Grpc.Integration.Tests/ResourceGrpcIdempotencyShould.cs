@@ -29,7 +29,7 @@ public class ResourceGrpcIdempotencyShould
         var note      = $"seq-{requestId}";
 
         var first  = await client.CreateAsync(new() { Note = note, RequestId = requestId });
-        var second = await client.CreateAsync(new() { Note = note, RequestId = requestId });
+        var second = await client.CreateAsync(new() { Note = note, RequestId = requestId.ToUpperInvariant() });
 
         Assert.Equal(first!.CanonicalName, second!.CanonicalName);
         Assert.Equal(first!.Uid, second!.Uid);
@@ -66,7 +66,7 @@ public class ResourceGrpcIdempotencyShould
         Assert.NotNull(created!.CanonicalName);
 
         var error = await Assert.ThrowsAsync<RpcException>(() =>
-            client.CreateAsync(new() { Note = $"changed-{requestId}", RequestId = requestId }).AsTask());
+            client.CreateAsync(new() { Note = $"changed-{requestId}", RequestId = requestId.ToUpperInvariant() }).AsTask());
         Assert.Equal(StatusCode.InvalidArgument, error.StatusCode);
 
         var listed = await client.ListAsync(new() { Filter = $"note=\"changed-{requestId}\"" });

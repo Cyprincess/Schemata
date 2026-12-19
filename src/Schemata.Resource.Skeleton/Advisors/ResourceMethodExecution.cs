@@ -43,14 +43,6 @@ public sealed class ResourceMethodExecution<TEntity, TRequest, TResponse> : IHan
     /// <summary>The loaded instance entity; <see langword="null" /> until the method stage runs.</summary>
     public TEntity? Entity { get; set; }
 
-    /// <summary>
-    ///     The identified dispatch execution attached by the idempotency wrap, or
-    ///     <see langword="null" /> when the dispatch runs unidentified. The operation handler marks
-    ///     it committed after the business dispatcher returns normally; an exception leaves it
-    ///     reached so the reservation remains pending.
-    /// </summary>
-    public ResourceDispatchExecution? Dispatch { get; set; }
-
     /// <summary>The response written by an advisor returning <see cref="AdviseResult.Handle" />.</summary>
     private readonly HandledResponse<TResponse> _output = new();
 

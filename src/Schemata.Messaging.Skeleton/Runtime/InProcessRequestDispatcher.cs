@@ -42,8 +42,28 @@ public sealed class InProcessRequestDispatcher(IServiceProvider services) : ICom
         where TRequest : IRequest<TResponse>
         => ExecuteAsync<TRequest, TResponse>(request, serviceKey, true, ct);
 
+    /// <summary>
+    ///     Dispatches locally and allows the caller to observe the selected handler invocation after
+    ///     validation and pipeline advisors permit it.
+    /// </summary>
+    /// <typeparam name="TRequest">The request message type.</typeparam>
+    /// <typeparam name="TResponse">The handler response type.</typeparam>
+    /// <param name="request">The request message.</param>
+    /// <param name="serviceKey">The handler key, or <see langword="null" /> for an unkeyed handler.</param>
+    /// <param name="atHandler">An optional boundary around the selected handler invocation.</param>
+    /// <param name="ct">The cancellation token.</param>
+    /// <returns>The dispatch response.</returns>
+    public Task<TResponse> SendAsync<TRequest, TResponse>(
+        TRequest request,
+        object? serviceKey,
+        Func<IRequestHandler<TRequest, TResponse>, TRequest, AdviceContext, CancellationToken, Task<TResponse>>? atHandler,
+        CancellationToken ct
+    ) where TRequest : IRequest<TResponse>
+        => ExecuteAsync(request, serviceKey, serviceKey is not null, ct, atHandler);
+
     private async Task<TResponse> ExecuteAsync<TRequest, TResponse>(
-        TRequest request, object? serviceKey, bool keyed, CancellationToken ct)
+        TRequest request, object? serviceKey, bool keyed, CancellationToken ct,
+        Func<IRequestHandler<TRequest, TResponse>, TRequest, AdviceContext, CancellationToken, Task<TResponse>>? atHandler = null)
         where TRequest : IRequest<TResponse> {
         var ctx        = new AdviceContext(services);
         var validation = services.GetKeyedService<IRequestPipelineAdvisor<TRequest, TResponse>>(RequestPipelineStages.Validation);
@@ -71,15 +91,19 @@ public sealed class InProcessRequestDispatcher(IServiceProvider services) : ICom
         return await next(ct);
 
         Task<TResponse> Handle(CancellationToken token) {
+            var handler = ResolveHandler();
+            return atHandler is null ? handler.HandleAsync(request, ctx, token) : atHandler(handler, request, ctx, token);
+        }
+
+        IRequestHandler<TRequest, TResponse> ResolveHandler() {
             if (keyed) {
-                return services.GetRequiredKeyedService<IRequestHandler<TRequest, TResponse>>(serviceKey)
-                               .HandleAsync(request, ctx, token);
+                return services.GetRequiredKeyedService<IRequestHandler<TRequest, TResponse>>(serviceKey);
             }
 
             var handlers = services.GetServices<IRequestHandler<TRequest, TResponse>>().ToList();
 
             return handlers.Count switch {
-                1 => handlers[0].HandleAsync(request, ctx, token),
+                1 => handlers[0],
                 0 => throw new InvalidOperationException(
                     $"No request handler registered for request type '{typeof(TRequest).FullName}'."),
                 _ => throw new InvalidOperationException(

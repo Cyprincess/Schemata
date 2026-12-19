@@ -53,7 +53,7 @@ if (!result.Succeeded)
 
 ## Limit list visibility
 
-Add `IOwnable` and populate `Owner` as described in [Ownership and row ACL](../cookbook/ownership-and-row-acl.md). Use the caller's canonical subject as the value, not the username or UID. Update the database schema before starting the app.
+Add `IOwnable` and populate `Owner` as described in [Ownership and row ACL](../cookbook/ownership-and-row-acl.md). Use the caller's canonical subject as the value, not the username or UID. Use a fresh sample database initialized with the current `Student` model.
 
 A Resource List entitlement provider receives `ListRequest` as its payload type argument. Register this provider if the List operation needs its own row filter in addition to the repository policy, or use it with another trusted mechanism that stamps `Owner` at insert:
 

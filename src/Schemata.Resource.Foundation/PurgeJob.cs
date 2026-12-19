@@ -48,7 +48,7 @@ public sealed class PurgeJob<TEntity> : IScheduledJob
             ? JsonSerializer.Deserialize<PurgeOperationArgs>(json, serializerOptions)
             : null;
 
-        var filter = PurgeFilter.Compile<TEntity>(_services, args?.Filter, args?.Language);
+        var filter = PurgeFilter.Compile<TEntity>(_services, args?.Filter, args?.Language, _repository);
         var result = await ExecuteAsync(filter, args?.Parent, args?.Force ?? false, ct);
 
         if (context.Execution is { } execution) {
@@ -65,7 +65,7 @@ public sealed class PurgeJob<TEntity> : IScheduledJob
         CancellationToken                ct
     ) {
         var container  = new ResourceRequestContainer<TEntity>();
-        ResourceIdentifiers.ApplyParent(container, parent);
+        ResourceIdentifiers.ApplyParent(container, parent, allowReadAcross: false);
 
         var options = new QueryOptions(IgnoreSoftDelete: true);
 

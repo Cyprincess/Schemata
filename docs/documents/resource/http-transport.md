@@ -31,7 +31,7 @@ The sealed resource registration supplies DTO types, allowed operations, authent
 
 | Method | Relative route | Request | Response |
 | --- | --- | --- | --- |
-| `GET` | `{collectionPath}` | `ListRequest` from the query. An explicit `parent` takes precedence over a parent resolved from the route. | List result object, including the resource plural and paging fields. |
+| `GET` | `{collectionPath}` | `ListRequest` from the query, with `parent` derived from the route. A query `parent` cannot override it. | List result object, including the resource plural and paging fields. |
 | `POST` | `{collectionPath}` | Bare `TRequest` JSON. Structural parent values from the route replace the corresponding body inputs. | `201` plus bare `TDetail`; the action attempts to generate a `Location` to Get. `204` if there is no detail. |
 | `GET` | `{collectionPath}/{name}` | Route target, no body. | Bare `TDetail`. |
 | `PATCH` | `{collectionPath}/{name}` | Bare `TRequest` JSON, including `update_mask` or `allow_missing` if the DTO has the corresponding trait. | Bare `TDetail` or `204` with no detail. |

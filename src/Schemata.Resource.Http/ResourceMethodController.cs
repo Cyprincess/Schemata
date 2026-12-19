@@ -6,6 +6,7 @@ using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.Extensions.Options;
 using Schemata.Abstractions.Entities;
+using Schemata.Abstractions.Resource;
 using Schemata.Messaging.Skeleton;
 using Schemata.Common;
 using Schemata.Resource.Skeleton.Commands;
@@ -62,17 +63,22 @@ public class ResourceMethodController<TEntity, TRequest, TResponse> : Controller
     ) {
         // The convention binds one action per verb and tags each with its verb, so a handler shared
         // across verbs dispatches to the one whose route the request matched.
-        var verb = HttpContext.GetEndpoint()?.Metadata.GetMetadata<ResourceMethodVerbMetadata>()?.Verb;
-        if (verb is null) {
+        var method = HttpContext.GetEndpoint()?.Metadata.GetMetadata<ResourceMethodVerbMetadata>();
+        if (method is null) {
             throw new InvalidOperationException(
                 $"No resource-method verb is bound to the matched route for request '{typeof(TRequest).FullName}'."
             );
         }
 
-        var fullName = string.IsNullOrEmpty(name) ? null : BuildFullName(name);
+        var descriptor = ResourceNameDescriptor.ForType<TEntity>();
+        var route = HttpContext.Request.RouteValues;
+        var fullName = method.Scope == ResourceMethodScope.Instance && !string.IsNullOrEmpty(name)
+            ? HttpResourceIdentifiers.BuildFullName(descriptor, route, name)
+            : null;
+        var parent = method.Scope == ResourceMethodScope.Collection ? descriptor.ResolveParent(route) : null;
 
         var response = await Dispatcher.SendAsync<ResourceMethodRequest<TEntity, TRequest, TResponse>, TResponse>(
-            new(verb, fullName, request, HttpContext.User), ct);
+            new(method.Verb, fullName, request, HttpContext.User, parent), ct);
         if (response is null) {
             // The handler reported no written resource; an absent response carries that
             // disposition instead of an empty body.
@@ -82,7 +88,4 @@ public class ResourceMethodController<TEntity, TRequest, TResponse> : Controller
         return new JsonResult(response, JsonOptions);
     }
 
-    private string BuildFullName(string name) {
-        return HttpResourceIdentifiers.BuildFullName(ResourceNameDescriptor.ForType<TEntity>(), HttpContext.Request.RouteValues, name);
-    }
 }

@@ -221,7 +221,10 @@ public class ResourceMethodOperationHandlerShould
         var services = new ServiceCollection();
         services.AddSingleton(repository);
         services.AddSingleton(Registry());
-        services.AddSingleton<IRequestHandler<MethodRequest, MethodResponse>>(handler ?? new MethodHandler());
+        services.AddInProcessRequestDispatcher();
+        var installed = handler ?? new MethodHandler();
+        services.AddKeyedSingleton<IRequestHandler<MethodRequest, MethodResponse>>((typeof(MethodEntity), "archive"), installed);
+        services.AddKeyedSingleton<IRequestHandler<MethodRequest, MethodResponse>>((typeof(MethodEntity), "batchArchive"), installed);
         services.AddSingleton(sp => new ResourceMethodOperationHandler<MethodEntity, MethodRequest, MethodResponse>(
             sp.GetRequiredService<IRepository<MethodEntity>>(), sp, new InProcessRequestDispatcher(sp)));
         services.AddSingleton<

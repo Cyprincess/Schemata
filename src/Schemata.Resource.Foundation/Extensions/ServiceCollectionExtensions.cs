@@ -45,8 +45,6 @@ public static class ServiceCollectionExtensions
 
         services.TryAddScoped(typeof(ResourceOperationHandler<,,,>));
         services.TryAddScoped(typeof(ResourceMethodOperationHandler<,,>));
-        services.TryAddScoped<ResourceDispatchExecutionAccessor>();
-        services.TryAddScoped<ResourceMethodDispatchAccessor>();
 
         services.AddHttpContextAccessor();
         services.AddDataProtection();
@@ -174,7 +172,7 @@ public static class ServiceCollectionExtensions
                     + "where TRequest implements IRequest<TResponse> and IRequestPrincipal.");
             }
 
-            AddMethodExecution(services, resource.Entity, descriptor);
+            AddMethodExecution(services, resource.Entity, method.Verb, descriptor);
         }
 
         return services;
@@ -187,7 +185,6 @@ public static class ServiceCollectionExtensions
         var summary = resource.Summary;
 
         services.AddInProcessRequestDispatcher();
-        services.TryAddScoped<ResourceDispatchExecutionAccessor>();
         services.TryAddScoped<IResourceLinkPolicy, ResourceLinkPolicy>();
         services.TryAddScoped<ResourceLinkSemantics>();
 
@@ -198,11 +195,12 @@ public static class ServiceCollectionExtensions
     private static void AddMethodExecution(
         IServiceCollection              services,
         Type                            entity,
+        string                          verb,
         ResourceMethodHandlerDescriptor descriptor
     ) {
-        var handlerInterface = ResourceMethodHandlerHelper.FindHandlerInterface(descriptor.Handler)!;
+        var handlerInterface = typeof(IRequestHandler<,>).MakeGenericType(descriptor.Request, descriptor.Response);
         var envelope         = typeof(ResourceMethodRequest<,,>).MakeGenericType(entity, descriptor.Request, descriptor.Response);
-        services.TryAdd(ServiceDescriptor.Scoped(handlerInterface, descriptor.Handler));
+        services.TryAddKeyedScoped(handlerInterface, (entity, verb), descriptor.Handler);
         services.TryAdd(ServiceDescriptor.Scoped(
             typeof(IRequestHandler<,>).MakeGenericType(envelope, descriptor.Response),
             typeof(ResourceMethodDispatchHandler<,,>).MakeGenericType(entity, descriptor.Request, descriptor.Response)));
@@ -233,15 +231,11 @@ public static class ServiceCollectionExtensions
     ) {
         var entity     = resource.Entity;
         var descriptor = ResourceMethodHandlerHelper.Describe(entity, method.Handler)!;
-        AddMethodExecution(services, entity, descriptor);
+        AddMethodExecution(services, entity, method.Verb, descriptor);
 
         var methodRequest  = descriptor.Request;
         var methodResponse = descriptor.Response;
         var envelope       = typeof(ResourceMethodRequest<,,>).MakeGenericType(entity, methodRequest, methodResponse);
-
-        services.TryAddEnumerable(ServiceDescriptor.Scoped(
-            typeof(IRequestPipelineAdvisor<,>).MakeGenericType(methodRequest, methodResponse),
-            typeof(ResourceMethodReachedPipelineAdvisor<,>).MakeGenericType(methodRequest, methodResponse)));
 
         services.TryAddEnumerable(ServiceDescriptor.Scoped(
             typeof(IRequestPipelineAdvisor<,>).MakeGenericType(envelope, methodResponse),

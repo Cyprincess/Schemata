@@ -44,8 +44,8 @@ public class ResourceDryRunShould
     [Fact]
     public Task ValidateOnly_DeniedInstance_MatchesLivePermissionDenied() {
         return AssertSameFailure<PermissionDeniedException>(
-            () => new Harness(StoredEntity(), denied: true),
-            dryRun => ValidRequest(dryRun),
+            () => new Harness(StoredEntity(), denied: true, freshness: true),
+            dryRun => ValidRequest(dryRun, request => request.EntityTag = "stale"),
             (host, request) => host.Update("widgets/w1", request));
     }
 
@@ -101,14 +101,8 @@ public class ResourceDryRunShould
 
     [Trait("Layer", "Integration")]
     [Fact]
-    public Task ValidateOnly_DuplicateCanonicalNameAfterSanitize_MatchesLiveCreate() {
-        return AssertPipelineCreateFailure<AlreadyExistsException>(duplicate: true, leaf: "w1");
-    }
-
-    [Trait("Layer", "Integration")]
-    [Fact]
     public Task ValidateOnly_MissingCanonicalLeafAfterSanitize_MatchesLiveCreate() {
-        return AssertPipelineCreateFailure<ValidationException>(duplicate: false, leaf: null, violationField: "name");
+        return AssertPipelineCreateFailure<ValidationException>(leaf: null, violationField: "name");
     }
 
     [Trait("Layer", "Unit")]
@@ -119,22 +113,22 @@ public class ResourceDryRunShould
 
         var result = await host.Create(ValidRequest(true), execution);
 
-        Assert.Null(result.Detail);
-        AssertSuccess(host, execution, Operations.Create, expectUniqueness: true);
+        Assert.Equal("Widget", result.Detail?.DisplayName);
+        AssertSuccess(host, execution, Operations.Create);
         host.Mutation.Verify(m => m.CreateAsync(
             It.IsAny<Entity>(), It.IsAny<IUnitOfWork>(), It.IsAny<CancellationToken>()), Times.Never);
     }
 
     [Trait("Layer", "Unit")]
     [Fact]
-    public async Task ValidateOnly_Update_ExecutesLiveChecksWithoutWritesOrAddedUniqueness() {
+    public async Task ValidateOnly_Update_ExecutesLiveChecksWithoutWrites() {
         var host      = new Harness(StoredEntity());
         var execution = new ResourceDispatchExecution();
 
         var result = await host.Update("widgets/w1", ValidRequest(true), execution);
 
-        Assert.Null(result.Detail);
-        AssertSuccess(host, execution, Operations.Update, expectUniqueness: false);
+        Assert.Equal("Widget", result.Detail?.DisplayName);
+        AssertSuccess(host, execution, Operations.Update);
         host.Mutation.Verify(m => m.UpdateAsync(
             It.IsAny<Entity>(), It.IsAny<IUnitOfWork>(), It.IsAny<Operations>(), It.IsAny<CancellationToken>()), Times.Never);
     }
@@ -148,8 +142,9 @@ public class ResourceDryRunShould
 
         var result = await host.Update("widgets/w1", request, execution);
 
-        Assert.Null(result.Detail);
-        AssertSuccess(host, execution, Operations.Create, expectUniqueness: true, requestOperation: Operations.Update);
+        Assert.Equal("widgets/w1", result.Detail?.CanonicalName);
+        Assert.Equal("Widget", result.Detail?.DisplayName);
+        AssertSuccess(host, execution, Operations.Create, requestOperation: Operations.Update);
         host.Mutation.Verify(m => m.CreateAsync(
             It.IsAny<Entity>(), It.IsAny<IUnitOfWork>(), It.IsAny<CancellationToken>()), Times.Never);
     }
@@ -189,7 +184,7 @@ public class ResourceDryRunShould
 
     [Trait("Layer", "Unit")]
     [Fact]
-    public async Task ValidateOnly_Create_Runs_LowOrder_Consumer_Naming_Advisor_Before_Fallback_CanonicalName() {
+    public async Task ValidateOnly_Create_Runs_Consumer_Naming_Before_Registered_Canonical_Name_Advisor() {
         var namingAdvisor = new Mock<IRepositoryAddAdvisor<Entity>>();
         namingAdvisor.SetupGet(a => a.Order).Returns(AdviceAddCanonicalName.DefaultOrder - 1);
         namingAdvisor.Setup(a => a.AdviseAsync(
@@ -204,22 +199,37 @@ public class ResourceDryRunShould
 
         var result = await host.Create(new() { ValidateOnly = true, DisplayName = "Widget" });
 
-        Assert.Null(result.Detail);
-        namingAdvisor.Verify(a => a.AdviseAsync(
-            It.IsAny<AdviceContext>(), It.IsAny<IRepository<Entity>>(),
-            It.Is<Entity>(e => e.Name == "consumer-supplied" && e.CanonicalName == "widgets/consumer-supplied"),
-            It.IsAny<MutationOptions>(), It.IsAny<CancellationToken>()), Times.Once);
+        Assert.Equal("widgets/consumer-supplied", result.Detail?.CanonicalName);
         AssertNoWrites(host);
     }
 
+    [Fact]
+    [Trait("Layer", "Unit")]
+    public async Task ValidateOnly_Uses_Replacement_Owner_And_Does_Not_Add_Unregistered_Advisors() {
+        var replacement = new Mock<IResourceMutation<Entity>>(MockBehavior.Strict);
+        replacement.Setup(m => m.ValidateAsync(It.Is<Entity>(e => e.DisplayName == "invalid-entity"),
+                       Operations.Create, It.IsAny<CancellationToken>()))
+                   .ReturnsAsync(AdviseResult.Handle);
+        var blocked = new Harness(repositoryDefaults: false, configure: services => services.AddSingleton(replacement.Object));
+
+        var result = await blocked.Create(ValidRequest(true, request => request.DisplayName = "invalid-entity"));
+        Assert.Null(result.Detail);
+        AssertNoWrites(blocked);
+
+        var noDefaults = new Harness(repositoryDefaults: false);
+        var preview = await noDefaults.Create(new() { ValidateOnly = true, DisplayName = "invalid-entity" });
+        Assert.Equal("invalid-entity", preview.Detail?.DisplayName);
+        Assert.Null(preview.Detail?.CanonicalName);
+        AssertNoWrites(noDefaults);
+    }
+
     private static async Task AssertPipelineCreateFailure<TException>(
-        bool    duplicate,
         string? leaf,
         string? violationField = null
     )
         where TException : Exception {
-        using var liveHost = new PipelineHost(duplicate);
-        using var dryHost  = new PipelineHost(duplicate);
+        using var liveHost = new PipelineHost();
+        using var dryHost  = new PipelineHost();
 
         var live   = await Record.ExceptionAsync(() => liveHost.Create(leaf, validateOnly: false));
         var dryRun = await Record.ExceptionAsync(() => dryHost.Create(leaf, validateOnly: true));
@@ -302,7 +312,6 @@ public class ResourceDryRunShould
         Harness                  host,
         ResourceDispatchExecution execution,
         Operations               operation,
-        bool                     expectUniqueness,
         Operations?              requestOperation = null
     ) {
         Assert.Equal(requestOperation ?? operation, host.RequestOperation);
@@ -310,9 +319,6 @@ public class ResourceDryRunShould
         Assert.Equal(1, host.RequestCalls);
         Assert.Equal(1, host.EntityCalls);
         Assert.Equal(ResourceDispatchOutcome.NotWritten, execution.Outcome);
-        host.Repository.Verify(r => r.GetAsync(
-            It.IsAny<Entity>(), It.IsAny<CancellationToken>(), It.IsAny<QueryOptions>()),
-            expectUniqueness ? Times.Once() : Times.Never());
         AssertNoWrites(host);
     }
 
@@ -328,17 +334,11 @@ public class ResourceDryRunShould
 
     private sealed class PipelineHost : IDisposable
     {
-        public PipelineHost(bool duplicate) {
+        public PipelineHost() {
             Unit       = UnitOfWorkMock.Create();
             Repository = UnitOfWorkMock.Repository<Entity>(Unit);
             ServiceProvider? provider = null;
             Repository.SetupGet(r => r.AdviceContext).Returns(() => new AdviceContext(provider!));
-            Repository.Setup(r => r.GetAsync(
-                                  It.IsAny<Entity>(), It.IsAny<CancellationToken>(), It.IsAny<QueryOptions>()))
-                      .Returns((Entity? entity, CancellationToken _, QueryOptions _) =>
-                          new ValueTask<Entity?>(duplicate && entity?.CanonicalName == "widgets/w1"
-                              ? StoredEntity()
-                              : null));
             Repository.Setup(r => r.AddAsync(
                                   It.IsAny<Entity>(), It.IsAny<CancellationToken>(), It.IsAny<MutationOptions>()))
                       .Returns(async (Entity entity, CancellationToken ct, MutationOptions options) => {
@@ -411,7 +411,8 @@ public class ResourceDryRunShould
 
     private sealed class Harness
     {
-        public Harness(Entity? stored = null, bool duplicate = false, bool denied = false, bool freshness = false, Action<ServiceCollection>? configure = null) {
+        public Harness(Entity? stored = null, bool denied = false, bool freshness = false, bool repositoryDefaults = true,
+                       Action<ServiceCollection>? configure = null) {
             Unit       = UnitOfWorkMock.Create();
             Repository = UnitOfWorkMock.Repository<Entity>(Unit);
             Mutation   = ResourceMutationMock.Create<Entity>();
@@ -420,11 +421,11 @@ public class ResourceDryRunShould
                                   It.IsAny<Func<IQueryable<Entity>, IQueryable<Entity>>>(),
                                   It.IsAny<CancellationToken>(), It.IsAny<QueryOptions>()))
                       .Returns(new ValueTask<Entity?>(stored));
-            Repository.Setup(r => r.GetAsync(
-                                  It.IsAny<Entity>(), It.IsAny<CancellationToken>(), It.IsAny<QueryOptions>()))
-                      .Returns(new ValueTask<Entity?>(duplicate ? StoredEntity() : null));
-
             var mapper = new Mock<ISimpleMapper>();
+            mapper.Setup(m => m.Map<Entity, Detail>(It.IsAny<Entity>()))
+                  .Returns((Entity source) => new Detail {
+                      Name = source.Name, CanonicalName = source.CanonicalName, DisplayName = source.DisplayName,
+                  });
             mapper.Setup(m => m.Map<Request, Entity>(It.IsAny<Request>()))
                   .Returns((Request source) => new Entity {
                       DisplayName   = source.DisplayName,
@@ -487,6 +488,12 @@ public class ResourceDryRunShould
             services.AddSingleton(entityValidator.Object);
             services.AddSingleton(Mutation.Object);
             services.AddSingleton(Committed.Object);
+            services.AddSingleton(Repository.Object);
+            if (repositoryDefaults) {
+                services.AddSingleton<IRepositoryAddAdvisor<Entity>, AdviceAddCanonicalName<Entity>>();
+                services.AddSingleton<IRepositoryAddAdvisor<Entity>, AdviceAddValidation<Entity>>();
+                services.AddSingleton<IRepositoryUpdateAdvisor<Entity>, AdviceUpdateValidation<Entity>>();
+            }
             if (denied) {
                 var access = new Mock<IAccessProvider<Entity, Request>>();
                 access.Setup(a => a.HasAccessAsync(
@@ -501,6 +508,7 @@ public class ResourceDryRunShould
             }
 
             if (freshness) {
+                services.AddSingleton<IEntityTagProvider, DefaultEntityTagProvider>();
                 services.AddSingleton<IResourceUpdateAdvisor<Entity, Request, Detail>>(
                     new AdviceUpdateFreshness<Entity, Request, Detail>());
             }
@@ -508,6 +516,9 @@ public class ResourceDryRunShould
             configure?.Invoke(services);
 
             Provider = services.BuildServiceProvider();
+            var validators = new ResourceMutation<Entity>(Provider);
+            Mutation.Setup(m => m.ValidateAsync(It.IsAny<Entity>(), It.IsAny<Operations>(), It.IsAny<CancellationToken>()))
+                    .Returns((Entity value, Operations op, CancellationToken ct) => validators.ValidateAsync(value, op, ct));
             Advice   = new(Provider);
             Handler  = new(Provider, Repository.Object, mapper.Object);
         }
@@ -572,6 +583,7 @@ public class ResourceDryRunShould
 
     public sealed class Detail : ICanonicalName
     {
+        public string? DisplayName { get; set; }
         public string? Name { get; set; }
         public string? CanonicalName { get; set; }
     }

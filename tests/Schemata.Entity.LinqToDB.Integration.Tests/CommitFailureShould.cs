@@ -22,6 +22,7 @@ using Schemata.Abstractions.Advisors;
 using Schemata.Abstractions.Entities;
 using Schemata.Abstractions.Resource;
 using Schemata.Caching.Skeleton;
+using Schemata.Core.Building;
 using Schemata.Resource.Foundation;
 using Schemata.Resource.Foundation.Advisors;
 using Schemata.Resource.Skeleton.Advisors;
@@ -256,7 +257,6 @@ public class CommitFailureShould : IAsyncLifetime
             var services = new ServiceCollection();
             services.AddMemoryCacheProvider();
             services.AddSingleton(repository);
-            services.AddScoped<ResourceDispatchExecutionAccessor>();
             services.AddScoped<IResourceMutation<Student>, ResourceMutation<Student>>();
             await using var cacheServices = services.BuildServiceProvider();
             var request = new CreateResourceRequest<Student, IdentifiedStudent, Student>(new() { RequestId = "unknown-write", Name = "pending" }, null);
@@ -273,7 +273,7 @@ public class CommitFailureShould : IAsyncLifetime
             ResourceDispatchExecution? observed = null;
             var failure = await Assert.ThrowsAsync<AggregateException>(() => advisor.AdviseAsync(new AdviceContext(cacheServices), request,
                 token => {
-                    observed = cacheServices.GetRequiredService<ResourceDispatchExecutionAccessor>().GetFor(request);
+                    observed = request.Dispatch;
                     return handler.CreateAsync(request.Request, null, new AdviceContext(cacheServices), token, observed);
                 }, CancellationToken.None));
 
@@ -290,6 +290,50 @@ public class CommitFailureShould : IAsyncLifetime
         }
     }
 
+    [Fact]
+    public async Task Confirmed_PreCommit_Rollback_Allows_An_Identified_Request_To_Be_Retried() {
+        using var fixture = new FaultFixture(new());
+        var (_, _, fixtureScope) = fixture.CreateScope();
+        using var connectionScope = fixtureScope;
+        var services = new ServiceCollection();
+        services.AddMemoryCacheProvider();
+        services.Configure<SchemataResourceOptions>(options => options.IdempotencyPendingWait = TimeSpan.Zero);
+        services.AddSingleton(connectionScope.ServiceProvider.GetRequiredService<Func<TestDataConnection>>());
+        services.AddRepository<Student, LinqToDbRepository<TestDataConnection, Student>>();
+        await using var root = services.BuildServiceProvider();
+
+        var mapper = new Mock<ISimpleMapper>();
+        mapper.Setup(value => value.Map<IdentifiedStudent, Student>(It.IsAny<IdentifiedStudent>()))
+            .Returns(() => new Student { Name = "retry", FullName = "Retried", Age = 20, Grade = 1 });
+        mapper.SetupSequence(value => value.Map<Student, Student>(It.IsAny<Student>()))
+            .Throws(new InvalidOperationException("projection failed"))
+            .Returns(new Student { Name = "retry", CanonicalName = "students/retry", FullName = "Retried" });
+        var advisor = new ResourceIdempotencyPipelineAdvisor<Student, IdentifiedStudent,
+            CreateResourceRequest<Student, IdentifiedStudent, Student>, Student, CreateResultBase<Student>>(
+            _ => "create", value => value.Request, _ => "students",
+            detail => new() { Detail = detail }, result => result.Detail);
+
+        var failure = await Assert.ThrowsAsync<InvalidOperationException>(InvokeAsync);
+        Assert.Equal("projection failed", failure.Message);
+        Assert.Equal(0, await fixture.FreshCountAsync("retry"));
+
+        Assert.Equal("students/retry", (await InvokeAsync()).Detail?.CanonicalName);
+        Assert.Equal(1, await fixture.FreshCountAsync("retry"));
+        Assert.Equal("Retried", (await InvokeAsync()).Detail?.FullName);
+        Assert.Equal(1, await fixture.FreshCountAsync("retry"));
+
+        async Task<CreateResultBase<Student>> InvokeAsync() {
+            using var scope = root.CreateScope();
+            var provider = scope.ServiceProvider;
+            var repository = provider.GetRequiredService<IRepository<Student>>();
+            var handler = new ResourceOperationHandler<Student, IdentifiedStudent, Student, Student>(provider, repository, mapper.Object);
+            var request = new CreateResourceRequest<Student, IdentifiedStudent, Student>(
+                new() { RequestId = "retry-after-rollback", Name = "retry" }, null);
+            var advice = new AdviceContext(provider);
+            return await advisor.AdviseAsync(advice, request,
+                ct => handler.CreateAsync(request.Request, null, advice, ct, request.Dispatch), CancellationToken.None);
+        }
+    }
 
     private sealed class IdentifiedStudent : IRequestIdentification, ICanonicalName {
         public string? RequestId { get; set; }

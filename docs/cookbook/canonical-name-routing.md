@@ -136,7 +136,7 @@ publishers/{publisher}/books/{book}
 The result is stored in `entity.CanonicalName`. If `entity.Name` is empty when `Resolve` runs, it throws
 `ValidationException` with field `name` and reason `NOT_EMPTY`.
 
-Apply the new `Book` table schema, or recreate the prerequisite database if it holds only sample data.
+Use a fresh sample SQLite database initialized with the current `AppDbContext`, including `Books`.
 Start the app and create a book. The `name` in the response should start with `publishers/acme/books/book-`.
 
 ```shell

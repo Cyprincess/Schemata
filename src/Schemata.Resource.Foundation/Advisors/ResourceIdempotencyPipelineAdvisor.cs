@@ -10,7 +10,7 @@ using Schemata.Caching.Skeleton;
 using Schemata.Common.Errors;
 using Schemata.Messaging.Skeleton;
 using Schemata.Messaging.Skeleton.Advisors;
-using Schemata.Resource.Skeleton.Advisors;
+using Schemata.Resource.Skeleton.Commands;
 using Schemata.Security.Skeleton;
 
 
@@ -34,7 +34,7 @@ public static class ResourceIdempotencyPipelineAdvisor
 /// <summary>
 ///     Reserves, replays, and settles idempotent resource dispatches
 ///     per <seealso href="https://google.aip.dev/155">AIP-155: Request identification</seealso> as one wrap
-///     around the request handler. The before segment replays a finalized cache hit, reserves the key, or
+///     around the request handler. The before segment authorizes a finalized replay, reserves the key, or
 ///     — when another attempt's reservation was released — returns to the reserve race, where only the
 ///     winning attempt executes. The after segment settles the reservation from the completion evidence
 ///     carried by the dispatch's <see cref="ResourceDispatchExecution" />. The idempotency store is the
@@ -75,13 +75,13 @@ public class ResourceIdempotencyPipelineAdvisor<TEntity, TRequest, TEnvelope, TD
     Func<TEnvelope, string?>  operation,
     Func<TEnvelope, TRequest> payload,
     Func<TEnvelope, string>   target,
-    Func<TDetail?, TResponse> replayShape,
+    Func<TDetail, TResponse>  replayShape,
     Func<TResponse, TDetail?> commitExtract,
     TimeProvider?             time = null)
     : IRequestPipelineAdvisor<TEnvelope, TResponse>
     where TEntity : class, ICanonicalName
     where TRequest : class, ICanonicalName
-    where TEnvelope : class, IRequestPrincipal, IRequest<TResponse>
+    where TEnvelope : class, IRequestPrincipal, IRequest<TResponse>, IResourceDispatchEnvelope
     where TDetail : class, ICanonicalName
     where TResponse : class
 {
@@ -99,17 +99,16 @@ public class ResourceIdempotencyPipelineAdvisor<TEntity, TRequest, TEnvelope, TD
         RequestHandlerContinuation<TResponse> next,
         CancellationToken                     ct
     ) {
-        var accessor = ctx.ServiceProvider.GetRequiredService<ResourceDispatchExecutionAccessor>();
-        var dto      = payload(request);
+        var dto = payload(request);
         if (dto is not IRequestIdentification { RequestId: { Length: > 0 } requestId }
          || operation(request) is not { } operationToken) {
-            using var unidentifiedScope = accessor.Push(request, null);
             return await next(ct);
         }
 
+        requestId = IdempotencyHelper.ValidateRequestId(requestId);
         var options     = IdempotencyHelper.ResolveOptions(ctx.ServiceProvider);
         var cache       = ctx.ServiceProvider.GetRequiredService<ICacheProvider>();
-        var targetName  = target(request);
+        var targetName  = GetTargetName(ctx, request);
         var payloadHash = IdempotencyHelper.HashPayload(dto);
         var principal   = IdempotencyHelper.PrincipalId(request.Principal);
 
@@ -117,7 +116,7 @@ public class ResourceIdempotencyPipelineAdvisor<TEntity, TRequest, TEnvelope, TD
             Key         = new PendingIdempotencyKey(
                               requestId,
                               operationToken,
-                              typeof(TEntity).FullName!,
+                              typeof(TEntity).FullName ?? typeof(TEntity).Name,
                               principal,
                               targetName,
                               payloadHash).ToCacheKey(),
@@ -134,36 +133,41 @@ public class ResourceIdempotencyPipelineAdvisor<TEntity, TRequest, TEnvelope, TD
             CreateTime    = _time.GetUtcNow().UtcDateTime,
         };
 
-        var (reserved, replay) = await ReserveAsync(execution, template, options.IdempotencyPendingWait, targetName, cache, ct);
-        if (!reserved) {
-            return replay!;
+        var replay = await ReserveAsync(execution, template, options.IdempotencyPendingWait, targetName, cache, ct);
+        if (replay is not null) {
+            await AuthorizeReplayAsync(ctx, request, replay, ct);
+            return replayShape(replay);
         }
 
-        using var scope = accessor.Push(request, execution);
-
-
-
+        request.Dispatch = execution;
         TResponse response;
         try {
             response = await next(ct);
         } catch (Exception failure) {
             await FailAsync(execution, failure, cache);
             throw;
+        } finally {
+            request.Dispatch = null;
         }
 
         await SettleAsync(execution, response, cache, ct);
         return response;
-
     }
 
     #endregion
 
+    /// <summary>Resolves the key's target when it depends on the server-side operation registration.</summary>
+    protected virtual string GetTargetName(AdviceContext ctx, TEnvelope request) => target(request);
+
+    /// <summary>Applies any operation-specific access policy before disclosing a cached detail.</summary>
+    protected virtual Task AuthorizeReplayAsync(AdviceContext ctx, TEnvelope request, TDetail detail, CancellationToken ct) =>
+        Task.CompletedTask;
+
     /// <summary>
-    ///     Reserves the key, waiting out another attempt's live reservation. A finalized hit replays
-    ///     directly; a released or expired slot returns to the reserve race, where only the winning
-    ///     attempt executes.
+    ///     Waits out live reservations. A finalized hit returns its detail for disclosure authorization;
+    ///     a released or expired slot lets a new attempt reserve the key.
     /// </summary>
-    private async Task<(bool Reserved, TResponse? Replay)> ReserveAsync(
+    private async Task<TDetail?> ReserveAsync(
         ResourceDispatchExecution execution,
         PendingIdempotencyRecord  template,
         TimeSpan                  pendingWait,
@@ -175,7 +179,7 @@ public class ResourceIdempotencyPipelineAdvisor<TEntity, TRequest, TEnvelope, TD
         while (true) {
             var (found, cached) = await IdempotencyHelper.ReadDoneAsync<TDetail>(cache, execution.Key, execution.PayloadHash, ct);
             if (found && cached is not null) {
-                return (false, replayShape(cached));
+                return cached;
             }
 
             template.OwnerToken = Guid.NewGuid().ToString("n");
@@ -186,7 +190,7 @@ public class ResourceIdempotencyPipelineAdvisor<TEntity, TRequest, TEnvelope, TD
                     execution.Reservation,
                     new() { AbsoluteExpirationRelativeToNow = execution.Retention },
                     ct)) {
-                return (true, null);
+                return null;
             }
 
             // Lost the race against another attempt's reservation. A different payload is a

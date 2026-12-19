@@ -1,20 +1,14 @@
 using System;
-using System.Collections.Generic;
-using System.Linq;
-using System.Threading;
-using System.Threading.Tasks;
 using Microsoft.AspNetCore.DataProtection;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Options;
 using Schemata.Core.Building;
-using Schemata.Abstractions.Advisors;
 using Schemata.Abstractions.Entities;
 using Schemata.Abstractions.Exceptions;
 using Schemata.Abstractions.Resource;
 using Schemata.Common;
 using Schemata.Common.Errors;
 using Schemata.Entity.Repository;
-using Schemata.Entity.Repository.Advisors;
 using Schemata.Mapping.Skeleton;
 using Schemata.Resource.Foundation.Advisors;
 using Schemata.Resource.Foundation.Models;
@@ -91,6 +85,30 @@ public sealed partial class ResourceOperationHandler<TEntity, TRequest, TDetail,
         return detail;
     }
 
+    private TDetail MapPreview(TEntity entity, Operations operation) {
+        var detail = RequireDetail(_mapper.Map<TEntity, TDetail>(entity));
+        if (detail is IConcurrency concurrency) {
+            concurrency.Timestamp = Guid.Empty;
+        }
+
+        if (detail is IFreshness freshness) {
+            freshness.EntityTag = null;
+        }
+
+        if (detail is ITimestamp timestamp) {
+            timestamp.UpdateTime = null;
+            if (operation == Operations.Create) {
+                timestamp.CreateTime = null;
+            }
+        }
+
+        if (operation == Operations.Create && detail is IIdentifier identifier) {
+            identifier.Uid = Guid.Empty;
+        }
+
+        return detail;
+    }
+
     private TotalSizeMode ResolveTotalSizeMode() {
         var options = _sp.GetService<IOptions<SchemataResourceOptions>>()?.Value;
         if (options is null) {
@@ -131,44 +149,4 @@ public sealed partial class ResourceOperationHandler<TEntity, TRequest, TDetail,
         return (pageSize, maxSize);
     }
 
-    private async Task ValidateCreateDryRunAsync(AdviceContext ctx, TEntity entity, CancellationToken ct) {
-        var registered = ctx.ServiceProvider.GetServices<IRepositoryAddAdvisor<TEntity>>().ToList();
-        var advisors   = new List<IRepositoryAddAdvisor<TEntity>>(registered.Count + 3);
-        advisors.AddRange(registered);
-
-        if (!registered.OfType<AdviceAddCanonicalName<TEntity>>().Any()) {
-            advisors.Add(new AdviceAddCanonicalName<TEntity>());
-        }
-
-        if (!registered.OfType<AdviceAddValidation<TEntity>>().Any()) {
-            advisors.Add(new AdviceAddValidation<TEntity>());
-        }
-
-
-        var options = default(MutationOptions);
-        foreach (var advisor in advisors.OrderBy(static a => a.Order)) {
-            var result = await advisor.AdviseAsync(ctx, _repository, entity, options, ct);
-            if (result != AdviseResult.Continue) {
-                break;
-            }
-        }
-    }
-
-    private async Task ValidateUpdateDryRunAsync(AdviceContext ctx, TEntity entity, CancellationToken ct) {
-        var registered = ctx.ServiceProvider.GetServices<IRepositoryUpdateAdvisor<TEntity>>().ToList();
-        var advisors   = new List<IRepositoryUpdateAdvisor<TEntity>>(registered.Count + 1);
-        advisors.AddRange(registered);
-
-        if (!registered.OfType<AdviceUpdateValidation<TEntity>>().Any()) {
-            advisors.Add(new AdviceUpdateValidation<TEntity>());
-        }
-
-        var options = default(MutationOptions);
-        foreach (var advisor in advisors.OrderBy(static a => a.Order)) {
-            var result = await advisor.AdviseAsync(ctx, _repository, entity, options, ct);
-            if (result != AdviseResult.Continue) {
-                break;
-            }
-        }
-    }
 }

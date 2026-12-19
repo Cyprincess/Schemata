@@ -100,7 +100,7 @@ public class ResourceGrpcReflectionShould
     }
 
     [Fact]
-    public async Task FileDescriptor_Annotates_RequestId_With_Uuid4_Format() {
+    public async Task FileDescriptor_Advertises_Opaque_Request_Ids_As_Strings() {
         var channel = _factory.CreateGrpcChannel();
         var client  = new ServerReflection.ServerReflectionClient(channel);
 
@@ -120,13 +120,8 @@ public class ResourceGrpcReflectionShould
                            .SelectMany(file => file.MessageType)
                            .Single(descriptor => descriptor.Name == "IdempotentOrderRequest");
         var field = Assert.Single(message.Field, field => field.Name == "request_id");
-        var info = field.Options.GetExtension(Google.Api.FieldInfoExtensions.FieldInfo);
-        Assert.NotNull(info);
-        Assert.Equal(Google.Api.FieldInfo.Types.Format.Uuid4, info.Format);
-
-        var declaring = files.Single(file => file.MessageType.Contains(message));
-        Assert.Contains("google/api/field_info.proto", declaring.Dependency);
-        Assert.Contains(files, file => file.Name == "google/api/field_info.proto");
+        Assert.Equal(FieldDescriptorProto.Types.Type.String, field.Type);
+        Assert.Null(field.Options?.GetExtension(Google.Api.FieldInfoExtensions.FieldInfo));
     }
 
 }

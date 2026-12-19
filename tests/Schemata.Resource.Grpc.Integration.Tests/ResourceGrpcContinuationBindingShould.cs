@@ -100,6 +100,33 @@ public class ResourceGrpcContinuationBindingShould(WebAppFactory factory)
         Assert.Equal(visited.Count, visited.Distinct().Count());
     }
 
+    [Fact]
+    public async Task List_Continuation_Is_Bound_To_The_Collection_But_Not_The_Page_Size() {
+        var prefix = $"BindingCollection{Guid.NewGuid():n}";
+        await SeedLockedStudentsAsync(prefix, 1);
+        var (channel, clientFactory) = factory.CreateGrpcChannelWithClient();
+        using var ownedChannel = channel;
+        var students = channel.CreateGrpcService<IResourceService<Student, Student, Student, Student>>(clientFactory);
+        var locked = channel.CreateGrpcService<IResourceService<LockedStudent, LockedStudent, LockedStudent, LockedStudent>>(clientFactory);
+        var expected = new List<string?>();
+        for (var i = 0; i < 3; i++) {
+            var created = await students.CreateAsync(new() { FullName = $"{prefix}-{i:d2}" });
+            expected.Add(created?.CanonicalName);
+        }
+
+        var filter = $"full_name:\"{prefix}\"";
+        var caller = Authenticate("alice");
+        var first = await students.ListAsync(new() { Filter = filter, OrderBy = "name asc", PageSize = 1 }, caller);
+        Assert.False(string.IsNullOrEmpty(first.NextPageToken));
+        var continuation = new ListRequest { Filter = filter, OrderBy = "name asc", PageSize = 2, PageToken = first.NextPageToken };
+        var rejected = await Assert.ThrowsAsync<RpcException>(async () => await locked.ListAsync(continuation, caller));
+        AssertInvalidPageToken(rejected);
+
+        var rest = await students.ListAsync(continuation, caller);
+        var visited = first.Entities!.Concat(rest.Entities!).Select(row => row.CanonicalName).ToArray();
+        Assert.Equal(expected.OrderBy(name => name, StringComparer.Ordinal), visited);
+    }
+
     private async Task<List<string>> SeedLockedStudentsAsync(string prefix, int count) {
         using var scope = factory.Services.CreateScope();
         await using var db = await scope.ServiceProvider.GetRequiredService<IDbContextFactory<TestDbContext>>()

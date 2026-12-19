@@ -13,6 +13,7 @@ using Moq;
 using Schemata.Abstractions.Advisors;
 using Schemata.Abstractions.Entities;
 using Schemata.Abstractions.Resource;
+using Schemata.Common;
 using Schemata.Entity.Repository;
 using Schemata.Expressions.Skeleton;
 using Schemata.Mapping.Skeleton;
@@ -30,6 +31,9 @@ namespace Schemata.Resource.Tests;
 
 public class ResourceListResponsePipelineAdvisorShould
 {
+    private const string TenantId = "t1";
+    private const string Parent = "tenants/" + TenantId;
+
     [Fact]
     public async Task List_PopulatedResult_DerivesParent_OnResponseSummaries() {
         var rows = new[] {
@@ -56,7 +60,7 @@ public class ResourceListResponsePipelineAdvisorShould
         var dispatcher = new InProcessRequestDispatcher(services);
 
         var result = await dispatcher.SendAsync<ListResourceQueryRequest<Entity, Summary>, ListResultBase<Entity, Summary>>(
-            new(new(), null), CancellationToken.None);
+            new(new() { Parent = Parent }, null), CancellationToken.None);
 
         Assert.NotNull(result.Entities);
         Assert.Equal(3, result.Entities!.Count);
@@ -80,7 +84,7 @@ public class ResourceListResponsePipelineAdvisorShould
         var dispatcher = new InProcessRequestDispatcher(services);
 
         var result = await dispatcher.SendAsync<ListResourceQueryRequest<Entity, Summary>, ListResultBase<Entity, Summary>>(
-            new(new(), null), CancellationToken.None);
+            new(new() { Parent = Parent }, null), CancellationToken.None);
 
         Assert.NotNull(result.Entities);
         Assert.Empty(result.Entities!);
@@ -107,7 +111,7 @@ public class ResourceListResponsePipelineAdvisorShould
         var dispatcher = new InProcessRequestDispatcher(services);
 
         var result = await dispatcher.SendAsync<ListResourceQueryRequest<Entity, PlainSummary>, ListResultBase<Entity, PlainSummary>>(
-            new(new(), null), CancellationToken.None);
+            new(new() { Parent = Parent }, null), CancellationToken.None);
 
         Assert.NotNull(result.Entities);
         Assert.Equal(mapped, result.Entities!);
@@ -171,12 +175,12 @@ public class ResourceListResponsePipelineAdvisorShould
         var dispatcher = new InProcessRequestDispatcher(services);
 
         var first = await dispatcher.SendAsync<ListResourceQueryRequest<Entity, Summary>, ListResultBase<Entity, Summary>>(
-            new(new() { PageSize = 1 }, null), CancellationToken.None);
+            new(new() { Parent = Parent, PageSize = 1 }, null), CancellationToken.None);
         Assert.Equal(estimate is null ? null : (int?)0, first.TotalSize);
         Assert.Equal("e1", Assert.Single(first.Entities!).Name);
         Assert.NotNull(first.NextPageToken);
         var second = await dispatcher.SendAsync<ListResourceQueryRequest<Entity, Summary>, ListResultBase<Entity, Summary>>(
-            new(new() { PageSize = 1, PageToken = first.NextPageToken }, null), CancellationToken.None);
+            new(new() { Parent = Parent, PageSize = 1, PageToken = first.NextPageToken }, null), CancellationToken.None);
         Assert.Equal("e2", Assert.Single(second.Entities!).Name);
         Assert.Null(second.NextPageToken);
         repository.Verify(r => r.CountAsync(It.IsAny<Func<IQueryable<Entity>, IQueryable<Entity>>>(),
@@ -194,6 +198,9 @@ public class ResourceListResponsePipelineAdvisorShould
             new Entity { Name = "e3", CanonicalName = "tenants/t1/hosts/e3" },
         };
         var (repository, mapper) = CreateDoubles(rows);
+        repository.As<IExpressionPredicateProvider<Entity>>()
+                  .Setup(p => p.CanPush(It.IsAny<Expression<Func<Entity, bool>>>(), null))
+                  .Returns(true);
         repository.Setup(r => r.EstimateCountAsync(
                               It.IsAny<Func<IQueryable<Entity>, IQueryable<Entity>>>(),
                               It.IsAny<CancellationToken>(), It.IsAny<QueryOptions>()))
@@ -218,7 +225,7 @@ public class ResourceListResponsePipelineAdvisorShould
 
         var dispatcher = new InProcessRequestDispatcher(services);
         var result = await dispatcher.SendAsync<ListResourceQueryRequest<Entity, Summary>, ListResultBase<Entity, Summary>>(
-            new(new() { Filter = "selected", PageSize = 1, Skip = 1 }, null), CancellationToken.None);
+            new(new() { Parent = Parent, Filter = "selected", PageSize = 1, Skip = 1 }, null), CancellationToken.None);
 
         Assert.Equal(20, result.TotalSize);
         Assert.Equal("e3", Assert.Single(result.Entities!).Name);
@@ -237,7 +244,7 @@ public class ResourceListResponsePipelineAdvisorShould
 
         var dispatcher = new InProcessRequestDispatcher(services);
         var result = await dispatcher.SendAsync<ListResourceQueryRequest<Entity, Summary>, ListResultBase<Entity, Summary>>(
-            new(new(), null), CancellationToken.None);
+            new(new() { Parent = Parent }, null), CancellationToken.None);
 
         Assert.Null(result.TotalSize);
         Assert.Equal("e1", Assert.Single(result.Entities!).Name);
@@ -263,7 +270,7 @@ public class ResourceListResponsePipelineAdvisorShould
 
         var dispatcher = new InProcessRequestDispatcher(services);
         var result = await dispatcher.SendAsync<ListResourceQueryRequest<Entity, Summary>, ListResultBase<Entity, Summary>>(
-            new(new(), null), CancellationToken.None);
+            new(new() { Parent = Parent }, null), CancellationToken.None);
 
         Assert.Equal(int.MaxValue, result.TotalSize);
         Assert.Empty(result.Entities!);
@@ -288,7 +295,7 @@ public class ResourceListResponsePipelineAdvisorShould
         var dispatcher = new InProcessRequestDispatcher(services);
         await Assert.ThrowsAsync<InvalidOperationException>(() =>
             dispatcher.SendAsync<ListResourceQueryRequest<Entity, Summary>, ListResultBase<Entity, Summary>>(
-                new(new(), null), CancellationToken.None));
+                new(new() { Parent = Parent }, null), CancellationToken.None));
         Assert.True(estimated);
     }
 
@@ -316,7 +323,7 @@ public class ResourceListResponsePipelineAdvisorShould
         var dispatcher = new InProcessRequestDispatcher(services);
 
         var first = await dispatcher.SendAsync<ListResourceQueryRequest<Entity, PlainSummary>, ListResultBase<Entity, PlainSummary>>(
-            new(new() { PageSize = 2 }, null), CancellationToken.None);
+            new(new() { Parent = Parent, PageSize = 2 }, null), CancellationToken.None);
 
         Assert.Equal(new[] { "a", "b" }, first.Entities!.Select(row => row.Name));
         Assert.Equal(4, first.TotalSize);
@@ -325,7 +332,7 @@ public class ResourceListResponsePipelineAdvisorShould
         mapper.Verify(m => m.Map<Entity, PlainSummary>(It.Is<Entity>(entity => entity.Name == "c")), Times.Never);
 
         var second = await dispatcher.SendAsync<ListResourceQueryRequest<Entity, PlainSummary>, ListResultBase<Entity, PlainSummary>>(
-            new(new() { PageSize = 2, PageToken = first.NextPageToken }, null), CancellationToken.None);
+            new(new() { Parent = Parent, PageSize = 2, PageToken = first.NextPageToken }, null), CancellationToken.None);
 
         Assert.Equal("d", Assert.Single(second.Entities!).Name);
         Assert.Equal(4, second.TotalSize);
@@ -346,7 +353,7 @@ public class ResourceListResponsePipelineAdvisorShould
         var dispatcher = new InProcessRequestDispatcher(services);
 
         var result = await dispatcher.SendAsync<ListResourceQueryRequest<Entity, PlainSummary>, ListResultBase<Entity, PlainSummary>>(
-            new(new() { PageSize = 2 }, null), CancellationToken.None);
+            new(new() { Parent = Parent, PageSize = 2 }, null), CancellationToken.None);
 
         Assert.Equal(new[] { "a", "b" }, result.Entities!.Select(row => row.Name));
         Assert.Equal(2, result.TotalSize);
@@ -384,7 +391,7 @@ public class ResourceListResponsePipelineAdvisorShould
 
         var dispatcher = new InProcessRequestDispatcher(services);
         var result = await dispatcher.SendAsync<ListResourceQueryRequest<Entity, Summary>, ListResultBase<Entity, Summary>>(
-            new(new() { Filter = "selected", PageSize = 1 }, null), CancellationToken.None);
+            new(new() { Parent = Parent, Filter = "selected", PageSize = 1 }, null), CancellationToken.None);
 
         Assert.Null(result.TotalSize);
         Assert.Equal("001", Assert.Single(result.Entities!).Name);
@@ -426,12 +433,12 @@ public class ResourceListResponsePipelineAdvisorShould
             collection => collection.AddSingleton(ResourceRegistry.GetOrAdd(schemata, registrations)));
         var dispatcher = new InProcessRequestDispatcher(services);
         var first = await dispatcher.SendAsync<ListResourceQueryRequest<Entity, PlainSummary>, ListResultBase<Entity, PlainSummary>>(
-            new(new(), null), CancellationToken.None);
+            new(new() { Parent = Parent }, null), CancellationToken.None);
         Assert.Equal(new[] { "e1", "e2" }, first.Entities!.Select(entity => entity.Name));
         Assert.Null(first.TotalSize);
         Assert.NotNull(first.NextPageToken);
         var capped = await dispatcher.SendAsync<ListResourceQueryRequest<Entity, PlainSummary>, ListResultBase<Entity, PlainSummary>>(
-            new(new() { PageSize = 99 }, null), CancellationToken.None);
+            new(new() { Parent = Parent, PageSize = 99 }, null), CancellationToken.None);
         Assert.Equal(new[] { "e1", "e2", "e3" }, capped.Entities!.Select(entity => entity.Name));
         Assert.Null(capped.TotalSize);
     }
@@ -442,10 +449,13 @@ public class ResourceListResponsePipelineAdvisorShould
         var repository = new Mock<IRepository<Entity>>(MockBehavior.Strict);
         using var services = BuildServices<PlainSummary>(repository.Object, Mock.Of<ISimpleMapper>());
         var protector = services.GetRequiredService<IDataProtectionProvider>().CreateProtector(PageToken.ProtectionPurpose);
-        var token = new PageToken { Skip = int.MaxValue, PageSize = 1 }.ToString(protector);
+        var token = new PageToken {
+            Collection = $"{typeof(Entity).Assembly.GetName().Name}:{typeof(Entity).FullName}",
+            Caller = ProtectedContinuationCaller.Bind(null), Parent = Parent, Skip = int.MaxValue, PageSize = 1,
+        }.ToString(protector);
         var dispatcher = new InProcessRequestDispatcher(services);
         await Assert.ThrowsAsync<ValidationException>(() => dispatcher.SendAsync<ListResourceQueryRequest<Entity, PlainSummary>, ListResultBase<Entity, PlainSummary>>(
-            new(new() { PageToken = token, Skip = 1 }, null), CancellationToken.None));
+            new(new() { Parent = Parent, PageToken = token, Skip = 1 }, null), CancellationToken.None));
         repository.VerifyNoOtherCalls();
     }
 
@@ -459,8 +469,11 @@ public class ResourceListResponsePipelineAdvisorShould
         var repository = new Mock<IRepository<Entity>>(MockBehavior.Strict);
         using var services = BuildServices<PlainSummary>(repository.Object, Mock.Of<ISimpleMapper>());
         var protector = services.GetRequiredService<IDataProtectionProvider>().CreateProtector(PageToken.ProtectionPurpose);
-        var token = new PageToken().ToString(protector);
-        var request = new ListRequest { PageToken = token };
+        var token = new PageToken {
+            Collection = $"{typeof(Entity).Assembly.GetName().Name}:{typeof(Entity).FullName}",
+            Caller = ProtectedContinuationCaller.Bind(null), Parent = Parent,
+        }.ToString(protector);
+        var request = new ListRequest { Parent = Parent, PageToken = token };
         if (changed == "filter") request.Filter = "changed";
         if (changed == "language") request.Language = "other";
         if (changed == "order") request.OrderBy = "name";
@@ -521,7 +534,7 @@ public class ResourceListResponsePipelineAdvisorShould
     [CanonicalName("tenants/{tenant}/hosts/{host}")]
     public sealed class Entity : ICanonicalName
     {
-        public string? Tenant        { get; set; }
+        public string? Tenant        { get; set; } = TenantId;
         public string? Name          { get; set; }
         public string? CanonicalName { get; set; }
     }

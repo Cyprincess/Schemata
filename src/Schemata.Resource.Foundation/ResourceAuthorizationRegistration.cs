@@ -40,7 +40,7 @@ internal static class ResourceAuthorizationRegistration
         foreach (var method in methods) {
             var descriptor = ResourceMethodHandlerHelper.Describe(resource.Entity, method.Handler)!;
             AddAuthenticationMethodMethod.MakeGenericMethod(resource.Entity, descriptor.Request, descriptor.Response)
-                                       .Invoke(null, [services, method.Scope]);
+                                       .Invoke(null, [services]);
         }
     }
 
@@ -54,7 +54,7 @@ internal static class ResourceAuthorizationRegistration
         foreach (var method in methods) {
             var descriptor = ResourceMethodHandlerHelper.Describe(resource.Entity, method.Handler)!;
             AddAuthorizationMethodMethod.MakeGenericMethod(resource.Entity, descriptor.Request, descriptor.Response)
-                                      .Invoke(null, [services, method.Scope]);
+                                      .Invoke(null, [services]);
         }
     }
 
@@ -76,7 +76,6 @@ internal static class ResourceAuthorizationRegistration
         where TDetail : class, ICanonicalName
         where TSummary : class, ICanonicalName {
         services.TryAddKeyedScoped<ResourceAccessStage>(typeof(TEntity));
-        services.TryAddEnumerable(ServiceDescriptor.Scoped<IResourceCreateRequestAdvisor<TEntity, TRequest, TDetail>, ResourceEntitlementCreateAdvisor<TEntity, TRequest, TDetail>>());
         services.TryAddEnumerable(ServiceDescriptor.Scoped<IResourceUpdateRequestAdvisor<TEntity, TRequest, TDetail>, ResourceEntitlementUpdateAdvisor<TEntity, TRequest, TDetail>>());
         services.TryAddEnumerable(ServiceDescriptor.Scoped<IResourceGetRequestAdvisor<TEntity, TDetail>, ResourceEntitlementGetAdvisor<TEntity, TDetail>>());
         services.TryAddEnumerable(ServiceDescriptor.Scoped<IResourceListRequestAdvisor<TEntity, TSummary>, ResourceEntitlementListAdvisor<TEntity, TSummary>>());
@@ -93,30 +92,36 @@ internal static class ResourceAuthorizationRegistration
         AddAuthorization<DeleteResourceRequest<TEntity, TDetail>, DeleteResultBase<TDetail>>(services, static request => ResourceTarget.Instance(nameof(Operations.Delete), typeof(TEntity), request.Name));
     }
 
-    private static void AddAuthenticationMethod<TEntity, TRequest, TResponse>(IServiceCollection services, ResourceMethodScope scope)
+    private static void AddAuthenticationMethod<TEntity, TRequest, TResponse>(IServiceCollection services)
         where TEntity : class, ICanonicalName
         where TRequest : class, IRequest<TResponse>, IRequestPrincipal
         where TResponse : class, ICanonicalName {
-        if (scope == ResourceMethodScope.Collection) {
-            AddAuthentication<ResourceMethodRequest<TEntity, TRequest, TResponse>, TResponse>(services, static request => ResourceTarget.Collection(request.Verb, typeof(TEntity)));
-            return;
-        }
-
-        AddAuthentication<ResourceMethodRequest<TEntity, TRequest, TResponse>, TResponse>(services, static request => ResourceTarget.Instance(request.Verb, typeof(TEntity), request.Name));
+        AddMethodTarget<TEntity, TRequest, TResponse>(services);
+        services.TryAddEnumerable(ServiceDescriptor.Scoped<
+            IRequestPipelineAdvisor<ResourceMethodRequest<TEntity, TRequest, TResponse>, TResponse>,
+            AuthenticationPipelineAdvisor<ResourceMethodRequest<TEntity, TRequest, TResponse>, TResponse>>());
     }
 
-    private static void AddAuthorizationMethod<TEntity, TRequest, TResponse>(IServiceCollection services, ResourceMethodScope scope)
+    private static void AddAuthorizationMethod<TEntity, TRequest, TResponse>(IServiceCollection services)
         where TEntity : class, ICanonicalName
         where TRequest : class, IRequest<TResponse>, IRequestPrincipal
         where TResponse : class, ICanonicalName {
         services.TryAddEnumerable(ServiceDescriptor.Scoped<IResourceMethodRequestAdvisor<TEntity, TRequest, TResponse>, ResourceEntitlementMethodAdvisor<TEntity, TRequest, TResponse>>());
         services.TryAddEnumerable(ServiceDescriptor.Scoped<IResourceMethodAdvisor<TEntity, TRequest, TResponse>, ResourceMethodAccessAdvisor<TEntity, TRequest, TResponse>>());
-        if (scope == ResourceMethodScope.Collection) {
-            AddAuthorization<ResourceMethodRequest<TEntity, TRequest, TResponse>, TResponse>(services, static request => ResourceTarget.Collection(request.Verb, typeof(TEntity)));
-            return;
-        }
+        AddMethodTarget<TEntity, TRequest, TResponse>(services);
+        services.TryAddEnumerable(ServiceDescriptor.Scoped<
+            IRequestPipelineAdvisor<ResourceMethodRequest<TEntity, TRequest, TResponse>, TResponse>,
+            AuthorizationPipelineAdvisor<ResourceMethodRequest<TEntity, TRequest, TResponse>, TResponse>>());
+    }
 
-        AddAuthorization<ResourceMethodRequest<TEntity, TRequest, TResponse>, TResponse>(services, static request => ResourceTarget.Instance(request.Verb, typeof(TEntity), request.Name));
+    private static void AddMethodTarget<TEntity, TRequest, TResponse>(IServiceCollection services)
+        where TEntity : class, ICanonicalName
+        where TRequest : class, IRequest<TResponse>, IRequestPrincipal
+        where TResponse : class, ICanonicalName {
+        services.TryAddScoped<Func<ResourceMethodRequest<TEntity, TRequest, TResponse>, ResourceTarget>>(sp => request =>
+            ResourceMethodBinding.Resolve<TEntity, TRequest, TResponse>(sp, request.Verb).Scope == ResourceMethodScope.Instance
+                ? ResourceTarget.Instance(request.Verb, typeof(TEntity), request.Name)
+                : ResourceTarget.Collection(request.Verb, typeof(TEntity), request.Parent));
     }
 
     private static void AddAuthentication<TRequest, TResponse>(IServiceCollection services, Func<TRequest, ResourceTarget> resolve)

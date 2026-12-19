@@ -4,6 +4,7 @@ using LinqToDB.Data;
 using Microsoft.Data.Sqlite;
 using Microsoft.EntityFrameworkCore;
 using Schemata.Abstractions.Entities;
+using Schemata.Abstractions.Exceptions;
 using Schemata.Abstractions.Resource;
 using Schemata.Common;
 using Xunit;
@@ -54,6 +55,14 @@ public sealed class CanonicalParentQueryShould
         ];
 
         Assert.Equal(["west"], Query(linq, parent, rows));
+    }
+
+    [Theory]
+    [InlineData(null)]
+    [InlineData("")]
+    [InlineData(" ")]
+    public void Omitted_Parent_Does_Not_Stand_For_An_Explicit_ReadAcross_Wildcard(string? parent) {
+        Assert.Throws<ValidationException>(() => ResourceIdentifiers.ApplyParent(new ResourceRequestContainer<Item>(), parent));
     }
 
     private static string[] Query<T>(bool linq, string parent, T[] rows) where T : ItemBase {

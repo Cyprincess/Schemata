@@ -2,17 +2,12 @@ using System;
 using Microsoft.AspNetCore.WebUtilities;
 using Schemata.Abstractions.Advisors;
 using Schemata.Abstractions.Entities;
-using Schemata.Abstractions.Resource;
 using Schemata.Resource.Skeleton.Advisors;
 
 namespace Schemata.Resource.Foundation.Advisors;
 
 /// <summary>
-///     Computes a weak ETag (<c>W/"..."</c>) from the detail's mapped
-///     <see cref="IConcurrency.Timestamp" /> per
-///     <seealso href="https://google.aip.dev/154">AIP-154: Resource freshness validation</seealso>.
-///     Returns <see langword="null" /> unless the detail opts into freshness and carries a non-empty
-///     timestamp.
+///     Computes a weak ETag (<c>W/"..."</c>) from a non-empty <see cref="IConcurrency.Timestamp" />.
 /// </summary>
 public sealed class DefaultEntityTagProvider : IEntityTagProvider
 {
@@ -21,7 +16,7 @@ public sealed class DefaultEntityTagProvider : IEntityTagProvider
     public string? GetEntityTag<TEntity, TDetail>(TDetail? detail, AdviceContext ctx)
         where TEntity : class, ICanonicalName
         where TDetail : class, ICanonicalName {
-        if (detail is not (IFreshness and IConcurrency concurrency)) {
+        if (detail is not IConcurrency concurrency) {
             return null;
         }
 

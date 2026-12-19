@@ -6,9 +6,15 @@ using System.Net.Http.Json;
 using System.Text;
 using System.Text.Json;
 using System.Threading.Tasks;
+using Grpc.Core;
+using Grpc.Net.Client;
+using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Mvc.Testing;
 using Microsoft.Extensions.DependencyInjection;
+using ProtoBuf.Grpc.Client;
 using Schemata.Core.Building;
+using Schemata.Resource.Grpc;
+using Schemata.Resource.Grpc.Integration.Tests.Fixtures;
 using Schemata.Resource.Http.Integration.Tests.Fixtures;
 using Xunit;
 
@@ -28,7 +34,7 @@ public class ResourceHttpIdempotencyShould : IClassFixture<WebAppFactory>
         var note      = $"seq-{requestId}";
 
         var first  = await PostOrderAsync(client, note, requestId);
-        var second = await PostOrderAsync(client, note, requestId);
+        var second = await PostOrderAsync(client, note, requestId.ToUpperInvariant());
 
         Assert.Equal(HttpStatusCode.Created, first.StatusCode);
         Assert.Equal(HttpStatusCode.Created, second.StatusCode);
@@ -69,7 +75,7 @@ public class ResourceHttpIdempotencyShould : IClassFixture<WebAppFactory>
         var created = await PostOrderAsync(client, $"first-{requestId}", requestId);
         Assert.Equal(HttpStatusCode.Created, created.StatusCode);
 
-        var replay = await PostOrderAsync(client, $"changed-{requestId}", requestId);
+        var replay = await PostOrderAsync(client, $"changed-{requestId}", requestId.ToUpperInvariant());
         Assert.Equal(HttpStatusCode.UnprocessableEntity, replay.StatusCode);
         var body = await replay.Content.ReadFromJsonAsync<JsonElement>();
         var violation = Assert.Single(body.GetProperty("error").GetProperty("details").EnumerateArray()
@@ -127,7 +133,73 @@ public class ResourceHttpIdempotencyShould : IClassFixture<WebAppFactory>
         Assert.Single(await ListOrdersAsync(client, noteB));
     }
 
-    private static async Task<HttpResponseMessage> PostOrderAsync(HttpClient client, string note, string requestId,
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Http_And_Grpc_Share_Uuid_Replay_And_Payload_Conflict(bool grpcFirst) {
+        using var host = _factory.WithWebHostBuilder(builder => builder.UseSetting("IdempotencyGrpc", "true"));
+        using var http = host.CreateClient();
+        using var channel = GrpcChannel.ForAddress(http.BaseAddress!, new() { HttpClient = http });
+        var grpc = channel.CreateGrpcService<IResourceService<IdempotentOrder, IdempotentOrderRequest, IdempotentOrder, IdempotentOrder>>(
+            ResourceTestClients.Create(host.Services));
+        const string lower = "9b801be2-147d-43ba-93de-9ad72fd05e3a";
+        const string upper = "9B801BE2-147D-43BA-93DE-9AD72FD05E3A";
+        var note = $"cross-{Guid.NewGuid():n}";
+
+        var first = grpcFirst ? await grpc.CreateAsync(new() { Note = note, RequestId = upper }) : null;
+        using var response = await PostOrderAsync(http, note, lower);
+        Assert.Equal(HttpStatusCode.Created, response.StatusCode);
+        var replay = first ?? await grpc.CreateAsync(new() { Note = note, RequestId = upper });
+        Assert.Equal(await ReadNameAsync(response), replay?.CanonicalName);
+        Assert.Single(await ListOrdersAsync(http, note));
+
+        if (grpcFirst) {
+            using var changed = await PostOrderAsync(http, note + "-changed", lower);
+            Assert.Equal(HttpStatusCode.UnprocessableEntity, changed.StatusCode);
+        } else {
+            var changed = await Assert.ThrowsAsync<RpcException>(() =>
+                grpc.CreateAsync(new() { Note = note + "-changed", RequestId = upper }).AsTask());
+            Assert.Equal(StatusCode.InvalidArgument, changed.StatusCode);
+        }
+        Assert.Empty(await ListOrdersAsync(http, note + "-changed"));
+    }
+
+    [Theory]
+    [InlineData(null, null)]
+    [InlineData("", "")]
+    [InlineData("opaque-ID", "opaque-id")]
+    public async Task Absent_And_Distinct_Opaque_Ids_Do_Not_Replay(string? firstId, string? otherId) {
+        using var client = _factory.CreateClient();
+        var note = $"opaque-{Guid.NewGuid():n}";
+        using var first = await PostOrderAsync(client, note, firstId);
+        using var other = await PostOrderAsync(client, note, otherId);
+
+        Assert.Equal(HttpStatusCode.Created, first.StatusCode);
+        Assert.Equal(HttpStatusCode.Created, other.StatusCode);
+        Assert.NotEqual(await ReadNameAsync(first), await ReadNameAsync(other));
+        Assert.Equal(2, (await ListOrdersAsync(client, note)).Length);
+    }
+
+    [Theory]
+    [InlineData("1234567890123456789012345678901234567")]
+    [InlineData("mémoire")]
+    [InlineData("line\nbreak")]
+    public async Task Reject_Ids_Outside_The_Printable_Ascii_Boundary(string id) {
+        using var client = _factory.CreateClient();
+        var note = $"invalid-{Guid.NewGuid():n}";
+        using var response = await PostOrderAsync(client, note, id);
+
+        Assert.Equal(HttpStatusCode.UnprocessableEntity, response.StatusCode);
+        var body = await response.Content.ReadFromJsonAsync<JsonElement>();
+        var violation = Assert.Single(body.GetProperty("error").GetProperty("details").EnumerateArray()
+                                          .Where(detail => detail.TryGetProperty("field_violations", out _))
+                                          .SelectMany(detail => detail.GetProperty("field_violations").EnumerateArray()));
+        Assert.Equal("request_id", violation.GetProperty("field").GetString());
+        Assert.Equal("INVALID_REQUEST_ID", violation.GetProperty("reason").GetString());
+        Assert.Empty(await ListOrdersAsync(client, note));
+    }
+
+    private static async Task<HttpResponseMessage> PostOrderAsync(HttpClient client, string note, string? requestId,
         Guid? tenant = null) {
         var json = JsonSerializer.Serialize(new { note, request_id = requestId });
         using var request = new HttpRequestMessage(HttpMethod.Post, "/v1/idempotentOrders") {

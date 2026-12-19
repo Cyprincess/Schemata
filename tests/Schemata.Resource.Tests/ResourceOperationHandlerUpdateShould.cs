@@ -54,6 +54,39 @@ public class ResourceOperationHandlerUpdateShould
         unit.Verify(u => u.CommitAsync(It.IsAny<CancellationToken>()), Times.Once);
     }
 
+    [Theory]
+    [Trait("Layer", "Unit")]
+    [InlineData("w2", "acme", "tenants/acme/widgets/w2")]
+    [InlineData("w1", "other", "tenants/other/widgets/w1")]
+    [InlineData("w1", "acme", "tenants/other/widgets/w1")]
+    public async Task Allow_Missing_Rejects_An_Identity_Changed_By_The_Create_Owner(
+        string leaf, string parent, string canonical) {
+        const string target = "tenants/acme/widgets/w1";
+        var request = new Widget { AllowMissing = true, Tenant = "source", Parent = "tenants/source" };
+        var entity = new Widget();
+        var (repository, unit) = MissingRepository<Widget>();
+        var mapper = new Mock<ISimpleMapper>();
+        mapper.Setup(m => m.Map<Widget, Widget>(request)).Returns(entity);
+        mapper.Setup(m => m.Map<Widget, Widget>(entity)).Returns(entity);
+        var owner = ResourceMutationMock.Create<Widget>();
+        owner.Setup(m => m.CreateAsync(entity, unit.Object, CancellationToken.None))
+             .Callback(() => {
+                 entity.Name = leaf;
+                 entity.Tenant = parent;
+                 entity.CanonicalName = canonical;
+             })
+             .ReturnsAsync(MutationResult.Applied);
+        using var services = Services<Widget, Widget, Widget>(owner);
+        var handler = new ResourceOperationHandler<Widget, Widget, Widget, Widget>(services, repository.Object, mapper.Object);
+
+        await Assert.ThrowsAsync<InvalidArgumentException>(
+            () => handler.UpdateAsync(target, request, null, new AdviceContext(services), CancellationToken.None));
+
+        Assert.Equal(target, request.CanonicalName);
+        unit.Verify(u => u.CommitAsync(It.IsAny<CancellationToken>()), Times.Never);
+        unit.Verify(u => u.DisposeAsync(), Times.Once);
+    }
+
     [Fact]
     public async Task MissingResource_WithAllowMissing_CreatesThroughTheCreatePipeline() {
         var request = new Student {
@@ -103,8 +136,8 @@ public class ResourceOperationHandlerUpdateShould
     [Fact]
     public async Task MissingChildResource_WithAllowMissing_AppliesLeafAndParentPredicatesToCreateContainer() {
         var request = new Widget { Name = "w1", AllowMissing = true };
-        var entity  = new Widget { Name = "w1", Tenant = "acme" };
-        var detail  = new Widget { Name = "w1", Tenant = "acme" };
+        var entity  = new Widget { Name = "w1", Tenant = "acme", CanonicalName = "tenants/acme/widgets/w1" };
+        var detail  = new Widget { Name = "w1", Tenant = "acme", CanonicalName = "tenants/acme/widgets/w1" };
 
         var (repository, unit) = MissingRepository<Widget>();
         var owner = ResourceMutationMock.Create<Widget>();
@@ -153,8 +186,8 @@ public class ResourceOperationHandlerUpdateShould
     [Fact]
     public async Task MissingResource_WithAllowMissing_RunsCreatePipelineInCreateOrder() {
         var request = new Student { Name = "missing", AllowMissing = true };
-        var entity  = new Student { Name = "missing" };
-        var detail  = new Student { Name = "missing" };
+        var entity  = new Student { Name = "missing", CanonicalName = "students/missing" };
+        var detail  = new Student { Name = "missing", CanonicalName = "students/missing" };
 
         var (repository, unit) = MissingRepository<Student>();
         var owner = ResourceMutationMock.Create<Student>();
@@ -473,7 +506,7 @@ public class ResourceOperationHandlerUpdateShould
                   observedTenant = src.Tenant;
                   observedParent = src.Parent;
               })
-              .Returns(new Widget { Name = "w1", Tenant = "acme" });
+              .Returns(new Widget { Name = "w1", Tenant = "acme", CanonicalName = "tenants/acme/widgets/w1" });
 
         using var services = Services<Widget, Widget, Widget>(owner);
         var advice  = new AdviceContext(services);

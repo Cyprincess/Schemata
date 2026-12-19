@@ -18,7 +18,6 @@ using Schemata.Flow.Skeleton.Models;
 using Schemata.Flow.Skeleton.Runtime;
 using Schemata.Messaging.Skeleton;
 using Schemata.Messaging.Skeleton.Advisors;
-using Schemata.Resource.Skeleton.Advisors;
 using Schemata.Resource.Skeleton.Commands;
 using Schemata.Security.Foundation;
 using Schemata.Security.Skeleton;
@@ -52,18 +51,14 @@ public sealed class FlowMethodEnvelopeShould
         var dispatcher = harness.Services.GetRequiredService<IRequestDispatcher>();
         var principal  = new ClaimsPrincipal(new ClaimsIdentity());
 
-        var accessor = harness.Services.GetRequiredService<ResourceDispatchExecutionAccessor>();
         var execution = new ResourceDispatchExecution();
         var envelope = new ResourceMethodRequest<SchemataProcess, StartProcessRequest, SchemataProcess>(
             FlowOperations.Start,
             null,
             new("envelope-process", Source: null, SourceType: null, SourceCanonicalName: null, Options: null, principal),
-            principal);
-        SchemataProcess process;
-        using (accessor.Push(envelope, execution)) {
-            process = await dispatcher.SendAsync<ResourceMethodRequest<SchemataProcess, StartProcessRequest, SchemataProcess>, SchemataProcess>(
-                envelope, CancellationToken.None);
-        }
+            principal) { Dispatch = execution };
+        var process = await dispatcher.SendAsync<ResourceMethodRequest<SchemataProcess, StartProcessRequest, SchemataProcess>, SchemataProcess>(
+            envelope, CancellationToken.None);
 
 
         Assert.Equal(ResourceDispatchOutcome.Committed, execution.Outcome);
@@ -225,7 +220,6 @@ public sealed class FlowMethodEnvelopeShould
                         .AddSingleton(Repository<SchemataProcessSource>().Object)
                         .AddSingleton(Repository<SchemataProcessCompensation>().Object)
                         .AddKeyedSingleton<IFlowRuntime>(FlowConstants.Engines.StateMachine, engine.Object);
-        collection.AddScoped<ResourceDispatchExecutionAccessor>();
         advisors?.Invoke(collection);
         collection.AddSchemataFlow();
 

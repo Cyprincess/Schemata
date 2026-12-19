@@ -7,8 +7,10 @@ using Grpc.Core;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.Extensions.DependencyInjection;
 using Schemata.Abstractions.Entities;
+using Schemata.Abstractions.Resource;
 using Schemata.Common;
 using Schemata.Core.Building;
+using Schemata.Resource.Foundation;
 using Schemata.Resource.Skeleton;
 using Schemata.Resource.Skeleton.Commands;
 using Schemata.Messaging.Skeleton;
@@ -70,7 +72,7 @@ internal static class ResourceCustomMethod
 
             var generic = RegisterTypedMethod.MakeGenericMethod(
                 typeof(TService), entity, methodDescriptor.Request, methodDescriptor.Response);
-            generic.Invoke(null, [context, config, service, rpcName, method.Verb]);
+            generic.Invoke(null, [context, config, service, rpcName, method]);
         }
     }
 
@@ -79,7 +81,7 @@ internal static class ResourceCustomMethod
         ResourceGrpcModel                      config,
         string                                 service,
         string                                 rpcName,
-        string                                 verb
+        ResourceMethodRegistration             method
     )
         where TService : class
         where TEntity : class, ICanonicalName
@@ -94,26 +96,30 @@ internal static class ResourceCustomMethod
 
         // [Anonymous] operations keep their exemption at the transport boundary; the
         // service-level scheme policy short-circuits for endpoints carrying IAllowAnonymous.
-        object[] metadata = AnonymousAccess.IsAnonymous(typeof(TEntity), verb) ? [new AllowAnonymousAttribute()] : [];
+        object[] metadata = AnonymousAccess.IsAnonymous(typeof(TEntity), method.Verb) ? [new AllowAnonymousAttribute()] : [];
 
         context.AddSchemataUnaryMethod(config.Model, rpc, metadata,
-            (_, request, callContext) => InvokeAsync<TEntity, TRequest, TResponse>(request, callContext, verb));
+            (_, request, callContext) => InvokeAsync<TEntity, TRequest, TResponse>(request, callContext, method));
     }
 
     private static async Task<TResponse> InvokeAsync<TEntity, TRequest, TResponse>(
         TRequest          request,
         ServerCallContext ctx,
-        string            verb
+        ResourceMethodRegistration method
     )
         where TEntity : class, ICanonicalName
         where TRequest : class, IRequest<TResponse>, IRequestPrincipal
         where TResponse : class, ICanonicalName {
         var http       = ctx.GetHttpContext();
         var dispatcher = http.RequestServices.GetRequiredService<IRequestDispatcher>();
-        var name       = request is ICanonicalName canonical ? canonical.CanonicalName : null;
+        var name       = method.Scope == ResourceMethodScope.Instance && request is ICanonicalName canonical
+            ? canonical.CanonicalName
+            : null;
+
+        var parent = method.Scope == ResourceMethodScope.Collection ? ResourceMethodBinding.GetParent<TEntity>(request) : null;
 
         var response = await dispatcher.SendAsync<ResourceMethodRequest<TEntity, TRequest, TResponse>, TResponse>(
-            new(verb, name, request, http.User), ctx.CancellationToken);
+            new(method.Verb, name, request, http.User, parent), ctx.CancellationToken);
         return response ?? CreateEmptyResponse<TResponse>();
     }
 

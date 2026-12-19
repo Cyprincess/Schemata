@@ -153,8 +153,7 @@ The gRPC feature maps `CourseService` with `ListCourses`, `GetCourse`, `CreateCo
 
 ## Step 5: Verify the registered resource
 
-Apply the schema for the new table, or recreate the SQLite database if it only holds disposable
-sample data. Run the sample HTTP host and create a Course:
+Use a fresh sample SQLite database initialized with the current `AppDbContext`, including `Courses`.
 
 ```shell
 curl -i http://localhost:5000/v1/courses \
