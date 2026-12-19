@@ -11,84 +11,64 @@ internal sealed class TenantDisposal
     private readonly object _gate = new();
     private List<object>? _instances;
     private HashSet<object>? _owned;
+    private TaskCompletionSource? _drained;
+    private int _activating;
     private int _disposed;
 
-    public void ThrowIfDisposed() => ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) != 0, this);
+    public bool IsDisposed => Volatile.Read(ref _disposed) != 0;
 
-    public object? Capture(object? instance) {
-        if (instance is not IDisposable and not IAsyncDisposable) {
-            ThrowIfDisposed();
-            return instance;
-        }
+    public void ThrowIfDisposed() => ObjectDisposedException.ThrowIf(IsDisposed, this);
 
+    public T Activate<T>(Func<T> create) {
         lock (_gate) {
-            var acquired = (_owned ??= new(ReferenceEqualityComparer.Instance)).Add(instance);
-            if (_disposed == 0) {
-                if (acquired) {
-                    (_instances ??= []).Add(instance);
-                }
-                return instance;
-            }
-
-            ObjectDisposedException.ThrowIf(!acquired, this);
+            ThrowIfDisposed();
+            _activating++;
         }
 
         try {
-            if (instance is IDisposable disposable) {
-                disposable.Dispose();
-            } else if (instance is IAsyncDisposable asyncDisposable) {
-                var pending = asyncDisposable.DisposeAsync();
-                if (pending.IsCompletedSuccessfully) {
-                    pending.GetAwaiter().GetResult();
-                } else {
-                    pending.AsTask().GetAwaiter().GetResult();
+            var instance = create();
+            lock (_gate) {
+                if (instance is { } owned && (owned is IDisposable or IAsyncDisposable)
+                 && (_owned ??= new(ReferenceEqualityComparer.Instance)).Add(owned)) {
+                    (_instances ??= []).Add(owned);
                 }
+                ThrowIfDisposed();
+                return instance;
             }
-        } catch (Exception cleanup) {
-            throw new AggregateException(new ObjectDisposedException(nameof(TenantDisposal)), cleanup);
+        } finally {
+            lock (_gate) {
+                if (--_activating == 0) _drained?.TrySetResult();
+            }
         }
-
-        throw new ObjectDisposedException(nameof(TenantDisposal));
     }
 
-    public bool TryBegin(out List<object>? instances) {
+    public bool TryBegin(out Task drained) {
         lock (_gate) {
-            if (_disposed != 0) {
-                instances = null;
+            if (IsDisposed) {
+                drained = Task.CompletedTask;
                 return false;
             }
 
             Volatile.Write(ref _disposed, 1);
-            instances = _instances;
-            _instances = null;
+            // Activations already in flight still hand ownership to this disposal.
+            drained = _activating == 0 ? Task.CompletedTask
+                : (_drained = new(TaskCreationOptions.RunContinuationsAsynchronously)).Task;
             return true;
         }
     }
 
-    public static List<Exception>? Dispose(List<object>? instances) {
-        List<Exception>? failures = null;
-        for (var i = (instances?.Count ?? 0) - 1; instances is not null && i >= 0; i--) {
-            var instance = instances[i];
-            try {
-                if (instance is IDisposable disposable) {
-                    disposable.Dispose();
-                } else {
-                    throw new InvalidOperationException(
-                        $"'{instance.GetType()}' type only implements IAsyncDisposable. Use DisposeAsync to dispose the container.");
-                }
-            } catch (Exception error) {
-                (failures ??= []).Add(error);
-            }
-        }
-        return failures;
-    }
+    public async ValueTask<List<Exception>?> DisposeCapturedAsync(Task drained) {
+        await drained;
+        var instances = _instances;
+        _instances = null;
+        _owned = null;
 
-    public static async ValueTask<List<Exception>?> DisposeAsync(List<object>? instances) {
         List<Exception>? failures = null;
-        for (var i = (instances?.Count ?? 0) - 1; instances is not null && i >= 0; i--) {
+        if (instances is null) return failures;
+        for (var i = instances.Count - 1; i >= 0; i--) {
             try {
-                if (instances[i] is IAsyncDisposable asyncDisposable) {
-                    await asyncDisposable.DisposeAsync();
+                if (instances[i] is IAsyncDisposable asynchronous) {
+                    await asynchronous.DisposeAsync();
                 } else if (instances[i] is IDisposable disposable) {
                     disposable.Dispose();
                 }

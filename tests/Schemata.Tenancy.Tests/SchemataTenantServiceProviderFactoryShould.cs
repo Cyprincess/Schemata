@@ -139,8 +139,8 @@ public class SchemataTenantServiceProviderFactoryShould
         var       factory = Build("alpha", options, services);
         using var lease   = await factory.CreateServiceProviderAsync(UidFor("alpha"));
 
-        using var scopeA = lease.Provider.CreateScope();
-        using var scopeB = lease.Provider.CreateScope();
+        await using var scopeA = lease.Provider.CreateAsyncScope();
+        await using var scopeB = lease.Provider.CreateAsyncScope();
 
         var fromA = scopeA.ServiceProvider.GetRequiredService<IScopedMarker>();
         var fromB = scopeB.ServiceProvider.GetRequiredService<IScopedMarker>();

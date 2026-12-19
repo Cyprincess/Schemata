@@ -42,11 +42,6 @@ public sealed class SchemataSessionFeature<T> : FeatureBase
         IConfiguration      configuration,
         IWebHostEnvironment environment
     ) {
-        if (app.ApplicationServices.GetService<IStatePipelineBranchProvider>() is { } branches
-         && branches.TryUseBranch(app, "Session", static branch => branch.UseSession())) {
-            return;
-        }
-
         app.UseSession();
     }
 }

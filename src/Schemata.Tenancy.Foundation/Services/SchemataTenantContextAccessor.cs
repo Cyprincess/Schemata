@@ -12,7 +12,7 @@ namespace Schemata.Tenancy.Foundation.Services;
 ///     Resolves and caches the current tenant for the request scope.
 /// </summary>
 /// <typeparam name="TTenant">The tenant entity type.</typeparam>
-public class SchemataTenantContextAccessor<TTenant> : ITenantContextAccessor<TTenant>, ITenantContextInitializer<TTenant>
+public class SchemataTenantContextAccessor<TTenant> : ITenantContextInitializer<TTenant>
     where TTenant : SchemataTenant
 {
     private readonly ITenantManager<TTenant> _manager;
@@ -33,8 +33,6 @@ public class SchemataTenantContextAccessor<TTenant> : ITenantContextAccessor<TTe
     #region ITenantContextAccessor<TTenant> Members
 
     public TTenant? Tenant { get; private set; }
-
-    public Task InitializeAsync(CancellationToken ct) => InitializeAsync(TenantResolutionStage.Request, ct);
 
     public async Task InitializeAsync(TenantResolutionStage stage, CancellationToken ct) {
         Guid? selected = Tenant?.Uid;

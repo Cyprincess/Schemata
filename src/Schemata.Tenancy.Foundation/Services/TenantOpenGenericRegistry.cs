@@ -164,7 +164,10 @@ internal sealed class TenantOpenGenericRegistry
 
         List<(int Order, object Instance)>? results = null;
         foreach (var entry in candidates) {
-            if (!MatchesKey(entry.Descriptor, serviceKey)) {
+            var registeredKey = entry.Descriptor.ServiceKey;
+            if (Equals(registeredKey, KeyedService.AnyKey)
+             || (!Equals(serviceKey, registeredKey)
+              && !(registeredKey is not null && Equals(serviceKey, KeyedService.AnyKey)))) {
                 continue;
             }
 
@@ -172,7 +175,8 @@ internal sealed class TenantOpenGenericRegistry
                 continue;
             }
 
-            var instance = Activate(entry.Descriptor, closedElementType, closedImpl, serviceKey, root, scope);
+            var key = Equals(serviceKey, KeyedService.AnyKey) ? registeredKey : serviceKey;
+            var instance = Activate(entry.Descriptor, closedElementType, closedImpl, key, root, scope);
             (results ??= []).Add((entry.Order, instance));
         }
 
@@ -190,41 +194,23 @@ internal sealed class TenantOpenGenericRegistry
             return false;
         }
 
-        _keyedClosedOrders.TryGetValue((serviceType, serviceKey), out var exactList);
-        List<int>? anyList = null;
-        if (!Equals(serviceKey, KeyedService.AnyKey)) {
-            _keyedClosedOrders.TryGetValue((serviceType, KeyedService.AnyKey), out anyList);
+        if (Equals(serviceKey, KeyedService.AnyKey)) {
+            var all = new List<int>();
+            foreach (var ((type, key), indices) in _keyedClosedOrders) {
+                if (type == serviceType && !Equals(key, KeyedService.AnyKey)) all.AddRange(indices);
+            }
+            all.Sort();
+            orders = all;
+            return all.Count > 0;
         }
 
-        if (exactList is null && anyList is null) {
-            orders = null;
-            return false;
-        }
-
-        if (anyList is null) {
-            orders = exactList;
-            return orders is not null;
-        }
-
-        if (exactList is null) {
-            orders = anyList;
+        if (_keyedClosedOrders.TryGetValue((serviceType, serviceKey), out var exact)) {
+            orders = exact;
             return true;
         }
 
-        var merged = new List<int>(exactList.Count + anyList.Count);
-        var ei     = 0;
-        var ai     = 0;
-        while (ei < exactList.Count && ai < anyList.Count) {
-            if (exactList[ei] <= anyList[ai]) {
-                merged.Add(exactList[ei++]);
-            } else {
-                merged.Add(anyList[ai++]);
-            }
-        }
-        while (ei < exactList.Count) merged.Add(exactList[ei++]);
-        while (ai < anyList.Count) merged.Add(anyList[ai++]);
-        orders = merged;
-        return true;
+        orders = null;
+        return false;
     }
 
     internal object CreateInstance(IServiceProvider provider, Type closedImpl, object? serviceKey) {

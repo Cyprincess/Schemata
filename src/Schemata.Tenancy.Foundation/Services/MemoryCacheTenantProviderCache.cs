@@ -69,9 +69,10 @@ public sealed class MemoryCacheTenantProviderCache : ITenantProviderCache, IDisp
         string                 id,
         Guid                   version,
         Func<IServiceProvider> create,
-        CancellationToken      ct = default
+        CancellationToken      ct = default,
+        Func<bool>?            isCurrent = null
     ) {
-        return LeaseKeyAsync($"{id.Length}:{id}:{version:N}", create, ct);
+        return LeaseKeyAsync($"{id.Length}:{id}:{version:N}", create, ct, isCurrent);
     }
 
     public async ValueTask RemoveAsync(string id) {
@@ -80,7 +81,11 @@ public sealed class MemoryCacheTenantProviderCache : ITenantProviderCache, IDisp
         lock (_gate) {
             if (_disposed) return;
             foreach (var pair in _pending) {
-                if (pair.Key.StartsWith(prefix, StringComparison.Ordinal)) pair.Value.Cancelled = true;
+                if (pair.Key.StartsWith(prefix, StringComparison.Ordinal)) {
+                    pair.Value.Cancelled = true;
+                    _pending.Remove(pair.Key);
+                    pair.Value.Complete();
+                }
             }
             var node = _order.First;
             while (node is not null) {
@@ -103,7 +108,8 @@ public sealed class MemoryCacheTenantProviderCache : ITenantProviderCache, IDisp
     private async ValueTask<ITenantProviderLease> LeaseKeyAsync(
         string                 id,
         Func<IServiceProvider> create,
-        CancellationToken      ct
+        CancellationToken      ct,
+        Func<bool>?            isCurrent
     ) {
         while (true) {
             ct.ThrowIfCancellationRequested();
@@ -118,6 +124,7 @@ public sealed class MemoryCacheTenantProviderCache : ITenantProviderCache, IDisp
             try {
                 lock (_gate) {
                     ThrowIfDisposed();
+                    if (isCurrent?.Invoke() == false) throw new TenantProviderInvalidatedException();
                     var now = _time.GetUtcNow().UtcDateTime;
                     if (now - _lastSweep >= _sweepInterval) {
                         _lastSweep = now;
@@ -158,8 +165,8 @@ public sealed class MemoryCacheTenantProviderCache : ITenantProviderCache, IDisp
 
                 if (entry is not null) {
                     lease = new LeaseHandle(this, entry);
-                } else if (build) {
-                    lease = await BuildLeaseAsync(id, create, pending!);
+                } else if (build && pending is not null) {
+                    lease = await BuildLeaseAsync(id, create, pending, isCurrent);
                 }
             } catch (Exception error) { failure = error; }
 
@@ -183,16 +190,21 @@ public sealed class MemoryCacheTenantProviderCache : ITenantProviderCache, IDisp
                 throw new OperationCanceledException(ct);
             }
 
-            if (pending is null || pending.Completion.Task.IsCompleted) continue;
+            if (pending is not null && !await pending.Completion.Task.WaitAsync(ct)) {
+                lock (_gate) {
+                    ThrowIfDisposed();
+                }
 
-            await pending.Completion.Task.WaitAsync(ct);
+                throw new TenantProviderInvalidatedException();
+            }
         }
     }
 
-    private async ValueTask<ITenantProviderLease?> BuildLeaseAsync(
+    private async ValueTask<ITenantProviderLease> BuildLeaseAsync(
         string                 id,
         Func<IServiceProvider> create,
-        Pending                pending
+        Pending                pending,
+        Func<bool>?            isCurrent
     ) {
         IServiceProvider provider;
         var              chain    = _constructing.Value ?? ImmutableStack<Pending>.Empty;
@@ -209,10 +221,12 @@ public sealed class MemoryCacheTenantProviderCache : ITenantProviderCache, IDisp
 
         Entry?       entry   = null;
         List<Entry>? evicted = null;
-        var          retry   = false;
+        bool         disposed;
         lock (_gate) {
-            if (!_disposed
+            disposed = _disposed;
+            if (!disposed
                 && !pending.Cancelled
+                && isCurrent?.Invoke() != false
                 && _pending.TryGetValue(id, out var current)
                 && ReferenceEquals(current, pending)) {
                 while (_index.Count >= _capacity) {
@@ -249,7 +263,7 @@ public sealed class MemoryCacheTenantProviderCache : ITenantProviderCache, IDisp
                     composite.LeaseSource = () => LeaseEntry(entry);
                 }
             } else {
-                retry = !_disposed;
+                pending.Cancelled = true;
                 if (_pending.TryGetValue(id, out var remaining) && ReferenceEquals(remaining, pending)) {
                     _pending.Remove(id);
                 }
@@ -273,11 +287,11 @@ public sealed class MemoryCacheTenantProviderCache : ITenantProviderCache, IDisp
         }
 
         await DisposeProviderAsync(provider);
-        if (!retry) {
+        if (disposed) {
             throw new ObjectDisposedException(nameof(MemoryCacheTenantProviderCache));
         }
 
-        return null;
+        throw new TenantProviderInvalidatedException();
     }
 
     private void CompletePending(string id, Pending pending) {
@@ -529,11 +543,11 @@ public sealed class MemoryCacheTenantProviderCache : ITenantProviderCache, IDisp
 
     private sealed class Pending
     {
-        public TaskCompletionSource Completion { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public TaskCompletionSource<bool> Completion { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
 
         public bool Cancelled { get; set; }
 
-        public void Complete() { Completion.TrySetResult(); }
+        public void Complete() { Completion.TrySetResult(!Cancelled); }
     }
 
     #endregion

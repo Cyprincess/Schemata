@@ -33,10 +33,12 @@ public sealed class TenantAntiforgeryShould
     private static readonly Guid TenantA = new("11111111-1111-1111-1111-111111111111");
     private static readonly Guid TenantB = new("22222222-2222-2222-2222-222222222222");
 
-    [Fact]
-    public async Task Protected_Posts_Use_One_Native_Branch_From_The_Fixed_Profile_Provider() {
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Protected_Posts_Use_One_Native_Branch_From_The_Fixed_Profile_Provider(bool tenancyFirst) {
         var observations = new AntiforgeryBranchObservations();
-        using var host    = await CreateServerAsync(StandardState(), observations: observations);
+        using var host    = await CreateServerAsync(StandardState(), observations, tenancyFirst);
         using var handler = Client(host);
         using var client  = CreateClient(handler);
 
@@ -223,7 +225,8 @@ public sealed class TenantAntiforgeryShould
 
     private static async Task<IHost> CreateServerAsync(
         Action<TenantStateBuilder<SchemataTenant>> state,
-        AntiforgeryBranchObservations?             observations = null
+        AntiforgeryBranchObservations?             observations = null,
+        bool                                       tenancyFirst = false
     ) {
         var a = new SchemataTenant { Uid = TenantA, Timestamp = Guid.NewGuid() };
         var b = new SchemataTenant { Uid = TenantB, Timestamp = Guid.NewGuid() };
@@ -236,8 +239,9 @@ public sealed class TenantAntiforgeryShould
             services.AddSingleton(manager.Object);
             services.AddSchemata(context.Configuration, context.HostingEnvironment, schema => {
                 schema.UseRouting();
-                schema.UseAntiforgery();
+                if (!tenancyFirst) schema.UseAntiforgery();
                 var tenancy = schema.UseTenancy<SchemataTenant>().UseHeaderResolver();
+                if (tenancyFirst) schema.UseAntiforgery();
                 tenancy.UseState(tenant => {
                     state(tenant);
                     if (observations is not null) {

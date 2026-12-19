@@ -65,6 +65,6 @@ public class TenantResolutionShould
         using var root = new ServiceCollection().BuildServiceProvider();
         var accessor = new SchemataTenantContextAccessor<SchemataTenant>(root,
             [new RequestHostResolver<SchemataTenant>(context, manager.Object), new RequestHeaderResolver(context)], manager.Object);
-        await Assert.ThrowsAsync<TenantResolveException>(() => accessor.InitializeAsync(default));
+        await Assert.ThrowsAsync<TenantResolveException>(() => accessor.InitializeAsync(TenantResolutionStage.Request, default));
     }
 }

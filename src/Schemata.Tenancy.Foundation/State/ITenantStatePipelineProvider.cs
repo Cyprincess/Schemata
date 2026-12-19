@@ -27,7 +27,7 @@ public interface ITenantStatePipelineProvider
 /// </summary>
 public sealed class DefaultTenantStatePipelineProvider : ITenantStatePipelineProvider
 {
-    private readonly ConcurrentDictionary<(object Key, RequestDelegate Next), RequestDelegate> _branches = new();
+    private readonly ConcurrentDictionary<(object Key, RequestDelegate Next), Lazy<RequestDelegate>> _branches = new();
     private readonly IServiceProvider                                                        _services;
     private          IReadOnlyDictionary<string, object?>?                                   _properties;
 
@@ -42,7 +42,16 @@ public sealed class DefaultTenantStatePipelineProvider : ITenantStatePipelinePro
         ArgumentNullException.ThrowIfNull(configure);
         ArgumentNullException.ThrowIfNull(next);
 
-        return _branches.GetOrAdd((key, next), branch => Build(branch.Next, configure));
+        var id = (key, next);
+        var branch = _branches.GetOrAdd(id, static (candidate, state) => new Lazy<RequestDelegate>(
+            () => state.Provider.Build(candidate.Next, state.Configure), LazyThreadSafetyMode.ExecutionAndPublication),
+            (Provider: this, Configure: configure));
+        try {
+            return branch.Value;
+        } catch {
+            _branches.TryRemove(new KeyValuePair<(object, RequestDelegate), Lazy<RequestDelegate>>(id, branch));
+            throw;
+        }
     }
 
     /// <summary>Captures one startup application-property snapshot for every branch of this provider.</summary>

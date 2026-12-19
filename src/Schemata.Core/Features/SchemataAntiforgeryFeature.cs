@@ -37,11 +37,6 @@ public sealed class SchemataAntiforgeryFeature : FeatureBase
         IConfiguration      configuration,
         IWebHostEnvironment environment
     ) {
-        if (app.ApplicationServices.GetService<IStatePipelineBranchProvider>() is { } branches
-         && branches.TryUseBranch(app, "Antiforgery", static branch => branch.UseAntiforgery())) {
-            return;
-        }
-
         app.UseAntiforgery();
     }
 }

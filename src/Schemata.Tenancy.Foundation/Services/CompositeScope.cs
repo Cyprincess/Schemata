@@ -30,19 +30,20 @@ internal sealed class CompositeScope :
     /// <summary>Initializes a composite scope over tenant overrides and a host scope.</summary>
     /// <param name="composite">The composed provider that owns the tenant overrides.</param>
     /// <param name="hostScope">The host scope backing the composite with host services.</param>
-    /// <param name="lease">
-    ///     The scope's own lease over the cached provider entry, acquired by
-    ///     <see cref="TenantCompositeServiceProvider.CreateScope" />; released exactly once on
-    ///     disposal after the tenant and host scopes. Null when composed without a provider cache.
-    /// </param>
-    public CompositeScope(TenantCompositeServiceProvider composite, IServiceScope hostScope, ITenantProviderLease? lease) {
+    public CompositeScope(TenantCompositeServiceProvider composite, IServiceScope hostScope) {
         _composite   = composite;
         _hostScope   = hostScope;
-        _lease       = lease;
         _tenantScope = composite.Overrides.CreateScope();
-        var resolution = _tenantScope.ServiceProvider.GetRequiredService<TenantResolutionContext>();
-        resolution.Services = this;
-        resolution.Disposal = _disposal;
+        try {
+            var resolution = _tenantScope.ServiceProvider.GetRequiredService<TenantResolutionContext>();
+            resolution.Services = this;
+            resolution.Disposal = _disposal;
+            _lease = composite.LeaseSource?.Invoke();
+        } catch {
+            // No user services can be activated until construction returns.
+            _tenantScope.Dispose();
+            throw;
+        }
     }
 
     #region IServiceProvider Members
@@ -148,20 +149,13 @@ internal sealed class CompositeScope :
     public IServiceProvider ServiceProvider => this;
 
     public void Dispose() {
-        if (!_disposal.TryBegin(out var disposables)) return;
-
-        var failures = TenantDisposal.Dispose(disposables);
-
-        try { _tenantScope.Dispose(); } catch (Exception error) { (failures ??= []).Add(error); }
-        try { _hostScope.Dispose(); } catch (Exception error) { (failures ??= []).Add(error); }
-        try { _lease?.Dispose(); } catch (Exception error) { (failures ??= []).Add(error); }
-        TenantDisposal.ThrowFailures(failures);
+        if (!_disposal.IsDisposed) throw new InvalidOperationException("Tenant scopes require DisposeAsync.");
     }
 
     public async ValueTask DisposeAsync() {
-        if (!_disposal.TryBegin(out var disposables)) return;
+        if (!_disposal.TryBegin(out var drained)) return;
 
-        var failures = await TenantDisposal.DisposeAsync(disposables);
+        var failures = await _disposal.DisposeCapturedAsync(drained);
 
         try {
             if (_tenantScope is IAsyncDisposable tenant) await tenant.DisposeAsync();
@@ -191,12 +185,7 @@ internal sealed class CompositeScope :
         var lazy = _scoped.GetOrAdd(
             key,
             _ => new Lazy<object>(
-                () => {
-                    _disposal.ThrowIfDisposed();
-                    var created = _composite.OpenGenerics.CreateInstance(this, closedImpl, serviceKey);
-                    _disposal.Capture(created);
-                    return created;
-                },
+                () => CreateTransient(closedImpl, serviceKey),
                 LazyThreadSafetyMode.ExecutionAndPublication));
 
         try {
@@ -208,11 +197,7 @@ internal sealed class CompositeScope :
     }
 
     internal object CreateTransient(Type closedImpl, object? serviceKey) {
-        _disposal.ThrowIfDisposed();
-
-        var instance = _composite.OpenGenerics.CreateInstance(this, closedImpl, serviceKey);
-        _disposal.Capture(instance);
-        return instance;
+        return _disposal.Activate(() => _composite.OpenGenerics.CreateInstance(this, closedImpl, serviceKey));
     }
 
     private static bool IsCompositeService(Type serviceType) {

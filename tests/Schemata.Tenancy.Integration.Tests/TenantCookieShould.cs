@@ -122,38 +122,59 @@ public sealed class TenantCookieShould
         Assert.Equal("bob", await WhoAmIAsync(client, "B"));
     }
 
-    [Fact]
-    public async Task Shared_Ticket_Store_Reference_Stays_Namespaced_Per_Profile() {
-        var store = new InMemoryTicketStore();
-        using var host    = await CreateServerAsync(state => {
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Identical_Ticket_Keys_Are_Isolated_In_Dedicated_And_Partitioned_Stores(bool shared) {
+        var clock = new FakeTimeProvider();
+        var backend = new ConcurrentDictionary<(string Partition, string Key), AuthenticationTicket>();
+        var storeA = new InMemoryTicketStore(backend, shared ? "A" : string.Empty);
+        var storeB = new InMemoryTicketStore(shared ? backend : new(), shared ? "B" : string.Empty);
+        using var host = await CreateServerAsync(state => {
             state.CookiePrefix = state.TenantUid == TenantA ? ".a" : ".b";
             state.UseCookie(Scheme, options => {
                 RejectRedirects(options);
-                options.SessionStore = store;
-            });
+                options.ExpireTimeSpan = TimeSpan.FromMinutes(10);
+                if (state.TenantUid == TenantA) options.TimeProvider = clock;
+            }, uid => uid == TenantA ? storeA : storeB);
         });
         using var handler = Client(host);
-        using var client  = CreateClient(handler);
+        using var client = CreateClient(handler);
 
         await SignInAsync(client, "A", "alice");
         await SignInAsync(client, "B", "bob");
-
-        Assert.Equal(2, store.Keys.Count);
         Assert.Equal("alice", await WhoAmIAsync(client, "A"));
-
-        // A's session reference under B's profile never resolves: B's wrapper rejects the
-        // foreign prefix before the shared store is consulted.
-        var stolen = handler.Jar.Get(CookieA);
-        var legit  = handler.Jar.Get(CookieB);
-        handler.Jar.Set(CookieB, stolen!);
-        Assert.Equal(HttpStatusCode.Unauthorized, (await client.GetAsync("/B/whoami")).StatusCode);
-        handler.Jar.Set(CookieB, legit!);
         Assert.Equal("bob", await WhoAmIAsync(client, "B"));
+
+        var originalA = (await storeA.RetrieveAsync(InMemoryTicketStore.LocalKey))?.Properties.ExpiresUtc;
+        var originalB = (await storeB.RetrieveAsync(InMemoryTicketStore.LocalKey))?.Properties.ExpiresUtc;
+        Assert.NotNull(originalA);
+        Assert.NotNull(originalB);
+        clock.Advance(TimeSpan.FromMinutes(8));
+        Assert.Equal("alice", await WhoAmIAsync(client, "A"));
+        Assert.True((await storeA.RetrieveAsync(InMemoryTicketStore.LocalKey))?.Properties.ExpiresUtc > originalA);
+        Assert.Equal(originalB, (await storeB.RetrieveAsync(InMemoryTicketStore.LocalKey))?.Properties.ExpiresUtc);
 
         await SignOutAsync(client, "A");
-        Assert.Single(store.Keys);
+        Assert.Null(await storeA.RetrieveAsync(InMemoryTicketStore.LocalKey));
         Assert.Equal("bob", await WhoAmIAsync(client, "B"));
-        Assert.Equal(HttpStatusCode.Unauthorized, (await client.GetAsync("/A/whoami")).StatusCode);
+        using var signedOut = await client.GetAsync("/A/whoami");
+        Assert.Equal(HttpStatusCode.Unauthorized, signedOut.StatusCode);
+    }
+
+    [Fact]
+    public void Reject_Ticket_Store_That_Bypasses_Tenant_Binding() {
+        var store = new Mock<ITicketStore>(MockBehavior.Strict);
+        using var host = new ServiceCollection().BuildServiceProvider();
+        var services = new ServiceCollection().AddSingleton<IDataProtectionProvider>(new EphemeralDataProtectionProvider());
+        var builder = new TenantStateBuilder<SchemataTenant>(services, TenantA, host) { CookiePrefix = ".a" };
+        builder.UseCookie(Scheme, options => options.SessionStore = store.Object);
+
+        using var provider = services.BuildServiceProvider();
+        var options = provider.GetRequiredService<IOptionsMonitor<CookieAuthenticationOptions>>();
+        var failure = Assert.Throws<InvalidOperationException>(() => options.Get(Scheme));
+        Assert.Contains("tenant-bound ticket store", failure.Message, StringComparison.Ordinal);
+        store.VerifyNoOtherCalls();
     }
 
     [Fact]
@@ -440,18 +461,15 @@ public sealed class TenantCookieShould
         }
     }
 
-    private sealed class InMemoryTicketStore : ITicketStore
+    private sealed class InMemoryTicketStore(
+        ConcurrentDictionary<(string Partition, string Key), AuthenticationTicket> tickets, string partition
+    ) : ITicketStore
     {
-        private readonly ConcurrentDictionary<string, AuthenticationTicket> _tickets = new(StringComparer.Ordinal);
-
-        public IReadOnlyCollection<string> Keys {
-            get { return _tickets.Keys.ToArray(); }
-        }
+        internal const string LocalKey = "session";
 
         public Task<string> StoreAsync(AuthenticationTicket ticket) {
-            var key = Guid.NewGuid().ToString("N");
-            _tickets[key] = ticket;
-            return Task.FromResult(key);
+            tickets[(partition, LocalKey)] = ticket;
+            return Task.FromResult(LocalKey);
         }
 
         public Task<string> StoreAsync(AuthenticationTicket ticket, CancellationToken cancellationToken) {
@@ -463,7 +481,7 @@ public sealed class TenantCookieShould
         }
 
         public Task RenewAsync(string key, AuthenticationTicket ticket) {
-            _tickets[key] = ticket;
+            tickets[(partition, key)] = ticket;
             return Task.CompletedTask;
         }
 
@@ -476,7 +494,7 @@ public sealed class TenantCookieShould
         }
 
         public Task<AuthenticationTicket?> RetrieveAsync(string key) {
-            return Task.FromResult(_tickets.TryGetValue(key, out var ticket) ? ticket : null);
+            return Task.FromResult(tickets.TryGetValue((partition, key), out var ticket) ? ticket : null);
         }
 
         public Task<AuthenticationTicket?> RetrieveAsync(string key, CancellationToken cancellationToken) {
@@ -488,7 +506,7 @@ public sealed class TenantCookieShould
         }
 
         public Task RemoveAsync(string key) {
-            _tickets.TryRemove(key, out _);
+            tickets.TryRemove((partition, key), out _);
             return Task.CompletedTask;
         }
 

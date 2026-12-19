@@ -78,7 +78,7 @@ public class TenantCompositeServiceProviderKeyedShould
         Assert.True(probe.KeyedProbe.IsKeyedService(typeof(IKeyedMarker), "tenant"));
         Assert.True(probe.KeyedProbe.IsKeyedService(typeof(IKeyedMarker), "root"));
 
-        using var scope = lease.Provider.CreateScope();
+        await using var scope = lease.Provider.CreateAsyncScope();
         var scoped = scope.ServiceProvider;
         Assert.Same(scoped, scoped.GetRequiredService<IServiceProvider>());
         Assert.Same(scoped, scoped.GetRequiredService<IServiceScopeFactory>());
@@ -157,6 +157,72 @@ public class TenantCompositeServiceProviderKeyedShould
 
         singleton.Verify(disposable => disposable.DisposeAsync(), Times.Once);
     }
+
+    [Theory]
+    [InlineData("named")]
+    [InlineData("fallback")]
+    [Trait("Layer", "Integration")]
+    public async Task Closed_And_Open_Keyed_Activation_Share_The_Requested_Key(string key) {
+        const string id = "alpha";
+        var disposed = new List<string>();
+        var services = new ServiceCollection().AddSingleton(disposed);
+        var options = new SchemataTenancyOptions();
+        options.DynamicOverrides.Add((_, tenant, _) => {
+            tenant.AddKeyedScoped<IKeyCapture<int>, KeyCapture<int>>(KeyedService.AnyKey);
+            tenant.AddKeyedScoped(typeof(IKeyCapture<>), KeyedService.AnyKey, typeof(OpenKeyCapture<>));
+            tenant.AddKeyedScoped<IKeyCapture<int>, KeyCapture<int>>("named");
+            tenant.AddKeyedScoped(typeof(IKeyCapture<>), "named", typeof(OpenKeyCapture<>));
+            tenant.AddKeyedScoped<IKeyCapture<int>>("named", (provider, actual) =>
+                new KeyCapture<int>($"factory:{actual}", provider.GetRequiredService<List<string>>()));
+        });
+
+        await using var root = RegisterTenantManager(services, id).BuildServiceProvider();
+        await using var cache = new MemoryCacheTenantProviderCache(Options.Create(options));
+        var factory = new SchemataTenantServiceProviderFactory<SchemataTenant>(root, cache, Options.Create(options));
+        await using var lease = await factory.CreateServiceProviderAsync(UidFor(id));
+
+        IKeyCapture<int> closed;
+        IKeyCapture<string> open;
+        await using (var scope = lease.Provider.CreateAsyncScope()) {
+            var provider = scope.ServiceProvider;
+            var expected = key == "named" ? "factory:named" : key;
+            closed = provider.GetRequiredKeyedService<IKeyCapture<int>>(key);
+            open = provider.GetRequiredKeyedService<IKeyCapture<string>>(key);
+            Assert.Equal(expected, closed.Key);
+            Assert.Equal(key, open.Key);
+            Assert.Same(closed, provider.GetRequiredKeyedService<IKeyCapture<int>>(key));
+            Assert.Same(open, provider.GetRequiredKeyedService<IKeyCapture<string>>(key));
+
+            if (key == "named") {
+                var ordered = provider.GetKeyedServices<IKeyCapture<int>>(key).ToArray();
+                Assert.Collection(ordered,
+                    value => Assert.Equal("named", Assert.IsType<KeyCapture<int>>(value).Key),
+                    value => Assert.Equal("named", Assert.IsType<OpenKeyCapture<int>>(value).Key),
+                    value => Assert.Same(closed, value));
+            } else {
+                Assert.Empty(provider.GetKeyedServices<IKeyCapture<int>>(key));
+            }
+        }
+
+        Assert.Contains($"String:{key}", disposed);
+        Assert.Contains($"Int32:{closed.Key}", disposed);
+        await using var next = lease.Provider.CreateAsyncScope();
+        Assert.NotSame(closed, next.ServiceProvider.GetRequiredKeyedService<IKeyCapture<int>>(key));
+        Assert.NotSame(open, next.ServiceProvider.GetRequiredKeyedService<IKeyCapture<string>>(key));
+    }
+
+    private interface IKeyCapture<T>
+    {
+        string Key { get; }
+    }
+
+    private class KeyCapture<T>([ServiceKey] string key, List<string> disposed) : IKeyCapture<T>, IDisposable
+    {
+        public string Key { get; } = key;
+        public void Dispose() => disposed.Add($"{typeof(T).Name}:{Key}");
+    }
+
+    private sealed class OpenKeyCapture<T>([ServiceKey] string key, List<string> disposed) : KeyCapture<T>(key, disposed);
 
     private static IServiceCollection RegisterTenantManager(IServiceCollection services, string id) {
         var manager = new Mock<ITenantManager<SchemataTenant>>();

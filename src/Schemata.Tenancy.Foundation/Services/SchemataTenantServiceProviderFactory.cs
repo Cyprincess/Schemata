@@ -66,18 +66,31 @@ public class SchemataTenantServiceProviderFactory<TTenant> : ITenantServiceProvi
                            ?? httpContext?.RequestServices;
         var requestManager  = requestServices?.GetService<ITenantManager<TTenant>>();
 
-        TTenant? tenant;
-        if (requestManager is not null) {
-            tenant = await requestManager.FindByTenantId(identifier, ct);
-        } else {
-            await using var bootstrap = _root.CreateAsyncScope();
-            var manager = bootstrap.ServiceProvider.GetRequiredService<ITenantManager<TTenant>>();
-            tenant = await manager.FindByTenantId(identifier, ct);
-        }
+        var snapshots = _root.GetService<TenantSnapshotStore<TTenant>>();
+        while (true) {
+            ct.ThrowIfCancellationRequested();
+            var generation = snapshots?.CaptureVersion() ?? 0;
+            TTenant? tenant;
+            if (requestManager is not null) {
+                tenant = await requestManager.FindByTenantId(identifier, ct);
+            } else {
+                await using var bootstrap = _root.CreateAsyncScope();
+                var manager = bootstrap.ServiceProvider.GetRequiredService<ITenantManager<TTenant>>();
+                tenant = await manager.FindByTenantId(identifier, ct);
+            }
 
-        if (tenant is null) throw new TenantResolveException();
-        var id = tenant.Uid.ToString();
-        return await _cache.LeaseVersionAsync(id, tenant.Timestamp, () => Build(id, tenant), ct);
+            bool IsCurrent() => snapshots?.IsInvalidatedSince(identifier, null, generation) != true;
+            if (!IsCurrent()) continue;
+            if (tenant is null) throw new TenantResolveException();
+
+            var id = tenant.Uid.ToString();
+            try {
+                return await _cache.LeaseVersionAsync(id, tenant.Timestamp, () => Build(id, tenant), ct,
+                    snapshots is not null ? IsCurrent : null);
+            } catch (TenantProviderInvalidatedException) {
+                // The catalog owns snapshot selection; retrying the old closure would republish it.
+            }
+        }
     }
 
     #endregion
@@ -105,7 +118,7 @@ public class SchemataTenantServiceProviderFactory<TTenant> : ITenantServiceProvi
         closed.AddScoped(_ => {
             var provider = composite
                 ?? throw new InvalidOperationException($"Tenant '{id}' resolved its overrides before the tenant provider was built.");
-            return new TenantResolutionContext(provider, provider.Disposal);
+            return new TenantResolutionContext(provider);
         });
 
         var container = closed.BuildServiceProvider();

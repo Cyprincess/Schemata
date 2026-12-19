@@ -97,21 +97,17 @@ public class TenantOpenGenericRegistryShould
         Assert.Equal(["transient:Int32", "transient:Int32", "scoped:Int32"], log);
         log.Clear();
 
-        using (var scope2 = lease.Provider.CreateScope()) {
+        await using (var scope2 = lease.Provider.CreateAsyncScope()) {
             _ = scope2.ServiceProvider.GetRequiredService<IScopedTracked<string>>();
             _ = scope2.ServiceProvider.GetRequiredService<ITransientTracked<string>>();
         }
         Assert.Equal(["transient:String", "scoped:String"], log);
         log.Clear();
 
-        using (var asyncScopeWithSyncDispose = lease.Provider.CreateScope()) {
-            _ = asyncScopeWithSyncDispose.ServiceProvider.GetRequiredService<IAsyncOnlyTracked<int>>();
-            Assert.Throws<InvalidOperationException>(() => asyncScopeWithSyncDispose.Dispose());
-        }
-        log.Clear();
-
         await using (var asyncScope = lease.Provider.CreateAsyncScope()) {
             _ = asyncScope.ServiceProvider.GetRequiredService<IAsyncOnlyTracked<int>>();
+            Assert.Throws<InvalidOperationException>(asyncScope.Dispose);
+            Assert.Empty(log);
         }
         Assert.Equal(["async-only:Int32"], log);
         log.Clear();
@@ -124,10 +120,9 @@ public class TenantOpenGenericRegistryShould
     }
 
     [Theory]
-    [InlineData(false, false)]
-    [InlineData(true, false)]
-    [InlineData(true, true)]
-    public async Task Mixed_Open_And_Closed_Services_Unwind_In_Reverse_Activation_Order(bool asyncDispose, bool singleton) {
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Mixed_Open_And_Closed_Services_Unwind_In_Reverse_Activation_Order(bool singleton) {
         var log = new List<string>();
         var external = new ClosedDependency(log);
         var services = new ServiceCollection().AddSingleton(log);
@@ -159,21 +154,16 @@ public class TenantOpenGenericRegistryShould
         if (scope is null) {
             await lease.DisposeAsync();
             await cache.DisposeAsync();
-        } else if (asyncDispose) {
-            await ((IAsyncDisposable)scope).DisposeAsync();
         } else {
-            scope.Dispose();
+            await ((IAsyncDisposable)scope).DisposeAsync();
         }
 
-        var mode = asyncDispose ? "async" : "sync";
-        Assert.Equal([$"{mode}:open-consumer", $"{mode}:closed-dependency",
-                      $"{mode}:closed-consumer", $"{mode}:open-dependency"], log);
+        Assert.Equal(["async:open-consumer", "async:closed-dependency",
+                      "async:closed-consumer", "async:open-dependency"], log);
     }
 
-    [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public async Task Mixed_Disposal_Continues_After_Failures(bool asyncDispose) {
+    [Fact]
+    public async Task Mixed_Disposal_Continues_After_Failures() {
         var log = new List<string>();
         var services = new ServiceCollection().AddSingleton(log);
         var options = new SchemataTenancyOptions {
@@ -194,11 +184,9 @@ public class TenantOpenGenericRegistryShould
         var scope = lease.Provider.CreateAsyncScope();
         _ = scope.ServiceProvider.GetRequiredService<ClosedFailingDisposal>();
 
-        var error = asyncDispose
-            ? await Assert.ThrowsAsync<AggregateException>(() => scope.DisposeAsync().AsTask())
-            : Assert.Throws<AggregateException>(scope.Dispose);
+        var error = await Assert.ThrowsAsync<AggregateException>(() => scope.DisposeAsync().AsTask());
         Assert.Equal(["closed", "open"], error.InnerExceptions.Select(failure => failure.Message));
-        Assert.Equal([$"{(asyncDispose ? "async" : "sync")}:open-dependency"], log);
+        Assert.Equal(["async:open-dependency"], log);
         await scope.DisposeAsync();
     }
 
@@ -512,7 +500,10 @@ public class TenantOpenGenericRegistryShould
         var resolution = Task.Run(() => scope.ServiceProvider.GetRequiredService<SyncRaceTracked<int>>());
         try {
             await gate.ScopedEntered.Task.WaitAsync(TimeSpan.FromSeconds(10));
-            await scope.DisposeAsync();
+            var cleanup = scope.DisposeAsync().AsTask();
+            Assert.False(cleanup.IsCompleted);
+            gate.ScopedProceed.TrySetResult();
+            await cleanup.WaitAsync(TimeSpan.FromSeconds(10));
         } finally {
             gate.ScopedProceed.TrySetResult();
         }
@@ -547,8 +538,9 @@ public class TenantOpenGenericRegistryShould
         var resolveScoped = Task.Run(() => scope.ServiceProvider.GetRequiredService<IRaceTracked<int>>());
         await gate.ScopedEntered.Task.WaitAsync(TimeSpan.FromSeconds(10));
 
-        await scope.DisposeAsync();
+        var scopeCleanup = scope.DisposeAsync().AsTask();
         gate.ScopedProceed.SetResult();
+        await scopeCleanup.WaitAsync(TimeSpan.FromSeconds(10));
 
         await Assert.ThrowsAsync<ObjectDisposedException>(() => resolveScoped);
         Assert.Equal(1, Volatile.Read(ref gate.ScopedDisposedCount));
@@ -558,10 +550,18 @@ public class TenantOpenGenericRegistryShould
         await gate.SingletonEntered.Task.WaitAsync(TimeSpan.FromSeconds(10));
 
         await lease.DisposeAsync();
+        var providerCleanup = cache.DisposeAsync().AsTask();
+        try {
+            gate.SingletonProceed.SetResult();
+            await gate.SingletonDisposing.Task.WaitAsync(TimeSpan.FromSeconds(10));
+            await Assert.ThrowsAsync<ObjectDisposedException>(() => resolveSingleton.WaitAsync(TimeSpan.FromSeconds(10)));
+            Assert.False(providerCleanup.IsCompleted);
+        } finally {
+            gate.SingletonCleanup.TrySetResult();
+        }
+        var failure = await Assert.ThrowsAsync<InvalidOperationException>(() => providerCleanup.WaitAsync(TimeSpan.FromSeconds(10)));
+        Assert.Same(gate.CleanupFailure, failure);
         await cache.DisposeAsync();
-        gate.SingletonProceed.SetResult();
-
-        await Assert.ThrowsAsync<ObjectDisposedException>(() => resolveSingleton);
         Assert.Equal(1, Volatile.Read(ref gate.SingletonDisposedCount));
     }
 
@@ -755,6 +755,9 @@ public class TenantOpenGenericRegistryShould
         public TaskCompletionSource ScopedProceed { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
         public TaskCompletionSource SingletonEntered { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
         public TaskCompletionSource SingletonProceed { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public TaskCompletionSource SingletonDisposing { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public TaskCompletionSource SingletonCleanup { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public InvalidOperationException CleanupFailure { get; } = new("late cleanup failed");
         public int ScopedDisposedCount;
         public int SingletonDisposedCount;
     }
@@ -786,9 +789,11 @@ public class TenantOpenGenericRegistryShould
             gate.SingletonProceed.Task.GetAwaiter().GetResult();
         }
 
-        public ValueTask DisposeAsync() {
+        public async ValueTask DisposeAsync() {
             Interlocked.Increment(ref _gate.SingletonDisposedCount);
-            return ValueTask.CompletedTask;
+            _gate.SingletonDisposing.SetResult();
+            await _gate.SingletonCleanup.Task;
+            throw _gate.CleanupFailure;
         }
     }
 

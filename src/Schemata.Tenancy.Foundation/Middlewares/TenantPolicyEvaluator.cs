@@ -5,19 +5,18 @@ using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Authorization.Policy;
 using Microsoft.AspNetCore.Http;
 using Microsoft.Extensions.DependencyInjection;
-using Schemata.Core;
-using Schemata.Core.Features;
 using Schemata.Tenancy.Skeleton.Tenancy;
 
 namespace Schemata.Tenancy.Foundation.Middlewares;
 
 /// <summary>
 ///     Binds the tenant-resolved principal after authentication and runs authorization inside the
-///     request's tenant frame. The framework evaluator arrives through
-///     <see cref="SchemataAuthenticationFeature.PolicyEvaluatorServiceKey" />.
+///     request's tenant scope.
 /// </summary>
 internal sealed class TenantPolicyEvaluator(IPolicyEvaluator inner) : IPolicyEvaluator
 {
+    internal const string ServiceKey = "Schemata.Tenancy.PolicyEvaluator";
+
     public async Task<AuthenticateResult> AuthenticateAsync(AuthorizationPolicy policy, HttpContext context) {
         var result = await inner.AuthenticateAsync(policy, context);
         if (context.Features.Get<ITenantRequestBinding>() is { } binding) await binding.BindPrincipalAsync(context);
@@ -26,16 +25,9 @@ internal sealed class TenantPolicyEvaluator(IPolicyEvaluator inner) : IPolicyEva
 
     public async Task<PolicyAuthorizationResult> AuthorizeAsync(AuthorizationPolicy policy, AuthenticateResult authenticationResult,
         HttpContext context, object? resource) {
-        var evaluator = context.RequestServices.GetRequiredKeyedService<IPolicyEvaluator>(
-            SchemataAuthenticationFeature.PolicyEvaluatorServiceKey);
+        var evaluator = context.RequestServices.GetRequiredKeyedService<IPolicyEvaluator>(ServiceKey);
         return await evaluator.AuthorizeAsync(policy, authenticationResult, context, resource);
     }
-}
-
-/// <summary>Composes <see cref="TenantPolicyEvaluator" /> over the framework policy evaluator.</summary>
-internal sealed class TenantPolicyEvaluatorDecorator : IDecorator<IPolicyEvaluator>
-{
-    public IPolicyEvaluator Decorate(IPolicyEvaluator inner) { return new TenantPolicyEvaluator(inner); }
 }
 
 internal interface ITenantRequestBinding

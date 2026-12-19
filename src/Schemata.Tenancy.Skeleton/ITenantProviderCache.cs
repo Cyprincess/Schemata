@@ -34,11 +34,22 @@ public interface ITenantProviderCache
     ///     observe <paramref name="ct" />. The caller must dispose the returned lease when the
     ///     tenant scope it backs is disposed.
     /// </summary>
+    /// <param name="id">The tenant identity.</param>
+    /// <param name="version">The catalog snapshot version.</param>
+    /// <param name="create">Creates the provider for that snapshot.</param>
+    /// <param name="ct">Cancels the acquisition.</param>
+    /// <param name="isCurrent">
+    ///     Optional nonthrowing check of the source snapshot generation, called under the publication lock.
+    /// </param>
+    /// <exception cref="TenantProviderInvalidatedException">
+    ///     The snapshot was invalidated; obtain a new snapshot before retrying.
+    /// </exception>
     ValueTask<ITenantProviderLease> LeaseVersionAsync(
         string                 id,
         Guid                   version,
         Func<IServiceProvider> create,
-        CancellationToken      ct = default
+        CancellationToken      ct = default,
+        Func<bool>?            isCurrent = null
     );
 
     /// <summary>

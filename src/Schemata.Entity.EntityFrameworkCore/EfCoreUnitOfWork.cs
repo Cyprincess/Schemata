@@ -32,7 +32,7 @@ public sealed class EfCoreUnitOfWork<TContext> : IUnitOfWork<TContext>, IReposit
     private readonly RepositoryBinding                                   _binding;
     private readonly IsolationLevel?                                     _isolationLevel;
     private readonly string?                                             _factoryIdentity;
-    private readonly OriginalStateTrackingMarker?                       _tracking;
+    private readonly IOriginalStateCapturePolicy?                       _originals;
     private          EfCoreOriginalTracker?                              _originalTracker;
     private          IDbContextTransaction?                              _transaction;
     private          IsolationLevel?                                     _activeIsolationLevel;
@@ -64,7 +64,7 @@ public sealed class EfCoreUnitOfWork<TContext> : IUnitOfWork<TContext>, IReposit
         _binding         = sp.GetService<RepositoryBinding>() ?? RepositoryBinding.Default;
         _isolationLevel  = isolationLevel;
         _factoryIdentity = factory is IRepositorySourceIdentity identity ? identity.TryGetIdentity(_binding) : null;
-        _tracking        = sp.GetService<OriginalStateTrackingMarker>();
+        _originals       = sp.GetService<IOriginalStateCapturePolicy>();
     }
 
     #region IUnitOfWork<TContext> Members
@@ -122,16 +122,14 @@ public sealed class EfCoreUnitOfWork<TContext> : IUnitOfWork<TContext>, IReposit
 
     internal EfCoreOriginalTracker? OriginalTracker => _originalTracker;
 
-    internal void AttachOriginalTracking(TContext context) => _originalTracker ??= new(context);
-
-    internal void ReleaseOriginalTracking() {
+    private void ReleaseOriginalTracking() {
         _originalTracker?.Dispose();
         _originalTracker = null;
     }
 
     private TContext SetContext(TContext context, string sourceKey) {
-        if (_tracking is not null) {
-            AttachOriginalTracking(context);
+        if (_originals is not null) {
+            _originalTracker ??= new(context, _originals);
         }
 
         _sourceKey = sourceKey;

@@ -26,7 +26,7 @@ public class SchemataTenantContextAccessorShould
         var accessor = new SchemataTenantContextAccessor<SchemataTenant>(
             new ServiceCollection().BuildServiceProvider(), [resolver.Object], manager.Object);
 
-        await Assert.ThrowsAsync<TenantResolveException>(() => accessor.InitializeAsync(CancellationToken.None));
+        await Assert.ThrowsAsync<TenantResolveException>(() => accessor.InitializeAsync(TenantResolutionStage.Request, CancellationToken.None));
     }
 
     [Fact]
@@ -39,7 +39,7 @@ public class SchemataTenantContextAccessorShould
         var accessor = new SchemataTenantContextAccessor<SchemataTenant>(
             new ServiceCollection().BuildServiceProvider(), [resolver.Object], manager.Object);
 
-        await accessor.InitializeAsync(CancellationToken.None);
+        await accessor.InitializeAsync(TenantResolutionStage.Request, CancellationToken.None);
 
         Assert.Null(accessor.Tenant);
         manager.VerifyNoOtherCalls();

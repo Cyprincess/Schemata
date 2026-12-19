@@ -226,7 +226,7 @@ public class MemoryCacheTenantProviderCacheLeaseShould
     }
 
     [Fact]
-    public async Task Provider_Lost_To_Remove_During_Construction_Is_Disposed_And_Rebuilt() {
+    public async Task Provider_Lost_To_Remove_During_Construction_Disposes_Without_Reusing_The_Obsolete_Factory() {
         using var cache   = BuildCache();
         using var started = new ManualResetEventSlim();
         using var release = new ManualResetEventSlim();
@@ -250,9 +250,10 @@ public class MemoryCacheTenantProviderCacheLeaseShould
             release.Set();
         }
 
-        using var lease = await leaseTask.WaitAsync(TimeSpan.FromSeconds(30));
-        Assert.Equal(2, builds);
+        await Assert.ThrowsAsync<TenantProviderInvalidatedException>(() => leaseTask.WaitAsync(TimeSpan.FromSeconds(30)));
+        Assert.Equal(1, builds);
         firstProbe.Verify(disposable => disposable.Dispose(), Times.Once);
+        using var lease = await cache.LeaseVersionAsync("tenant", Guid.Empty, () => second);
         Assert.Same(second, lease.Provider);
     }
 

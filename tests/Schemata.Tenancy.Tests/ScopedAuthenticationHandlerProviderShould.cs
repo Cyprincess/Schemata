@@ -55,6 +55,17 @@ public sealed class ScopedAuthenticationHandlerProviderShould
         schemes.Verify(value => value.GetSchemeAsync(SchemeName), Times.Once);
     }
 
+    [Fact]
+    public async Task Return_No_Handler_For_An_Unregistered_Scheme() {
+        const string unknown = "unregistered";
+        var services = new Mock<IServiceProvider>(MockBehavior.Strict);
+        var schemes = new Mock<IAuthenticationSchemeProvider>();
+        schemes.Setup(value => value.GetSchemeAsync(unknown)).ReturnsAsync((AuthenticationScheme?)null);
+        var provider = new ScopedAuthenticationHandlerProvider(services.Object, schemes.Object);
+
+        Assert.Null(await provider.GetHandlerAsync(new DefaultHttpContext(), unknown));
+    }
+
     private static IAuthenticationSchemeProvider Schemes() {
         var schemes = new Mock<IAuthenticationSchemeProvider>();
         schemes.Setup(value => value.GetSchemeAsync(SchemeName))

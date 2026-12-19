@@ -1,8 +1,11 @@
 using System;
 using System.Net;
 using System.Net.Http;
+using System.Security.Claims;
 using System.Threading;
 using System.Threading.Tasks;
+using Microsoft.AspNetCore.Antiforgery;
+using Microsoft.AspNetCore.Authentication;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Http;
@@ -119,6 +122,55 @@ public sealed class StatePipelineShould
         Assert.Equal("no-session", await response.Content.ReadAsStringAsync());
         store.VerifyNoOtherCalls();
         await host.StopAsync();
+    }
+
+    [Fact]
+    public async Task Host_Auth_And_Antiforgery_Enforce_A_Protected_Post_Using_The_Signed_In_Principal() {
+        using var host = await NewSchemataHostAsync(
+            builder => {
+                builder.UseAuthentication(
+                    auth => auth.AddCookie("host", options => options.Events.OnRedirectToLogin = context => {
+                        context.Response.StatusCode = StatusCodes.Status401Unauthorized;
+                        return Task.CompletedTask;
+                    }),
+                    options => options.DefaultScheme = "host",
+                    null);
+                builder.UseAntiforgery(options => options.HeaderName = "x-antiforgery");
+            },
+            null,
+            endpoints => {
+                endpoints.MapGet("/login", async context => {
+                    var principal = new ClaimsPrincipal(new ClaimsIdentity([new Claim(ClaimTypes.Name, "host-user")], "host"));
+                    await context.SignInAsync(principal);
+                    context.Response.StatusCode = StatusCodes.Status204NoContent;
+                });
+                endpoints.MapGet("/token", context => {
+                    var token = context.RequestServices.GetRequiredService<IAntiforgery>().GetAndStoreTokens(context);
+                    return context.Response.WriteAsync(token.RequestToken!);
+                }).RequireAuthorization();
+                endpoints.MapPost("/write", context => {
+                    if (context.Features.Get<IAntiforgeryValidationFeature>()?.IsValid != true) {
+                        context.Response.StatusCode = StatusCodes.Status400BadRequest;
+                        return Task.CompletedTask;
+                    }
+                    return context.Response.WriteAsync(context.User.Identity!.Name!);
+                }).RequireAuthorization().WithMetadata(new RequireAntiforgeryTokenAttribute());
+            });
+
+        using var client = NewCookieClient(host);
+        using var unauthorized = await client.GetAsync("/token");
+        Assert.Equal(HttpStatusCode.Unauthorized, unauthorized.StatusCode);
+        using var login = await client.GetAsync("/login");
+        Assert.Equal(HttpStatusCode.NoContent, login.StatusCode);
+        var token = await client.GetStringAsync("/token");
+        using var missing = await client.PostAsync("/write", new StringContent(""));
+        Assert.Equal(HttpStatusCode.BadRequest, missing.StatusCode);
+
+        using var request = new HttpRequestMessage(HttpMethod.Post, "/write") { Content = new StringContent("") };
+        request.Headers.Add("x-antiforgery", token);
+        using var accepted = await client.SendAsync(request);
+        Assert.Equal(HttpStatusCode.OK, accepted.StatusCode);
+        Assert.Equal("host-user", await accepted.Content.ReadAsStringAsync());
     }
 
     private static Task<IHost> NewSchemataHostAsync(

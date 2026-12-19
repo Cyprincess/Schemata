@@ -30,7 +30,7 @@ public class EfCoreRepository<TContext, TEntity>
     private readonly IDbContextFactory<TContext>        _factory;
     private readonly RepositoryBinding                  _binding;
     private readonly string?                            _factoryIdentity;
-    private readonly bool                               _trackTenantOriginals;
+    private readonly IOriginalStateCapturePolicy?        _originals;
 
     private TContext?                   _context;
     private EfCoreUnitOfWork<TContext>? _unitOfWork;
@@ -45,8 +45,7 @@ public class EfCoreRepository<TContext, TEntity>
         _factory              = factory;
         _binding              = sp.GetService<RepositoryBinding>() ?? RepositoryBinding.Default;
         _factoryIdentity      = factory is IRepositorySourceIdentity identity ? identity.TryGetIdentity(_binding) : null;
-        _trackTenantOriginals = typeof(ITenant).IsAssignableFrom(typeof(TEntity))
-                             && sp.GetService<OriginalStateTrackingMarker>() is not null;
+        _originals            = sp.GetService<IOriginalStateCapturePolicy>();
     }
 
     /// <summary>
@@ -68,12 +67,12 @@ public class EfCoreRepository<TContext, TEntity>
 
     private TContext CreateOwnedContext() {
         var context = _factory.CreateDbContext();
-        if (!_trackTenantOriginals) {
+        if (_originals is null) {
             return context;
         }
 
         try {
-            _ownedTracker = new(context);
+            _ownedTracker = new(context, _originals);
             return context;
         } catch {
             context.Dispose();
@@ -306,10 +305,6 @@ public class EfCoreRepository<TContext, TEntity>
             _context = ef.Context;
         }
 
-        if (_trackTenantOriginals) {
-            ef.AttachOriginalTracking(_context);
-        }
-
         _unitOfWork = ef;
     }
 
@@ -334,12 +329,11 @@ public class EfCoreRepository<TContext, TEntity>
     private void ReleaseOriginalTracking() {
         _ownedTracker?.Dispose();
         _ownedTracker = null;
-        _unitOfWork?.ReleaseOriginalTracking();
         _unitOfWork = null;
     }
 
     IQueryable<TEntity>? IEfCoreOriginalStateRepository<TEntity>.FindAdmission(TEntity entity) {
-        return _context is not null && _trackTenantOriginals
+        return _context is not null
             ? (_unitOfWork?.OriginalTracker ?? _ownedTracker)?.FindAdmission(Context, entity)
             : null;
     }

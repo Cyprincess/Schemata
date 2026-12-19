@@ -22,11 +22,10 @@ internal sealed class TenantClosedServices
 
             return new ServiceDescriptor(slot.Type, descriptor.ServiceKey, (provider, key) => {
                 var context = provider.GetRequiredService<TenantResolutionContext>();
-                var instance = descriptor.KeyedImplementationFactory is { } factory
+                var instance = context.Disposal.Activate(() => descriptor.KeyedImplementationFactory is { } factory
                     ? factory(context.Services, key)
-                    : ActivatorUtilities.CreateInstance(context.Services, descriptor.KeyedImplementationType
-                        ?? throw new InvalidOperationException());
-                return slot.Box(context.Disposal.Capture(instance));
+                    : context.Activate(descriptor.KeyedImplementationType ?? throw new InvalidOperationException(), key));
+                return slot.Box(instance);
             }, descriptor.Lifetime);
         }
 
@@ -36,11 +35,10 @@ internal sealed class TenantClosedServices
 
         return new ServiceDescriptor(slot.Type, provider => {
             var context = provider.GetRequiredService<TenantResolutionContext>();
-            var value = descriptor.ImplementationFactory is { } factory
+            var value = context.Disposal.Activate(() => descriptor.ImplementationFactory is { } factory
                 ? factory(context.Services)
-                : ActivatorUtilities.CreateInstance(context.Services, descriptor.ImplementationType
-                    ?? throw new InvalidOperationException());
-            return slot.Box(context.Disposal.Capture(value));
+                : context.Activate(descriptor.ImplementationType ?? throw new InvalidOperationException(), null));
+            return slot.Box(value);
         }, descriptor.Lifetime);
     }
 
@@ -51,7 +49,7 @@ internal sealed class TenantClosedServices
     }
 
     public void AppendEnumerable(IServiceProvider provider, Type enumerable, Type element, object? key, List<object?> items) {
-        if (Resolve(provider, enumerable, key) is IEnumerable explicitRegistration) {
+        if (!Equals(key, KeyedService.AnyKey) && Resolve(provider, enumerable, key) is IEnumerable explicitRegistration) {
             foreach (var item in explicitRegistration) {
                 items.Add(item);
             }

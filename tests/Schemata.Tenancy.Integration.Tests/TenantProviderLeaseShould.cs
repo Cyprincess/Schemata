@@ -63,10 +63,8 @@ public class TenantProviderLeaseShould
         scoped.Verify(value => value.Dispose(), Times.Once);
     }
 
-    [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public async Task Tenant_Scope_Cleanup_Failure_Still_Cleans_Host_And_Releases_Retired_Provider(bool asynchronous) {
+    [Fact]
+    public async Task Tenant_Scope_Cleanup_Failure_Still_Cleans_Host_And_Releases_Retired_Provider() {
         var tenant = new SchemataTenant { Uid = Guid.NewGuid(), Timestamp = Guid.NewGuid() };
         var manager = new Mock<ITenantManager<SchemataTenant>>();
         manager.Setup(value => value.FindByTenantId(tenant.Uid, It.IsAny<CancellationToken>())).ReturnsAsync(tenant);
@@ -92,14 +90,12 @@ public class TenantProviderLeaseShould
         await cache.RemoveAsync(tenant.Uid.ToString());
         singleton.Verify(value => value.Dispose(), Times.Never);
 
-        if (asynchronous) Assert.Same(failure, await Assert.ThrowsAsync<InvalidOperationException>(() => scope.DisposeAsync().AsTask()));
-        else {
-            var errors = Assert.Throws<AggregateException>(() => scope.Dispose());
-            Assert.Same(failure, errors.InnerExceptions[0]);
-            Assert.Contains("DisposeAsync", errors.InnerExceptions[1].Message, StringComparison.Ordinal);
-            singleton.Verify(value => value.Dispose(), Times.Never);
-        }
-        await scope.DisposeAsync();
+        var rejected = Assert.Throws<InvalidOperationException>(scope.Dispose);
+        Assert.Contains("DisposeAsync", rejected.Message, StringComparison.Ordinal);
+        tenantScope.Verify(value => value.Dispose(), Times.Never);
+        hostScope.Verify(value => value.Dispose(), Times.Never);
+        singleton.Verify(value => value.Dispose(), Times.Never);
+        Assert.Same(failure, await Assert.ThrowsAsync<InvalidOperationException>(() => scope.DisposeAsync().AsTask()));
         await scope.DisposeAsync();
         singleton.Verify(value => value.Dispose(), Times.Once);
         await cache.DisposeAsync();
@@ -107,6 +103,47 @@ public class TenantProviderLeaseShould
         tenantScope.Verify(value => value.Dispose(), Times.Once);
         hostScope.Verify(value => value.Dispose(), Times.Once);
         singleton.Verify(value => value.Dispose(), Times.Once);
+    }
+
+    [Fact]
+    public async Task Rejected_Synchronous_Release_Leaves_Both_Async_Child_Scopes_And_Lease_Reachable() {
+        var tenant = new SchemataTenant { Uid = Guid.NewGuid(), Timestamp = Guid.NewGuid() };
+        var manager = new Mock<ITenantManager<SchemataTenant>>();
+        manager.Setup(value => value.FindByTenantId(tenant.Uid, It.IsAny<CancellationToken>())).ReturnsAsync(tenant);
+        var log = new List<string>();
+        var options = new SchemataTenancyOptions();
+        options.DynamicOverrides.Add((_, services, _) => {
+            services.AddKeyedScoped<IAsyncDisposable>("tenant", (_, _) => Record("tenant"));
+            services.AddKeyedSingleton<IAsyncDisposable>("provider", (_, _) => Record("provider"));
+        });
+        await using var root = new ServiceCollection().AddSingleton(manager.Object)
+            .AddKeyedScoped<IAsyncDisposable>("host", (_, _) => Record("host")).BuildServiceProvider();
+        await using var cache = new MemoryCacheTenantProviderCache(Options.Create(options));
+        var factory = new SchemataTenantServiceScopeFactory<SchemataTenant>(root,
+            new SchemataTenantServiceProviderFactory<SchemataTenant>(root, cache, Options.Create(options)));
+        using var cancellation = new CancellationTokenSource();
+        var scope = await factory.CreateAsync(new TenantIdentity(tenant.Uid), cancellation.Token);
+        var nested = scope.ServiceProvider.CreateAsyncScope();
+        _ = nested.ServiceProvider.GetRequiredKeyedService<IAsyncDisposable>("tenant");
+        _ = nested.ServiceProvider.GetRequiredKeyedService<IAsyncDisposable>("host");
+        _ = nested.ServiceProvider.GetRequiredKeyedService<IAsyncDisposable>("provider");
+        await cache.RemoveAsync(tenant.Uid.ToString());
+        cancellation.Cancel();
+
+        Assert.Throws<InvalidOperationException>(scope.Dispose);
+        Assert.Throws<InvalidOperationException>(nested.Dispose);
+        Assert.Empty(log);
+        await scope.DisposeAsync();
+        Assert.Empty(log);
+        await nested.DisposeAsync();
+        await nested.DisposeAsync();
+        Assert.Equal(["tenant", "host", "provider"], log);
+
+        IAsyncDisposable Record(string owner) {
+            var mock = new Mock<IAsyncDisposable>();
+            mock.Setup(value => value.DisposeAsync()).Callback(() => log.Add(owner)).Returns(ValueTask.CompletedTask);
+            return mock.Object;
+        }
     }
 
     [Fact]

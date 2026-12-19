@@ -57,12 +57,12 @@ public sealed class ScopedAuthenticationHandlerProvider(
             return null;
         }
 
-        var handler = (services.GetService(scheme.HandlerType)
-            ?? ActivatorUtilities.CreateInstance(services, scheme.HandlerType)) as IAuthenticationHandler;
-        if (handler is not null) {
-            await handler.InitializeAsync(scheme, context);
+        if ((services.GetService(scheme.HandlerType)
+            ?? ActivatorUtilities.CreateInstance(services, scheme.HandlerType)) is not IAuthenticationHandler handler) {
+            return null;
         }
 
+        await handler.InitializeAsync(scheme, context);
         return handler;
     }
 }

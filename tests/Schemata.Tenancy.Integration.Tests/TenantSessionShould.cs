@@ -42,11 +42,13 @@ public sealed class TenantSessionShould
 
     private static readonly TimeSpan IdleTimeout = TimeSpan.FromMinutes(10);
 
-    [Fact]
-    public async Task Concurrent_Global_A_And_B_Requests_Use_One_Fixed_Native_Branch() {
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Concurrent_Global_A_And_B_Requests_Use_One_Fixed_Native_Branch(bool tenancyFirst) {
         var backend       = new MemoryCacheBackend();
         var observations = new SessionBranchObservations();
-        using var host = await CreateServerAsync(SharedSessionCache(backend), StandardState(), observations);
+        using var host = await CreateServerAsync(SharedSessionCache(backend), StandardState(), observations, tenancyFirst);
 
         var established = await Task.WhenAll(new[] { "global", "A", "B" }
             .SelectMany(scope => Enumerable.Range(0, 2).Select(index => EstablishIsolatedSessionAsync(host, scope, index))));
@@ -381,7 +383,8 @@ public sealed class TenantSessionShould
     private static async Task<IHost> CreateServerAsync(
         Action<TenantCacheBuilder<SchemataTenant>> cache,
         Action<TenantStateBuilder<SchemataTenant>> state,
-        SessionBranchObservations?                 observations = null
+        SessionBranchObservations?                 observations = null,
+        bool                                       tenancyFirst = false
     ) {
         var a = new SchemataTenant { Uid = TenantA, Timestamp = Guid.NewGuid() };
         var b = new SchemataTenant { Uid = TenantB, Timestamp = Guid.NewGuid() };
@@ -395,8 +398,9 @@ public sealed class TenantSessionShould
             services.AddDistributedMemoryCache();
             services.AddSchemata(context.Configuration, context.HostingEnvironment, schema => {
                 schema.UseRouting();
-                schema.UseSession<DistributedSessionStore>();
+                if (!tenancyFirst) schema.UseSession<DistributedSessionStore>();
                 var tenancy = schema.UseTenancy<SchemataTenant>().UseHeaderResolver();
+                if (tenancyFirst) schema.UseSession<DistributedSessionStore>();
                 tenancy.UseCache(cache);
                 tenancy.UseState(tenant => {
                     state(tenant);

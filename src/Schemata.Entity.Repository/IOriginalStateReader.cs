@@ -32,10 +32,13 @@ public interface IOriginalStateReader<TEntity>
 }
 
 /// <summary>
-///     Marker service registered when multi-tenancy repository tracking is active so buffered
-///     providers opt in to in-flight <c>ITenant</c> admission snapshots.
+///     Selects mapped entity types whose staged original values a buffered repository must preserve.
 /// </summary>
-public sealed class OriginalStateTrackingMarker;
+public interface IOriginalStateCapturePolicy
+{
+    /// <summary>Determines whether admission into the write buffer captures original values for a mapped type.</summary>
+    bool ShouldCapture(Type entityType);
+}
 
 /// <summary>
 ///     Optional capability implemented by buffered repositories to resolve in-flight staged
