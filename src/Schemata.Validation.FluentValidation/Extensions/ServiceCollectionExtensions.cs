@@ -15,8 +15,8 @@ public static class ServiceCollectionExtensions
 {
     /// <summary>
     ///     Registers a FluentValidation validator under every closed <see cref="IValidator{T}" />
-    ///     interface it implements and auto-registers <see cref="AdviceValidation{T}" /> and
-    ///     <see cref="AdviceValidationErrors{T}" />. Each distinct implementation registered for the
+    ///     interface it implements and auto-registers <see cref="AdviceValidation{T}" />.
+    ///     Each distinct implementation registered for the
     ///     same message type cooperates: <see cref="AdviceValidation{T}" /> runs every registered
     ///     validator once. Re-registering the same implementation for the same message type is
     ///     idempotent.
@@ -72,7 +72,6 @@ public static class ServiceCollectionExtensions
         services.TryAddEnumerable(new ServiceDescriptor(service, implementation, lifetime));
 
         services.TryAddEnumerable(ServiceDescriptor.Scoped(typeof(IValidationAdvisor<>), typeof(AdviceValidation<>)));
-        services.TryAddEnumerable(ServiceDescriptor.Scoped(typeof(IValidationAdvisor<>), typeof(AdviceValidationErrors<>)));
 
         return services;
     }

@@ -16,24 +16,19 @@ namespace Schemata.Validation.Skeleton;
 public static class ValidationHelper
 {
     /// <summary>
-    ///     Runs all registered <see cref="IValidationAdvisor{TRequest}" /> implementations against the value.
+    ///     Runs ordered validation advisors. An explicit <see cref="AdviseResult.Handle" /> owns
+    ///     the outcome; otherwise a block or any accumulated violations fail validation.
     /// </summary>
     public static async Task<AdviseResult> ValidateAsync<TRequest>(
         AdviceContext     ctx,
         TRequest          request,
         Operations        operation,
         CancellationToken ct = default
-    )
-        where TRequest : class {
+    ) {
         var errors = new List<ErrorFieldViolation>();
-        switch (await Advisor.For<IValidationAdvisor<TRequest>>()
-                             .RunAsync(ctx, operation, request, errors, ct)) {
-            case AdviseResult.Block:
-                throw new ValidationException(errors);
-            case AdviseResult.Handle:
-            case AdviseResult.Continue:
-            default:
-                break;
+        var result = await Advisor.For<IValidationAdvisor<TRequest>>().RunAsync(ctx, operation, request, errors, ct);
+        if (result == AdviseResult.Block || (result != AdviseResult.Handle && errors.Count != 0)) {
+            throw new ValidationException(errors);
         }
 
         return AdviseResult.Continue;

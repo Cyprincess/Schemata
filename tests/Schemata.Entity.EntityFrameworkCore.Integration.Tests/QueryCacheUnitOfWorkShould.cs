@@ -157,6 +157,36 @@ public class QueryCacheUnitOfWorkShould : IAsyncLifetime
         Assert.Equal("Original course", (await freshCourses.FirstOrDefaultAsync<Course>(null))?.Title);
     }
 
+    [Trait("Layer", "Integration")]
+    [Fact]
+    public async Task Cache_Miss_After_Another_Writer_Does_Not_Publish_A_Tracked_Entity() {
+        await SeedAsync();
+        using var readerScope = _fixture.ServiceProvider.CreateScope();
+        using var reader = readerScope.ServiceProvider.GetRequiredService<IRepository<Student>>();
+        var tracked = await reader.FirstOrDefaultAsync<Student>(null, options: new(IgnoreCache: true));
+        Assert.Equal("Original", tracked?.FullName);
+
+        using (var writerScope = _fixture.ServiceProvider.CreateScope()) {
+            var writer = writerScope.ServiceProvider.GetRequiredService<IRepository<Student>>();
+            var student = await writer.FirstOrDefaultAsync<Student>(null);
+            Assert.NotNull(student);
+            student.FullName = "Committed";
+            await writer.UpdateAsync(student);
+            await writer.CommitAsync();
+        }
+
+        Assert.Equal("Committed", (await reader.FirstOrDefaultAsync<Student>(null))?.FullName);
+        Assert.Equal("Original", tracked?.FullName);
+        var factory = _fixture.ServiceProvider.GetRequiredService<IDbContextFactory<TestDbContext>>();
+        await using (var context = await factory.CreateDbContextAsync()) {
+            await context.Students.ExecuteUpdateAsync(set => set.SetProperty(s => s.FullName, "Uncached SQL"));
+        }
+
+        using var freshScope = _fixture.ServiceProvider.CreateScope();
+        var fresh = freshScope.ServiceProvider.GetRequiredService<IRepository<Student>>();
+        Assert.Equal("Committed", (await fresh.FirstOrDefaultAsync<Student>(null))?.FullName);
+    }
+
     private async Task SeedAsync() {
         using var scope = _fixture.ServiceProvider.CreateScope();
         using var repository = scope.ServiceProvider.GetRequiredService<IRepository<Student>>();

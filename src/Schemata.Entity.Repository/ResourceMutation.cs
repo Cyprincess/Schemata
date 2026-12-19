@@ -4,7 +4,9 @@ using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
 using Microsoft.Extensions.DependencyInjection;
+using Schemata.Abstractions.Advisors;
 using Schemata.Abstractions.Entities;
+using Schemata.Advice;
 using Schemata.Entity.Repository.Advisors;
 
 namespace Schemata.Entity.Repository;
@@ -33,6 +35,20 @@ public class ResourceMutation<TEntity> : IResourceMutation<TEntity>
     protected IServiceProvider Services => _services;
 
     #region IResourceMutation<TEntity> Members
+
+    /// <inheritdoc />
+    public virtual async Task<AdviseResult> ValidateAsync(TEntity entity, Operations operation, CancellationToken ct = default) {
+        ArgumentNullException.ThrowIfNull(entity);
+        if (operation is not (Operations.Create or Operations.Update or Operations.Undelete)) {
+            throw new ArgumentOutOfRangeException(nameof(operation));
+        }
+
+        await using var repository = _services.GetRequiredService<IRepository<TEntity>>();
+        var advice = new AdviceContext(_services);
+        return operation == Operations.Create
+            ? await Advisor.For<IRepositoryAddAdvisor<TEntity>>().RunAsync(advice, repository, entity, default, ct)
+            : await Advisor.For<IRepositoryUpdateAdvisor<TEntity>>().RunAsync(advice, repository, entity, default, ct);
+    }
 
     public Task<MutationResult> CreateAsync(TEntity entity, IUnitOfWork? transaction = null, CancellationToken ct = default) {
         return ExecuteAsync(entity, transaction, Operations.Create, ct);

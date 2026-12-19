@@ -53,16 +53,14 @@ public class CommitFailureShould : IAsyncLifetime
         {
             var (repository, scope) = _fixture.CreateScopeWithRepository();
             using (scope) {
-                // LinqToDB executes inserts immediately, so the pre-check-bypassed duplicate fails
-                // against the database during AddAsync; the actual SQL boundary classifies the
-                // provider's unique violation as a consumer-facing ALREADY_EXISTS error.
+                // LinqToDB executes inserts immediately, so the provider rejects the duplicate during AddAsync.
                 await Assert.ThrowsAsync<AlreadyExistsException>(() => repository.AddAsync(new() {
                     Uid      = existing,
                     FullName = "duplicate",
                     Name     = "duplicate",
                     Age      = 1,
                     Grade    = 1,
-                }, default, new MutationOptions(IgnoreUniqueness: true)));
+                }));
 
                 // Scope disposal rolls back the implicit unit of work's transaction.
             }
@@ -132,6 +130,33 @@ public class CommitFailureShould : IAsyncLifetime
         Assert.Equal(0, await fixture.FreshCountAsync("rollback"));
     }
 
+    [Theory]
+    [InlineData(0)]
+    [InlineData(1)]
+    [InlineData(2)]
+    public async Task Confirmed_Rollback_Runs_All_Sinks_Before_Cleanup(int completion) {
+        using var fixture = new FaultFixture(new() { FailDispose = true });
+        var (repository, unit, scope) = fixture.CreateScope();
+        using (scope) {
+            repository.Join(unit);
+            unit.AddRollbackSink(() => throw new InvalidOperationException("first reset"));
+            unit.AddRollbackSink(() => fixture.Settings.Events.Add("rollback-sink"));
+            unit.AddRollbackSink(() => throw new InvalidOperationException("last reset"));
+            await repository.AddAsync(new Student { Name = "pending-resets", FullName = "Pending resets" });
+
+            var error = completion switch {
+                0 => await Assert.ThrowsAsync<AggregateException>(() => unit.RollbackAsync()),
+                1 => await Assert.ThrowsAsync<AggregateException>(() => unit.DisposeAsync().AsTask()),
+                _ => Assert.Throws<AggregateException>(() => unit.Dispose()),
+            };
+
+            Assert.Equal(["first reset", "last reset", "dispose failed"], error.InnerExceptions.Select(e => e.Message));
+        }
+
+        Assert.Equal(["rollback", "rollback-sink", "dispose"], fixture.Settings.Events);
+        Assert.Equal(0, await fixture.FreshCountAsync("pending-resets"));
+    }
+
     [Fact]
     public async Task PostCommitDisposalFailure_DoesNotRunRollbackSinks() {
         using var fixture = new FaultFixture(new() { FailDispose = true });
@@ -176,6 +201,10 @@ public class CommitFailureShould : IAsyncLifetime
                 fixture.Settings.Events.Add("commit-sink");
                 throw new CleanupException("commit-sink failed");
             });
+            unit.AddCommitSink(1, _ => {
+                fixture.Settings.Events.Add("later-commit-sink");
+                return Task.CompletedTask;
+            });
             await repository.AddAsync(new Student {
                 Uid      = Guid.NewGuid(),
                 FullName = "Sink Row",
@@ -190,7 +219,7 @@ public class CommitFailureShould : IAsyncLifetime
         }
 
         Assert.Equal(0, rolledBack);
-        Assert.Equal(["commit", "commit-sink", "dispose"], fixture.Settings.Events);
+        Assert.Equal(["commit", "commit-sink", "later-commit-sink", "dispose"], fixture.Settings.Events);
         Assert.Equal(1, await fixture.FreshCountAsync("sink"));
     }
 
@@ -261,6 +290,7 @@ public class CommitFailureShould : IAsyncLifetime
         }
     }
 
+
     private sealed class IdentifiedStudent : IRequestIdentification, ICanonicalName {
         public string? RequestId { get; set; }
         public string? Name { get; set; }
@@ -304,6 +334,7 @@ public class CommitFailureShould : IAsyncLifetime
     private sealed class FaultConnection(string connectionString, FaultSettings settings) : DbConnection
     {
         private readonly SqliteConnection _inner = new(connectionString);
+        private bool _hadTransaction;
 
         internal SqliteConnection Inner => _inner;
 
@@ -320,6 +351,7 @@ public class CommitFailureShould : IAsyncLifetime
         public override Task OpenAsync(CancellationToken cancellationToken) => _inner.OpenAsync(cancellationToken);
 
         protected override DbTransaction BeginDbTransaction(IsolationLevel isolationLevel) {
+            _hadTransaction = true;
             return new FaultDbTransaction(this, (SqliteTransaction)_inner.BeginTransaction(isolationLevel), settings);
         }
 
@@ -328,6 +360,11 @@ public class CommitFailureShould : IAsyncLifetime
         protected override void Dispose(bool disposing) {
             if (disposing) {
                 _inner.Dispose();
+                if (_hadTransaction && settings.FailDispose && !settings.Events.Contains("dispose")) {
+                    settings.Events.Add("dispose");
+                    base.Dispose(disposing);
+                    throw new CleanupException("dispose failed");
+                }
             }
 
             base.Dispose(disposing);
@@ -499,6 +536,7 @@ public class CommitFailureShould : IAsyncLifetime
 
             return base.DisposeTransactionAsync();
         }
+
     }
 
     private sealed class FaultFixture : IDisposable

@@ -61,6 +61,7 @@ public class AdviceUpdateValidationShould
         var validator = new Mock<IValidationAdvisor<Student>>();
         validator.SetupGet(value => value.Order).Returns(0);
         validator.Setup(value => value.AdviseAsync(It.IsAny<AdviceContext>(), Operations.Update, It.IsAny<Student>(), It.IsAny<IList<ErrorFieldViolation>>(), It.IsAny<CancellationToken>()))
+            .Callback<AdviceContext, Operations, Student, IList<ErrorFieldViolation>, CancellationToken>((_, _, _, errors, _) => errors.Add(new() { Field = "Name", Reason = "REQUIRED" }))
             .ReturnsAsync(AdviseResult.Handle);
         var services = new ServiceCollection();
         services.AddSingleton(validator.Object);
@@ -75,13 +76,15 @@ public class AdviceUpdateValidationShould
         Assert.Equal(AdviseResult.Continue, result);
     }
 
-    [Fact]
-    public async Task Advise_BlockedValidation_Throws() {
+    [Theory]
+    [InlineData(AdviseResult.Block)]
+    [InlineData(AdviseResult.Continue)]
+    public async Task Advise_Rejects_Collected_Violations_Without_A_Final_Advisor(AdviseResult result) {
         var validator = new Mock<IValidationAdvisor<Student>>();
         validator.SetupGet(value => value.Order).Returns(0);
         validator.Setup(value => value.AdviseAsync(It.IsAny<AdviceContext>(), Operations.Update, It.IsAny<Student>(), It.IsAny<IList<ErrorFieldViolation>>(), It.IsAny<CancellationToken>()))
             .Callback<AdviceContext, Operations, Student, IList<ErrorFieldViolation>, CancellationToken>((_, _, _, errors, _) => errors.Add(new() { Field = "Name", Reason = "REQUIRED" }))
-            .ReturnsAsync(AdviseResult.Block);
+            .ReturnsAsync(result);
         var services = new ServiceCollection();
         services.AddSingleton(validator.Object);
 

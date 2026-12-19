@@ -125,7 +125,6 @@ public sealed class TenantRepositoryRegistrationShould
             await advisor.AdviseAsync(new(provider), new Mock<IRepository<Row>>().Object, row, default));
         Assert.Equal(TenantUid, row.TenantUid);
         Assert.True(advisor.Order < AdviceAddCanonicalName.DefaultOrder);
-        Assert.True(advisor.Order < AdviceAddUniqueness.DefaultOrder);
     }
 
     [Fact]

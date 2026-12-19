@@ -20,7 +20,7 @@ namespace Microsoft.AspNetCore.Builder;
 /// <summary>
 ///     Extension methods for <see cref="SchemataRepositoryBuilder" /> to configure LINQ to DB as the repository provider.
 /// </summary>
-public static class SchemataRepositoryBuilderExtensions
+public static class LinqToDbRepositoryBuilderExtensions
 {
     /// <summary>
     ///     Registers the default <see cref="DataConnection" /> as the LINQ to DB data provider.

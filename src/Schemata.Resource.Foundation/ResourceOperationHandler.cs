@@ -144,9 +144,6 @@ public sealed partial class ResourceOperationHandler<TEntity, TRequest, TDetail,
             advisors.Add(new AdviceAddValidation<TEntity>());
         }
 
-        if (!registered.OfType<AdviceAddUniqueness<TEntity>>().Any()) {
-            advisors.Add(new AdviceAddUniqueness<TEntity>());
-        }
 
         var options = default(MutationOptions);
         foreach (var advisor in advisors.OrderBy(static a => a.Order)) {

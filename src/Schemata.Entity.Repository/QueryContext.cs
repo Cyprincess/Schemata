@@ -111,6 +111,13 @@ public class QueryContext<TEntity, TResult, T> : IDisposable
     /// </summary>
     public IQueryable<TResult> Query { get; private set; }
 
+    /// <summary>Prepares the pending query for materializing a result shared outside the repository.</summary>
+    public void PrepareCacheFill() {
+        if (Repository is RepositoryBase<TEntity> repository) {
+            Query = repository.PrepareCacheFill(Query);
+        }
+    }
+
     /// <summary>
     ///     The result produced by executing <see cref="Query" />, or set by a query advisor that
     ///     short-circuits execution. Initialized to <see langword="default" />.

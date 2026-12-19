@@ -1,6 +1,7 @@
 using System.Data;
 using System.Threading;
 using System.Threading.Tasks;
+using Schemata.Abstractions.Advisors;
 using Schemata.Abstractions.Entities;
 
 namespace Schemata.Entity.Repository;
@@ -22,6 +23,15 @@ public interface IResourceMutation<TEntity> where TEntity : class
 {
     /// <summary>Specifies the isolation for a new unit of work that will stage this resource operation.</summary>
     IsolationLevel? GetIsolationLevel(Operations operation);
+
+    /// <summary>
+    ///     Runs pre-write policy checks for a create or update without persisting changes or publishing committed outcomes.
+    /// </summary>
+    /// <param name="entity">The resource to validate.</param>
+    /// <param name="operation">The action intent: <see cref="Operations.Create" />, <see cref="Operations.Update" />, or <see cref="Operations.Undelete" />.</param>
+    /// <param name="ct">A cancellation token.</param>
+    /// <returns>The outcome of the pre-write advisor pipeline.</returns>
+    Task<AdviseResult> ValidateAsync(TEntity entity, Operations operation, CancellationToken ct = default);
 
     /// <summary>
     ///     Creates the resource. Non-null entities only; null handling stays at store/manager adapter

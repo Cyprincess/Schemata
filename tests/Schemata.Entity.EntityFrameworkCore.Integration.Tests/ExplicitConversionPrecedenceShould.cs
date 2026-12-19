@@ -69,7 +69,10 @@ public class ExplicitConversionPrecedenceShould : IAsyncLifetime
             var ledger = new Ledger {
                 Uid  = Guid.NewGuid(),
                 Tags = new() { ["b"] = "2", ["a"] = "1" },
+                Groups = new() { ["group"] = ["one"] },
+                Ignored = ["not stored"],
             };
+            ledger.SetLabels(["private-setter"]);
             db.Ledgers.Add(ledger);
             await db.SaveChangesAsync();
             uid = ledger.Uid;
@@ -94,6 +97,14 @@ public class ExplicitConversionPrecedenceShould : IAsyncLifetime
             Assert.NotNull(found.Tags);
             Assert.Equal("1", found.Tags!["a"]);
             Assert.Equal("2", found.Tags!["b"]);
+            Assert.Equal(["private-setter"], found.Labels);
+            Assert.Equal(["one"], found.Groups!["group"]);
+            var columns = await db.Database.SqlQueryRaw<string>(
+                "SELECT name AS Value FROM pragma_table_info('Ledgers')").ToListAsync();
+            Assert.DoesNotContain("Computed", columns);
+            Assert.DoesNotContain("Ignored", columns);
+            Assert.Contains("Labels", columns);
+            Assert.Contains("Groups", columns);
 
             // The consumer representation is what reached the store.
             var raw = await db.Database.SqlQuery<string>($"SELECT Tags AS \"Value\" FROM Ledgers WHERE Uid = {uid}").SingleAsync();
@@ -154,7 +165,12 @@ public class ExplicitConversionPrecedenceShould : IAsyncLifetime
     public sealed class Ledger
     {
         public Dictionary<string, string?>?  Tags  { get; set; }
-        public List<string>?                Labels { get; set; }
+        public List<string>?                Labels { get; private set; }
+        public List<string> Computed => ["derived"];
+        [NotMapped]
+        public List<string>? Ignored { get; set; }
+
+        public void SetLabels(List<string> labels) => Labels = labels;
 
         [Column]
         public Dictionary<string, List<string>>? Groups { get; set; }

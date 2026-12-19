@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.ComponentModel.DataAnnotations.Schema;
+using System.Text.Json;
 using Schemata.Abstractions.Entities;
 
 namespace Schemata.Entity.LinqToDB.Integration.Tests.Fixtures;
@@ -20,7 +21,26 @@ public class NestedThing : IIdentifier, ICanonicalName
 
     public Dictionary<string, string>? SimpleMap { get; set; }
 
-    public List<string>? Tags { get; set; }
+    public List<string>? Tags { get; private set; }
+
+    public List<string> Computed => ["derived"];
+
+    [global::LinqToDB.Mapping.ValueConverter(ConverterType = typeof(PrefixedMapConverter))]
+    public Dictionary<string, string>? Converted { get; set; }
+
+    public void SetTags(List<string> tags) => Tags = tags;
+
+    public sealed class PrefixedMapConverter : global::LinqToDB.Mapping.ValueConverter<Dictionary<string, string>?, string?>
+    {
+        public PrefixedMapConverter() : base(
+            value => Write(value), value => Read(value), false) { }
+
+        private static string? Write(Dictionary<string, string>? map) =>
+            map is not null ? "map:" + JsonSerializer.Serialize(map) : null;
+
+        private static Dictionary<string, string>? Read(string? value) =>
+            value is not null ? JsonSerializer.Deserialize<Dictionary<string, string>>(value.AsSpan(4)) : null;
+    }
 
     [NotMapped]
     public List<string>? Transient { get; set; }

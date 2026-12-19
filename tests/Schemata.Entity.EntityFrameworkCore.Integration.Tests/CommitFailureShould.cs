@@ -1,4 +1,6 @@
 using System;
+using System.Data;
+using System.Data.Common;
 using System.IO;
 using System.Linq;
 using System.Threading;
@@ -6,12 +8,12 @@ using System.Threading.Tasks;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.Data.Sqlite;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Diagnostics;
 using Microsoft.EntityFrameworkCore.Infrastructure;
 using Microsoft.Extensions.DependencyInjection;
 using Schemata.Abstractions.Exceptions;
 using Schemata.Entity.EntityFrameworkCore.Integration.Tests.Fixtures;
 using Schemata.Entity.Repository;
-using Schemata.Entity.Repository.Advisors;
 using Xunit;
 
 namespace Schemata.Entity.EntityFrameworkCore.Integration.Tests;
@@ -48,9 +50,7 @@ public class CommitFailureShould : IAsyncLifetime
                                               Name     = "duplicate",
                                               Age      = 1,
                                               Grade    = 1,
-                                          },
-                                          default,
-                                          new MutationOptions(IgnoreUniqueness: true));
+                                          });
 
                 await Assert.ThrowsAsync<AlreadyExistsException>(() => unit.CommitAsync());
             }
@@ -121,6 +121,67 @@ public class CommitFailureShould : IAsyncLifetime
 
         Assert.Equal(0, rolledBack);
         Assert.Equal(0, await fixture.FreshCountAsync("unknown"));
+    }
+
+    [Fact]
+    public async Task Failed_Save_In_Explicit_Transaction_Runs_Every_Rollback_Sink_And_Allows_Retry() {
+        using var fixture = new FaultFixture(SaveFailure.AfterSave);
+        var (repository, _, scope) = fixture.CreateScope();
+        var released = false;
+        using (scope) {
+            await using var unit = repository.Begin(IsolationLevel.Serializable);
+            unit.AddRollbackSink(() => throw new InvalidOperationException("first reset"));
+            unit.AddRollbackSink(() => released = true);
+            unit.AddRollbackSink(() => throw new InvalidOperationException("last reset"));
+            await repository.AddAsync(new Student { Name = "retry", FullName = "Retry" });
+
+            var failure = await Assert.ThrowsAsync<AggregateException>(() => unit.CommitAsync());
+            Assert.Collection(failure.InnerExceptions,
+                error => Assert.IsType<LostAcknowledgementException>(error),
+                error => Assert.Equal("first reset", error.Message),
+                error => Assert.Equal("last reset", error.Message));
+        }
+
+        Assert.True(released);
+        Assert.Equal(0, await fixture.FreshCountAsync("retry"));
+
+        fixture.Settings.Failure = SaveFailure.None;
+        var (retry, _, retryScope) = fixture.CreateScope();
+        using (retryScope) {
+            await retry.AddAsync(new Student { Name = "retry", FullName = "Retry" });
+            await retry.CommitAsync();
+        }
+
+        Assert.Equal(1, await fixture.FreshCountAsync("retry"));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Explicit_Commit_Acknowledgement_Loss_Or_Rollback_Failure_Does_Not_Release(bool failRollback) {
+        using var fixture = new FaultFixture(failRollback ? SaveFailure.AfterSave : SaveFailure.None);
+        fixture.Settings.FailRollback = failRollback;
+        fixture.Settings.FailCommitAcknowledgement = !failRollback;
+        var (repository, _, scope) = fixture.CreateScope();
+        var outcomes = 0;
+        using (scope) {
+            await using var unit = repository.Begin(IsolationLevel.Serializable);
+            unit.AddRollbackSink(() => outcomes++);
+            unit.AddCommitSink(0, _ => {
+                outcomes++;
+                return Task.CompletedTask;
+            });
+            await repository.AddAsync(new Student { Name = "explicit", FullName = "Explicit transaction" });
+
+            var failure = await Record.ExceptionAsync(() => unit.CommitAsync());
+            Assert.IsType<LostAcknowledgementException>(failure is AggregateException aggregate ? aggregate.InnerExceptions[0] : failure);
+            if (failRollback) {
+                Assert.Equal("rollback failed", Assert.IsType<AggregateException>(failure).InnerExceptions[1].Message);
+            }
+        }
+
+        Assert.Equal(0, outcomes);
+        Assert.Equal(failRollback ? 0 : 1, await fixture.FreshCountAsync("explicit"));
     }
 
     [Fact]
@@ -198,6 +259,26 @@ public class CommitFailureShould : IAsyncLifetime
     private sealed class SaveSettings
     {
         public SaveFailure Failure { get; set; }
+        public bool FailRollback { get; set; }
+        public bool FailCommitAcknowledgement { get; set; }
+    }
+
+    private sealed class TransactionFaults(SaveSettings settings) : DbTransactionInterceptor
+    {
+        public override Task TransactionCommittedAsync(DbTransaction transaction, TransactionEndEventData eventData,
+            CancellationToken cancellationToken = default) {
+            return settings.FailCommitAcknowledgement
+                ? Task.FromException(new LostAcknowledgementException())
+                : Task.CompletedTask;
+        }
+
+        public override ValueTask<InterceptionResult> TransactionRollingBackAsync(
+            DbTransaction transaction, TransactionEventData eventData, InterceptionResult result,
+            CancellationToken cancellationToken = default) {
+            return settings.FailRollback
+                ? ValueTask.FromException<InterceptionResult>(new InvalidOperationException("rollback failed"))
+                : ValueTask.FromResult(result);
+        }
     }
 
     private sealed class LostAcknowledgementException : Exception
@@ -241,6 +322,7 @@ public class CommitFailureShould : IAsyncLifetime
             services.AddSingleton(Settings);
             services.AddDbContextFactory<FaultDbContext>(options => options
                 .UseSqlite($"Data Source={_path}")
+                .AddInterceptors(new TransactionFaults(Settings))
                 .ReplaceService<IModelCustomizer, SchemataModelCustomizer>());
             services.AddRepository<Student, EfCoreRepository<FaultDbContext, Student>>();
             services.AddScoped<IUnitOfWork<FaultDbContext>, EfCoreUnitOfWork<FaultDbContext>>();

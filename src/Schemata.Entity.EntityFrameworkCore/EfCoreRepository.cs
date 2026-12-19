@@ -83,6 +83,12 @@ public class EfCoreRepository<TContext, TEntity>
 
     protected override IQueryable<TEntity> AsQueryable() { return DbSet.AsQueryable(); }
 
+    /// <inheritdoc />
+    protected override IQueryable<TResult> PrepareCacheFill<TResult>(IQueryable<TResult> query) {
+        // The outer projection lets EF apply no-tracking even when TResult is a value type.
+        return query.Select(result => new { Result = result }).AsNoTracking().Select(row => row.Result);
+    }
+
     public override async Task<MutationResult> AddAsync(TEntity entity, CancellationToken ct = default, MutationOptions options = default) {
         ct.ThrowIfCancellationRequested();
         ObjectDisposedException.ThrowIf(IsDisposed, this);

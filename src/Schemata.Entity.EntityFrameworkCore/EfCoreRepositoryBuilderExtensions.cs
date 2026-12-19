@@ -15,7 +15,7 @@ namespace Microsoft.AspNetCore.Builder;
 ///     Extension methods for <see cref="SchemataRepositoryBuilder" /> to configure Entity Framework Core as the
 ///     repository provider.
 /// </summary>
-public static class SchemataRepositoryBuilderExtensions
+public static class EfCoreRepositoryBuilderExtensions
 {
     /// <summary>
     ///     Registers an Entity Framework Core <see cref="DbContext" /> as the repository data provider.

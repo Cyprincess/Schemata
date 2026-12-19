@@ -17,7 +17,7 @@ count estimates and original-state reads also bypass this cache.
 | Result key composition | `src/Schemata.Entity.Cache/Extensions/QueryContextExtensions.cs` |
 | Provider identity hashing | `src/Schemata.Entity.Repository/QueryCacheKey.cs` |
 | `SchemataQueryCacheOptions`   | `src/Schemata.Entity.Cache/SchemataQueryCacheOptions.cs`                      |
-| `UseQueryCache` extension     | `src/Schemata.Entity.Cache/Extensions/SchemataRepositoryBuilderExtensions.cs` |
+| `UseQueryCache` extension     | `src/Schemata.Entity.Cache/Extensions/CacheRepositoryBuilderExtensions.cs` |
 
 ## The cache advisors
 

@@ -23,7 +23,7 @@ internal sealed class FirstAddCommitGate : IRepositoryAddAdvisor<SchemataPushSub
     /// <summary>Lets the parked add commit.</summary>
     public void Release() => _release.TrySetResult(true);
 
-    public int Order => AdviceAddUniqueness.DefaultOrder + 1;
+    public int Order => AdviceAddValidation.DefaultOrder + 1;
 
     public async Task<AdviseResult> AdviseAsync(
         AdviceContext                            ctx,

@@ -367,7 +367,6 @@ public class ResourceDryRunShould
             services.AddSingleton<IResourceCreateAdvisor<Entity, Request, Detail>, ApplyCreateName>();
             services.AddSingleton<IRepositoryAddAdvisor<Entity>, AdviceAddCanonicalName<Entity>>();
             services.AddSingleton<IRepositoryAddAdvisor<Entity>, AdviceAddValidation<Entity>>();
-            services.AddSingleton<IRepositoryAddAdvisor<Entity>, AdviceAddUniqueness<Entity>>();
             provider = services.BuildServiceProvider();
             Provider = provider;
         }

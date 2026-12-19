@@ -24,10 +24,7 @@ public class QueryCacheUnitOfWorkShould : IAsyncLifetime
     public async Task AddQueryRollback_DoesNotLeavePhantomCacheEntry() {
         var (repository, scope) = _fixture.CreateScopeWithRepository();
         using (scope) {
-            await repository.AddAsync(
-                new() { Uid = Guid.NewGuid(), Name = "Pending", FullName = "Pending" },
-                default,
-                new MutationOptions(IgnoreUniqueness: true));
+            await repository.AddAsync(new() { Uid = Guid.NewGuid(), Name = "Pending", FullName = "Pending" });
 
             Assert.NotNull(await repository.FirstOrDefaultAsync<Student>(null));
         }
@@ -43,10 +40,7 @@ public class QueryCacheUnitOfWorkShould : IAsyncLifetime
     public async Task CommitThenQuery_PopulatesAndServesCache() {
         var (repository, scope) = _fixture.CreateScopeWithRepository();
         using (scope) {
-            await repository.AddAsync(
-                new() { Uid = Guid.NewGuid(), Name = "Committed", FullName = "Committed" },
-                default,
-                new MutationOptions(IgnoreUniqueness: true));
+            await repository.AddAsync(new() { Uid = Guid.NewGuid(), Name = "Committed", FullName = "Committed" });
             await repository.CommitAsync();
         }
 

@@ -14,8 +14,8 @@ stays provider-agnostic.
 | `LinqToDbRepository<TContext,TEntity>` | `src/Schemata.Entity.LinqToDB/LinqToDbRepository.cs`                       |
 | `LinqToDbUnitOfWork<TContext>`         | `src/Schemata.Entity.LinqToDB/LinqToDbUnitOfWork.cs`                       |
 | `AddRepository` extension              | `src/Schemata.Entity.Repository/Extensions/ServiceCollectionExtensions.cs` |
-| EF Core source registration | `src/Schemata.Entity.EntityFrameworkCore/SchemataRepositoryBuilderExtensions.cs` |
-| LinqToDB source registration | `src/Schemata.Entity.LinqToDB/SchemataRepositoryBuilderExtensions.cs` |
+| EF Core source registration | `src/Schemata.Entity.EntityFrameworkCore/EfCoreRepositoryBuilderExtensions.cs` |
+| LinqToDB source registration | `src/Schemata.Entity.LinqToDB/LinqToDbRepositoryBuilderExtensions.cs` |
 | Binding identity | `src/Schemata.Entity.Repository/RepositoryBinding.cs` |
 
 ## Registration

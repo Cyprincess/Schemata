@@ -13,7 +13,7 @@ namespace Microsoft.AspNetCore.Builder;
 ///     Extension methods for <see cref="SchemataRepositoryBuilder" /> to enable query caching
 ///     together with commit-time eviction of updated and removed entities.
 /// </summary>
-public static class SchemataRepositoryBuilderExtensions
+public static class CacheRepositoryBuilderExtensions
 {
     /// <summary>
     ///     Registers the query, result, and committed-evict cache advisors together with

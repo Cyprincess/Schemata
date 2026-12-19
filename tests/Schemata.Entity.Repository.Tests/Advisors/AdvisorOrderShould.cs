@@ -26,7 +26,6 @@ public class AdvisorOrderShould
                 120_000_000,
                 121_000_000,
                 130_000_000,
-                160_000_000,
                 900_000_000,
             ],
             [
@@ -36,7 +35,6 @@ public class AdvisorOrderShould
                 AdviceAddCanonicalName.DefaultOrder,
                 AdviceAddOwner.DefaultOrder,
                 AdviceAddValidation.DefaultOrder,
-                AdviceAddUniqueness.DefaultOrder,
                 AdviceAddSoftDelete.DefaultOrder,
             ]);
     }
@@ -59,7 +57,6 @@ public class AdvisorOrderShould
             advisor => Assert.IsType<AdviceAddCanonicalName<AdvisorEntity>>(advisor),
             advisor => Assert.IsType<AdviceAddOwner<AdvisorEntity>>(advisor),
             advisor => Assert.IsType<AdviceAddValidation<AdvisorEntity>>(advisor),
-            advisor => Assert.IsType<AdviceAddUniqueness<AdvisorEntity>>(advisor),
             advisor => Assert.IsType<AdviceAddSoftDelete<AdvisorEntity>>(advisor));
 
         Assert.All(advisors.Zip(advisors.Skip(1)), pair => Assert.True(pair.First.Order < pair.Second.Order));

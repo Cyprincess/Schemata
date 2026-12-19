@@ -33,8 +33,10 @@ shows the service registration on a resource host.
 
 `IValidationAdvisor<T>` receives the operation, the request and a mutable list of
 `ErrorFieldViolation`. `ValidationHelper.ValidateAsync` creates a fresh list and runs the advisors
-in ascending `Order`. A `Block` becomes `ValidationException`; `Handle` stops the chain without
-throwing and the caller can continue.
+in ascending `Order`. A `Block` or a nonempty list on ordinary completion becomes
+`ValidationException`. `Handle` takes ownership of the result and ends validation without an
+automatic exception. Standalone `IValidationAdvisor<T>` collectors can reject the selected
+request even when FluentValidation or the terminal advisor is not registered.
 
 1. `AdviceValidation<T>` (100,000,000) resolves all `IValidator<T>` instances. It invokes each
    with a `ValidationContext<T>` containing the operation under `nameof(Operations)` in
@@ -78,7 +80,8 @@ stages, before idempotency and entity mapping. `WithoutCreateValidation()` and
 `WithoutUpdateValidation()` omit the respective request stage at registration time. The
 repository's add or update advisors can still validate the mapped entity separately, including
 on direct repository calls. `MutationOptions.IgnoreValidation` applies to a repository call,
-not to resource request validation.
+not to resource request validation. Both request DTO and repository entity validation use
+`ValidationHelper`; their advisors run against their own type and operation.
 
 When a resource DTO implements `IValidation` with `ValidateOnly = true`, the default handler
 runs the applicable live target, permission, freshness and mask checks and invokes the sorted

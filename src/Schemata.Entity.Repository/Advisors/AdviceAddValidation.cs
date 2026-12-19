@@ -1,11 +1,9 @@
-using System.Collections.Generic;
 using System.Threading;
 using System.Threading.Tasks;
 using Schemata.Abstractions.Advisors;
 using Schemata.Abstractions.Entities;
-using Schemata.Abstractions.Errors;
 using Schemata.Abstractions.Exceptions;
-using Schemata.Advice;
+using Schemata.Validation.Skeleton;
 using Schemata.Validation.Skeleton.Advisors;
 
 namespace Schemata.Entity.Repository.Advisors;
@@ -21,8 +19,7 @@ public static class AdviceAddValidation
 
 /// <summary>
 ///     Runs registered <see cref="IValidationAdvisor{TEntity}" /> advisors against the entity
-///     before it is added. Throws <see cref="ValidationException" /> if any advisor returns
-///     <see cref="AdviseResult.Block" />.
+///     before it is added. Throws <see cref="ValidationException" /> if validation fails.
 /// </summary>
 /// <typeparam name="TEntity">The entity type being added.</typeparam>
 /// <remarks>
@@ -35,29 +32,16 @@ public sealed class AdviceAddValidation<TEntity> : IRepositoryAddAdvisor<TEntity
 
     public int Order => AdviceAddValidation.DefaultOrder;
 
-    public async Task<AdviseResult> AdviseAsync(
+    public Task<AdviseResult> AdviseAsync(
         AdviceContext        ctx,
         IRepository<TEntity> repository,
         TEntity              entity,
         MutationOptions      options,
         CancellationToken    ct
     ) {
-        if (options.IgnoreValidation) {
-            return AdviseResult.Continue;
-        }
-
-        var errors = new List<ErrorFieldViolation>();
-        switch (await Advisor.For<IValidationAdvisor<TEntity>>()
-                             .RunAsync(ctx, Operations.Create, entity, errors, ct)) {
-            case AdviseResult.Block:
-                throw new ValidationException(errors);
-            case AdviseResult.Handle:
-            case AdviseResult.Continue:
-            default:
-                break;
-        }
-
-        return AdviseResult.Continue;
+        return options.IgnoreValidation
+            ? Task.FromResult(AdviseResult.Continue)
+            : ValidationHelper.ValidateAsync(ctx, entity, Operations.Create, ct);
     }
 
     #endregion

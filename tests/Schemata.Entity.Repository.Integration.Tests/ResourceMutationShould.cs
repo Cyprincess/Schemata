@@ -47,6 +47,24 @@ public class ResourceMutationShould
         Assert.NotNull(reloaded);
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Validation_Returns_The_Advisor_Outcome_Without_Publishing_A_Write(bool blocked) {
+        await using var host = await CreateHostAsync();
+        host.Recorder.BlockAdds = blocked;
+
+        using var scope = host.Root.CreateScope();
+        var mutation = scope.ServiceProvider.GetRequiredService<IResourceMutation<SchemataProcess>>();
+        var candidate = NewProcess();
+
+        Assert.Equal(blocked ? AdviseResult.Block : AdviseResult.Continue,
+            await mutation.ValidateAsync(candidate, Operations.Create));
+        Assert.NotNull(candidate.CanonicalName);
+        Assert.Equal(0, await CountProcessesAsync(host));
+        Assert.Empty(host.Recorder.Calls);
+    }
+
     [Fact]
     public async Task Create_ConsecutiveMutations_AreIndependentTransactions() {
         await using var host = await CreateHostAsync();
@@ -187,8 +205,7 @@ public class ResourceMutationShould
             var duplicate  = NewProcess();
             duplicate.Uid = seeded.Uid;
 
-            // Bypass the optimistic pre-check so the duplicate key reaches the saving boundary.
-            await repository.AddAsync(duplicate, default, new MutationOptions(IgnoreUniqueness: true));
+            await repository.AddAsync(duplicate);
             await Assert.ThrowsAsync<AlreadyExistsException>(() => repository.CommitAsync());
         }
 
