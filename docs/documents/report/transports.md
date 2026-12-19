@@ -34,6 +34,15 @@ Report and Snapshot services are in `Schemata.Report.Skeleton.Entities`. The def
 `OperationService` is in `Schemata.Scheduling.Skeleton.Entities`. Snapshot headers are read-only
 through the built-in transport registration. Chunk rows have no Report endpoint.
 
+## Inline result wire
+
+`ReportOperationResult` uses the shared Insight value model for inline response rows and
+schema. HTTP places the payload in the operation’s `response.output`; gRPC carries the output
+as a string containing JSON. The same projection applies to synchronous generation and
+completed scheduled generation. A persisted result instead identifies the snapshot to read.
+`ReportGrpcCustomMethodShould` compares both transports with direct Insight for exact scalar
+values and empty and nonempty row sets.
+
 ## Snapshot page wire
 
 HTTP uses `ReadSnapshotResponseConverter` to write `rows`, `schema`, and `next_page_token` when
@@ -58,7 +67,7 @@ The cited AIPs are approved. The classifications cover the mapped Report endpoin
 | AIP-132: List message naming and descriptor annotations | **Not applicable** to the native HTTP adapter. | **Partial**: generic Resource contracts supply the messages, without the recommended method-signature annotation. |
 | [AIP-136](https://google.aip.dev/136): custom method routing and names | **Enforced** for collection `POST :generate` and instance `GET :read`. | **Enforced** for the verb+noun method names. |
 | [AIP-158](https://google.aip.dev/158): bounded snapshot row pages and opaque token | **Enforced** for paged rows, optional token, and omission of the token on the final page of a completed snapshot. | **Enforced** for the equivalent unary page fields. |
-| AIP-158: accept explicit zero as default and honor changed page size | **Not implemented** for row reads: zero is rejected and a changed effective size invalidates the token. | **Not implemented**: same handler rule. |
+| AIP-158: reject negative sizes, accept zero as default, and honor a changed size | **Enforced** for row reads: omitted and zero sizes use the effective default and a changed size resumes at the saved position. | **Enforced**: same handler rule. |
 | AIP-158: token grants no authorization | **Enforced**: continuation does not skip registered request policy. | **Enforced**: same policy boundary, with identity taken from the server context. |
 | [AIP-151](https://google.aip.dev/151): return a trackable operation and expose polling | **Partial**: `generate` returns the framework envelope and Scheduling can expose a polling route. HTTP writes the result inside `response.output`, not as an `Any` mapping. | **Partial**: Scheduling maps a framework `OperationService`, not `google.longrunning.Operations`. |
 | AIP-151: use `google.longrunning.Operation` and declare `operation_info` | **Not implemented**: HTTP uses the framework envelope. The protobuf annotation is not applicable to HTTP itself. | **Not implemented**: the return type is a code-first framework message, without `google.longrunning.operation_info`. |

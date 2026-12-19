@@ -1,3 +1,4 @@
+#nullable enable
 using System;
 using System.Text.Json;
 using System.Threading;
@@ -40,14 +41,12 @@ public sealed class GenerateHandler<TReport, TSnapshot, TChunk>(
 
     public async Task<Operation> HandleAsync(GenerateReportRequest request, AdviceContext advice, CancellationToken ct = default) {
         ArgumentNullException.ThrowIfNull(request);
-        Validate(request);
-        var operationService = services.GetService<IOperationService>()
-                               ?? throw new FailedPreconditionException(ReportResources.REPORT_OPERATION_SERVICE_REQUIRED);
         var reportRequest = new ReportRequest {
             Name    = request.Name,
             Query   = request.Query,
             Persist = request.Persist,
         };
+        RunReportHandler<TReport, TSnapshot, TChunk>.Validate(reportRequest);
         if (!request.Sync) {
             var scheduler = services.GetService<IScheduler>()
                             ?? throw new FailedPreconditionException(ReportResources.REPORT_SCHEDULER_REQUIRED);
@@ -61,23 +60,13 @@ public sealed class GenerateHandler<TReport, TSnapshot, TChunk>(
             return OperationMapper.FromExecution(scheduled);
         }
 
+        var operationService = services.GetService<IOperationService>()
+                               ?? throw new FailedPreconditionException(ReportResources.REPORT_OPERATION_SERVICE_REQUIRED);
         return await operationService.ExecuteAsync(Verbs.Generate, async (operation, token) => {
             var result = await dispatcher.SendAsync<RunReportRequest, ReportResult>(
                 new(reportRequest, request.Principal) { Operation = operation.CanonicalName },
                 ReportConstants.Handlers.Default, token);
-            return JsonSerializer.Serialize(Output(result), SchemataJson.Default);
+            return ReportOperationResult.Serialize(result, services);
         }, ct);
-    }
-
-    private static ReportOperationOutput Output(ReportResult result) {
-        return string.IsNullOrWhiteSpace(result.Snapshot)
-            ? new() { Response = result.Response }
-            : new() { Snapshot = result.Snapshot };
-    }
-
-    private static void Validate(GenerateReportRequest request) {
-        if (string.IsNullOrWhiteSpace(request.Name) == (request.Query is null)) {
-            throw new InvalidArgumentException(ReportResources.REPORT_NAME_OR_QUERY_REQUIRED);
-        }
     }
 }

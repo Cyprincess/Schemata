@@ -105,13 +105,13 @@ public class ReportHttpIntegrationShould : IClassFixture<WebAppFactory>
     }
 
     [Fact]
-    public async Task Reject_Generate_Request_With_Both_Name_And_Query() {
+    public async Task Reject_Ephemeral_Generate_Request_With_Both_Name_And_Query() {
         using var client = _factory.CreateClient();
-        var response = await GenerateAsync(client, """
-            { "name": "dsl-records", "query": { "sources": [{ "alias": "record", "name": "source-records" }] }, "persist": true }
+        using var response = await GenerateAsync(client, """
+            { "name": "dsl-records", "query": { "sources": [{ "alias": "record", "name": "source-records" }] }, "persist": false }
             """);
 
-        Assert.True((int)response.StatusCode is >= 400 and < 500);
+        Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
     }
 
     private static async Task<string> CreateReportAsync(HttpClient client) {

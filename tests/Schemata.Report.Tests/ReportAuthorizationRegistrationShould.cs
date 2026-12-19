@@ -6,6 +6,7 @@ using System.Threading;
 using System.Threading.Tasks;
 using Moq;
 using Schemata.Abstractions.Resource;
+using static Schemata.Abstractions.SchemataConstants;
 using Schemata.Messaging.Skeleton.Advisors;
 using Schemata.Resource.Skeleton.Commands;
 using Schemata.Report.Foundation;
@@ -67,9 +68,9 @@ public sealed class ReportAuthorizationRegistrationShould
         using var scope = provider.CreateScope();
         var resolve = scope.ServiceProvider.GetRequiredService<Func<ResourceMethodRequest<SchemataReport, RunReportRequest, ReportResult>, ResourceTarget>>();
 
-        var actual = resolve(new(ReportOperations.Run, "reports/daily", new(new() { Name = "daily" }, null), null));
+        var actual = resolve(new(Verbs.Run, "reports/daily", new(new() { Name = "daily" }, null), null));
 
-        Assert.Equal(ReportOperations.Run, actual.Operation);
+        Assert.Equal(Verbs.Run, actual.Operation);
         Assert.Equal(typeof(SchemataReport), actual.Entity);
     }
 
@@ -88,9 +89,9 @@ public sealed class ReportAuthorizationRegistrationShould
         using var scope = provider.CreateScope();
         var resolve = scope.ServiceProvider.GetRequiredService<Func<ResourceMethodRequest<SchemataReport, GenerateReportRequest, Operation>, ResourceTarget>>();
 
-        var actual = resolve(new(ReportOperations.Generate, "reports/daily", new() { Name = "daily" }, null));
+        var actual = resolve(new(Verbs.Generate, "reports/daily", new() { Name = "daily" }, null));
 
-        Assert.Equal(ReportOperations.Generate, actual.Operation);
+        Assert.Equal(Verbs.Generate, actual.Operation);
         Assert.Equal(typeof(SchemataReport), actual.Entity);
     }
 
@@ -110,7 +111,7 @@ public sealed class ReportAuthorizationRegistrationShould
 
         var actual = resolve(new() { Name = "reports/daily/snapshots/latest" });
 
-        Assert.Equal(ReportOperations.Read, actual.Operation);
+        Assert.Equal(Verbs.Read, actual.Operation);
         Assert.Equal(typeof(SchemataReportSnapshot), actual.Entity);
     }
     [Fact]
@@ -118,7 +119,7 @@ public sealed class ReportAuthorizationRegistrationShould
         using var provider = new ServiceCollection().BuildServiceProvider();
         var resolver = new Mock<IPermissionResolver>(MockBehavior.Strict);
         var matcher  = new Mock<IPermissionMatcher>(MockBehavior.Strict);
-        var request  = new ResourceMethodRequest<SchemataReport, RunReportRequest, ReportResult>(ReportOperations.Run, "reports/daily", new(new() { Name = "daily" }, null), null);
+        var request  = new ResourceMethodRequest<SchemataReport, RunReportRequest, ReportResult>(Verbs.Run, "reports/daily", new(new() { Name = "daily" }, null), null);
         var authentication = new AuthenticationPipelineAdvisor<ResourceMethodRequest<SchemataReport, RunReportRequest, ReportResult>, ReportResult>(
             value => ResourceTarget.Instance(value.Verb, typeof(AnonymousReport), value.Name));
         var authorization = new AuthorizationPipelineAdvisor<ResourceMethodRequest<SchemataReport, RunReportRequest, ReportResult>, ReportResult>(
@@ -137,6 +138,6 @@ public sealed class ReportAuthorizationRegistrationShould
         matcher.VerifyNoOtherCalls();
     }
 
-    [Anonymous(ReportOperations.Run)]
+    [Anonymous(Verbs.Run)]
     private sealed class AnonymousReport : SchemataReport;
 }

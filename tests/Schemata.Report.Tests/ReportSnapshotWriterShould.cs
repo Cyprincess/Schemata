@@ -21,8 +21,6 @@ namespace Schemata.Report.Tests;
 [Trait("Layer", "Unit")]
 public sealed class ReportSnapshotWriterShould : IDisposable
 {
-    private static readonly ReportRegistration Registration = new(
-        typeof(SchemataReport), typeof(SchemataReportSnapshot), typeof(SchemataReportSnapshotChunk));
 
     private readonly Mock<IResourceMutation<SchemataReportSnapshot>>        _headers = new();
     private readonly Mock<IResourceMutation<SchemataReportSnapshotChunk>>  _chunks  = new();
@@ -68,7 +66,7 @@ public sealed class ReportSnapshotWriterShould : IDisposable
 
         var failure = await Assert.ThrowsAsync<InvalidOperationException>(
             () => Writer().WriteAsync(
-                null, ReportRunKind.ImmediatePersisted,
+                new() { Name = "daily" }, ReportRunKind.ImmediatePersisted,
                 static _ => throw new UnreachableException("materialize must not run before the Running transition"),
                 new AdviceContext(_provider)).AsTask());
 
@@ -86,7 +84,7 @@ public sealed class ReportSnapshotWriterShould : IDisposable
 
         await Assert.ThrowsAnyAsync<OperationCanceledException>(
             () => Writer().WriteAsync(
-                null, ReportRunKind.ImmediatePersisted,
+                new() { Name = "daily" }, ReportRunKind.ImmediatePersisted,
                 static _ => throw new UnreachableException("materialize must not run before the Running transition"),
                 new AdviceContext(_provider)).AsTask());
 
@@ -103,7 +101,7 @@ public sealed class ReportSnapshotWriterShould : IDisposable
 
         var failure = await Assert.ThrowsAsync<IOException>(
             () => Writer().WriteAsync(
-                null, ReportRunKind.ImmediatePersisted,
+                new() { Name = "daily" }, ReportRunKind.ImmediatePersisted,
                 static _ => throw new UnreachableException("materialize must not run before the header exists"),
                 new AdviceContext(_provider)).AsTask());
 
@@ -116,8 +114,8 @@ public sealed class ReportSnapshotWriterShould : IDisposable
     private ReportSnapshotWriter<SchemataReport, SchemataReportSnapshot, SchemataReportSnapshotChunk> Writer() {
         var options = Options.Create(new SchemataReportOptions { ChunkSize = 2 });
         var scopes  = _provider.GetRequiredService<IServiceScopeFactory>();
-        return new(scopes, Registration, options,
-            new ReportRetentionEnforcer<SchemataReportSnapshot, SchemataReportSnapshotChunk>(scopes, options, Registration));
+        return new(scopes, options,
+            new ReportRetentionEnforcer<SchemataReportSnapshot, SchemataReportSnapshotChunk>(scopes, options));
     }
 
     public void Dispose() {

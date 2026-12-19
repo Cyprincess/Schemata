@@ -58,11 +58,17 @@ public sealed class ReportRunningSchemaShould
         await using var factory = new WebAppFactory(services => {
             services.AddKeyedSingleton<ISourceDriver>("running-schema", driver.Object);
             services.Configure<SchemataInsightOptions>(options => options.Sources["running-schema"] = new("running-schema", new Dictionary<string, object?>()));
-            services.Configure<SchemataReportOptions>(options => options.ChunkSize = 1);
+            services.Configure<SchemataReportOptions>(options => {
+                options.ChunkSize = 1;
+                options.Definitions.Add(new() {
+                    Name = driver.Object.Name,
+                    Query = new() { Sources = [new() { Alias = "value", Name = driver.Object.Name }] },
+                });
+            });
         });
         using var scope = factory.Services.CreateScope();
         var run = scope.ServiceProvider.GetRequiredService<IReportService>().RunAsync(new() {
-            Persist = true, Query = new() { Sources = [new() { Alias = "value", Name = "running-schema" }] },
+            Name = "running-schema", Persist = true,
         }, ct: cancellation.Token).AsTask();
         try {
             await holding.Task.WaitAsync(cancellation.Token);
@@ -70,7 +76,7 @@ public sealed class ReportRunningSchemaShould
             using (var readerScope = factory.Services.CreateScope()) {
                 var store = readerScope.ServiceProvider.GetRequiredService<IReportSnapshotStore>();
                 var headers = new List<SchemataReportSnapshot>();
-                await foreach (var header in store.ListAsync("reports/inline", cancellation.Token)) headers.Add(header);
+                await foreach (var header in store.ListAsync("reports/running-schema", cancellation.Token)) headers.Add(header);
                 var running = Assert.Single(headers);
                 Assert.Equal(SnapshotState.Running, running.State);
                 snapshotName = running.CanonicalName!;
@@ -136,18 +142,24 @@ public sealed class ReportRunningSchemaShould
         await using var factory = new WebAppFactory(services => {
             services.AddKeyedSingleton<ISourceDriver>("schema-race", driver.Object);
             services.Configure<SchemataInsightOptions>(options => options.Sources["schema-race"] = new("schema-race", new Dictionary<string, object?>()));
-            services.Configure<SchemataReportOptions>(options => options.ChunkSize = 1);
+            services.Configure<SchemataReportOptions>(options => {
+                options.ChunkSize = 1;
+                options.Definitions.Add(new() {
+                    Name = driver.Object.Name,
+                    Query = new() { Sources = [new() { Alias = "value", Name = driver.Object.Name }] },
+                });
+            });
             services.AddKeyedSingleton<IReportSnapshotStore>(ReportConstants.Services.Selected, selected.Object);
         });
         persisted = new(factory.Services.GetRequiredService<IServiceScopeFactory>());
         using var scope = factory.Services.CreateScope();
         var run = scope.ServiceProvider.GetRequiredService<IReportService>().RunAsync(new() {
-            Persist = true, Query = new() { Sources = [new() { Alias = "value", Name = "schema-race" }] },
+            Name = "schema-race", Persist = true,
         }, ct: cancellation.Token).AsTask();
         try {
             await firstChunk.Task.WaitAsync(cancellation.Token);
             var headers = new List<SchemataReportSnapshot>();
-            await foreach (var header in persisted.ListAsync("reports/inline", cancellation.Token)) headers.Add(header);
+            await foreach (var header in persisted.ListAsync("reports/schema-race", cancellation.Token)) headers.Add(header);
             var snapshot = Assert.Single(headers).CanonicalName!;
             var read = Read(factory, snapshot, cancellation.Token, 2);
             await oldHeader.Task.WaitAsync(cancellation.Token);

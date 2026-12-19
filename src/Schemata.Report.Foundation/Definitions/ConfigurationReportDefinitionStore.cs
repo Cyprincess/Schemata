@@ -1,3 +1,4 @@
+#nullable enable
 using System;
 using System.Collections.Generic;
 using System.Runtime.CompilerServices;
@@ -59,9 +60,10 @@ public sealed class ConfigurationReportDefinitionStore : IReportDefinitionSource
     ) {
         await using var scope = _scopes.CreateAsyncScope();
         var serializerOptions = scope.ServiceProvider.GetRequiredService<IOptions<JsonSerializerOptions>>().Value;
+        var seen = new HashSet<string>(StringComparer.Ordinal);
         foreach (var registration in _options.Definitions) {
             ct.ThrowIfCancellationRequested();
-            if (registration.Periodic) {
+            if (seen.Add(registration.Name) && registration.Periodic) {
                 yield return ToReport(registration, serializerOptions);
             }
 

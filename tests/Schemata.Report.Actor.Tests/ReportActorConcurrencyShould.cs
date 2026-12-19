@@ -68,21 +68,12 @@ public class ReportActorConcurrencyShould
 
     [Trait("Layer", "Component")]
     [Fact]
-    public async Task Conflicting_Selection_Rejects_Before_Definition_Store_Construction_With_Actor() {
-        var services = new ServiceCollection();
-        services.AddLogging();
+    public void Conflicting_Selection_Rejects_Before_Installing_The_Second_Actor_Feature() {
         var builder = new SchemataBuilder(new ConfigurationBuilder().Build(), null!);
         builder.UseReport().UseActor();
-        builder.UseReport<ConflictingReport, SchemataReportSnapshot, SchemataReportSnapshotChunk>().UseActor();
-        builder.Invoke(services);
-        services.AddSingleton<IReportDefinitionStore>(_ => throw new InvalidOperationException("Definition store constructed before selection guard."));
-        await using var root = services.BuildServiceProvider();
-        await using var scope = root.CreateAsyncScope();
-        var dispatcher = scope.ServiceProvider.GetRequiredService<IRequestDispatcher>();
-        await Assert.ThrowsAsync<FailedPreconditionException>(() => dispatcher.SendAsync<RunReportRequest, ReportResult>(
-            new(new() { Name = "reports/daily", Persist = true }, null)));
-        await Assert.ThrowsAsync<FailedPreconditionException>(() => dispatcher.SendAsync<GenerateReportRequest, Schemata.Abstractions.Resource.Operation>(
-            new() { Name = "reports/daily", Persist = true, Sync = true }));
+
+        Assert.Throws<InvalidOperationException>(() =>
+            builder.UseReport<ConflictingReport, SchemataReportSnapshot, SchemataReportSnapshotChunk>().UseActor());
     }
 
     [CanonicalName("reports/{report}")]

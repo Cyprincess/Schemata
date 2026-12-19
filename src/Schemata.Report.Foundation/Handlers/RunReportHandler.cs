@@ -1,3 +1,4 @@
+#nullable enable
 using System;
 using System.Security.Claims;
 using System.Collections.Generic;
@@ -8,6 +9,7 @@ using Microsoft.Extensions.Options;
 using Schemata.Abstractions.Exceptions;
 using Schemata.Advice;
 using Schemata.Insight.Foundation.Execution;
+using Schemata.Insight.Foundation.Materialization;
 using Schemata.Insight.Foundation.Planning;
 using Schemata.Insight.Skeleton.Advisors;
 using Schemata.Insight.Skeleton.Models;
@@ -61,18 +63,18 @@ public sealed class RunReportHandler<TReport, TSnapshot, TChunk>(
 
         var rewrite = new InsightPlanContext(query, await plans.BuildAsync(query, ct));
         await Advisor.For<IInsightPlanAdvisor>().RunAsync(context, rewrite, ct);
-        if (!generation.Request.Persist) {
-            return await CollectInlineAsync(rewrite.Plan, query, generation.Principal, context, ct);
+        if (generation.Request.Persist && report is not null) {
+            return await writer.WriteAsync(
+                       report,
+                       request.Kind,
+                       token => executor.MaterializeAsync(rewrite.Plan, query, generation.Principal, context, ct: token),
+                       context,
+                       request.Operation,
+                       request.IsCancelled,
+                       ct);
         }
 
-        return await writer.WriteAsync(
-                   report,
-                   request.Kind,
-                   token => executor.MaterializeAsync(rewrite.Plan, query, generation.Principal, context, ct: token),
-                   context,
-                   request.Operation,
-                   request.IsCancelled,
-                   ct);
+        return await CollectInlineAsync(rewrite.Plan, query, generation.Principal, context, ct);
     }
 
     private async ValueTask<ReportResult> CollectInlineAsync(
@@ -86,33 +88,40 @@ public sealed class RunReportHandler<TReport, TSnapshot, TChunk>(
         var response = new QueryInsightResponse { Schema = materialized.Schema };
         await foreach (var row in materialized.Rows.WithCancellation(ct)) {
             if (response.Rows.Count >= _options.MaxInlineRows) {
-                throw new ReportException("INLINE_ROW_LIMIT", "Report exceeds MaxInlineRows; rerun with Persist=true.");
+                throw new ReportException("INLINE_ROW_LIMIT", "Report exceeds MaxInlineRows; specify an owning report and rerun with Persist=true.");
             }
 
             response.Rows.Add(row);
         }
 
         response.TotalSize = response.Rows.Count;
-        return new() { Response = response };
+        return new() { Response = SchemaBuilder.Complete(response) };
     }
 
     private async ValueTask<(SchemataReport? Report, QueryInsightRequest Query)> ResolveAsync(
         ReportRequest     request,
         CancellationToken ct
     ) {
-        if (!string.IsNullOrWhiteSpace(request.Name) && request.Query is null) {
-            var definition = await definitions.ResolveAsync(request.Name, ct);
-            return definition is not null
-                ? definition.Value
-                : throw new NotFoundException(
-                    ReportResources.REPORT_NOT_FOUND,
-                    new Dictionary<string, string?> { ["name"] = request.Name });
+        Validate(request);
+        if (!string.IsNullOrWhiteSpace(request.Name)) {
+            var definition = await definitions.ResolveAsync(request.Name, ct)
+                             ?? throw new NotFoundException(
+                                 ReportResources.REPORT_NOT_FOUND,
+                                 new Dictionary<string, string?> { ["name"] = request.Name });
+            return (definition.Report, request.Query ?? definition.Query);
         }
 
-        if (string.IsNullOrWhiteSpace(request.Name) && request.Query is not null) {
-            return (null, request.Query);
+        return (null, request.Query ?? throw new InvalidArgumentException(ReportResources.REPORT_NAME_OR_QUERY_REQUIRED));
+    }
+
+    internal static void Validate(ReportRequest request) {
+        var hasName = !string.IsNullOrWhiteSpace(request.Name);
+        if (request.Persist && !hasName) {
+            throw new InvalidArgumentException(ReportResources.REPORT_SNAPSHOT_OWNER_REQUIRED);
         }
 
-        throw new InvalidArgumentException(ReportResources.REPORT_NAME_OR_QUERY_REQUIRED);
+        if (!request.Persist && hasName == (request.Query is not null)) {
+            throw new InvalidArgumentException(ReportResources.REPORT_NAME_OR_QUERY_REQUIRED);
+        }
     }
 }

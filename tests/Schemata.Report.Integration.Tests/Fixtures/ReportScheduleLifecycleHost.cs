@@ -13,20 +13,23 @@ using Schemata.Abstractions.Entities;
 using Schemata.Entity.EntityFrameworkCore;
 using Schemata.Entity.Repository;
 using Schemata.Entity.Repository.Advisors;
+using Schemata.Insight.Foundation.Drivers;
 using Schemata.Report.Foundation;
 using Schemata.Report.Skeleton.Entities;
 using Schemata.Scheduling.Skeleton.Entities;
 
 namespace Schemata.Report.Integration.Tests.Fixtures;
 
-internal sealed class ReportScheduleLifecycleHost(WebApplication app, string path) : IAsyncDisposable
+internal sealed class ReportScheduleLifecycleHost(WebApplication app, string? ownedPath) : IAsyncDisposable
 {
     public IServiceProvider Services => app.Services;
 
     public ScheduleMutationControl Control => Services.GetRequiredService<ScheduleMutationControl>();
 
-    public static async Task<ReportScheduleLifecycleHost> CreateAsync(bool configured = false, Action<IServiceCollection>? configure = null) {
-        var path = Path.Combine(Path.GetTempPath(), $"report-schedule-{Guid.NewGuid():n}.db");
+    public static async Task<ReportScheduleLifecycleHost> CreateAsync(
+        bool configured = false, Action<IServiceCollection>? configure = null, string? databasePath = null
+    ) {
+        var path = databasePath ?? Path.Combine(Path.GetTempPath(), $"report-schedule-{Guid.NewGuid():n}.db");
         var builder = WebApplication.CreateBuilder(new WebApplicationOptions {
             ApplicationName = typeof(Program).Assembly.GetName().Name,
             Args = ["--urls", "http://127.0.0.1:0"],
@@ -52,7 +55,14 @@ internal sealed class ReportScheduleLifecycleHost(WebApplication app, string pat
             schema.UseScheduling();
             var reports = schema.UseReport<ScheduleReport, SchemataReportSnapshot, SchemataReportSnapshotChunk>();
             if (configured) {
-                reports.Define("configured", definition => definition.Periodic(interval: TimeSpan.FromDays(1)));
+                schema.Services.AddRepository<SourceRecord, EfCoreRepository<ScheduleDbContext, SourceRecord>>();
+                schema.Services.TryAddEnumerable(ServiceDescriptor.Scoped<IRepositoryAddAdvisor<SchemataReportSnapshot>, AdviceAddResourceName<SchemataReportSnapshot>>());
+                schema.Services.TryAddEnumerable(ServiceDescriptor.Scoped<IRepositoryAddAdvisor<SchemataReportSnapshotChunk>, AdviceAddResourceName<SchemataReportSnapshotChunk>>());
+                schema.UseInsight(insight => insight
+                    .AddRepositorySource<SourceRecord, SourceQuery>("configuration-source", record => new SourceQuery { Value = record.Value })
+                    .AddSourceDriver<RepositoryDriver>(RepositoryDriver.DriverName));
+                reports.Define("configured", definition => definition.From("configuration-source", "c").Periodic(interval: TimeSpan.FromDays(1)));
+                reports.Define("manual-configured", definition => definition.From("configuration-source", "c"));
             }
             reports.UseScheduling();
             schema.UseReport<ScheduleReport, SchemataReportSnapshot, SchemataReportSnapshotChunk>().UseScheduling();
@@ -60,10 +70,14 @@ internal sealed class ReportScheduleLifecycleHost(WebApplication app, string pat
         ReportTestResources.AddResourceTypeResolver(builder.Services, typeof(SchemataJob), typeof(SchemataJobExecution));
         configure?.Invoke(builder.Services);
         var app = builder.Build();
-        var host = new ReportScheduleLifecycleHost(app, path);
+        var host = new ReportScheduleLifecycleHost(app, databasePath is null ? path : null);
         try {
             await using (var scope = app.Services.CreateAsyncScope()) {
-                await scope.ServiceProvider.GetRequiredService<ScheduleDbContext>().Database.EnsureCreatedAsync();
+                var db = scope.ServiceProvider.GetRequiredService<ScheduleDbContext>();
+                if (await db.Database.EnsureCreatedAsync() && configured) {
+                    db.Add(new SourceRecord { Uid = Guid.NewGuid(), Name = "configured-row", Value = 7 });
+                    await db.SaveChangesAsync();
+                }
             }
             await app.StartAsync();
             return host;
@@ -82,7 +96,7 @@ internal sealed class ReportScheduleLifecycleHost(WebApplication app, string pat
             await app.StopAsync();
         } finally {
             await app.DisposeAsync();
-            File.Delete(path);
+            if (ownedPath is not null) File.Delete(ownedPath);
         }
     }
 }
@@ -108,6 +122,7 @@ public sealed class ScheduleReport : SchemataReport, ISoftDelete
 public sealed class ScheduleDbContext(DbContextOptions<ScheduleDbContext> options) : DbContext(options)
 {
     protected override void OnModelCreating(ModelBuilder builder) {
+        builder.Entity<SourceRecord>().HasKey(row => row.Uid);
         builder.Entity<ScheduleReport>(entity => {
             entity.HasKey(report => report.Uid);
             entity.OwnsOne(report => report.Retention);

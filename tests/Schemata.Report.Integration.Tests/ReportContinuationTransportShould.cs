@@ -63,6 +63,9 @@ public sealed class ReportContinuationTransportShould
         } while (token is not null);
         Assert.Equal(new[] { 1, 2, 3 }, values);
         Assert.NotNull(firstToken);
+        var resized = await ReadGrpc(fixture, new() { CanonicalName = "reports/A/snapshots/daily", PageSize = 0, PageToken = firstToken });
+        Assert.Equal(new long?[] { 2, 3 }, resized.Rows.Select(row => row.Fields["value"].IntValue));
+        Assert.True(string.IsNullOrEmpty(resized.NextPageToken));
         var grpcValues = new List<long?>();
         token = null;
         do {

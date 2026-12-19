@@ -138,7 +138,6 @@ public class DefaultReportServiceShould
                 sp => new ReportRetentionEnforcer<SchemataReportSnapshot, SchemataReportSnapshotChunk>(
                     sp.GetRequiredService<IServiceScopeFactory>(),
                     Options.Create(new SchemataReportOptions()),
-                    new ReportRegistration(typeof(SchemataReport), typeof(SchemataReportSnapshot), typeof(SchemataReportSnapshotChunk)),
                     new ThrowingClock())));
         var service = provider.GetRequiredService<IReportService>();
 

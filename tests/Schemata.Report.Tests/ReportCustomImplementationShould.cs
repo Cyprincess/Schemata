@@ -34,32 +34,28 @@ public class ReportCustomImplementationShould
 
     [Trait("Layer", "Component")]
     [Fact]
-    public async Task Conflicting_Selection_Rejects_Custom_Service_Before_Construction() {
+    public void Conflicting_Selection_Rejects_Custom_Service_Before_Construction() {
         var services = new ServiceCollection();
         var options = new SchemataOptions();
         new SchemataReportBuilder<SchemataReport, SchemataReportSnapshot, SchemataReportSnapshotChunk>(options, services)
             .UseService<FirstService>();
         services.AddSchemataReport<SchemataReport, SchemataReportSnapshot, SchemataReportSnapshotChunk>(options);
-        services.AddSchemataReport<OtherReport, SchemataReportSnapshot, SchemataReportSnapshotChunk>(options);
-        using var provider = services.BuildServiceProvider();
 
-        await Assert.ThrowsAsync<FailedPreconditionException>(() => provider.GetRequiredService<IReportService>()
-            .RunAsync(new() { Name = "reports/daily" }).AsTask());
+        Assert.Throws<InvalidOperationException>(() =>
+            services.AddSchemataReport<OtherReport, SchemataReportSnapshot, SchemataReportSnapshotChunk>(options));
     }
 
     [Trait("Layer", "Component")]
     [Fact]
-    public async Task Conflicting_Selection_Rejects_Custom_Store_Before_Construction() {
+    public void Conflicting_Selection_Rejects_Custom_Store_Before_Construction() {
         var services = new ServiceCollection();
         var options = new SchemataOptions();
         new SchemataReportBuilder<SchemataReport, SchemataReportSnapshot, SchemataReportSnapshotChunk>(options, services)
             .UseSnapshotStore<ThrowingStore>();
         services.AddSchemataReport<SchemataReport, SchemataReportSnapshot, SchemataReportSnapshotChunk>(options);
-        services.AddSchemataReport<OtherReport, SchemataReportSnapshot, SchemataReportSnapshotChunk>(options);
-        using var provider = services.BuildServiceProvider();
 
-        await Assert.ThrowsAsync<FailedPreconditionException>(() => provider.GetRequiredService<IReportSnapshotStore>()
-            .GetAsync("reports/daily/snapshots/current").AsTask());
+        Assert.Throws<InvalidOperationException>(() =>
+            services.AddSchemataReport<OtherReport, SchemataReportSnapshot, SchemataReportSnapshotChunk>(options));
     }
 
     [Trait("Layer", "Component")]

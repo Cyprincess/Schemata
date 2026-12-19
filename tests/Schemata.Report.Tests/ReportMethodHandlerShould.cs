@@ -2,6 +2,7 @@
 // PipelineHandler is a pipeline seam participant exercised through ResourceMethodOperationHandler.
 using System;
 using System.Collections.Generic;
+using System.Globalization;
 using System.Linq;
 using System.Text.Json;
 using System.Threading;
@@ -39,7 +40,7 @@ namespace Schemata.Report.Tests;
 public class ReportMethodHandlerShould
 {
     [Fact]
-    public async Task Generate_Sync_Persisted_Sets_Snapshot_Operation_To_Terminal_Row() {
+    public async Task Generate_Sync_Persisted_Uses_Operations_And_Host_Json_Without_Resolving_Scheduler() {
         var state      = new ReportPersistenceState();
         var driver     = ReportTestHost.CreateDriver(ReportTestRows.Create(1));
         var principal  = new System.Security.Claims.ClaimsPrincipal(new System.Security.Claims.ClaimsIdentity("test"));
@@ -57,7 +58,9 @@ public class ReportMethodHandlerShould
             state,
             configure: services => {
                 services.AddSingleton(operations.Object);
-                services.AddScoped<GenerateHandler<SchemataReport, SchemataReportSnapshot, SchemataReportSnapshotChunk>>();
+                services.AddScoped<IScheduler>(_ => throw new InvalidOperationException("Synchronous generation resolved the scheduler."));
+                services.Configure<JsonSerializerOptions>(json =>
+                    json.PropertyNamingPolicy = JsonNamingPolicy.SnakeCaseUpper);
             });
         using var scope = provider.CreateScope();
         var handler = scope.ServiceProvider.GetRequiredService<GenerateHandler<SchemataReport, SchemataReportSnapshot, SchemataReportSnapshotChunk>>();
@@ -69,9 +72,8 @@ public class ReportMethodHandlerShould
         var snapshot = Assert.Single(state.Snapshots);
         Assert.Equal("operations/consumer-inline", snapshot.Operation);
         Assert.NotNull(output);
-        var terminal = JsonSerializer.Deserialize<ReportOperationOutput>(output!, SchemataJson.Default);
-        Assert.NotNull(terminal);
-        Assert.Equal(snapshot.CanonicalName, terminal.Snapshot);
+        using var terminal = JsonDocument.Parse(output);
+        Assert.Equal(snapshot.CanonicalName, terminal.RootElement.GetProperty("SNAPSHOT").GetString());
         operations.Verify(service => service.ExecuteAsync(
             "generate", It.IsAny<Func<Operation, CancellationToken, ValueTask<string?>>>(), It.IsAny<CancellationToken>()), Times.Once);
         driver.Verify(value => value.ExecuteAsync(
@@ -107,6 +109,7 @@ public class ReportMethodHandlerShould
         var replayed = Assert.IsType<ReportRequest>(
             JsonSerializer.Deserialize<ReportRequest>(context.ArgsJson!, SchemataJson.Default));
         Assert.True(replayed.Persist);
+        Assert.Equal(ReportTestHost.TestReportName, replayed.Name);
         Assert.NotNull(replayed.Query);
         var source = Assert.Single(replayed.Query!.Sources);
         Assert.Equal(("r", "rows"), (source.Alias, source.Name));
@@ -250,11 +253,16 @@ public class ReportMethodHandlerShould
             new Schemata.Messaging.Skeleton.Runtime.InProcessRequestDispatcher(services),
             services);
 
-        var exception = await Assert.ThrowsAsync<FailedPreconditionException>(async () => {
-            await handler.HandleAsync(GenerateRequest(sync: true), Advice(), default);
-        });
+        var previous = CultureInfo.CurrentUICulture;
+        try {
+            CultureInfo.CurrentUICulture = CultureInfo.InvariantCulture;
+            var exception = await Assert.ThrowsAsync<FailedPreconditionException>(() =>
+                handler.HandleAsync(GenerateRequest(sync: true), Advice(), default));
 
-        Assert.Equal("Report generation requires an operation service.", exception.Message);
+            Assert.Equal("Report generation requires an operation service.", exception.Message);
+        } finally {
+            CultureInfo.CurrentUICulture = previous;
+        }
     }
 
     [Fact]
@@ -266,9 +274,10 @@ public class ReportMethodHandlerShould
         var registry   = new Schemata.Core.Building.ResourceRegistry();
         registry.Add(new ResourceAttribute(typeof(SchemataReport)), ReportResourceRegistration<SchemataReport, SchemataReportSnapshot, SchemataReportSnapshotChunk>.ReportMethods);
         collection.AddSingleton(registry);
-        collection.AddSingleton<IRequestHandler<GenerateReportRequest, Operation>>(handler);
+        collection.AddInProcessRequestDispatcher();
+        collection.AddKeyedSingleton<IRequestHandler<GenerateReportRequest, Operation>>((typeof(SchemataReport), "generate"), handler);
         collection.AddSingleton(sp => new ResourceMethodOperationHandler<SchemataReport, GenerateReportRequest, Operation>(
-            sp.GetRequiredService<IRepository<SchemataReport>>(), sp, new InProcessRequestDispatcher(sp)));
+            sp.GetRequiredService<IRepository<SchemataReport>>(), sp, sp.GetRequiredService<InProcessRequestDispatcher>()));
         collection.AddSingleton<
             IRequestHandler<ResourceMethodRequest<SchemataReport, GenerateReportRequest, Operation>, Operation>,
             ResourceMethodDispatchHandler<SchemataReport, GenerateReportRequest, Operation>>();
@@ -283,6 +292,7 @@ public class ReportMethodHandlerShould
 
     private static GenerateReportRequest GenerateRequest(bool persist = false, bool sync = false) {
         return new() {
+            Name    = persist ? ReportTestHost.TestReportName : null,
             Persist = persist,
             Sync    = sync,
             Query   = new() { Sources = [new() { Alias = "r", Name = "rows" }] },

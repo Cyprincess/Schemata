@@ -3,6 +3,7 @@ using System.Security.Claims;
 using System.Threading;
 using System.Threading.Tasks;
 using Schemata.Abstractions.Resource;
+using static Schemata.Abstractions.SchemataConstants;
 using Schemata.Messaging.Skeleton;
 using Schemata.Resource.Skeleton.Commands;
 using Schemata.Report.Foundation.Commands;
@@ -25,7 +26,7 @@ public sealed class DefaultReportService<TReport, TSnapshot, TChunk>(IRequestDis
     ) {
         ArgumentNullException.ThrowIfNull(request);
         return new(dispatcher.SendAsync<ResourceMethodRequest<TReport, RunReportRequest, ReportResult>, ReportResult>(
-            new(ReportOperations.Run, request.Name, new(request, principal), principal), ct));
+            new(Verbs.Run, request.Name, new(request, principal), principal), ct));
     }
 
     public ValueTask<Operation> GenerateAsync(
@@ -39,6 +40,6 @@ public sealed class DefaultReportService<TReport, TSnapshot, TChunk>(IRequestDis
             Persist = request.Persist,
         };
         return new(dispatcher.SendAsync<ResourceMethodRequest<TReport, GenerateReportRequest, Operation>, Operation>(
-            new(ReportOperations.Generate, request.Name, command, null), ct));
+            new(Verbs.Generate, request.Name, command, null), ct));
     }
 }

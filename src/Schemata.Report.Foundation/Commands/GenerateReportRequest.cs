@@ -1,3 +1,4 @@
+#nullable enable
 using System.Security.Claims;
 using System.Text.Json.Serialization;
 using Schemata.Abstractions.Resource;
@@ -8,13 +9,13 @@ namespace Schemata.Report.Foundation.Commands;
 
 public sealed class GenerateReportRequest : ICommand<Operation>, IRequestPrincipal, IReportScoped
 {
-    /// <summary>Named report definition to generate; mutually exclusive with <see cref="Query" />.</summary>
+    /// <summary>Report definition to generate, or the report that owns the snapshot of an ad hoc query.</summary>
     public string? Name { get; set; }
 
-    /// <summary>Inline query to generate; mutually exclusive with <see cref="Name" />.</summary>
+    /// <summary>Ad hoc query to generate. A persisted query requires an owning report in <see cref="Name" />.</summary>
     public QueryInsightRequest? Query { get; set; }
 
-    /// <summary>Whether the generated result is persisted as a report snapshot.</summary>
+    /// <summary>Persists the result as a snapshot under the report identified by <see cref="Name" />.</summary>
     public bool Persist { get; set; }
 
     /// <summary>Whether generation runs inline and returns a terminal operation.</summary>

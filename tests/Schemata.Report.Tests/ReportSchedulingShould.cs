@@ -141,7 +141,7 @@ public class ReportSchedulingShould
         var scheduler = CreateScheduler();
         scheduler.Setup(value => value.UnscheduleAsync("jobs/consumer-weekly", It.IsAny<CancellationToken>()))
                  .Returns(Task.CompletedTask);
-        var advisor = new AdviceReportScheduleSync<SchemataReport, SchemataJob, SchemataJobExecution>(scheduler.Object, StoredJob());
+        var advisor = new AdviceReportScheduleSync<SchemataReport, SchemataJob, SchemataJobExecution>(scheduler.Object, StoredJob(), CreateDefinitionStore().Object);
 
         var callback = advisor.Prepare(PeriodicReport("daily", "0 6 * * *"), Operations.Update);
 
@@ -157,7 +157,7 @@ public class ReportSchedulingShould
         var scheduler = CreateScheduler();
         scheduler.Setup(value => value.UnscheduleAsync("jobs/consumer-weekly", It.IsAny<CancellationToken>()))
                  .Returns(Task.CompletedTask);
-        var advisor = new AdviceReportScheduleSync<SchemataReport, SchemataJob, SchemataJobExecution>(scheduler.Object, StoredJob());
+        var advisor = new AdviceReportScheduleSync<SchemataReport, SchemataJob, SchemataJobExecution>(scheduler.Object, StoredJob(), CreateDefinitionStore().Object);
 
         var callback = advisor.Prepare(PeriodicReport("daily", "0 0 * * *"), Operations.Delete);
 
@@ -177,7 +177,7 @@ public class ReportSchedulingShould
     [Fact]
     public async Task Creation_Arms_Active_Periodic_Report() {
         var scheduler = CreateScheduler();
-        var advisor = new AdviceReportScheduleSync<SchemataReport, SchemataJob, SchemataJobExecution>(scheduler.Object, StoredJob());
+        var advisor = new AdviceReportScheduleSync<SchemataReport, SchemataJob, SchemataJobExecution>(scheduler.Object, StoredJob(), CreateDefinitionStore().Object);
 
         var callback = advisor.Prepare(PeriodicReport("daily", "0 6 * * *"), Operations.Create);
 
@@ -191,7 +191,7 @@ public class ReportSchedulingShould
     [Trait("Layer", "Unit")]
     [Fact]
     public void Creation_Of_Non_Periodic_Report_Prepares_No_Callback() {
-        var advisor = new AdviceReportScheduleSync<SchemataReport, SchemataJob, SchemataJobExecution>(CreateScheduler().Object, StoredJob());
+        var advisor = new AdviceReportScheduleSync<SchemataReport, SchemataJob, SchemataJobExecution>(CreateScheduler().Object, StoredJob(), CreateDefinitionStore().Object);
 
         var callback = advisor.Prepare(new SchemataReport { Name = "manual", Periodic = false }, Operations.Create);
 
@@ -204,7 +204,7 @@ public class ReportSchedulingShould
         var scheduler = CreateScheduler();
         scheduler.Setup(value => value.UnscheduleAsync("jobs/consumer-weekly", It.IsAny<CancellationToken>()))
                  .Returns(Task.CompletedTask);
-        var advisor = new AdviceReportScheduleSync<SchemataReport, SchemataJob, SchemataJobExecution>(scheduler.Object, StoredJob());
+        var advisor = new AdviceReportScheduleSync<SchemataReport, SchemataJob, SchemataJobExecution>(scheduler.Object, StoredJob(), CreateDefinitionStore().Object);
 
         var callback = advisor.Prepare(new SchemataReport { Name = "daily", Periodic = false }, Operations.Update);
 
@@ -240,8 +240,7 @@ public class ReportSchedulingShould
             });
         var job = new ReportGenerationJob<SchemataReport, SchemataReportSnapshot, SchemataReportSnapshotChunk>(
             provider.GetRequiredService<Schemata.Messaging.Skeleton.IMessageExecutionScopeFactory>(),
-            provider.GetRequiredService<Microsoft.Extensions.Options.IOptions<SchemataReportOptions>>(),
-            new(typeof(SchemataReport), typeof(SchemataReportSnapshot), typeof(SchemataReportSnapshotChunk)));
+            provider.GetRequiredService<Microsoft.Extensions.Options.IOptions<SchemataReportOptions>>());
 
         await job.ExecuteAsync(new() {
             Variables = new Dictionary<string, string?> { ["report"] = "daily" },
@@ -270,7 +269,7 @@ public class ReportSchedulingShould
     [Fact]
     public async Task Prepared_Update_Preserves_Configuration_Before_Later_Entity_Mutation() {
         var scheduler = CreateScheduler();
-        var advisor = new AdviceReportScheduleSync<SchemataReport, SchemataJob, SchemataJobExecution>(scheduler.Object, StoredJob());
+        var advisor = new AdviceReportScheduleSync<SchemataReport, SchemataJob, SchemataJobExecution>(scheduler.Object, StoredJob(), CreateDefinitionStore().Object);
         var report = PeriodicReport("daily", "0 6 * * *");
         report.CanonicalName = "reports/daily";
 
@@ -310,7 +309,7 @@ public class ReportSchedulingShould
     [InlineData(Operations.Create)]
     [InlineData(Operations.Undelete)]
     public void Inactive_Periodic_Definition_Prepares_No_Arm_Callback(Operations operation) {
-        var advisor = new AdviceReportScheduleSync<DeletedReport, SchemataJob, SchemataJobExecution>(CreateScheduler().Object, StoredJob());
+        var advisor = new AdviceReportScheduleSync<DeletedReport, SchemataJob, SchemataJobExecution>(CreateScheduler().Object, StoredJob(), CreateDefinitionStore().Object);
 
         var callback = advisor.Prepare(new DeletedReport {
             Name = "daily", CanonicalName = "reports/daily", Periodic = true,

@@ -107,7 +107,7 @@ public class ReportServiceIntegrationShould : IClassFixture<WebAppFactory>
         Assert.Equal(HttpStatusCode.PreconditionFailed, sync.StatusCode);
         Assert.Equal(HttpStatusCode.PreconditionFailed, asynchronous.StatusCode);
         Assert.Contains("operation service", await sync.Content.ReadAsStringAsync(), StringComparison.OrdinalIgnoreCase);
-        Assert.Contains("operation service", await asynchronous.Content.ReadAsStringAsync(), StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("scheduler", await asynchronous.Content.ReadAsStringAsync(), StringComparison.OrdinalIgnoreCase);
     }
 
     private static async Task<string> TriggerAsync(IScheduler scheduler, IOperationService operations) {

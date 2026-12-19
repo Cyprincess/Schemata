@@ -43,10 +43,13 @@ public static class SchemataBuilderExtensions
         where TReport : SchemataReport, new()
         where TSnapshot : SchemataReportSnapshot, new()
         where TChunk : SchemataReportSnapshotChunk, new() {
-        configure ??= _ => { };
-        builder.Configure(configure);
+        var report = builder.Options.Get<ReportRegistration>(ReportRegistration.SelectionKey)?.Builder
+            as SchemataReportBuilder<TReport, TSnapshot, TChunk> ?? new(builder.Options, builder.Services);
+        if (configure is not null) {
+            builder.Configure(configure);
+        }
         builder.AddFeature<SchemataReportFeature<TReport, TSnapshot, TChunk>>();
 
-        return new(builder.Options, builder.Services);
+        return report;
     }
 }

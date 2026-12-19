@@ -97,13 +97,29 @@ public sealed class ReportActorIdentityShould
     [Fact]
     public async Task Synchronous_Generation_Preserves_Run_Command_Denial_Before_Snapshot_Writes() {
         var principal = new ClaimsPrincipal(new ClaimsIdentity("report-consumer"));
+        AdviceContext? generateContext = null;
+        AdviceContext? runContext = null;
+        var outer = new Mock<IRequestPipelineAdvisor<GenerateReportRequest, Operation>>(MockBehavior.Strict);
+        outer.SetupGet(advisor => advisor.Order).Returns(100);
+        outer.Setup(advisor => advisor.AdviseAsync(
+                It.IsAny<AdviceContext>(), It.Is<GenerateReportRequest>(request => request.Principal == principal),
+                It.IsAny<RequestHandlerContinuation<Operation>>(), It.IsAny<CancellationToken>()))
+            .Returns((AdviceContext context, GenerateReportRequest _, RequestHandlerContinuation<Operation> next, CancellationToken ct) => {
+                generateContext = context;
+                return next(ct);
+            });
         var denial = new Mock<IRequestPipelineAdvisor<RunReportRequest, ReportResult>>(MockBehavior.Strict);
         denial.SetupGet(advisor => advisor.Order).Returns(100);
         denial.Setup(advisor => advisor.AdviseAsync(
             It.IsAny<AdviceContext>(), It.Is<RunReportRequest>(request => request.Principal == principal),
             It.IsAny<RequestHandlerContinuation<ReportResult>>(), It.IsAny<CancellationToken>()))
+            .Callback((AdviceContext context, RunReportRequest _, RequestHandlerContinuation<ReportResult> _, CancellationToken _) =>
+                runContext = context)
             .ThrowsAsync(new PermissionDeniedException());
-        var fixture = await ReportActorIdentityFixture.CreateAsync(services => services.AddSingleton(denial.Object));
+        var fixture = await ReportActorIdentityFixture.CreateAsync(services => {
+            services.AddSingleton(outer.Object);
+            services.AddSingleton(denial.Object);
+        });
         await fixture.ExecuteAsync(async () => {
             await using var scope = fixture.Services.CreateAsyncScope();
             var operation = await scope.ServiceProvider.GetRequiredService<IRequestDispatcher>()
@@ -117,6 +133,12 @@ public sealed class ReportActorIdentityShould
             var execution = await scope.ServiceProvider.GetRequiredService<ReportActorIdentityDbContext>()
                 .Set<SchemataJobExecution>().AsNoTracking().SingleAsync(row => row.CanonicalName == operation.CanonicalName);
             Assert.Equal(ExecutionState.Failed, execution.State);
+            Assert.NotNull(generateContext);
+            Assert.NotNull(runContext);
+            Assert.NotSame(generateContext, runContext);
+            outer.Verify(advisor => advisor.AdviseAsync(
+                It.IsAny<AdviceContext>(), It.Is<GenerateReportRequest>(request => request.Principal == principal),
+                It.IsAny<RequestHandlerContinuation<Operation>>(), It.IsAny<CancellationToken>()), Times.Once);
             denial.Verify(advisor => advisor.AdviseAsync(
                 It.IsAny<AdviceContext>(), It.Is<RunReportRequest>(request => request.Principal == principal),
                 It.IsAny<RequestHandlerContinuation<ReportResult>>(), It.IsAny<CancellationToken>()), Times.Once);

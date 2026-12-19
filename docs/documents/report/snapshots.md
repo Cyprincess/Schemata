@@ -66,15 +66,15 @@ processes them. The reads span separate scopes rather than a database snapshot t
 
 | Property | Behavior |
 | --- | --- |
-| `ReadSnapshotRequest.PageSize` | Uses 1000 when absent, rejects zero or a negative value, and clamps values above `MaxReadPageSize`. A nonpositive configured maximum falls back to 1000. |
-| `ReadSnapshotRequest.PageToken` | Opaque cursor carrying a chunk index and row offset, bound to the complete name, snapshot UID, effective page size, and caller. |
+| `ReadSnapshotRequest.PageSize` | Uses 1000 when absent or zero, rejects a negative value, and clamps to `MaxReadPageSize`. A nonpositive configured maximum falls back to 1000. |
+| `ReadSnapshotRequest.PageToken` | Opaque cursor carrying a chunk index and row offset, bound to the complete name, snapshot UID, and caller. |
 | `ReadSnapshotResponse.Rows` | Rows decoded from the chunks needed to fill the page. |
 | `ReadSnapshotResponse.NextPageToken` | Set on a full page if another chunk may contain unread data or unread data remains in the current chunk. Unset on the final page of a completed snapshot. |
 
 ### Continuation tokens
 
-Send the token back unchanged with the same effective page size. Sizes above the configured
-maximum can share the same effective size. The handler reads the current header before decoding
+Send the token back unchanged. The page size can change without changing the saved chunk
+and row offset. The handler reads the current header before decoding
 the token so a snapshot recreated under the same name with a different UID rejects the old token
 before any chunk read. When the name has no header, the initial lookup returns not found.
 Malformed or mismatched tokens and invalid positions return `INVALID_ARGUMENT`; checks that

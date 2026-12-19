@@ -21,8 +21,7 @@ var options = new WebApplicationOptions { Args = args };
 var builder = WebApplication.CreateBuilder(options);
 var dbPath = builder.Configuration["ReportDatabasePath"]
           ?? Path.Combine(Path.GetTempPath(), $"report-integration-{Guid.NewGuid():n}.db");
-var useScheduling = !string.Equals(builder.Environment.EnvironmentName, "WithoutScheduling", StringComparison.Ordinal)
-                 && !string.Equals(builder.Environment.EnvironmentName, "ConflictingReport", StringComparison.Ordinal);
+var useScheduling = !string.Equals(builder.Environment.EnvironmentName, "WithoutScheduling", StringComparison.Ordinal);
 var typedSequence = new List<decimal?> { null, 7922816251426433759354395033.5m };
 var typedMap = new Dictionary<string, decimal?> { { "ExactKey", 7922816251426433759354395033.5m } };
 var typedEmptyMap = new Dictionary<string, int>();
@@ -66,17 +65,13 @@ builder.UseSchemata(schema => {
             Offset = new DateTimeOffset(2026, 10, 2, 3, 4, 5, TimeSpan.FromHours(5.5)),
         });
         insight.AddSourceDriver<RepositoryDriver>(RepositoryDriver.DriverName);
-    });
+    }).MapHttp().MapGrpc();
     if (useScheduling) {
         schema.Services.AddSchemataSchedulingRepositoryStore();
         schema.UseScheduling().MapHttp().MapGrpc();
     }
     schema.UseResource().MapHttp().MapGrpc();
     var reports = schema.UseReport();
-    if (builder.Environment.EnvironmentName is "ConflictingReport" or "ConflictingReportScheduling") {
-        var conflicting = schema.UseReport<ConflictingReport, SchemataReportSnapshot, SchemataReportSnapshotChunk>();
-        if (useScheduling) conflicting.UseScheduling();
-    }
     reports.Define("dsl-records", definition => definition
         .From("source-records", "record")
         .Select("value"));

@@ -1,3 +1,4 @@
+#nullable enable
 using System;
 using System.Runtime.ExceptionServices;
 using System.Text.Json;
@@ -23,16 +24,15 @@ namespace Schemata.Report.Foundation.Jobs;
 /// <typeparam name="TChunk">Persisted snapshot-chunk entity type.</typeparam>
 [ScheduledJob("schemata.report.generate")]
 public sealed class ReportGenerationJob<TReport, TSnapshot, TChunk>(
-    IMessageExecutionScopeFactory  scopes,
-    IOptions<SchemataReportOptions> options,
-    ReportRegistration             registration
+    IMessageExecutionScopeFactory   scopes,
+    IOptions<SchemataReportOptions>  options
 ) : IScheduledJob
     where TReport : SchemataReport, new()
     where TSnapshot : SchemataReportSnapshot, new()
     where TChunk : SchemataReportSnapshotChunk, new()
 {
     public async Task ExecuteAsync(JobContext context, CancellationToken ct) {
-        registration.EnsureSingleTriple<TReport>();
+
         var message = new MessageContext(context.Execution?.MessageContext ?? new());
         var scope = await scopes.CreateAsync(message, ct);
         Exception? failure = null;
@@ -53,7 +53,11 @@ public sealed class ReportGenerationJob<TReport, TSnapshot, TChunk>(
             };
             var result = await dispatcher.SendAsync<RunReportRequest, ReportResult>(runRequest, ct);
             if (context.Execution is { } scheduled) {
-                scheduled.Output = JsonSerializer.Serialize(Output(result), serializerOptions);
+                if (string.IsNullOrWhiteSpace(result.Snapshot) && result.Response.Rows.Count > options.Value.MaxInlineRows) {
+                    throw new ReportException("INLINE_ROW_LIMIT", "Report exceeds MaxInlineRows; rerun with Persist=true.");
+                }
+
+                scheduled.Output = ReportOperationResult.Serialize(result, scope.Services);
             }
         } catch (Exception error) {
             failure = error;
@@ -66,18 +70,6 @@ public sealed class ReportGenerationJob<TReport, TSnapshot, TChunk>(
                 ExceptionDispatchInfo.Capture(cleanup).Throw();
             }
         }
-    }
-
-    private ReportOperationOutput Output(ReportResult result) {
-        if (!string.IsNullOrWhiteSpace(result.Snapshot)) {
-            return new() { Snapshot = result.Snapshot };
-        }
-
-        if (result.Response.Rows.Count > options.Value.MaxInlineRows) {
-            throw new ReportException("INLINE_ROW_LIMIT", "Report exceeds MaxInlineRows; rerun with Persist=true.");
-        }
-
-        return new() { Response = result.Response };
     }
 
     private static (ReportRequest Request, ReportRunKind Kind) ReadRequest(JobContext context, JsonSerializerOptions serializerOptions) {

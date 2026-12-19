@@ -1,12 +1,17 @@
 using System;
 using System.Collections.Generic;
+using System.IO;
 using System.Linq;
+using System.Text.Json;
 using System.Threading.Tasks;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
 using Schemata.Abstractions.Entities;
 using Schemata.Entity.Repository;
 using Schemata.Report.Integration.Tests.Fixtures;
+using Schemata.Report.Foundation.Jobs;
+using Schemata.Report.Skeleton;
+using Schemata.Report.Skeleton.Entities;
 using Schemata.Report.Skeleton.Enums;
 using Schemata.Scheduling.Foundation.Runtime;
 using Schemata.Scheduling.Skeleton;
@@ -188,6 +193,68 @@ public class ReportScheduleLifecycleIntegrationShould
 
         Assert.Empty(await ReportsAsync(host));
         await AssertPausedAsync(host, report);
+    }
+
+    [Trait("Layer", "Integration")]
+    [Fact]
+    public async Task Shadowed_Database_Mutations_Keep_The_Selected_Configuration_Schedules() {
+        var path = Path.Combine(Path.GetTempPath(), $"report-shadow-{Guid.NewGuid():n}.db");
+        try {
+            SchemataJob original;
+            await using (var host = await ReportScheduleLifecycleHost.CreateAsync(configured: true, databasePath: path)) {
+                original = Assert.Single(await JobsAsync(host));
+                foreach (var shadow in new[] { NewReport("manual-configured"), NewReport("configured") }) {
+                    Assert.Equal(MutationResult.Applied, await CreateAsync(host, shadow));
+                    await AssertSelectedAsync(host, original);
+                    shadow.IntervalTicks = TimeSpan.FromDays(2).Ticks;
+                    Assert.Equal(MutationResult.Applied, await UpdateAsync(host, shadow));
+                    await AssertSelectedAsync(host, original);
+                    Assert.Equal(MutationResult.Applied, await DeleteAsync(host, shadow));
+                    await AssertSelectedAsync(host, original);
+                    shadow.DeleteTime = null;
+                    shadow.PurgeTime = null;
+                    Assert.Equal(MutationResult.Applied, await UpdateAsync(host, shadow, Operations.Undelete));
+                    await AssertSelectedAsync(host, original);
+                }
+            }
+
+            await using var restarted = await ReportScheduleLifecycleHost.CreateAsync(configured: true, databasePath: path);
+            var job = await AssertSelectedAsync(restarted, original, reloaded: true);
+            var executor = ActivatorUtilities.CreateInstance<ReportGenerationJob<ScheduleReport, SchemataReportSnapshot, SchemataReportSnapshotChunk>>(restarted.Services);
+            await executor.ExecuteAsync(new() { Variables = job.Variables! }, CancellationToken.None);
+
+            await using var scope = restarted.Services.CreateAsyncScope();
+            var db = scope.ServiceProvider.GetRequiredService<ScheduleDbContext>();
+            var header = await db.Set<SchemataReportSnapshot>().SingleAsync();
+            Assert.Equal("configured", header.Report);
+            Assert.Equal(ReportRunKind.Scheduled, header.RunKind);
+            Assert.Equal(SnapshotState.Succeeded, header.State);
+            var chunk = await db.Set<SchemataReportSnapshotChunk>().SingleAsync();
+            using var rows = JsonDocument.Parse(chunk.Rows!);
+            Assert.Equal(7, Assert.Single(rows.RootElement.EnumerateArray()).GetProperty("value").GetInt32());
+        } finally {
+            File.Delete(path);
+        }
+
+        static async Task<SchemataJob> AssertSelectedAsync(ReportScheduleLifecycleHost host, SchemataJob original, bool reloaded = false) {
+            var job = Assert.Single(await JobsAsync(host));
+            Assert.Equal(original.Uid, job.Uid);
+            if (!reloaded) Assert.Equal(original.ScheduleVersion, job.ScheduleVersion);
+            Assert.Equal(JobState.Active, job.State);
+            Assert.Equal(TimeSpan.FromDays(1).Ticks, job.IntervalTicks);
+            Assert.Equal("report:configured", job.Key);
+            var target = job.Variables!["report"];
+            Assert.Equal("configured", target);
+            var store = host.Services.GetRequiredService<IReportDefinitionStore>();
+            var definition = await store.ResolveAsync(target!);
+            Assert.NotNull(definition);
+            Assert.Equal("configuration-source", Assert.Single(definition.Value.Query.Sources).Name);
+            var manualDefinition = await store.ResolveAsync("manual-configured");
+            Assert.NotNull(manualDefinition);
+            Assert.False(manualDefinition.Value.Report.Periodic);
+            Assert.Equal("configuration-source", Assert.Single(manualDefinition.Value.Query.Sources).Name);
+            return job;
+        }
     }
 
     [Trait("Layer", "Integration")]

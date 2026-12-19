@@ -11,14 +11,17 @@ using Schemata.Abstractions;
 using Schemata.Abstractions.Errors;
 using Schemata.Abstractions.Exceptions;
 using Schemata.Messaging.Skeleton;
+using Schemata.Common;
 using Schemata.Entity.Repository;
 using Schemata.Entity.Repository.Advisors;
+using Schemata.Insight.Skeleton.Queries;
 using Schemata.Report.Foundation.Queries;
 using Schemata.Report.Foundation.Snapshots;
 using Schemata.Report.Integration.Tests.Fixtures;
 using Schemata.Report.Skeleton;
 using Schemata.Report.Skeleton.Entities;
 using Schemata.Report.Skeleton.Enums;
+using Schemata.Report.Skeleton.Models;
 using Xunit;
 using System.Threading;
 
@@ -86,6 +89,109 @@ public sealed class ReportSnapshotRelationShould
         var missingRows = new List<IReadOnlyDictionary<string, object?>>();
         await foreach (var row in store.ReadRowsAsync("reports/C/snapshots/daily")) missingRows.Add(row);
         Assert.Empty(missingRows);
+    }
+
+    [Trait("Layer", "Integration")]
+    [Theory]
+    [InlineData("inline", "ad-hoc", new[] { 2, 3 })]
+    [InlineData("ad-hoc", "inline", new[] { 1, 2, 3 })]
+    public async Task Keep_Ad_Hoc_Snapshots_Within_Their_Explicit_Report_Owner(
+        string removed, string surviving, int[] survivingValues
+    ) {
+        await using var fixture = new SnapshotRelationFixture();
+        using var scope = fixture.Services.CreateScope();
+        var services = scope.ServiceProvider;
+        var mutation = services.GetRequiredService<IResourceMutation<SchemataReport>>();
+        var reportQuery = new QueryInsightRequest {
+            Sources = [new() { Alias = "record", Name = "source-records" }],
+            Selections = [new() { Field = "value" }],
+            Transformations = [new() { OrderBy = "value" }],
+        };
+        var definition = JsonSerializer.Serialize(reportQuery, SchemataJson.Default);
+        await mutation.CreateAsync(new() { Name = "inline", Definition = definition });
+        await mutation.CreateAsync(new() { Name = "ad-hoc", Definition = definition });
+        reportQuery.Transformations = [
+            new() { Filter = new() { Source = "record.value > 1", Language = "cel" } },
+            new() { OrderBy = "value" },
+        ];
+
+        var reports = services.GetRequiredService<IReportService>();
+        var named = await reports.RunAsync(new() { Name = "reports/inline", Persist = true });
+        var adHoc = await reports.RunAsync(new() { Name = "reports/ad-hoc", Query = reportQuery, Persist = true });
+        Assert.Equal("reports/inline/snapshots/daily", named.Snapshot);
+        Assert.Equal("reports/ad-hoc/snapshots/daily", adHoc.Snapshot);
+
+        var store = services.GetRequiredService<IReportSnapshotStore>();
+        foreach (var (owner, values) in new[] { ("inline", new[] { 1, 2, 3 }), ("ad-hoc", new[] { 2, 3 }) }) {
+            var snapshotName = $"reports/{owner}/snapshots/daily";
+            var listed = new List<string?>();
+            await foreach (var snapshot in store.ListAsync($"reports/{owner}")) listed.Add(snapshot.CanonicalName);
+            Assert.Equal(snapshotName, Assert.Single(listed));
+            Assert.Equal(snapshotName, (await store.GetAsync(snapshotName))?.CanonicalName);
+            var chunk = Assert.IsType<SchemataReportSnapshotChunk>(await store.GetChunkAsync(snapshotName, 0));
+            using var rows = JsonDocument.Parse(chunk.Rows!);
+            Assert.Equal(values.Take(2), rows.RootElement.EnumerateArray()
+                .Select(row => row.GetProperty("value").GetInt32()));
+            Assert.Equal(values, await ReadValues(snapshotName));
+        }
+
+        var retainedReport = await fixture.RetainAsync(removed, new() { MaxCount = 0 });
+        await services.GetRequiredService<ReportRetentionEnforcer<SchemataReportSnapshot, SchemataReportSnapshotChunk>>()
+                      .EnforceAsync(retainedReport);
+
+        var removedSnapshot = $"reports/{removed}/snapshots/daily";
+        await foreach (var _ in store.ListAsync($"reports/{removed}")) {
+            Assert.Fail("Retention must remove the selected report's snapshot.");
+        }
+        Assert.Null(await store.GetAsync(removedSnapshot));
+        Assert.Null(await store.GetChunkAsync(removedSnapshot, 0));
+        Assert.Null(await store.GetChunkAsync(removedSnapshot, 1));
+        Assert.Equal(survivingValues, await ReadValues($"reports/{surviving}/snapshots/daily"));
+
+        async Task<List<int>> ReadValues(string name) {
+            var values = new List<int>();
+            await foreach (var row in store.ReadRowsAsync(name)) values.Add(Value(row));
+            return values;
+        }
+    }
+
+    [Trait("Layer", "Integration")]
+    [Fact]
+    public async Task Reject_Anonymous_Persistence_Without_Creating_Snapshots() {
+        await using var fixture = new SnapshotRelationFixture();
+        using var scope = fixture.Services.CreateScope();
+        var services = scope.ServiceProvider;
+        var reports = services.GetRequiredService<IReportService>();
+        var request = new ReportRequest {
+            Persist = true,
+            Query = new() { Sources = [new() { Alias = "record", Name = "source-records" }] },
+        };
+        foreach (var error in new[] {
+            await Assert.ThrowsAsync<InvalidArgumentException>(() => reports.RunAsync(request).AsTask()),
+            await Assert.ThrowsAsync<InvalidArgumentException>(() => reports.GenerateAsync(request).AsTask()),
+        }) {
+            Assert.Equal(ReportResources.REPORT_SNAPSHOT_OWNER_REQUIRED,
+                Assert.Single(error.Details!.OfType<ErrorInfoDetail>()).Reason);
+        }
+
+        var database = services.GetRequiredService<TestDbContext>();
+        Assert.False(await database.ReportSnapshots.AnyAsync());
+        Assert.False(await database.ReportSnapshotChunks.AnyAsync());
+    }
+
+    [Trait("Layer", "Integration")]
+    [Fact]
+    public async Task Reject_Ad_Hoc_Persistence_For_A_Missing_Owner() {
+        await using var fixture = new SnapshotRelationFixture();
+        using var scope = fixture.Services.CreateScope();
+        var reports = scope.ServiceProvider.GetRequiredService<IReportService>();
+        var error = await Assert.ThrowsAsync<NotFoundException>(() => reports.RunAsync(new() {
+            Name = "reports/missing",
+            Persist = true,
+            Query = new() { Sources = [new() { Alias = "record", Name = "source-records" }] },
+        }).AsTask());
+
+        Assert.Equal(ReportResources.REPORT_NOT_FOUND, Assert.Single(error.Details!.OfType<ErrorInfoDetail>()).Reason);
     }
 
     [Trait("Layer", "Integration")]

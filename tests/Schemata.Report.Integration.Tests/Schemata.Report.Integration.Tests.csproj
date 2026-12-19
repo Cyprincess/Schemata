@@ -18,6 +18,8 @@
     <ProjectReference Include="../../src/Schemata.Expressions.Cel/Schemata.Expressions.Cel.csproj" />
     <ProjectReference Include="../../src/Schemata.Expressions.Order/Schemata.Expressions.Order.csproj" />
     <ProjectReference Include="../../src/Schemata.Insight.Foundation/Schemata.Insight.Foundation.csproj" />
+    <ProjectReference Include="../../src/Schemata.Insight.Grpc/Schemata.Insight.Grpc.csproj" />
+    <ProjectReference Include="../../src/Schemata.Insight.Http/Schemata.Insight.Http.csproj" />
     <ProjectReference Include="../../src/Schemata.Mapping.Foundation/Schemata.Mapping.Foundation.csproj" />
     <ProjectReference Include="../../src/Schemata.Mapping.Mapster/Schemata.Mapping.Mapster.csproj" />
     <ProjectReference Include="../../src/Schemata.Report.Actor/Schemata.Report.Actor.csproj" />

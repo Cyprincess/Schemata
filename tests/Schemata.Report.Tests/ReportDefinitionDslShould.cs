@@ -1,9 +1,11 @@
 using System;
 using System.Collections.Generic;
 using System.Text.Json;
+using System.Threading;
 using System.Threading.Tasks;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Options;
+using Moq;
 using Schemata.Common;
 using Schemata.Expressions.Skeleton;
 using Schemata.Report.Foundation;
@@ -109,6 +111,59 @@ public class ReportDefinitionDslShould
             definition => Assert.Equal("daily-sales", definition.Name),
             definition => Assert.Equal("hourly-sales", definition.Name)
         );
+    }
+
+    [Fact]
+    [Trait("Layer", "Unit")]
+    public async Task Duplicate_Define_Across_Builders_Keeps_The_First_Schedule_And_Provider() {
+        var services = new ServiceCollection();
+        var first = CreateBuilder(services);
+        var second = new SchemataReportBuilder<SchemataReport, SchemataReportSnapshot, SchemataReportSnapshotChunk>(
+            first.Schemata, services);
+        first.Define("sales", definition => definition.From("orders", alias: "o"));
+
+        Assert.Throws<ArgumentException>(() => second.Define("sales", definition => definition
+            .From("wrong-source", alias: "x").Periodic(interval: TimeSpan.FromHours(1))));
+
+        using var provider = services.BuildServiceProvider();
+        var store = new ConfigurationReportDefinitionStore(
+            provider.GetRequiredService<IServiceScopeFactory>(),
+            provider.GetRequiredService<IOptions<SchemataReportOptions>>());
+        var selected = await store.ResolveAsync("sales", default);
+        Assert.NotNull(selected);
+        Assert.False(selected.Value.Report.Periodic);
+        Assert.Equal("orders", Assert.Single(selected.Value.Query.Sources).Name);
+        await foreach (var periodic in store.ListPeriodicAsync(default)) {
+            Assert.NotEqual("sales", periodic.Name);
+        }
+    }
+
+    [Fact]
+    [Trait("Layer", "Unit")]
+    public async Task Explicit_Definition_And_Keyed_Provider_Take_Precedence_Over_Dsl_Defaults() {
+        var services = new ServiceCollection();
+        var explicitProvider = new Mock<IReportDefinitionProvider>();
+        explicitProvider.Setup(provider => provider.GetDefinitionAsync(It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new QueryInsightRequest { Sources = [new() { Alias = "e", Name = "explicit-source" }] });
+        services.AddKeyedSingleton("sales", explicitProvider.Object);
+        services.Configure<SchemataReportOptions>(options => options.Definitions.Add(new() {
+            Name = "sales",
+            SourceKind = ReportSourceKind.Program,
+        }));
+        var report = CreateBuilder(services);
+        report.Define("sales", definition => definition.From("dsl-source", "d").Periodic(interval: TimeSpan.FromHours(1)));
+
+        using var provider = services.BuildServiceProvider();
+        var store = new ConfigurationReportDefinitionStore(
+            provider.GetRequiredService<IServiceScopeFactory>(),
+            provider.GetRequiredService<IOptions<SchemataReportOptions>>());
+        var selected = await store.ResolveAsync("sales", default);
+        Assert.NotNull(selected);
+        Assert.False(selected.Value.Report.Periodic);
+        Assert.Equal("explicit-source", Assert.Single(selected.Value.Query.Sources).Name);
+        await foreach (var _ in store.ListPeriodicAsync(default)) {
+            Assert.Fail("The lower-precedence periodic definition must not be scheduled.");
+        }
     }
 
     [Fact]

@@ -11,13 +11,13 @@ using Schemata.Common;
 namespace Schemata.Report.Foundation.Handlers;
 
 internal readonly record struct ReportReadPageToken(
-    string Snapshot, Guid Uid, int PageSize, ProtectedContinuationCaller? Caller, int ChunkIndex, int Offset)
+    string Snapshot, Guid Uid, ProtectedContinuationCaller? Caller, int ChunkIndex, int Offset)
 {
     internal const string ProtectionPurpose = "Schemata.Report.Foundation.PageToken";
 
     internal static ReportReadPageToken Bind(
-        string snapshot, Guid uid, int pageSize, ClaimsPrincipal? principal) =>
-        new(snapshot, uid, pageSize, ProtectedContinuationCaller.Bind(principal), 0, 0);
+        string snapshot, Guid uid, ClaimsPrincipal? principal) =>
+        new(snapshot, uid, ProtectedContinuationCaller.Bind(principal), 0, 0);
 
     internal string Encode(IDataProtector protector, int chunkIndex, int offset) {
         ValidateCaller();
@@ -29,8 +29,7 @@ internal readonly record struct ReportReadPageToken(
         ValidateCaller();
         try {
             var payload = ProtectedContinuation.Decode<ReportReadPageToken>(protector, token);
-            if (payload.Snapshot != Snapshot || payload.Uid != Uid || payload.PageSize != PageSize
-             || payload.Caller != Caller) {
+            if (payload.Snapshot != Snapshot || payload.Uid != Uid || payload.Caller != Caller) {
                 throw new InvalidArgumentException(SchemataResources.INVALID_PAGE_TOKEN);
             }
 

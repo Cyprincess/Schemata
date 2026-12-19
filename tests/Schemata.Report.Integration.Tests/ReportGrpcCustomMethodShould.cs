@@ -3,8 +3,11 @@ using System.Globalization;
 using Microsoft.Extensions.DependencyInjection;
 using Schemata.Report.Skeleton;
 using System.Linq;
+using System.Net.Http.Json;
 using Schemata.Report.Grpc;
 using Schemata.Insight.Skeleton.Models;
+using Schemata.Insight.Grpc;
+using Schemata.Insight.Skeleton.Queries;
 using System.Text.Json;
 using System.Threading.Tasks;
 using Grpc.Core;
@@ -20,6 +23,9 @@ using Schemata.Report.Skeleton.Entities;
 using Schemata.Resource.Grpc.Runtime;
 using Schemata.Transport.Grpc;
 using Schemata.Transport.Grpc.Proto;
+using Schemata.Scheduling.Skeleton;
+using Schemata.Scheduling.Skeleton.Entities;
+using Schemata.Transport.Grpc.Wire;
 using Xunit;
 
 namespace Schemata.Report.Integration.Tests;
@@ -136,7 +142,7 @@ public class ReportGrpcCustomMethodShould : IClassFixture<WebAppFactory>
         Assert.Equal(Schemata.Common.ScalarKind.Bytes, values["bytes"].TypeLabel);
         using var scope = _factory.Services.CreateScope();
         var service = scope.ServiceProvider.GetRequiredService<Schemata.Report.Skeleton.IReportService>();
-        var persisted = await service.RunAsync(new() { Persist = true, Query = new() {
+        var persisted = await service.RunAsync(new() { Name = "dsl-records", Persist = true, Query = new() {
             Sources = [new() { Alias = "record", Name = "source-records" }],
             Transformations = [
                 new() { Compute = [new() { Expression = new() { Source = "record.value == 1 ? 1 : '1'", Language = "cel" }, Alias = "key" }] },
@@ -150,7 +156,7 @@ public class ReportGrpcCustomMethodShould : IClassFixture<WebAppFactory>
         var decoded = ReadSnapshotGrpcResponse.ToResponse(mixed);
         Assert.Contains(decoded.Rows, row => Equals(1L, row["key"]) && Equals(1L, row["count"]));
         Assert.Contains(decoded.Rows, row => Equals("1", row["key"]) && Equals(2L, row["count"]));
-        var precision = await service.RunAsync(new() { Persist = true, Query = new() {
+        var precision = await service.RunAsync(new() { Name = "typed-values", Persist = true, Query = new() {
             Sources = [new() {
                 Alias = "v",
                 Name = "typed-values",
@@ -189,7 +195,7 @@ public class ReportGrpcCustomMethodShould : IClassFixture<WebAppFactory>
         Assert.Equal(3, httpValues.Length);
         Assert.Contains(httpValues, value => Assert.IsAssignableFrom<System.Collections.Generic.IList<object?>>(value)[0] is decimal);
         Assert.All(httpValues, value => Assert.Equal(ulong.MaxValue, Assert.IsAssignableFrom<System.Collections.Generic.IList<object?>>(value)[1]));
-        var childSnapshot = await service.RunAsync(new() { Persist = true, Query = new() {
+        var childSnapshot = await service.RunAsync(new() { Name = "typed-values", Persist = true, Query = new() {
             Sources = [new() { Alias = "v", Name = "typed-values" }], Selections = [new() { Field = "v.children", Alias = "children",
                 Selections = [new() { Field = "children.number" }, new() { Alias = "computed", Expression = new() { Source = "children.amount", Language = "cel" } }],
             }],
@@ -220,7 +226,7 @@ public class ReportGrpcCustomMethodShould : IClassFixture<WebAppFactory>
             Assert.Equal(7922816251426433759354395033.5m,
                 ScalarPayloadConverter.ReadValue(row.GetProperty("children")[0].GetProperty("computed")));
         });
-        var transformed = await service.RunAsync(new() { Persist = true, Query = new() {
+        var transformed = await service.RunAsync(new() { Name = "typed-values", Persist = true, Query = new() {
             Sources = [new() { Alias = "v", Name = "typed-values" }], Selections = [new() { Field = "v.children", Alias = "children",
                 Transformations = [
                     new() { GroupBy = new() { Keys = ["children.number"], Aggregations = [new() { Field = "children.number", Function = AggregationFunction.Sum, Alias = "number" }] } },
@@ -239,7 +245,7 @@ public class ReportGrpcCustomMethodShould : IClassFixture<WebAppFactory>
             Assert.Equal(14d, DynamicValueMapper.FromDynamic(fields["doubled"]));
             Assert.Equal(8d, DynamicValueMapper.FromDynamic(fields["observed"]));
         });
-        var collision = await service.RunAsync(new() { Persist = true, Query = new() {
+        var collision = await service.RunAsync(new() { Name = "typed-values", Persist = true, Query = new() {
             Sources = [new() { Alias = "v", Name = "typed-values" }], Selections = [new() { Field = "v.children", Alias = "children",
                 Transformations = [new() { GroupBy = new() { Keys = ["o.number"], Aggregations = [new() { Field = "o.number", Function = AggregationFunction.Sum, Alias = "o" }] } },
                     new() { Filter = new() { Source = "o.o > 0.0 && o > 0.0", Language = "cel" } }],
@@ -266,6 +272,107 @@ public class ReportGrpcCustomMethodShould : IClassFixture<WebAppFactory>
         });
     }
 
+
+    [Trait("Layer", "Integration")]
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Joined_Inline_Operations_And_Snapshots_Match_Direct_Insight_Over_Http_And_Grpc(bool empty) {
+        var query = new QueryInsightRequest {
+            Sources = [new() { Alias = "l", Name = "source-records" }, new() { Alias = "r", Name = "source-records" }],
+            Joins = [new() { Left = "l", Right = "r", Kind = JoinKind.Inner, On = new() { Source = "l.value == r.value", Language = "cel" } }],
+            Transformations = [
+                new() { Filter = new() { Source = $"l.value == {(empty ? 4 : 1)}", Language = "cel" } },
+                new() { Compute = [new() { Alias = "token", Expression = new() { Source = "18446744073709551615u", Language = "cel" } }] },
+            ],
+        };
+        var expectedSchema = empty
+            ? new[] { ("token", FieldType.Dynamic) }
+            : new[] { ("token", FieldType.Dynamic), ("value", FieldType.Int64) };
+
+        using var http = _factory.CreateClient();
+        using var channel = _factory.CreateGrpcChannel();
+        using (var result = await http.PostAsJsonAsync("/v1/insight:query", query, SchemataJson.Default)) {
+            result.EnsureSuccessStatusCode();
+            AssertJson(await result.Content.ReadFromJsonAsync<JsonElement>());
+        }
+        using (var call = channel.CreateCallInvoker().AsyncUnaryCall(InsightGrpcMethods.Query, null, new(), query)) {
+            var result = await call.ResponseAsync;
+            AssertGrpc(result.Schema, result.Rows);
+        }
+
+        using var scope = _factory.Services.CreateScope();
+        var inline = await scope.ServiceProvider.GetRequiredService<IReportService>().RunAsync(new() { Query = query });
+        Assert.Equal(expectedSchema, inline.Response.Schema.OrderBy(field => field.Name).Select(field => (field.Name, field.Type)));
+        if (empty) Assert.Empty(inline.Response.Rows);
+        else Assert.Equal(ulong.MaxValue, Assert.IsType<ulong>(Assert.Single(inline.Response.Rows)["token"]));
+
+        foreach (var sync in new[] { true, false }) {
+            var request = new GenerateReportRequest { Sync = sync, Query = query };
+            using var response = await http.PostAsJsonAsync("/v1/reports:generate", request, SchemataJson.Default);
+            response.EnsureSuccessStatusCode();
+            var operation = await response.Content.ReadFromJsonAsync<JsonElement>();
+            if (!sync) {
+                var name = operation.GetProperty("name").GetString();
+                using var waited = await http.PostAsJsonAsync($"/v1/{name}:wait", new WaitOperationRequest {
+                    Timeout = TimeSpan.FromSeconds(30),
+                }, SchemataJson.Default);
+                waited.EnsureSuccessStatusCode();
+                operation = await waited.Content.ReadFromJsonAsync<JsonElement>();
+            }
+            Assert.True(operation.GetProperty("done").GetBoolean());
+            AssertJson(operation.GetProperty("response").GetProperty("output").GetProperty("response"));
+
+            var grpc = await Call<SchemataReport, GenerateReportRequest, Operation>("generate", request);
+            if (!sync) {
+                grpc = await Call<SchemataJobExecution, WaitOperationRequest, Operation>("wait",
+                    new() { CanonicalName = grpc.CanonicalName ?? grpc.Name, Timeout = TimeSpan.FromSeconds(30) });
+            }
+            Assert.True(grpc.Done);
+            Assert.Null(grpc.Error);
+            using var grpcOutput = JsonDocument.Parse(grpc.Response!.Output!);
+            AssertJson(grpcOutput.RootElement.GetProperty("response"));
+        }
+
+        var persisted = await Call<SchemataReport, GenerateReportRequest, Operation>("generate", new() {
+            Name = "dsl-records", Query = query, Persist = true, Sync = true,
+        });
+        Assert.Null(persisted.Error);
+        var snapshot = JsonSerializer.Deserialize<ReportOperationOutput>(persisted.Response!.Output!, SchemataJson.Default)!.Snapshot;
+        Assert.NotNull(snapshot);
+        AssertJson(await http.GetFromJsonAsync<JsonElement>($"/v1/{snapshot}:read"));
+        var page = await Call<SchemataReportSnapshot, ReadSnapshotRequest, ReadSnapshotGrpcResponse>("read",
+            new() { CanonicalName = snapshot });
+        AssertGrpc(page.Schema, page.Rows);
+
+        void AssertJson(JsonElement response) {
+            var schema = response.GetProperty("schema").Deserialize<FieldDescriptor[]>(SchemataJson.Default)!;
+            Assert.Equal(expectedSchema, schema.OrderBy(field => field.Name).Select(field => (field.Name, field.Type)));
+            var rows = response.GetProperty("rows").EnumerateArray();
+            if (empty) {
+                Assert.Empty(rows);
+                return;
+            }
+            var row = Assert.Single(rows);
+            Assert.Equal(1, row.GetProperty("value").GetInt32());
+            var token = row.GetProperty("token");
+            Assert.Equal("uint64", token.GetProperty("kind").GetString());
+            Assert.Equal(ulong.MaxValue, ScalarPayloadConverter.ReadValue(token));
+        }
+
+        void AssertGrpc(System.Collections.Generic.IEnumerable<DynamicFieldDescriptor<FieldType>> schema,
+            System.Collections.Generic.IEnumerable<DynamicStruct> rows) {
+            Assert.Equal(expectedSchema, schema.OrderBy(field => field.Name).Select(field => (field.Name, field.Type)));
+            if (empty) {
+                Assert.Empty(rows);
+                return;
+            }
+            var row = Assert.Single(rows).Fields;
+            Assert.Equal(1L, row["value"].IntValue);
+            Assert.Equal(ScalarKind.UInt64, row["token"].TypeLabel);
+            Assert.Equal(ulong.MaxValue, DynamicValueMapper.FromDynamic(row["token"]));
+        }
+    }
 
     [Trait("Layer", "Integration")]
     [Fact]

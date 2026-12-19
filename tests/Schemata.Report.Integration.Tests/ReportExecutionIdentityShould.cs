@@ -60,7 +60,7 @@ public class ReportExecutionIdentityShould
                     Uid = uid, Name = "restart", CanonicalName = "operations/restart",
                     JobKey = "schemata.report.generate", State = ExecutionState.Running,
                     ArgsJson = JsonSerializer.Serialize(new ReportRequest {
-                        Query = new QueryInsightRequest { Sources = [new() { Alias = "record", Name = "source-records" }] }, Persist = true,
+                        Name = "identity-report", Persist = true,
                     }, SchemataJson.Default),
                     MessageContext = new(captured.Items),
                 });
@@ -121,7 +121,7 @@ public class ReportExecutionIdentityShould
             insight.AddRepositorySource<SourceRecord, SourceQuery>("source-records", row => new SourceQuery { Value = row.Value, Secret = row.Value });
             insight.AddSourceDriver<RepositoryDriver>(RepositoryDriver.DriverName);
         });
-        builder.UseReport();
+        builder.UseReport().Define("identity-report", definition => definition.From("source-records", "record"));
         builder.Invoke(services);
         return services.BuildServiceProvider();
     }

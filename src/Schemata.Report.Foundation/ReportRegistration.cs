@@ -1,36 +1,43 @@
+#nullable enable
+
 using System;
-using Schemata.Common.Errors;
+using Schemata.Core;
+using Schemata.Core.Building;
 
 namespace Schemata.Report.Foundation;
 
-/// <summary>The selected entity triple and the guard shared by Report capability boundaries.</summary>
+/// <summary>The entity triple selected for Report registration.</summary>
 public sealed class ReportRegistration(Type report, Type snapshot, Type chunk)
 {
     internal const string SelectionKey = "Schemata.Report.Selection";
 
+    /// <summary>Persisted report-definition entity type.</summary>
     public Type Report { get; } = report;
 
+    /// <summary>Persisted snapshot-header entity type.</summary>
     public Type Snapshot { get; } = snapshot;
 
+    /// <summary>Persisted snapshot-chunk entity type.</summary>
     public Type Chunk { get; } = chunk;
 
-    private readonly (Type Report, Type Snapshot, Type Chunk)? _conflict;
+    internal IResourceBuilder? Builder { get; set; }
 
-    private ReportRegistration(ReportRegistration selected, Type report, Type snapshot, Type chunk)
-        : this(selected.Report, selected.Snapshot, selected.Chunk) {
-        _conflict = (report, snapshot, chunk);
+    internal static ReportRegistration Select(SchemataOptions schemata, Type report, Type snapshot, Type chunk) {
+        if (schemata.Get<ReportRegistration>(SelectionKey) is { } selected) {
+            selected.EnsureMatches(report, snapshot, chunk);
+            return selected;
+        }
+
+        var registration = new ReportRegistration(report, snapshot, chunk);
+        schemata.Set(SelectionKey, registration);
+        return registration;
     }
 
-    internal ReportRegistration Select(Type report, Type snapshot, Type chunk) {
-        return _conflict is not null || (Report == report && Snapshot == snapshot && Chunk == chunk)
-            ? this
-            : new(this, report, snapshot, chunk);
-    }
-
-    public void EnsureSingleTriple<TEntity>() {
-        if (_conflict is not null) {
-            throw SchemataResourceErrors.PreconditionFailed<TEntity>(
-                description: "Conflicting Report entity triples are registered for this host; report operations require a single triple.");
+    internal void EnsureMatches(Type report, Type snapshot, Type chunk) {
+        if (Report != report || Snapshot != snapshot || Chunk != chunk) {
+            throw new InvalidOperationException(
+                $"Report already selected ({Report.FullName}, {Snapshot.FullName}, {Chunk.FullName}); "
+              + $"({report.FullName}, {snapshot.FullName}, {chunk.FullName}) conflicts with that selection.");
         }
     }
 }

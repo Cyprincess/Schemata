@@ -1,17 +1,21 @@
+#nullable enable
 using System;
 using System.Collections.Generic;
+using System.Globalization;
 using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Options;
 using Schemata.Abstractions.Advisors;
+using Schemata.Abstractions.Exceptions;
 using Schemata.Advice;
 using Schemata.Common;
 using Schemata.Entity.Repository;
 using Schemata.Insight.Foundation.Execution;
 using Schemata.Insight.Foundation.Materialization;
 using Schemata.Insight.Skeleton.Models;
+using Schemata.Report.Skeleton;
 using Schemata.Report.Skeleton.Advisors;
 using Schemata.Report.Skeleton.Entities;
 using Schemata.Report.Skeleton.Enums;
@@ -29,33 +33,33 @@ public sealed class ReportSnapshotWriter<TReport, TSnapshot, TChunk>
     where TChunk : SchemataReportSnapshotChunk, new()
 {
     private readonly SchemataReportOptions                 _options;
-    private readonly ReportRegistration                    _registration;
     private readonly ReportRetentionEnforcer<TSnapshot, TChunk> _retention;
     private readonly IServiceScopeFactory                  _scopes;
     private readonly TimeProvider                          _time;
 
+    static ReportSnapshotWriter() {
+        ReportLocalization.EnsureRegistered();
+    }
+
     /// <summary>Creates a bounded snapshot writer.</summary>
     /// <param name="scopes">Factory creating independent repositories for every persisted write.</param>
-    /// <param name="registration">Shared entity-triple selection checked before header persistence.</param>
     /// <param name="options">Limits for each persisted chunk.</param>
     /// <param name="retention">Write-path cleanup for snapshots governed by parent retention.</param>
     /// <param name="time">Clock stamping snapshot capture times; defaults to the system clock.</param>
     public ReportSnapshotWriter(
         IServiceScopeFactory                         scopes,
-        ReportRegistration                          registration,
         IOptions<SchemataReportOptions>             options,
         ReportRetentionEnforcer<TSnapshot, TChunk> retention,
         TimeProvider?                                time = null
     ) {
         _scopes      = scopes;
-        _registration = registration;
         _options     = options.Value;
         _retention = retention;
         _time      = time ?? TimeProvider.System;
     }
 
     /// <summary>Creates a snapshot header and streams rows to independently committed chunks.</summary>
-    /// <param name="report">Resolved report definition, or null for an inline persisted request.</param>
+    /// <param name="report">The report definition that owns the snapshot.</param>
     /// <param name="kind">Whether the snapshot is immediate or scheduled.</param>
     /// <param name="materialize">Callback opening the source stream after the header is durable.</param>
     /// <param name="context">The dispatch's advisor context.</param>
@@ -64,7 +68,7 @@ public sealed class ReportSnapshotWriter<TReport, TSnapshot, TChunk>
     /// <param name="ct">Cancellation token for source materialization and snapshot writes.</param>
     /// <returns>Snapshot reference and response metadata.</returns>
     public async ValueTask<ReportResult> WriteAsync(
-        SchemataReport?                                          report,
+        SchemataReport                                           report,
         ReportRunKind                                            kind,
         Func<CancellationToken, ValueTask<MaterializedQuery>>    materialize,
         AdviceContext                                               context,
@@ -72,7 +76,8 @@ public sealed class ReportSnapshotWriter<TReport, TSnapshot, TChunk>
         Func<CancellationToken, ValueTask<bool>>?                  isCancelled = null,
         CancellationToken                                           ct = default
     ) {
-        _registration.EnsureSingleTriple<TReport>();
+        ArgumentNullException.ThrowIfNull(report);
+        ArgumentException.ThrowIfNullOrWhiteSpace(report.Name);
 
         if (_options.ChunkSize <= 0) {
             throw new InvalidOperationException("Report ChunkSize must be greater than zero.");
@@ -149,15 +154,18 @@ public sealed class ReportSnapshotWriter<TReport, TSnapshot, TChunk>
             header.CapturedAt = _time.GetUtcNow().UtcDateTime;
             await UpdateHeaderAsync(header, ct);
             result = Result(header, response);
-        } catch (OperationCanceledException) {
-            // The token aborted the run: the committed chunk counts stay on the header and the
-            // cancellation keeps propagating to the caller.
-            await CancelAsync(header, response, rowCount, chunks);
-            throw;
         } catch (Exception exception) {
-            header.State = SnapshotState.Failed;
-            header.Error = exception.Message;
-            await UpdateHeaderAsync(header, CancellationToken.None);
+            header.State      = exception is OperationCanceledException ? SnapshotState.Cancelled : SnapshotState.Failed;
+            header.Error      = exception is OperationCanceledException ? null : exception.Message;
+            header.RowCount   = rowCount;
+            header.ChunkCount = chunks;
+            header.CapturedAt = null;
+            try {
+                await UpdateHeaderAsync(header, CancellationToken.None);
+            } catch (Exception settlement) {
+                throw new AggregateException(exception, settlement);
+            }
+
             throw;
         }
 
@@ -181,10 +189,9 @@ public sealed class ReportSnapshotWriter<TReport, TSnapshot, TChunk>
         };
     }
 
-    private static TSnapshot CreateHeader(SchemataReport? report, ReportRunKind kind, string? operation) {
-        var reportName = report?.Name ?? "inline";
+    private static TSnapshot CreateHeader(SchemataReport report, ReportRunKind kind, string? operation) {
         return new() {
-            Report        = reportName,
+            Report        = report.Name,
             RunKind       = kind,
             State         = SnapshotState.Pending,
             Operation     = operation,
@@ -208,13 +215,20 @@ public sealed class ReportSnapshotWriter<TReport, TSnapshot, TChunk>
     private async Task CreateHeaderAsync(TSnapshot header, CancellationToken ct) {
         await using var scope = _scopes.CreateAsyncScope();
         var mutation = scope.ServiceProvider.GetRequiredService<IResourceMutation<TSnapshot>>();
-        await mutation.CreateAsync(header, null, ct);
+        RequireHeaderWrite(await mutation.CreateAsync(header, null, ct), header.State);
     }
 
     private async Task UpdateHeaderAsync(TSnapshot header, CancellationToken ct) {
         await using var scope = _scopes.CreateAsyncScope();
         var mutation = scope.ServiceProvider.GetRequiredService<IResourceMutation<TSnapshot>>();
-        await mutation.UpdateAsync(header, null, ct: ct);
+        RequireHeaderWrite(await mutation.UpdateAsync(header, null, ct: ct), header.State);
+    }
+
+    private static void RequireHeaderWrite(MutationResult result, SnapshotState state) {
+        if (result != MutationResult.Applied) {
+            throw new FailedPreconditionException(ReportResources.REPORT_SNAPSHOT_HEADER_NOT_APPLIED,
+                new Dictionary<string, string?> { ["state"] = state.ToString() });
+        }
     }
 
     private async Task WriteChunkAsync(
@@ -232,6 +246,9 @@ public sealed class ReportSnapshotWriter<TReport, TSnapshot, TChunk>
             RowCount      = rows.Count,
             Rows          = JsonSerializer.Serialize(rows, SchemataJson.Default),
         };
-        await mutation.CreateAsync(chunk, null, ct);
+        if (await mutation.CreateAsync(chunk, null, ct) != MutationResult.Applied) {
+            throw new FailedPreconditionException(ReportResources.REPORT_SNAPSHOT_CHUNK_NOT_APPLIED,
+                new Dictionary<string, string?> { ["index"] = index.ToString(CultureInfo.InvariantCulture) });
+        }
     }
 }

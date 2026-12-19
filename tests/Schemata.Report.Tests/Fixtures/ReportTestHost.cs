@@ -32,6 +32,7 @@ namespace Schemata.Report.Tests.Fixtures;
 internal static class ReportTestHost
 {
     internal const string TestDriverName = "test";
+    internal const string TestReportName = "test-report";
 
     // Deterministic stand-in for the handwritten scheduler double's Guid.NewGuid() fallback;
     // GenerateHandler always stamps JobContext.ExecutionUid, so this never fires in practice.
@@ -65,7 +66,7 @@ internal static class ReportTestHost
         services.AddKeyedSingleton(TestDriverName, driver.Object);
         services.AddSingleton<LocalPipelineExecutor>();
         services.AddSingleton<PlanExecutor>();
-        services.AddSingleton<IReportDefinitionStore>(CreateDefinitionStore(report).Object);
+        services.AddSingleton<IReportDefinitionStore>(CreateDefinitionStore(report ?? new() { Name = TestReportName }).Object);
         services.AddSingleton(state);
         services.TryAddScoped(typeof(IResourceMutation<>), typeof(ResourceMutation<>));
         if (registerRepositories) {
@@ -74,6 +75,7 @@ internal static class ReportTestHost
         }
         services.AddSingleton<ReportRetentionEnforcer<SchemataReportSnapshot, SchemataReportSnapshotChunk>>();
         services.AddSingleton<ReportSnapshotWriter<SchemataReport, SchemataReportSnapshot, SchemataReportSnapshotChunk>>();
+        services.AddSchemataJsonSerializer();
         services.AddSchemataReport<SchemataReport, SchemataReportSnapshot, SchemataReportSnapshotChunk>(new());
         configure?.Invoke(services);
 
@@ -125,6 +127,7 @@ internal static class ReportTestHost
 
     internal static ReportRequest InlineRequest(bool persist = false) {
         return new() {
+            Name = persist ? TestReportName : null,
             Persist = persist,
             Query = new() {
                 Sources = [new() { Alias = "r", Name = "rows" }],

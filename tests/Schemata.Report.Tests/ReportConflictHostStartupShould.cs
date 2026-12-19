@@ -5,7 +5,6 @@ using System.Threading.Tasks;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 using Moq;
-using Schemata.Abstractions.Exceptions;
 using Schemata.Core;
 using Schemata.Entity.Repository;
 using Schemata.Report.Foundation;
@@ -21,7 +20,7 @@ namespace Schemata.Report.Tests;
 public class ReportConflictHostStartupShould
 {
     [Fact]
-    public async Task Conflict_Host_Builds_But_Hosted_Startup_Fails_Through_Real_Report_Use() {
+    public async Task Rejected_Triple_Leaves_Previously_Installed_Scheduling_Operational() {
         var scheduler = new Mock<IScheduler<SchemataJob, SchemataJobExecution>>(MockBehavior.Strict);
         scheduler.Setup(value => value.ScheduleAsync(
                       It.IsAny<SchemataJob>(),
@@ -37,16 +36,18 @@ public class ReportConflictHostStartupShould
         ReportTestHost.RegisterScheduler(services, scheduler);
         services.AddHostedService<ReportSchedulingInitializer<SchemataJob, SchemataJobExecution>>();
         services.AddSchemataReport<SchemataReport, SchemataReportSnapshot, SchemataReportSnapshotChunk>(schemata);
-        services.AddSchemataReport<ConflictingReport, ConflictingSnapshot, ConflictingChunk>(schemata);
+        Assert.Throws<InvalidOperationException>(() =>
+            services.AddSchemataReport<ConflictingReport, ConflictingSnapshot, ConflictingChunk>(schemata));
 
         using var host = builder.Build();
 
-        await Assert.ThrowsAsync<FailedPreconditionException>(() => host.StartAsync(CancellationToken.None));
+        await host.StartAsync(CancellationToken.None);
+        await host.StopAsync(CancellationToken.None);
         scheduler.Verify(value => value.ScheduleAsync(
-                             It.IsAny<SchemataJob>(),
+                             It.Is<SchemataJob>(job => job.Key == "report:daily"),
                              It.IsAny<IReadOnlyDictionary<string, string?>>(),
                              It.IsAny<CancellationToken>()),
-                         Times.Never);
+                         Times.Once);
     }
 
     [Fact]

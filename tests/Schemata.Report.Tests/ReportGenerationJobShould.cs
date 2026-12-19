@@ -38,13 +38,9 @@ public class ReportGenerationJobShould
             context   = triggerContext;
             triggered = execution;
         });
-        var operations = new Mock<IOperationService>(MockBehavior.Strict);
         using var provider = ReportTestHost.Create(
             ReportTestHost.CreateDriver(ReportTestRows.Create(1)),
-            configure: services => {
-                ReportTestHost.RegisterScheduler(services, scheduler);
-                services.AddSingleton(operations.Object);
-            });
+            configure: services => ReportTestHost.RegisterScheduler(services, scheduler));
         var service = provider.GetRequiredService<IReportService>();
 
         var operation = await service.GenerateAsync(ReportTestHost.InlineRequest());
@@ -69,6 +65,7 @@ public class ReportGenerationJobShould
         runHandler.Setup(value => value.HandleAsync(
                              It.Is<RunReportRequest>(replayed =>
                                  replayed.Request.Persist
+                              && replayed.Request.Name == ReportTestHost.TestReportName
                               && replayed.Request.Query != null
                               && replayed.Principal == null),It.IsAny<AdviceContext>(), 
                              It.IsAny<CancellationToken>()))
@@ -86,17 +83,27 @@ public class ReportGenerationJobShould
         runHandler.VerifyAll();
     }
 
-    [Fact]
-    public async Task Job_Writes_Snapshot_Ref_To_Output() {
+    [Theory]
+    [InlineData(false, "snapshot")]
+    [InlineData(true, "SNAPSHOT")]
+    public async Task Job_Writes_Snapshot_Ref_Using_Host_Json_When_Configured(bool configureJson, string property) {
         var expected = new ReportResult { Snapshot = "reports/daily/snapshots/s1" };
         var runHandler = new Mock<IRequestHandler<RunReportRequest, ReportResult>>(MockBehavior.Strict);
         runHandler.Setup(value => value.HandleAsync(
                              It.IsAny<RunReportRequest>(),It.IsAny<AdviceContext>(),  It.IsAny<CancellationToken>()))
                   .ReturnsAsync(expected);
-        using var provider = ReportTestHost.Create(
-            ReportTestHost.CreateDriver(ReportTestRows.Create(1)),
-            configure: services => ReplaceRunHandler(services, runHandler.Object));
-        var job = CreateJob(provider);
+        var services = new ServiceCollection();
+        services.AddInProcessRequestDispatcher();
+        services.AddSchemataJsonSerializer();
+        services.AddSingleton(runHandler.Object);
+        if (configureJson) {
+            services.Configure<JsonSerializerOptions>(json =>
+                json.PropertyNamingPolicy = JsonNamingPolicy.SnakeCaseUpper);
+        }
+        using var provider = services.BuildServiceProvider();
+        var job = new ReportGenerationJob<SchemataReport, SchemataReportSnapshot, SchemataReportSnapshotChunk>(
+            new Schemata.Messaging.Skeleton.Runtime.MessageExecutionScopeFactory(provider.GetRequiredService<IServiceScopeFactory>()),
+            Options.Create(new SchemataReportOptions()));
         var execution = new SchemataJobExecution { Uid = Guid.NewGuid() };
 
         await job.ExecuteAsync(new() {
@@ -105,10 +112,11 @@ public class ReportGenerationJobShould
         }, CancellationToken.None);
 
         Assert.NotNull(execution.Output);
-        var output = JsonSerializer.Deserialize<ReportOperationOutput>(execution.Output!, SchemataJson.Default);
-        Assert.NotNull(output);
-        Assert.Equal("reports/daily/snapshots/s1", output.Snapshot);
-        Assert.Null(output.Response);
+        using var output = JsonDocument.Parse(execution.Output);
+        Assert.Equal("reports/daily/snapshots/s1", output.RootElement.GetProperty(property).GetString());
+        if (!configureJson) {
+            Assert.False(output.RootElement.TryGetProperty("response", out _));
+        }
     }
 
     [Fact]
@@ -276,8 +284,7 @@ public class ReportGenerationJobShould
     private static ReportGenerationJob<SchemataReport, SchemataReportSnapshot, SchemataReportSnapshotChunk> CreateJob(
         ServiceProvider provider
     ) {
-        return new(provider.GetRequiredService<IMessageExecutionScopeFactory>(), provider.GetRequiredService<IOptions<SchemataReportOptions>>(),
-            new(typeof(SchemataReport), typeof(SchemataReportSnapshot), typeof(SchemataReportSnapshotChunk)));
+        return new(provider.GetRequiredService<IMessageExecutionScopeFactory>(), provider.GetRequiredService<IOptions<SchemataReportOptions>>());
     }
 
     private sealed class StubJobExecutionState(ReportPersistenceState state) : IJobExecutionState

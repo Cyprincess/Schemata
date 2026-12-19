@@ -3,8 +3,8 @@ using System.ComponentModel;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.Extensions.DependencyInjection;
 using Schemata.Abstractions.Entities;
-using Schemata.Abstractions.Exceptions;
 using Schemata.Core;
+using Schemata.Core.Features;
 using Schemata.Report.Foundation;
 using Xunit;
 using Schemata.Report.Skeleton.Entities;
@@ -25,19 +25,30 @@ public class SchemataReportFeatureShould
     }
 
     [Fact]
-    public void Second_UseReport_With_Different_Types_Builds_But_Disables_Report_Operations() {
-        var services = new ServiceCollection();
-        var schemata  = new SchemataOptions();
+    public void Second_UseReport_With_Different_Types_Fails_Before_Invoking_Its_Options_Callback() {
+        var builder = WebApplication.CreateBuilder();
+        builder.UseSchemata(schema => {
+            schema.UseReport(options => options.MaxInlineRows = 17);
+            Assert.Throws<InvalidOperationException>(() =>
+                schema.UseReport<AlternateReport, SchemataReportSnapshot, SchemataReportSnapshotChunk>(
+                    options => options.MaxInlineRows = 45));
+        });
 
-        services.AddSchemataReport<SchemataReport, SchemataReportSnapshot, SchemataReportSnapshotChunk>(schemata);
-        // A different triple adds no second set of closures and does not fail the host build.
-        services.AddSchemataReport<AlternateReport, SchemataReportSnapshot, SchemataReportSnapshotChunk>(schemata);
+        using var provider = builder.Services.BuildServiceProvider();
+        Assert.Equal(17, provider.GetRequiredService<Microsoft.Extensions.Options.IOptions<SchemataReportOptions>>().Value.MaxInlineRows);
+    }
 
-        using var provider     = services.BuildServiceProvider();
-        var       registration = provider.GetRequiredService<ReportRegistration>();
+    [Fact]
+    public void UseReport_Depends_On_SchemataJsonSerializerFeature() {
+        var builder = WebApplication.CreateBuilder();
+        var hasSerializerFeature = false;
 
-        Assert.Throws<FailedPreconditionException>(
-            () => registration.EnsureSingleTriple<SchemataReport>());
+        builder.UseSchemata(schema => {
+            schema.UseReport();
+            hasSerializerFeature = schema.HasFeature<SchemataJsonSerializerFeature>();
+        });
+
+        Assert.True(hasSerializerFeature);
     }
 
 

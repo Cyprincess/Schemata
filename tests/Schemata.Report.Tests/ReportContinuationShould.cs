@@ -41,7 +41,6 @@ public sealed class ReportContinuationShould
     [InlineData("snapshot")]
     [InlineData("uid")]
     [InlineData("missing-uid")]
-    [InlineData("page-size")]
     [InlineData("subject")]
     [InlineData("tenant")]
     [InlineData("tamper")]
@@ -57,11 +56,11 @@ public sealed class ReportContinuationShould
         var protector = protection.CreateProtector(ReportReadPageToken.ProtectionPurpose);
         var subject = Principal("alice");
         string token;
-        var binding = ReportReadPageToken.Bind(Snapshot, SnapshotUid, 1, subject);
+        var binding = ReportReadPageToken.Bind(Snapshot, SnapshotUid, subject);
         token = change switch {
             "uid" => ProtectedContinuation.Encode(protector, binding with { Uid = Guid.NewGuid() }),
             "missing-uid" => ProtectedContinuation.Encode(protector, new {
-                Snapshot, PageSize = 1,
+                Snapshot,
                 Caller = ProtectedContinuationCaller.Bind(subject), ChunkIndex = 0, Offset = 1,
             }),
             "negative-chunk" => ProtectedContinuation.Encode(protector, binding with { ChunkIndex = -1 }),
@@ -83,7 +82,7 @@ public sealed class ReportContinuationShould
             });
         var error = await Assert.ThrowsAsync<InvalidArgumentException>(() => handler.HandleAsync(new() {
             CanonicalName = change == "snapshot" ? "reports/B/snapshots/daily" : Snapshot,
-            PageSize = change == "page-size" ? 2 : 1,
+            PageSize = 1,
             Principal = change == "subject" ? Principal("bob") : subject,
             PageToken = token,
         }, Advice()));
@@ -115,7 +114,7 @@ public sealed class ReportContinuationShould
             await using (var restartedHost = await HostAsync(directory, tenancy ? tenant : null)) {
                 var handler = Handler(store.Object, restartedHost.Provider.GetRequiredService<IDataProtectionProvider>());
                 do {
-                    var page = await handler.HandleAsync(new() { Name = Snapshot, PageSize = 2, PageToken = token, Principal = Principal("alice", "sub") }, Advice());
+                    var page = await handler.HandleAsync(new() { Name = Snapshot, PageSize = rows.Count == 2 ? 1 : 0, PageToken = token, Principal = Principal("alice", "sub") }, Advice());
                     rows.AddRange(page.Rows.Select(Value));
                     token = page.NextPageToken;
                 } while (token is not null);
@@ -124,6 +123,15 @@ public sealed class ReportContinuationShould
         } finally {
             directory.Delete(recursive: true);
         }
+    }
+
+    [Fact]
+    [Trait("Layer", "Unit")]
+    public async Task Reject_Negative_Page_Size_Before_Reading_Snapshot() {
+        var store = new Mock<IReportSnapshotStore>(MockBehavior.Strict);
+        var handler = Handler(store.Object, new EphemeralDataProtectionProvider());
+        await Assert.ThrowsAsync<InvalidArgumentException>(() => handler.HandleAsync(new() { Name = Snapshot, PageSize = -1 }, Advice()));
+        store.VerifyNoOtherCalls();
     }
 
     [Fact]
@@ -144,7 +152,7 @@ public sealed class ReportContinuationShould
         store.Setup(value => value.GetAsync(Snapshot, It.IsAny<CancellationToken>())).ReturnsAsync(new SchemataReportSnapshot());
         store.Setup(value => value.GetChunkAsync(Snapshot, int.MaxValue, It.IsAny<CancellationToken>()))
             .ReturnsAsync(new SchemataReportSnapshotChunk { Rows = "[{\"value\":1}]" });
-        var token = ReportReadPageToken.Bind(Snapshot, Guid.Empty, 1, null)
+        var token = ReportReadPageToken.Bind(Snapshot, Guid.Empty, null)
             .Encode(protection.CreateProtector(ReportReadPageToken.ProtectionPurpose), int.MaxValue, 0);
         var handler = Handler(store.Object, protection);
         var error = await Assert.ThrowsAsync<InvalidArgumentException>(() => handler.HandleAsync(new() { Name = Snapshot, PageSize = 1, PageToken = token }, Advice()));
@@ -157,7 +165,7 @@ public sealed class ReportContinuationShould
         var protection = new EphemeralDataProtectionProvider();
         var protector = protection.CreateProtector(ReportReadPageToken.ProtectionPurpose);
         var recreated = new SchemataReportSnapshot { Uid = Guid.NewGuid(), ChunkCount = 1 };
-        var stale = ReportReadPageToken.Bind(Snapshot, Guid.NewGuid(), 1, Principal("alice")).Encode(protector, 0, 0);
+        var stale = ReportReadPageToken.Bind(Snapshot, Guid.NewGuid(), Principal("alice")).Encode(protector, 0, 0);
 
         var store = new Mock<IReportSnapshotStore>(MockBehavior.Strict);
         store.Setup(value => value.GetAsync(Snapshot, It.IsAny<CancellationToken>())).ReturnsAsync(recreated);

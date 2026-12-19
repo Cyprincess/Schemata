@@ -1,3 +1,4 @@
+#nullable enable
 using System;
 using System.Collections.Generic;
 using System.Runtime.CompilerServices;
@@ -17,44 +18,37 @@ namespace Schemata.Report.Foundation.Definitions;
 ///     shadowed for reads by a higher-precedence source is never scheduled.
 /// </remarks>
 public sealed class CompositeReportDefinitionStore(
-    IServiceProvider     services,
-    ReportRegistration   registration
+    IServiceProvider services
 ) : IReportDefinitionStore
 {
-    private readonly IReadOnlyList<IReportDefinitionSource> _sources = [.. services.GetServices<IReportDefinitionSource>()];
+    private readonly IReportDefinitionSource[] _sources = [.. services.GetServices<IReportDefinitionSource>()];
 
-    private readonly ReportRegistration _registration = registration;
-
-    public async ValueTask<(SchemataReport Report, QueryInsightRequest Query)?> ResolveAsync(
+    public ValueTask<(SchemataReport Report, QueryInsightRequest Query)?> ResolveAsync(
         string            name,
         CancellationToken ct = default
     ) {
-        _registration.EnsureSingleTriple<SchemataReport>();
+        return ResolveBeforeAsync(name, _sources.Length, ct);
+    }
 
-        foreach (var source in _sources) {
-            var definition = await source.ResolveAsync(name, ct);
-            if (definition is not null) {
-                return definition;
-            }
-        }
-
-        return null;
+    internal async ValueTask<SchemataReport?> ResolveBeforeDatabaseAsync<TReport>(string name, CancellationToken ct)
+        where TReport : SchemataReport {
+        var index = Array.FindIndex(_sources, static source => source is DatabaseReportDefinitionStore<TReport>);
+        var selected = await ResolveBeforeAsync(name, index < 0 ? _sources.Length : index, ct);
+        return selected?.Report;
     }
 
     public async IAsyncEnumerable<SchemataReport> ListPeriodicAsync(
         [EnumeratorCancellation] CancellationToken ct = default
     ) {
-        _registration.EnsureSingleTriple<SchemataReport>();
-
         var seen = new HashSet<string>(StringComparer.Ordinal);
-        for (var index = 0; index < _sources.Count; index++) {
+        for (var index = 0; index < _sources.Length; index++) {
             await foreach (var report in _sources[index].ListPeriodicAsync(ct)) {
                 var name = report.Name ?? report.CanonicalName;
                 if (name is null || !seen.Add(name)) {
                     continue;
                 }
 
-                if (await IsShadowedAsync(index, name, ct)) {
+                if (await ResolveBeforeAsync(name, index, ct) is not null) {
                     continue;
                 }
 
@@ -63,13 +57,14 @@ public sealed class CompositeReportDefinitionStore(
         }
     }
 
-    private async ValueTask<bool> IsShadowedAsync(int index, string name, CancellationToken ct) {
-        for (var preceding = 0; preceding < index; preceding++) {
-            if (await _sources[preceding].ResolveAsync(name, ct) is not null) {
-                return true;
-            }
+    private async ValueTask<(SchemataReport Report, QueryInsightRequest Query)?> ResolveBeforeAsync(
+        string name, int end, CancellationToken ct
+    ) {
+        for (var index = 0; index < end; index++) {
+            var selected = await _sources[index].ResolveAsync(name, ct);
+            if (selected is not null) return selected;
         }
 
-        return false;
+        return null;
     }
 }

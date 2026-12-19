@@ -8,6 +8,7 @@ using Microsoft.Extensions.DependencyInjection;
 using Moq;
 using Schemata.Abstractions.Advisors;
 using Schemata.Abstractions.Resource;
+using static Schemata.Abstractions.SchemataConstants;
 using Schemata.Messaging.Skeleton;
 using Schemata.Messaging.Skeleton.Advisors;
 using Schemata.Resource.Skeleton.Commands;
@@ -49,7 +50,7 @@ public class ReportMethodEnvelopeShould
                                    .RunAsync(ReportTestHost.InlineRequest(), principal);
 
         var observed = Assert.Single(wrap.Observed);
-        Assert.Equal(ReportOperations.Run, observed.Verb);
+        Assert.Equal(Verbs.Run, observed.Verb);
         Assert.Null(observed.Name);
         Assert.Equal(typeof(SchemataReport), observed.Entity);
         Assert.Same(principal, wrap.Principal);
@@ -81,11 +82,11 @@ public class ReportMethodEnvelopeShould
         var principal  = new ClaimsPrincipal(new ClaimsIdentity("test"));
 
         await dispatcher.SendAsync<ResourceMethodRequest<SchemataReport, GenerateReportRequest, Operation>, Operation>(
-            new(ReportOperations.Generate, null, new() { Query = ReportTestHost.InlineRequest().Query, Sync = true }, principal),
+            new(Verbs.Generate, null, new() { Query = ReportTestHost.InlineRequest().Query, Sync = true }, principal),
             CancellationToken.None);
 
         var observed = Assert.Single(wrap.Observed);
-        Assert.Equal(ReportOperations.Generate, observed.Verb);
+        Assert.Equal(Verbs.Generate, observed.Verb);
         Assert.Equal(typeof(SchemataReport), observed.Entity);
         Assert.Same(principal, forwarded);
     }
@@ -99,7 +100,7 @@ public class ReportMethodEnvelopeShould
             services.AddReportAuthorization<SchemataReport, SchemataReportSnapshot, SchemataReportSnapshotChunk>();
         });
         var deniedRequest = new ResourceMethodRequest<SchemataReport, RunReportRequest, ReportResult>(
-            ReportOperations.Run, null, new(ReportTestHost.InlineRequest(), new(new ClaimsIdentity("test"))), new(new ClaimsIdentity("test")));
+            Verbs.Run, null, new(ReportTestHost.InlineRequest(), new(new ClaimsIdentity("test"))), new(new ClaimsIdentity("test")));
 
         await Assert.ThrowsAsync<PermissionDeniedException>(() => denied.GetRequiredService<IRequestDispatcher>()
             .SendAsync<ResourceMethodRequest<SchemataReport, RunReportRequest, ReportResult>, ReportResult>(deniedRequest));
@@ -114,7 +115,7 @@ public class ReportMethodEnvelopeShould
 
         var result = await allowed.GetRequiredService<IRequestDispatcher>()
             .SendAsync<ResourceMethodRequest<SchemataReport, RunReportRequest, ReportResult>, ReportResult>(
-                new(ReportOperations.Run, null, new(ReportTestHost.InlineRequest(), principal), principal));
+                new(Verbs.Run, null, new(ReportTestHost.InlineRequest(), principal), principal));
 
         Assert.Single(result.Response.Rows);
     }
@@ -131,7 +132,7 @@ public class ReportMethodEnvelopeShould
 
         await Assert.ThrowsAsync<UnauthenticatedException>(() => provider.GetRequiredService<IRequestDispatcher>()
             .SendAsync<ResourceMethodRequest<SchemataReport, RunReportRequest, ReportResult>, ReportResult>(
-                new(ReportOperations.Run, null, new(ReportTestHost.InlineRequest(), null), null)));
+                new(Verbs.Run, null, new(ReportTestHost.InlineRequest(), null), null)));
     }
 
     private sealed class RecordingRunEnvelopeAdvisor : IRequestPipelineAdvisor<ResourceMethodRequest<SchemataReport, RunReportRequest, ReportResult>, ReportResult>
