@@ -22,6 +22,7 @@ namespace Schemata.Flow.Integration.Tests.Fixtures;
 public sealed class EfCoreFlowFixture : IAsyncLifetime, IFlowIntegrationFixture
 {
     private readonly string _dbPath = $"{Guid.NewGuid():n}.db";
+    private readonly string _effectsDbPath = $"{Guid.NewGuid():n}.db";
 
     private ServiceProvider? _root;
 
@@ -72,7 +73,9 @@ public sealed class EfCoreFlowFixture : IAsyncLifetime, IFlowIntegrationFixture
         services.AddDbContextFactory<TestDbContext>(options => options.UseSqlite($"Data Source={_dbPath}")
                                                                .ReplaceService<IModelCustomizer, SchemataModelCustomizer>());
         services.AddRepository<Order, EfCoreRepository<TestDbContext, Order>>();
-        services.AddRepository<SchemataFlowEffectIntent, EfCoreRepository<TestDbContext, SchemataFlowEffectIntent>>();
+        services.AddDbContextFactory<EffectDbContext>(options => options.UseSqlite($"Data Source={_effectsDbPath}")
+            .ReplaceService<IModelCustomizer, SchemataModelCustomizer>());
+        services.AddRepository<SchemataFlowEffectIntent, EfCoreRepository<EffectDbContext, SchemataFlowEffectIntent>>();
         services.AddRepository<SchemataEventSubscription, EfCoreRepository<TestDbContext, SchemataEventSubscription>>();
         services.AddRepository<SchemataProcess, EfCoreRepository<TestDbContext, SchemataProcess>>();
         services.AddRepository<SchemataProcessToken, EfCoreRepository<TestDbContext, SchemataProcessToken>>();
@@ -118,6 +121,7 @@ public sealed class EfCoreFlowFixture : IAsyncLifetime, IFlowIntegrationFixture
         using (var scope = _root.CreateScope()) {
             var db = scope.ServiceProvider.GetRequiredService<TestDbContext>();
             await db.Database.EnsureCreatedAsync();
+            await scope.ServiceProvider.GetRequiredService<EffectDbContext>().Database.EnsureCreatedAsync();
         }
 
         await FlowFixtureServices.RegisterProcessesAsync(_root);
@@ -128,6 +132,7 @@ public sealed class EfCoreFlowFixture : IAsyncLifetime, IFlowIntegrationFixture
             using var scope = _root.CreateScope();
             var       db    = scope.ServiceProvider.GetRequiredService<TestDbContext>();
             await db.Database.EnsureDeletedAsync();
+            await scope.ServiceProvider.GetRequiredService<EffectDbContext>().Database.EnsureDeletedAsync();
             await _root.DisposeAsync();
         }
 
@@ -139,6 +144,11 @@ public sealed class EfCoreFlowFixture : IAsyncLifetime, IFlowIntegrationFixture
     #endregion
 
     public IServiceScope CreateScope() { return _root!.CreateScope(); }
+
+    private sealed class EffectDbContext(DbContextOptions<EffectDbContext> options) : DbContext(options)
+    {
+        public DbSet<SchemataFlowEffectIntent> EffectIntents { get; set; } = null!;
+    }
 
     private void RecordPeak(int observed) {
         int current;

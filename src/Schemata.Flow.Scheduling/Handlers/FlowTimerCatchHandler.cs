@@ -1,4 +1,5 @@
-using Schemata.Flow.Scheduling.Runtime;
+﻿﻿#nullable enable
+
 using System;
 using System.Collections.Generic;
 using System.Linq;
@@ -6,10 +7,11 @@ using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Options;
 using Schemata.Abstractions;
 using Schemata.Abstractions.Exceptions;
-using Schemata.Common;
 using Schemata.Entity.Repository;
+using Schemata.Flow.Scheduling.Runtime;
 using Schemata.Flow.Skeleton.Entities;
 using Schemata.Flow.Skeleton.Models;
 using Schemata.Flow.Skeleton.Observers;
@@ -100,27 +102,29 @@ public sealed class FlowTimerCatchHandler<TJob, TExecution> : IFlowCatchHandler
                 new Dictionary<string, string?> { ["name"] = process.CanonicalName });
         }
 
+        var transaction = context.UnitOfWork
+                       ?? throw new FailedPreconditionException("Flow timers require a participating schedule transaction.");
         var dispatcher = _services.GetRequiredService<IRequestDispatcher>();
 
         if (previousTimerJobs.Count > 0) {
             var jobs = _services.GetRequiredService<IRepository<TJob>>();
-            if (context.UnitOfWork is { } unitOfWork) {
-                jobs.Join(unitOfWork);
-            }
+            jobs.Join(transaction);
             foreach (var previousTimerJob in previousTimerJobs.Distinct(StringComparer.Ordinal)) {
-                var job = await jobs.FirstOrDefaultAsync(query => query.Where(row => row.Key == previousTimerJob), ct);
-                if (job is not null) {
+                var job = await jobs.FirstOrDefaultAsync(query => query.Where(row => row.Key == previousTimerJob), ct,
+                    new(IgnoreCache: true));
+                if (job?.CanonicalName is { } canonical) {
                     await dispatcher.SendAsync<UnscheduleJobRequest, Unit>(
-                        new(job.CanonicalName!) { UnitOfWork = context.UnitOfWork }, ct);
+                        new(canonical) { UnitOfWork = transaction }, ct);
                 }
             }
         }
 
         var jobKey = _services.GetRequiredService<IScheduledJobRegistry>().ResolveKey(typeof(FlowTimerJob<TJob>));
+        var serializerOptions = _services.GetRequiredService<IOptions<JsonSerializerOptions>>().Value;
         foreach (var (elementName, timerDefinition) in timers) {
-            var (timerJob, timerVariables) = CreateTimerJob(process, token.CanonicalName, elementName, timerDefinition, jobKey);
+            var (timerJob, timerVariables) = CreateTimerJob(process, token.CanonicalName, elementName, timerDefinition, jobKey, serializerOptions);
             await dispatcher.SendAsync<ScheduleJobRequest<TJob>, Unit>(
-                new(timerJob, timerVariables, ReplaceVariables: true) { UnitOfWork = context.UnitOfWork }, ct);
+                new(timerJob, timerVariables, ReplaceVariables: true) { UnitOfWork = transaction }, ct);
         }
     }
 
@@ -132,17 +136,16 @@ public sealed class FlowTimerCatchHandler<TJob, TExecution> : IFlowCatchHandler
                 $"A timer catch cannot be scheduled for process '{process.Name}' because it has no canonical name.");
         }
 
-        var processLeaf = canonicalName[(canonicalName.LastIndexOf('/') + 1)..];
-        var token       = tokenCanonical[(tokenCanonical.LastIndexOf('/') + 1)..];
-        return $"flow-{processLeaf}-{elementName}-{token}";
+        return FlowTimerBinding.Slot(canonicalName, tokenCanonical, elementName);
     }
 
     private static (TJob Job, Dictionary<string, string?> Variables) CreateTimerJob(
-        SchemataProcess process,
-        string          token,
-        string          elementName,
-        TimerDefinition timerDefinition,
-        string?         jobKey
+        SchemataProcess       process,
+        string                token,
+        string                elementName,
+        TimerDefinition       timerDefinition,
+        string?               jobKey,
+        JsonSerializerOptions serializerOptions
     ) {
         var job = new TJob {
             Key    = JobName(process, elementName, token),
@@ -151,12 +154,7 @@ public sealed class FlowTimerCatchHandler<TJob, TExecution> : IFlowCatchHandler
             State  = JobState.Active,
         };
         ScheduleDefinitionMapper.ApplyToJob(TimerDefinitionConverter.ToSchedule(timerDefinition), job);
-        return (job, new() {
-            ["processName"] = process.CanonicalName,
-            ["tokenName"]   = token,
-            ["elementName"] = elementName,
-            ["timerDef"]    = JsonSerializer.Serialize(timerDefinition, SchemataJson.Default),
-        });
+        return (job, FlowTimerBinding.ToVariables(process.CanonicalName, token, elementName, timerDefinition, serializerOptions));
     }
 
     private static string? PreviousStateOf(FlowTransitionContext context) {
@@ -190,7 +188,7 @@ public sealed class FlowTimerCatchHandler<TJob, TExecution> : IFlowCatchHandler
                 yield return (catchEvent.Name, timer);
                 yield break;
             case EventBasedGateway gateway:
-                foreach (var flow in definition.Flows.Where(flow => flow.Source == gateway)) {
+                foreach (var flow in definition.AllFlows.Where(flow => flow.Source == gateway)) {
                     if (flow.Target is FlowEvent {
                             Position: EventPosition.IntermediateCatch, Definition: TimerDefinition gatewayTimer,
                         } gatewayCatch) {

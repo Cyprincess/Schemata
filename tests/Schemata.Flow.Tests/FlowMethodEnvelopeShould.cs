@@ -53,7 +53,7 @@ public sealed class FlowMethodEnvelopeShould
 
         var execution = new ResourceDispatchExecution();
         var envelope = new ResourceMethodRequest<SchemataProcess, StartProcessRequest, SchemataProcess>(
-            FlowOperations.Start,
+            FlowConstants.Operations.Start,
             null,
             new("envelope-process", Source: null, SourceType: null, SourceCanonicalName: null, Options: null, principal),
             principal) { Dispatch = execution };
@@ -64,7 +64,7 @@ public sealed class FlowMethodEnvelopeShould
         Assert.Equal(ResourceDispatchOutcome.Committed, execution.Outcome);
 
         var observed = Assert.Single(wrap.Observed);
-        Assert.Equal(FlowOperations.Start, observed.Verb);
+        Assert.Equal(FlowConstants.Operations.Start, observed.Verb);
         Assert.Null(observed.Name);
         Assert.Equal(typeof(SchemataProcess), observed.Entity);
         Assert.NotNull(process.CanonicalName);
@@ -85,7 +85,7 @@ public sealed class FlowMethodEnvelopeShould
         await facade.StartAsync("envelope-process", null, null, CancellationToken.None);
 
         var observed = Assert.Single(wrap.Observed);
-        Assert.Equal(FlowOperations.Start, observed.Verb);
+        Assert.Equal(FlowConstants.Operations.Start, observed.Verb);
         Assert.Null(observed.Name);
         Assert.Equal(typeof(SchemataProcess), observed.Entity);
         Assert.Equal(1, command.Count);
@@ -103,11 +103,11 @@ public sealed class FlowMethodEnvelopeShould
         var dispatcher = harness.Services.GetRequiredService<IRequestDispatcher>();
 
         var snapshot = await dispatcher.SendAsync<ResourceMethodRequest<SchemataProcess, CompleteActivityRequest, ProcessSnapshot>, ProcessSnapshot>(
-            new(FlowOperations.Complete, "processes/p1", new("processes/p1", null, null), null),
+            new(FlowConstants.Operations.Complete, "processes/p1", new("processes/p1", null, null), null),
             CancellationToken.None);
 
         var observed = Assert.Single(wrap.Observed);
-        Assert.Equal(FlowOperations.Complete, observed.Verb);
+        Assert.Equal(FlowConstants.Operations.Complete, observed.Verb);
         Assert.Equal("processes/p1", observed.Name);
         Assert.Equal(typeof(SchemataProcess), observed.Entity);
         Assert.Equal("processes/p1", snapshot.Process.CanonicalName);
@@ -129,7 +129,7 @@ public sealed class FlowMethodEnvelopeShould
             null, null, CancellationToken.None);
 
         var observed = Assert.Single(wrap.Observed);
-        Assert.Equal(FlowOperations.Complete, observed.Verb);
+        Assert.Equal(FlowConstants.Operations.Complete, observed.Verb);
         Assert.Equal("processes/p1", observed.Name);
         Assert.Equal(typeof(SchemataProcess), observed.Entity);
         Assert.Equal(1, command.Count);
@@ -147,7 +147,7 @@ public sealed class FlowMethodEnvelopeShould
         var principal = new ClaimsPrincipal(new ClaimsIdentity("test"));
 
         await Assert.ThrowsAsync<PermissionDeniedException>(() => deniedDispatcher.SendAsync<ResourceMethodRequest<SchemataProcess, StartProcessRequest, SchemataProcess>, SchemataProcess>(
-            new(FlowOperations.Start, null, new("envelope-process", null, null, null, null, principal), principal), CancellationToken.None));
+            new(FlowConstants.Operations.Start, null, new("envelope-process", null, null, null, null, principal), principal), CancellationToken.None));
 
         var allowed = CreateHarness(services => {
             services.Configure<SchemataSecurityOptions>(_ => { });
@@ -159,7 +159,7 @@ public sealed class FlowMethodEnvelopeShould
         var allowedPrincipal = new ClaimsPrincipal(new ClaimsIdentity([new("role", "schemata-process.start")], "test"));
 
         var result = await allowedDispatcher.SendAsync<ResourceMethodRequest<SchemataProcess, StartProcessRequest, SchemataProcess>, SchemataProcess>(
-            new(FlowOperations.Start, null, new("envelope-process", null, null, null, null, allowedPrincipal), allowedPrincipal), CancellationToken.None);
+            new(FlowConstants.Operations.Start, null, new("envelope-process", null, null, null, null, allowedPrincipal), allowedPrincipal), CancellationToken.None);
         Assert.NotNull(result.CanonicalName);
     }
 
@@ -175,7 +175,7 @@ public sealed class FlowMethodEnvelopeShould
         var dispatcher = harness.Services.GetRequiredService<IRequestDispatcher>();
 
         await Assert.ThrowsAsync<UnauthenticatedException>(() => dispatcher.SendAsync<ResourceMethodRequest<SchemataProcess, StartProcessRequest, SchemataProcess>, SchemataProcess>(
-            new(FlowOperations.Start, null, new("envelope-process", null, null, null, null, null), null), CancellationToken.None));
+            new(FlowConstants.Operations.Start, null, new("envelope-process", null, null, null, null, null), null), CancellationToken.None));
     }
 
     private static Harness CreateHarness(Action<IServiceCollection>? advisors = null) {

@@ -55,6 +55,38 @@ public static class FlowConstants
 
     #endregion
 
+    #region Nested type: Operations
+
+    /// <summary>Operation names used by Flow resource methods and internal dispatch.</summary>
+    public static class Operations
+    {
+        /// <summary>Starts a new process instance from a definition.</summary>
+        public const string Start = "start";
+
+        /// <summary>Completes the current activity of a process instance.</summary>
+        public const string Complete = "complete";
+
+        /// <summary>Correlates a named message to a process instance.</summary>
+        public const string Correlate = "correlate";
+
+        /// <summary>Broadcasts a signal to every waiting process instance.</summary>
+        public const string Signal = "signal";
+
+        /// <summary>Delivers a named signal to one candidate process.</summary>
+        public const string Deliver = "deliver";
+
+        /// <summary>Terminates a process instance.</summary>
+        public const string Terminate = "terminate";
+
+        /// <summary>Cancels one process token.</summary>
+        public const string Cancel = "cancel";
+
+        /// <summary>Runs an addressed internal Flow event.</summary>
+        public const string RunEvent = "run-event";
+    }
+
+    #endregion
+
     #region Nested type: Routes
 
     /// <summary>

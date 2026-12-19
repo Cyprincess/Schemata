@@ -7,7 +7,9 @@ using Microsoft.Extensions.DependencyInjection;
 using Schemata.Abstractions.Advisors;
 using Schemata.Flow.Skeleton;
 using Schemata.Abstractions.Errors;
+using Schemata.Abstractions.Exceptions;
 using Schemata.Entity.Repository;
+using Schemata.Entity.Repository.Advisors;
 using Schemata.Flow.Foundation;
 using Schemata.Flow.Integration.Tests.Fixtures;
 using Schemata.Flow.Skeleton.Entities;
@@ -20,7 +22,70 @@ namespace Schemata.Flow.Integration.Tests;
 
 public abstract class FlowEffectRecoveryShould
 {
-    protected abstract IFlowIntegrationFixture CreateFixture(FakeExternalSystem external);
+    protected abstract IFlowIntegrationFixture CreateFixture(FakeExternalSystem external,
+        Action<IServiceCollection>? configure = null);
+
+    [Fact]
+    [Trait("Layer", "Integration")]
+    public async Task Rejected_Durable_Claim_Never_Invokes_The_External_Task() {
+        var external = new FakeExternalSystem();
+        var fixture = CreateFixture(external, services =>
+            services.AddSingleton<IRepositoryAddAdvisor<SchemataFlowEffectIntent>, RejectClaim>());
+        var lifetime = (IAsyncLifetime)fixture;
+        await lifetime.InitializeAsync();
+        try {
+            var process = await StartAsync(fixture, await SeedAsync(fixture));
+
+            await Assert.ThrowsAsync<FailedPreconditionException>(() => CompleteAsync(fixture, process));
+
+            Assert.Equal(0, external.Sends);
+            Assert.Empty(await IntentRowsAsync(fixture));
+            Assert.Equal("Review", (await TokenRowAsync(fixture, process)).StateName);
+        } finally {
+            await lifetime.DisposeAsync();
+        }
+    }
+
+    [Fact]
+    [Trait("Layer", "Integration")]
+    public async Task Unknown_Completion_Keeps_The_Durable_Claim_And_Blocks_Replay() {
+        var external = new FakeExternalSystem();
+        var fixture = CreateFixture(external, services =>
+            services.AddSingleton<IRepositoryUpdateAdvisor<SchemataFlowEffectIntent>, RejectCompletion>());
+        var lifetime = (IAsyncLifetime)fixture;
+        await lifetime.InitializeAsync();
+        try {
+            var process = await StartAsync(fixture, await SeedAsync(fixture));
+
+            await Assert.ThrowsAsync<FailedPreconditionException>(() => CompleteAsync(fixture, process));
+            var recorded = Assert.Single(await IntentRowsAsync(fixture));
+            Assert.Equal(FlowEffectState.Recorded, recorded.State);
+
+            await Assert.ThrowsAsync<FlowEffectOutcomeUnknownException>(() => CompleteAsync(fixture, process));
+            Assert.Equal($"send:{recorded.RequestId}", Assert.Single(external.Observed));
+            Assert.Equal("Review", (await TokenRowAsync(fixture, process)).StateName);
+        } finally {
+            await lifetime.DisposeAsync();
+        }
+    }
+
+    private sealed class RejectCompletion : IRepositoryUpdateAdvisor<SchemataFlowEffectIntent>
+    {
+        public int Order => 50_000_000;
+
+        public Task<AdviseResult> AdviseAsync(AdviceContext context, IRepository<SchemataFlowEffectIntent> repository,
+            SchemataFlowEffectIntent entity, MutationOptions options, CancellationToken ct) =>
+            Task.FromResult(entity.State == FlowEffectState.Completed ? AdviseResult.Handle : AdviseResult.Continue);
+    }
+
+    private sealed class RejectClaim : IRepositoryAddAdvisor<SchemataFlowEffectIntent>
+    {
+        public int Order => 50_000_000;
+
+        public Task<AdviseResult> AdviseAsync(AdviceContext context, IRepository<SchemataFlowEffectIntent> repository,
+            SchemataFlowEffectIntent entity, MutationOptions options, CancellationToken ct) =>
+            Task.FromResult(AdviseResult.Handle);
+    }
 
     [Trait("Layer", "Component")]
     [Fact]

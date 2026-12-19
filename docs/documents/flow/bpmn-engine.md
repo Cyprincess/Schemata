@@ -229,11 +229,10 @@ operation complete. `ICompensationLifecycleObserver` receives a start notificati
 handler. A targeted throw notifies completion after each successful handler; the global walk
 notifies completion only after all handlers succeed.
 
-Compensation registrations are persisted, not engine memory. Each persist replaces the process's
-rows in the `SchemataProcessCompensations` table (see
-[Runtime Services — Persisted compensation bindings](runtime.md#persisted-compensation-bindings));
-on load the engine rehydrates them from `FlowExecutionContext.LoadedCompensationBindings`, so a
-compensation throw after a host restart still resolves its handlers.
+The persistence layer reconciles compensation rows by scope owner, activity, boundary, and
+registration order. It retains matching rows, removes obsolete rows, and adds new ones. Terminal
+processes have no remaining registrations. The engine reloads the saved bindings after a restart
+(see [Persisted compensation bindings](runtime.md#persisted-compensation-bindings)).
 
 ## Extension points
 

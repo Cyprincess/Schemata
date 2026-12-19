@@ -24,9 +24,9 @@ public static class SchemataFlowRepositoryServiceCollectionExtensions
     ///     the flow engines record external-effect intents and completions through, over the
     ///     host-selected <typeparamref name="TEffectIntent" /> row. The recorder rides on the
     ///     application's <c>IRepository&lt;TEffectIntent&gt;</c> registration, so the persistence engine
-    ///     is whichever repository provider the application installed, and every write enlists in the
-    ///     flow transition's unit of work. Intent recording is framework-internal reliable execution
-    ///     support: the framework does not claim exactly-once external effects, and this is not an
+    ///     must enforce uniqueness of the request ID in its repository partition and permit an
+    ///     independent transaction while the Flow transition is open. Intent recording is framework-internal
+    ///     execution support: the framework does not claim exactly-once external effects, and this is not an
     ///     application-facing outbox store. Install a different <see cref="IFlowEffectRecorder" />
     ///     instead to replace the backend, or install none to keep the engines recording nothing.
     /// </summary>

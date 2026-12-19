@@ -219,10 +219,7 @@ public sealed class FlowTaskContext
         }
 
         if (_execution.TrackSourceBinding is not { } trackBinding || _execution.FindSourceBinding is not { } findBinding) {
-            throw new FailedPreconditionException(
-                [new PreconditionViolation { Type = "binding", Subject = Token.StateName, Description = "SourceBindingOwner" }],
-                FlowResources.FLOW_TASK_BINDING_REQUIRED,
-                new Dictionary<string, string?> { ["name"] = Token.StateName, ["binding"] = "SourceBindingOwner" });
+            throw MissingBindingOwner();
         }
         if (entity is IConcurrency concurrency) {
             await _execution.TrackSourceStampAsync(ProcessCanonicalName(), typeof(TEntity), entity.CanonicalName, concurrency.Timestamp, ct);
@@ -273,9 +270,8 @@ public sealed class FlowTaskContext
 
         var spawner = Token.Spawner;
         while (!string.IsNullOrEmpty(spawner)) {
-            var parent = _execution.FindTokenAsync is { } findToken
-                ? await findToken(process, spawner, ct)
-                : await FindLegacyTokenAsync(spawner, ct);
+            var findToken = _execution.FindTokenAsync ?? throw MissingBindingOwner();
+            var parent = await findToken(process, spawner, ct);
             if (parent is null || parent.Process != process) {
                 break;
             }
@@ -298,13 +294,10 @@ public sealed class FlowTaskContext
         return await FindPersistedSourceAsync(process, null, name, ct);
     }
 
-    private async ValueTask<SchemataProcessToken?> FindLegacyTokenAsync(string canonicalName, CancellationToken ct) {
-        var tokens = GetService<IRepository<SchemataProcessToken>>();
-        return tokens is null
-            ? null
-            : await tokens.SingleOrDefaultAsync(
-                query => query.Where(token => token.Process == Process.CanonicalName && token.CanonicalName == canonicalName), ct);
-    }
+    private FailedPreconditionException MissingBindingOwner() => new(
+        [new PreconditionViolation { Type = "binding", Subject = Token.StateName, Description = "SourceBindingOwner" }],
+        FlowResources.FLOW_TASK_BINDING_REQUIRED,
+        new Dictionary<string, string?> { ["name"] = Token.StateName, ["binding"] = "SourceBindingOwner" });
 
     private ValueTask<SchemataProcessSource?> FindPersistedSourceAsync(
         string            process,
@@ -313,40 +306,28 @@ public sealed class FlowTaskContext
         CancellationToken ct
     ) {
         var find = _execution.FindPersistedSourceAsync
-            ?? throw new FailedPreconditionException(
-                [new PreconditionViolation { Type = "binding", Subject = Token.StateName, Description = "SourceBindingOwner" }],
-                FlowResources.FLOW_TASK_BINDING_REQUIRED,
-                new Dictionary<string, string?> { ["name"] = Token.StateName, ["binding"] = "SourceBindingOwner" });
+            ?? throw MissingBindingOwner();
 
         return find(process, token, name, ct);
     }
 
     private SchemataProcessSource NewSourceBinding(string process, string? token, string name) {
         var create = _execution.NewSourceBinding
-            ?? throw new FailedPreconditionException(
-                [new PreconditionViolation { Type = "binding", Subject = Token.StateName, Description = "SourceBindingOwner" }],
-                FlowResources.FLOW_TASK_BINDING_REQUIRED,
-                new Dictionary<string, string?> { ["name"] = Token.StateName, ["binding"] = "SourceBindingOwner" });
+            ?? throw MissingBindingOwner();
 
         return create(process, token, name);
     }
 
     private ValueTask<MutationResult> CreateSourceBindingAsync(SchemataProcessSource row, CancellationToken ct) {
         var create = _execution.CreateSourceBindingAsync
-            ?? throw new FailedPreconditionException(
-                [new PreconditionViolation { Type = "binding", Subject = Token.StateName, Description = "SourceBindingOwner" }],
-                FlowResources.FLOW_TASK_BINDING_REQUIRED,
-                new Dictionary<string, string?> { ["name"] = Token.StateName, ["binding"] = "SourceBindingOwner" });
+            ?? throw MissingBindingOwner();
 
         return create(row, ct);
     }
 
     private ValueTask<MutationResult> UpdateSourceBindingAsync(SchemataProcessSource row, CancellationToken ct) {
         var update = _execution.UpdateSourceBindingAsync
-            ?? throw new FailedPreconditionException(
-                [new PreconditionViolation { Type = "binding", Subject = Token.StateName, Description = "SourceBindingOwner" }],
-                FlowResources.FLOW_TASK_BINDING_REQUIRED,
-                new Dictionary<string, string?> { ["name"] = Token.StateName, ["binding"] = "SourceBindingOwner" });
+            ?? throw MissingBindingOwner();
 
         return update(row, ct);
     }

@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Threading;
 using System.Threading.Tasks;
 using Schemata.Flow.Foundation.Commands;
+using Schemata.Flow.Skeleton;
 using Schemata.Flow.Skeleton.Entities;
 using Schemata.Flow.Skeleton.Models;
 using Schemata.Flow.Skeleton.Runtime;
@@ -30,7 +31,7 @@ internal sealed class DefaultTerminateProcessHandler<TProcess, TToken, TTransiti
         await support.ExecuteWithNotificationAsync(process, async (scope, current) => {
             var tokens = await FlowHandlerSupport<TProcess, TToken, TTransition, TCompensation, TParticipant, TSource>.LoadTokensAsync(scope, process.CanonicalName ?? throw new InvalidOperationException("Process canonical name is required."), current);
             if (support.Access is { } access && request.Principal is not null) {
-                await access.RequireEligibilityAsync(FlowOperations.Terminate, process, [], request.Principal, scope.UnitOfWork, current);
+                await access.RequireEligibilityAsync(FlowConstants.Operations.Terminate, process, [], request.Principal, scope.UnitOfWork, current);
             }
             var before      = FlowHandlerSupport<TProcess, TToken, TTransition, TCompensation, TParticipant, TSource>.WaitingMap(tokens);
             var context     = await support.CreateExecutionContextAsync(scope, process, request.Principal, advice, current);

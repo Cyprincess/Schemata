@@ -95,7 +95,7 @@ public sealed class EventCompositionShould : IAsyncLifetime
     }
 
     public async Task DisposeAsync() {
-        await ((IActorSystemLifetime)_root.GetRequiredService<IActorSystem>()).ShutdownAsync(CancellationToken.None);
+        await _root.GetRequiredService<IActorSystemLifetime>().ShutdownAsync(CancellationToken.None);
         await using (var scope = _root.CreateAsyncScope()) {
             var db = scope.ServiceProvider.GetRequiredService<EventCompositionDbContext>();
             await db.Database.EnsureDeletedAsync();

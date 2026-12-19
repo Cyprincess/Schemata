@@ -23,6 +23,7 @@ namespace Schemata.Flow.Integration.Tests.Fixtures;
 public sealed class LinqToDbFlowFixture : IAsyncLifetime, IFlowIntegrationFixture
 {
     private readonly string _dbPath = $"{Guid.NewGuid():n}.db";
+    private readonly string _effectsDbPath = $"{Guid.NewGuid():n}.db";
 
     private ServiceProvider? _root;
 
@@ -42,7 +43,9 @@ public sealed class LinqToDbFlowFixture : IAsyncLifetime, IFlowIntegrationFixtur
         services.TryAddSingleton<Func<TestDataConnection>>(_ => () => new(options));
         services.AddRepository<Order, LinqToDbRepository<TestDataConnection, Order>>();
         services.AddRepository<SchemataProcess, LinqToDbRepository<TestDataConnection, SchemataProcess>>();
-        services.AddRepository<SchemataFlowEffectIntent, LinqToDbRepository<TestDataConnection, SchemataFlowEffectIntent>>();
+        var effectOptions = new DataOptions().UseSQLite($"Data Source={_effectsDbPath}").UseMappingSchema(schema);
+        services.TryAddSingleton<Func<EffectDataConnection>>(_ => () => new(effectOptions));
+        services.AddRepository<SchemataFlowEffectIntent, LinqToDbRepository<EffectDataConnection, SchemataFlowEffectIntent>>();
         services.AddRepository<SchemataEventSubscription, LinqToDbRepository<TestDataConnection, SchemataEventSubscription>>();
         services.AddRepository<SchemataProcessToken, LinqToDbRepository<TestDataConnection, SchemataProcessToken>>();
         services.AddRepository<SchemataProcessTransition, LinqToDbRepository<TestDataConnection, SchemataProcessTransition>>();
@@ -67,9 +70,7 @@ public sealed class LinqToDbFlowFixture : IAsyncLifetime, IFlowIntegrationFixtur
             var connection = scope.ServiceProvider.GetRequiredService<TestDataConnection>();
             connection.CreateTable<Order>(tableOptions: TableOptions.CreateIfNotExists);
             connection.CreateTable<SchemataProcess>(tableOptions: TableOptions.CreateIfNotExists);
-            connection.CreateTable<SchemataFlowEffectIntent>(tableOptions: TableOptions.CreateIfNotExists);
             connection.CreateTable<SchemataEventSubscription>(tableOptions: TableOptions.CreateIfNotExists);
-            connection.Execute("CREATE INDEX IF NOT EXISTS \"IX_SchemataFlowEffectIntents_RequestId\" ON \"SchemataFlowEffectIntents\" (\"RequestId\")");
             connection.Execute("CREATE INDEX IF NOT EXISTS \"IX_SchemataProcesses_Idempotency\" ON \"SchemataProcesses\" (\"DefinitionName\", \"IdempotencyKey\")");
             connection.CreateTable<SchemataProcessToken>(tableOptions: TableOptions.CreateIfNotExists);
             connection.CreateTable<SchemataProcessTransition>(tableOptions: TableOptions.CreateIfNotExists);
@@ -80,20 +81,27 @@ public sealed class LinqToDbFlowFixture : IAsyncLifetime, IFlowIntegrationFixtur
             connection.CreateTable<SchemataProcessParticipant>(tableOptions: TableOptions.CreateIfNotExists);
         }
 
+        using (var effects = new EffectDataConnection(effectOptions)) {
+            effects.CreateTable<SchemataFlowEffectIntent>(tableOptions: TableOptions.CreateIfNotExists);
+            effects.Execute("CREATE UNIQUE INDEX IF NOT EXISTS \"IX_SchemataFlowEffectIntents_RequestId\" ON \"SchemataFlowEffectIntents\" (\"RequestId\")");
+        }
+
         await FlowFixtureServices.RegisterProcessesAsync(_root);
     }
 
     public async Task DisposeAsync() {
         _root?.Dispose();
-        using var connection = new SqliteConnection($"Data Source={_dbPath}");
-        SqliteConnection.ClearPool(connection);
+        foreach (var path in new[] { _dbPath, _effectsDbPath }) {
+            using var connection = new SqliteConnection($"Data Source={path}");
+            SqliteConnection.ClearPool(connection);
 
-        if (File.Exists(_dbPath)) {
-            File.Delete(_dbPath);
+            if (File.Exists(path)) File.Delete(path);
         }
     }
 
     #endregion
 
     public IServiceScope CreateScope() { return _root!.CreateScope(); }
+
+    private sealed class EffectDataConnection(DataOptions options) : DataConnection(options);
 }

@@ -12,15 +12,22 @@ using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
 using Microsoft.Extensions.Options;
+using Schemata.Abstractions.Advisors;
 using Schemata.Core.Features;
 using Schemata.Entity.EntityFrameworkCore;
 using Schemata.Entity.Repository;
+using Schemata.Entity.Repository.Advisors;
+using Schemata.Event.Skeleton.Entities;
 using Schemata.Flow.Bpmn;
+using Schemata.Flow.Event.Handlers;
+using Schemata.Flow.Foundation.Commands;
 using Schemata.Flow.Scheduling.Features;
 using Schemata.Flow.Skeleton;
 using Schemata.Flow.Skeleton.Entities;
+using Schemata.Flow.Skeleton.Models;
 using Schemata.Flow.Skeleton.Observers;
 using Schemata.Flow.Skeleton.Runtime;
+using Schemata.Messaging.Skeleton.Advisors;
 using Schemata.Scheduling.Foundation;
 using Schemata.Scheduling.Foundation.Features;
 using Schemata.Scheduling.Skeleton;
@@ -37,6 +44,10 @@ public sealed class TimerBridgeFixture : IAsyncLifetime
     private ServiceProvider?  _root;
 
     public ConcurrentQueue<TransitionRecord> Observed { get; } = new();
+
+    internal Func<RunEventRequest, CancellationToken, Task>? BeforeTimerTurn { get; set; }
+    internal bool VetoScheduleCreation { get; set; }
+    internal bool VetoScheduleUpdate { get; set; }
 
     #region IAsyncLifetime Members
 
@@ -55,14 +66,18 @@ public sealed class TimerBridgeFixture : IAsyncLifetime
         services.AddRepository<SchemataProcessSource, EfCoreRepository<TestDbContext, SchemataProcessSource>>();
         services.AddRepository<SchemataProcessCompensation, EfCoreRepository<TestDbContext, SchemataProcessCompensation>>();
         services.AddRepository<SchemataJob, EfCoreRepository<TestDbContext, SchemataJob>>();
+        services.AddRepository<SchemataEventSubscription, EfCoreRepository<TestDbContext, SchemataEventSubscription>>();
+        services.AddSingleton<IRepositoryAddAdvisor<SchemataJob>>(new TimerAddVeto(this));
+        services.AddSingleton<IRepositoryUpdateAdvisor<SchemataJob>>(new TimerUpdateVeto(this));
         services.AddRepository<SchemataJobExecution, EfCoreRepository<TestDbContext, SchemataJobExecution>>();
         services.AddScoped<IUnitOfWork<TestDbContext>, EfCoreUnitOfWork<TestDbContext>>();
         FlowFixtureServices.AddResourceTypeResolver(
             services, typeof(Order), typeof(SchemataProcess), typeof(SchemataProcessToken), typeof(SchemataJob),
-            typeof(SchemataJobExecution));
+            typeof(SchemataJobExecution), typeof(SchemataEventSubscription));
 
         services.AddLogging();
         services.AddSchemataFlow();
+        services.AddSingleton<IRequestPipelineAdvisor<RunEventRequest, ProcessSnapshot>>(new TimerTurnAdvisor(this));
 
         services.TryAddKeyedSingleton<IFlowRuntime<SchemataProcess, SchemataProcessToken, SchemataProcessTransition>, BpmnEngine>(FlowConstants.Engines.Bpmn);
         services.TryAddKeyedSingleton<IFlowRuntime>(FlowConstants.Engines.Bpmn,
@@ -83,14 +98,7 @@ public sealed class TimerBridgeFixture : IAsyncLifetime
                return ValueTask.CompletedTask;
            });
         services.AddSingleton(spy.Object);
-        // Claims message catches so gateway fixtures mixing message and timer branches satisfy the
-        // has-an-owner check.
-        var messages = new Mock<IFlowCatchHandler>();
-        messages.Setup(handler => handler.Handles(It.IsAny<FlowCatchKind>()))
-                .Returns((FlowCatchKind kind) => kind is FlowCatchKind.Message);
-        messages.Setup(handler => handler.ArmAsync(It.IsAny<FlowTransitionContext>(), It.IsAny<CancellationToken>()))
-                .Returns(ValueTask.CompletedTask);
-        services.AddSingleton(messages.Object);
+        services.AddScoped<IFlowCatchHandler, FlowEventCatchHandler>();
 
         _root = services.BuildServiceProvider();
 
@@ -132,6 +140,35 @@ public sealed class TimerBridgeFixture : IAsyncLifetime
 
     public Task DispatchPendingAsync() {
         return _root!.GetRequiredService<JobExecutionDispatcher<SchemataJob, SchemataJobExecution>>().DispatchPendingAsync(default);
+    }
+
+    private sealed class TimerAddVeto(TimerBridgeFixture fixture) : IRepositoryAddAdvisor<SchemataJob>
+    {
+        public int Order => 50_000_000;
+
+        public Task<AdviseResult> AdviseAsync(AdviceContext context,
+            IRepository<SchemataJob> repository, SchemataJob entity, MutationOptions options, CancellationToken ct = default) =>
+            Task.FromResult(fixture.VetoScheduleCreation ? AdviseResult.Handle : AdviseResult.Continue);
+    }
+
+    private sealed class TimerUpdateVeto(TimerBridgeFixture fixture) : IRepositoryUpdateAdvisor<SchemataJob>
+    {
+        public int Order => 50_000_000;
+
+        public Task<AdviseResult> AdviseAsync(AdviceContext context,
+            IRepository<SchemataJob> repository, SchemataJob entity, MutationOptions options, CancellationToken ct = default) =>
+            Task.FromResult(fixture.VetoScheduleUpdate ? AdviseResult.Handle : AdviseResult.Continue);
+    }
+
+    private sealed class TimerTurnAdvisor(TimerBridgeFixture fixture) : IRequestPipelineAdvisor<RunEventRequest, ProcessSnapshot>
+    {
+        public int Order => 0;
+
+        public async Task<ProcessSnapshot> AdviseAsync(AdviceContext advice, RunEventRequest request,
+            RequestHandlerContinuation<ProcessSnapshot> next, CancellationToken ct = default) {
+            if (fixture.BeforeTimerTurn is { } before) await before(request, ct);
+            return await next(ct);
+        }
     }
 
     private static void ConfigureFeature(FeatureBase feature, IServiceCollection services) {

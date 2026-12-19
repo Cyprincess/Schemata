@@ -1,7 +1,8 @@
-using System;
+﻿using System;
 using System.Collections.Generic;
 using System.Linq;
 using System.Threading;
+using System.Threading.Tasks;
 using Microsoft.Extensions.DependencyInjection;
 using Moq;
 using Schemata.Abstractions;
@@ -40,6 +41,7 @@ public class FlowTimerObserverShould
                  .Returns(SystemTask.CompletedTask);
 
         var services = new ServiceCollection();
+        services.AddSchemataJsonSerializer();
         services.AddSingleton(scheduler.Object);
         services.AddSingleton(Dispatcher(scheduler.Object));
         services.AddSingleton<IScheduledJobRegistry, DefaultScheduledJobRegistry>();
@@ -65,10 +67,42 @@ public class FlowTimerObserverShould
 
         Assert.Equal(2, scheduled.Count);
         Assert.Equal(2, scheduled.Distinct().Count());
-        Assert.Contains("flow-p1-timer-a-t1", scheduled);
-        Assert.Contains("flow-p1-timer-b-t1", scheduled);
-        Assert.Equal("processes/p1/tokens/t1", variables["flow-p1-timer-a-t1"]!["tokenName"]);
-        Assert.Equal("processes/p1/tokens/t1", variables["flow-p1-timer-b-t1"]!["tokenName"]);
+        Assert.Equal(new[] { "timer-a", "timer-b" },
+            scheduled.Select(key => variables[key]!["elementName"]));
+        Assert.All(scheduled, key => Assert.Equal("processes/p1/tokens/t1", variables[key]!["tokenName"]));
+    }
+
+    [Fact]
+    [Trait("Layer", "Unit")]
+    public async SystemTask Keeps_Independent_Slots_For_Same_Leaf_And_Delimiter_Collisions() {
+        var slots = new Dictionary<string, SchemataJob>();
+        var scheduler = new Mock<IScheduler<SchemataJob, SchemataJobExecution>>();
+        scheduler.Setup(s => s.ScheduleAsync(It.IsAny<SchemataJob>(), It.IsAny<IReadOnlyDictionary<string, string?>?>(),
+                It.IsAny<CancellationToken>()))
+            .Callback<SchemataJob, IReadOnlyDictionary<string, string?>?, CancellationToken>((job, _, _) => slots[job.Key!] = job)
+            .Returns(SystemTask.CompletedTask);
+        using var services = new ServiceCollection().AddSchemataJsonSerializer().AddSingleton(scheduler.Object).AddSingleton(Dispatcher(scheduler.Object))
+            .AddSingleton<IScheduledJobRegistry, DefaultScheduledJobRegistry>().BuildServiceProvider();
+        var handler = new FlowTimerCatchHandler<SchemataJob, SchemataJobExecution>(services);
+
+        await ArmAsync("parents/one/processes/a-b", "c");
+        await ArmAsync("parents/one/processes/a", "b-c");
+        await ArmAsync("parents/two/processes/a-b", "c");
+
+        Assert.Equal(new[] { "parents/one/processes/a", "parents/one/processes/a-b", "parents/two/processes/a-b" },
+            slots.Values.Select(job => job.Subject).OrderBy(name => name, StringComparer.Ordinal));
+        var original = Assert.Single(slots, slot => slot.Value.Subject == "parents/one/processes/a-b").Key;
+        await ArmAsync("parents/one/processes/a-b", "c");
+        Assert.Equal(original, Assert.Single(slots, slot => slot.Value.Subject == "parents/one/processes/a-b").Key);
+
+        ValueTask ArmAsync(string process, string element) {
+            var definition = new ProcessDefinition();
+            definition.Elements.Add(new FlowEvent {
+                Name = element, Position = EventPosition.IntermediateCatch,
+                Definition = new TimerDefinition { TimerType = TimerType.Duration, TimeExpression = "PT1H", Name = "t" },
+            });
+            return handler.ArmAsync(Context(new SchemataProcess { CanonicalName = process }, definition, element));
+        }
     }
 
     [Fact]
@@ -78,10 +112,13 @@ public class FlowTimerObserverShould
         scheduler
            .Setup(s => s.ScheduleAsync(It.IsAny<SchemataJob>(), It.IsAny<IReadOnlyDictionary<string, string?>?>(),
                                        It.IsAny<CancellationToken>()))
-           .Callback<SchemataJob, IReadOnlyDictionary<string, string?>?, CancellationToken>((job, _, _) => jobs.Add(job))
+           .Callback<SchemataJob, IReadOnlyDictionary<string, string?>?, CancellationToken>((job, variables, _) => {
+               job.Variables = new(variables!);
+               jobs.Add(job);
+           })
            .Returns(SystemTask.CompletedTask);
 
-        var services = new ServiceCollection().AddSingleton(scheduler.Object)
+        var services = new ServiceCollection().AddSchemataJsonSerializer().AddSingleton(scheduler.Object)
                                               .AddSingleton(Dispatcher(scheduler.Object))
                                               .AddSingleton<IScheduledJobRegistry, DefaultScheduledJobRegistry>()
                                               .BuildServiceProvider();
@@ -104,10 +141,12 @@ public class FlowTimerObserverShould
         await handler.ArmAsync(Context(process, definition, null, "review"));
 
         var scheduled = Assert.Single(jobs);
-        Assert.Contains("review-timeout", scheduled.Key);
+        Assert.Equal("review-timeout", scheduled.Variables!["elementName"]);
     }
-    [Fact]
-    public async SystemTask ArmsOutgoingTimerCatch_WhenTokenWaitsAtEventGateway() {
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async SystemTask ArmsOutgoingTimerCatch_WhenTokenWaitsAtEventGateway(bool embedded) {
         var scheduled = new List<SchemataJob>();
         var variables = new Dictionary<string, IReadOnlyDictionary<string, string?>?>();
         var scheduler = new Mock<IScheduler<SchemataJob, SchemataJobExecution>>();
@@ -120,7 +159,7 @@ public class FlowTimerObserverShould
             })
            .Returns(SystemTask.CompletedTask);
 
-        var services = new ServiceCollection().AddSingleton(scheduler.Object)
+        var services = new ServiceCollection().AddSchemataJsonSerializer().AddSingleton(scheduler.Object)
                                               .AddSingleton(Dispatcher(scheduler.Object))
                                               .AddSingleton<IScheduledJobRegistry, DefaultScheduledJobRegistry>()
                                               .BuildServiceProvider();
@@ -134,18 +173,28 @@ public class FlowTimerObserverShould
         };
         var message = new FlowEvent { Name = "reviewed", Position = EventPosition.IntermediateCatch };
         var definition = new ProcessDefinition();
-        definition.Elements.Add(gateway);
-        definition.Elements.Add(timer);
-        definition.Elements.Add(message);
-        definition.Flows.Add(new() { Source = gateway, Target = timer });
-        definition.Flows.Add(new() { Source = gateway, Target = message });
+        if (embedded) {
+            var subprocess = new EmbeddedSubProcess { Name = "embedded" };
+            subprocess.Children.Add(gateway);
+            subprocess.Children.Add(timer);
+            subprocess.Children.Add(message);
+            subprocess.ChildFlows.Add(new() { Source = gateway, Target = timer });
+            subprocess.ChildFlows.Add(new() { Source = gateway, Target = message });
+            definition.Elements.Add(subprocess);
+        } else {
+            definition.Elements.Add(gateway);
+            definition.Elements.Add(timer);
+            definition.Elements.Add(message);
+            definition.Flows.Add(new() { Source = gateway, Target = timer });
+            definition.Flows.Add(new() { Source = gateway, Target = message });
+        }
 
         var process = new SchemataProcess { CanonicalName = "processes/p1" };
 
         await handler.ArmAsync(Context(process, definition, "wait-gw"));
 
         var job = Assert.Single(scheduled);
-        Assert.Equal("flow-p1-review-deadline-t1", job.Key);
+        Assert.NotNull(job.Key);
         Assert.Equal("processes/p1/tokens/t1", variables[job.Key!]!["tokenName"]);
     }
 
@@ -162,11 +211,11 @@ public class FlowTimerObserverShould
                 It.IsAny<Func<IQueryable<SchemataJob>, IQueryable<SchemataJob>>>(), It.IsAny<CancellationToken>(), It.IsAny<QueryOptions>()))
             .ReturnsAsync((Func<IQueryable<SchemataJob>, IQueryable<SchemataJob>> query, CancellationToken _, QueryOptions _) =>
                  query(new[] { new SchemataJob {
-                     Key          = "flow-p1-review-deadline-t1",
-                     CanonicalName = "jobs/flow-p1-review-deadline-t1",
+                     Key          = "flow-A5587D2B1235FF12150A8ADF5E511D473DA96F88D5BEE4E11237BA603663D0AC",
+                     CanonicalName = "jobs/review-deadline",
                  } }.AsQueryable()).FirstOrDefault());
 
-        var services = new ServiceCollection().AddSingleton(scheduler.Object)
+        var services = new ServiceCollection().AddSchemataJsonSerializer().AddSingleton(scheduler.Object)
                                               .AddSingleton(jobs.Object)
                                               .AddSingleton(Dispatcher(scheduler.Object))
                                               .AddSingleton<IScheduledJobRegistry, DefaultScheduledJobRegistry>()
@@ -188,7 +237,7 @@ public class FlowTimerObserverShould
 
         await handler.ArmAsync(Context(process, definition, "reviewed", previousWaitingAtName: "wait-gw"));
 
-        Assert.Equal(["jobs/flow-p1-review-deadline-t1"], unscheduled);
+        Assert.Equal(["jobs/review-deadline"], unscheduled);
     }
 
 
@@ -222,11 +271,11 @@ public class FlowTimerObserverShould
                 It.IsAny<Func<IQueryable<SchemataJob>, IQueryable<SchemataJob>>>(), It.IsAny<CancellationToken>(), It.IsAny<QueryOptions>()))
             .ReturnsAsync((Func<IQueryable<SchemataJob>, IQueryable<SchemataJob>> query, CancellationToken _, QueryOptions _) =>
                  query(new[] { new SchemataJob {
-                     Key           = "flow-p1-boundary-t1",
-                     CanonicalName = "jobs/flow-p1-boundary-t1",
+                     Key           = "flow-A8E544AD2CD39EB9F9D430F9AD3A225F4917F11E271BCAB16B698D79C3E6C390",
+                     CanonicalName = "jobs/boundary",
                  } }.AsQueryable()).FirstOrDefault());
 
-        var services = new ServiceCollection().AddSingleton(scheduler.Object)
+        var services = new ServiceCollection().AddSchemataJsonSerializer().AddSingleton(scheduler.Object)
                                               .AddSingleton(jobs.Object)
                                               .AddSingleton(Dispatcher(scheduler.Object))
                                               .AddSingleton<IScheduledJobRegistry, DefaultScheduledJobRegistry>()
@@ -250,7 +299,7 @@ public class FlowTimerObserverShould
         await handler.ArmAsync(Context(process, definition, null, stateName: "host", previousStateName: "host",
                                        status: "Cancelled"));
 
-        Assert.Equal(["jobs/flow-p1-boundary-t1"], unscheduled);
+        Assert.Equal(["jobs/boundary"], unscheduled);
     }
 
     [Fact]
@@ -264,7 +313,7 @@ public class FlowTimerObserverShould
                  .Callback<string, CancellationToken>((name, _) => unscheduled.Add(name))
                  .Returns(SystemTask.CompletedTask);
 
-        var services = new ServiceCollection().AddSingleton(scheduler.Object)
+        var services = new ServiceCollection().AddSchemataJsonSerializer().AddSingleton(scheduler.Object)
                                               .AddSingleton(Dispatcher(scheduler.Object))
                                               .AddSingleton<IScheduledJobRegistry, DefaultScheduledJobRegistry>()
                                               .BuildServiceProvider();
@@ -315,7 +364,7 @@ public class FlowTimerObserverShould
         string?           status                = null
     ) {
         var token = new TokenSnapshot {
-            CanonicalName = "processes/p1/tokens/t1",
+            CanonicalName = $"{process.CanonicalName}/tokens/t1",
             ScopeName     = string.Empty,
             StateName     = stateName ?? waitingAtName ?? "post-wait",
             WaitingAtName = waitingAtName,
@@ -323,6 +372,7 @@ public class FlowTimerObserverShould
         };
 
         return new() {
+            UnitOfWork = Mock.Of<IUnitOfWork>(),
             Definition = definition,
             Snapshot = new() {
                 Process = process,

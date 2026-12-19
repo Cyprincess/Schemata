@@ -85,7 +85,8 @@ public class FlowRunnerTerminationShould
 
         var snapshot = await harness.Runner.CancelTokenAsync(harness.Tokens[0], null, CancellationToken.None);
 
-        Assert.NotEqual("Cancelled", snapshot.Process.State);
+        Assert.Equal("Running", snapshot.Process.State);
+        Assert.Equal("Active", snapshot.Tokens.Single(token => token.Name == "t2").State);
     }
 
     [Fact]

@@ -18,6 +18,7 @@ using Schemata.Entity.Repository;
 using Schemata.Flow.Foundation;
 using Schemata.Flow.Foundation.Commands;
 using Schemata.Flow.Integration.Tests.Resource.Fixtures;
+using Schemata.Flow.Skeleton;
 using Schemata.Flow.Skeleton.Entities;
 using Schemata.Flow.Skeleton.Models;
 using Schemata.Flow.Skeleton.Runtime;
@@ -91,7 +92,7 @@ public sealed class ParticipantAccessShould : IClassFixture<ParticipantWebAppFac
             // A caller-less user entrance is rejected at the resource envelope; raw caller-free
             // dispatches are internal continuations admitted by the engine's token checks instead.
             await Assert.ThrowsAsync<UnauthenticatedException>(() => dispatcher.SendAsync<ResourceMethodRequest<SchemataProcess, Foundation.Commands.CompleteActivityRequest, ProcessSnapshot>, ProcessSnapshot>(
-                new(FlowOperations.Complete, allowed.CanonicalName!, new(allowed.CanonicalName!, token, null), null)));
+                new(FlowConstants.Operations.Complete, allowed.CanonicalName!, new(allowed.CanonicalName!, token, null), null)));
             var administrative = await dispatcher.SendAsync<TerminateProcessRequest, ProcessSnapshot>(new(allowed.CanonicalName!, Principal("users/admin", "terminate", "administer")));
             Assert.Equal("Terminated", administrative.Process.State);
         }

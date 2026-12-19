@@ -1,3 +1,4 @@
+using System.Collections.Generic;
 using System.Linq;
 using System.Threading.Tasks;
 using Schemata.Flow.Skeleton.Entities;
@@ -27,10 +28,17 @@ public class BpmnActivationShould
         var first = Token("first", "sub", "sub", "Waiting");
         var second = Token("second", "sub", "sub", "Waiting");
         var arriving = Token("arriving", "a", null, "Active", "sub", first.CanonicalName);
-        var own = Token("own", "join", "join", "Waiting", "sub", first.CanonicalName);
-        var other = Token("other", "join", "join", "Waiting", "sub", second.CanonicalName);
+        var own = Token("own", inclusive ? "join" : "b", inclusive ? "join" : null, inclusive ? "Waiting" : "Active", "sub", first.CanonicalName);
+        var other = Token("other", inclusive ? "join" : "b", inclusive ? "join" : null, inclusive ? "Waiting" : "Active", "sub", second.CanonicalName);
         var upstream = Token("upstream", "b", null, "Active", "sub", second.CanonicalName);
-        var result = await new BpmnEngine().AdvanceAsync(definition, process, [first, second, arriving, own, other, upstream], arriving.CanonicalName);
+        var engine = new BpmnEngine();
+        IReadOnlyList<SchemataProcessToken> tokens = [first, second, arriving, own, other, upstream];
+        if (!inclusive) {
+            var parked = await engine.AdvanceAsync(definition, process, tokens, own.CanonicalName);
+            tokens = (await engine.AdvanceAsync(definition, process, parked.Tokens, other.CanonicalName)).Tokens;
+        }
+
+        var result = await engine.AdvanceAsync(definition, process, tokens, arriving.CanonicalName);
 
         Assert.Equal("Completed", own.State);
         Assert.Equal("Waiting", other.State);

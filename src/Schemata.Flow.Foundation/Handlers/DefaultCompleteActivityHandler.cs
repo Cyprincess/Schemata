@@ -2,6 +2,7 @@ using System;
 using System.Threading;
 using System.Threading.Tasks;
 using System.Linq;
+using Schemata.Flow.Skeleton;
 using Schemata.Flow.Skeleton.Entities;
 using Schemata.Flow.Skeleton.Runtime;
 using Schemata.Flow.Skeleton.Models;
@@ -33,7 +34,7 @@ internal sealed class DefaultCompleteActivityHandler<TProcess, TToken, TTransiti
             if (support.Access is { } access && request.Principal is not null) {
                 var targets = tokens.Where(token => token.State is { } state && TokenStates.Live.Contains(state)
                     && (request.Token == null || token.CanonicalName == request.Token)).ToArray();
-                await access.RequireEligibilityAsync(FlowOperations.Complete, process, targets, request.Principal, scope.UnitOfWork, current);
+                await access.RequireEligibilityAsync(FlowConstants.Operations.Complete, process, targets, request.Principal, scope.UnitOfWork, current);
             }
             var before  = FlowHandlerSupport<TProcess, TToken, TTransition, TCompensation, TParticipant, TSource>.WaitingMap(tokens);
             var context = await support.CreateExecutionContextAsync(scope, process, request.Principal, advice, current);

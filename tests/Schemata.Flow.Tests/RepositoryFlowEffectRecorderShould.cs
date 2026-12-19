@@ -6,6 +6,7 @@ using System.Threading.Tasks;
 using Microsoft.Extensions.DependencyInjection;
 using Moq;
 using Schemata.Abstractions.Entities;
+using Schemata.Abstractions.Exceptions;
 using Schemata.Entity.Repository;
 using Schemata.Flow.Skeleton.Runtime;
 using Xunit;
@@ -35,7 +36,7 @@ public class RepositoryFlowEffectRecorderShould
         Assert.Single(rows);
         repository.Verify(r => r.Join(It.IsAny<IUnitOfWork>()), Times.Never);
         mutation.Verify(
-            m => m.CreateAsync(It.IsAny<SchemataFlowEffectIntent>(), null, It.IsAny<CancellationToken>()),
+            m => m.CreateAsync(It.IsAny<SchemataFlowEffectIntent>(), It.Is<IUnitOfWork>(u => u != unit.Object), It.IsAny<CancellationToken>()),
             Times.Once);
     }
 
@@ -110,141 +111,18 @@ public class RepositoryFlowEffectRecorderShould
     }
 
     [Fact]
-    public async Task Commit_All_Effect_Transitions_Immediately_On_Multi_Writer_Unit_Of_Work_Before_Flush() {
-        var rows       = new List<SchemataFlowEffectIntent>();
-        var repository = Repository(rows);
-        var mutation   = Mutation(rows);
+    public async Task Reject_An_Intent_That_The_Repository_Did_Not_Apply() {
+        var rows = new List<SchemataFlowEffectIntent>();
+        var mutation = Mutation(rows);
+        mutation.Setup(m => m.CreateAsync(It.IsAny<SchemataFlowEffectIntent>(), It.IsAny<IUnitOfWork?>(),
+            It.IsAny<CancellationToken>())).ReturnsAsync(MutationResult.NoWrite);
+        await using var provider = BuildProvider(Repository(rows).Object, mutation.Object);
+        var recorder = new RepositoryFlowEffectRecorder(provider.GetRequiredService<IServiceScopeFactory>());
 
-        var unit = new Mock<IUnitOfWork<FakePostgresContext>>();
-        unit.Setup(u => u.CommitAsync(It.IsAny<CancellationToken>())).Returns(Task.CompletedTask);
-        unit.Setup(u => u.DisposeAsync()).Returns(ValueTask.CompletedTask);
+        await Assert.ThrowsAsync<FailedPreconditionException>(() => recorder.RecordIntentAsync(
+            Intent("processes/p1/effects/0"), Mock.Of<IUnitOfWork>(), default).AsTask());
 
-        var processes = new Mock<IRepository<SchemataProcess>>();
-        processes.Setup(r => r.Begin(It.IsAny<System.Data.IsolationLevel?>())).Returns(unit.Object);
-
-        var services = new ServiceCollection();
-        services.AddSingleton(processes.Object);
-        services.AddSingleton(Mock.Of<IRepository<SchemataProcessToken>>());
-        services.AddSingleton(Mock.Of<IRepository<SchemataProcessTransition>>());
-        services.AddSingleton(Mock.Of<IRepository<SchemataProcessSource>>());
-        services.AddSingleton(Mock.Of<IRepository<SchemataProcessCompensation>>());
-        services.AddScoped(_ => new FakePostgresContext());
-        services.AddScoped(_ => repository.Object);
-        services.AddScoped(_ => mutation.Object);
-        services.AddScoped<IFlowEffectRecorder, RepositoryFlowEffectRecorder>();
-        await using var provider = services.BuildServiceProvider();
-
-        var persistence = new ProcessPersistence();
-        var committedBeforeFlush = false;
-        await persistence.ExecuteAsync(provider, async (scope, ct) => {
-            var recorder = provider.GetRequiredService<IFlowEffectRecorder>();
-
-            await recorder.RecordIntentAsync(Intent("processes/p1/effects/0"), scope.UnitOfWork, ct);
-            mutation.Verify(
-                m => m.CreateAsync(It.IsAny<SchemataFlowEffectIntent>(), null, It.IsAny<CancellationToken>()),
-                Times.Once);
-
-            await recorder.RecordCompletionAsync("processes/p1/effects/0", scope.UnitOfWork, ct);
-            mutation.Verify(
-                m => m.UpdateAsync(It.IsAny<SchemataFlowEffectIntent>(), null, Operations.Update, It.IsAny<CancellationToken>()),
-                Times.Once);
-
-            await recorder.RecordIntentAsync(Intent("processes/p1/effects/1"), scope.UnitOfWork, ct);
-            await recorder.RecordOutcomeUnknownAsync("processes/p1/effects/1", scope.UnitOfWork, ct);
-            mutation.Verify(
-                m => m.CreateAsync(It.IsAny<SchemataFlowEffectIntent>(), null, It.IsAny<CancellationToken>()),
-                Times.Exactly(2));
-            mutation.Verify(
-                m => m.UpdateAsync(It.IsAny<SchemataFlowEffectIntent>(), null, Operations.Update, It.IsAny<CancellationToken>()),
-                Times.Exactly(2));
-
-            // CommitAsync has not run yet, proving writes were committed immediately rather than deferred.
-            unit.Verify(u => u.CommitAsync(It.IsAny<CancellationToken>()), Times.Never);
-            committedBeforeFlush = true;
-        }, CancellationToken.None);
-
-        Assert.True(committedBeforeFlush);
-        unit.VerifyGet(u => u.Context, Times.Never);
-    }
-
-    [Fact]
-    public async Task Defer_And_Flush_Sqlite_Intents_When_Only_Func_Context_Factory_Is_Registered() {
-        var rows       = new List<SchemataFlowEffectIntent>();
-        var repository = Repository(rows);
-        var mutation   = Mutation(rows);
-
-        var unit = new Mock<IUnitOfWork<FakeSqliteFactoryContext>>();
-        unit.Setup(u => u.CommitAsync(It.IsAny<CancellationToken>())).Returns(Task.CompletedTask);
-        unit.Setup(u => u.DisposeAsync()).Returns(ValueTask.CompletedTask);
-
-        var processes = new Mock<IRepository<SchemataProcess>>();
-        processes.Setup(r => r.Begin(It.IsAny<System.Data.IsolationLevel?>())).Returns(unit.Object);
-
-        var createdCount  = 0;
-        var disposedCount = 0;
-
-        var services = new ServiceCollection();
-        services.AddSingleton(processes.Object);
-        services.AddSingleton(Mock.Of<IRepository<SchemataProcessToken>>());
-        services.AddSingleton(Mock.Of<IRepository<SchemataProcessTransition>>());
-        services.AddSingleton(Mock.Of<IRepository<SchemataProcessSource>>());
-        services.AddSingleton(Mock.Of<IRepository<SchemataProcessCompensation>>());
-        services.AddScoped<Func<FakeSqliteFactoryContext>>(_ => () => {
-            createdCount++;
-            return new(() => disposedCount++);
-        });
-        services.AddScoped(_ => repository.Object);
-        services.AddScoped(_ => mutation.Object);
-        services.AddScoped<IFlowEffectRecorder, RepositoryFlowEffectRecorder>();
-        await using var provider = services.BuildServiceProvider();
-
-        var persistence = new ProcessPersistence();
-        await persistence.ExecuteAsync(provider, async (scope, ct) => {
-            var recorder = provider.GetRequiredService<IFlowEffectRecorder>();
-
-            await recorder.RecordIntentAsync(Intent("processes/p1/effects/0"), scope.UnitOfWork, ct);
-            await recorder.RecordCompletionAsync("processes/p1/effects/0", scope.UnitOfWork, ct);
-
-            // Writes remain deferred while the outer transaction is open.
-            mutation.Verify(
-                m => m.CreateAsync(It.IsAny<SchemataFlowEffectIntent>(), It.IsAny<IUnitOfWork?>(), It.IsAny<CancellationToken>()),
-                Times.Never);
-            mutation.Verify(
-                m => m.UpdateAsync(It.IsAny<SchemataFlowEffectIntent>(), It.IsAny<IUnitOfWork?>(), Operations.Update, It.IsAny<CancellationToken>()),
-                Times.Never);
-        }, CancellationToken.None);
-
-        Assert.True(createdCount > 0);
-        Assert.Equal(createdCount, disposedCount);
-        mutation.Verify(
-            m => m.CreateAsync(It.IsAny<SchemataFlowEffectIntent>(), null, It.IsAny<CancellationToken>()),
-            Times.Once);
-        mutation.Verify(
-            m => m.UpdateAsync(It.IsAny<SchemataFlowEffectIntent>(), null, Operations.Update, It.IsAny<CancellationToken>()),
-            Times.Once);
-        unit.VerifyGet(u => u.Context, Times.Never);
-    }
-
-    public sealed class FakePostgresContext
-    {
-        public FakeDatabase Database { get; } = new();
-
-        public sealed class FakeDatabase
-        {
-            public string ProviderName => "Npgsql.EntityFrameworkCore.PostgreSQL";
-        }
-    }
-
-    public sealed class FakeSqliteFactoryContext(Action onDispose) : IDisposable
-    {
-        public FakeProvider DataProvider { get; } = new();
-
-        public void Dispose() { onDispose(); }
-
-        public sealed class FakeProvider
-        {
-            public string Name => "SQLite.MS";
-        }
+        Assert.Empty(rows);
     }
 
     private static ServiceProvider BuildProvider(
@@ -269,6 +147,7 @@ public class RepositoryFlowEffectRecorderShould
     private static Mock<IRepository<SchemataFlowEffectIntent>> Repository(List<SchemataFlowEffectIntent> data) {
         var repository = new Mock<IRepository<SchemataFlowEffectIntent>>();
         repository.Setup(r => r.Join(It.IsAny<IUnitOfWork>()));
+        repository.Setup(r => r.Begin(It.IsAny<System.Data.IsolationLevel?>())).Returns(Mock.Of<IUnitOfWork>());
         repository.Setup(r => r.FirstOrDefaultAsync(
                           It.IsAny<Func<IQueryable<SchemataFlowEffectIntent>, IQueryable<SchemataFlowEffectIntent>>>(),
                           It.IsAny<CancellationToken>(), It.IsAny<QueryOptions>()))

@@ -150,7 +150,7 @@ using Schemata.Abstractions.Resource;
 [Table("SchemataProcesses")]
 [CanonicalName("processes/{process}")]
 [PrimaryKey(nameof(Uid))]
-[Index(nameof(DefinitionName), nameof(IdempotencyKey), IsUnique = true)]
+[Index(nameof(DefinitionName), nameof(IdempotencyKey))]
 public class SchemataProcess : IIdentifier, ICanonicalName, IConcurrency, IDescriptive,
                                 ISoftDelete, ITimestamp, IStateful, IAnnotatable
 {
@@ -168,9 +168,9 @@ It implements `ISoftDelete`, so the default query filter hides tombstoned instan
 `QueryOptions(IgnoreSoftDelete: true)` on the query. `IConcurrency` carries the optimistic
 `Timestamp`. The aggregate state on `SchemataProcess.State` is computed by
 `TokenAggregator.ApplyAndAggregate`; per-token state lives on `SchemataProcessToken.StateName`,
-`SchemataProcessToken.WaitingAtName`, and `SchemataProcessToken.State`. Start idempotency is enforced
-by the unique `(DefinitionName, IdempotencyKey)` index: a duplicate live key surfaces as
-`AlreadyExistsException`, and when the process reaches a terminal state the key moves into
+`SchemataProcessToken.WaitingAtName`, and `SchemataProcessToken.State`. The start transaction
+looks up live keys through the ordinary `(DefinitionName, IdempotencyKey)` index. A matching live
+key returns `AlreadyExistsException`. When the process reaches a terminal state the key moves into
 `Annotations["schemata/flow/idempotency-key"]` so the same key can start again.
 
 ## SchemataProcessToken entity
@@ -228,20 +228,25 @@ or cancel continuation after the compensation outcome is known.
 using System.ComponentModel.DataAnnotations.Schema;
 using Schemata.Abstractions.Entities;
 using Schemata.Abstractions.Resource;
+using Schemata.Flow.Skeleton.Entities;
 using Schemata.Flow.Skeleton.Models;
 
 [Table("SchemataProcessTransitions")]
 [CanonicalName("processes/{process}/transitions/{transition}")]
 [PrimaryKey(nameof(Uid))]
-public class SchemataProcessTransition : IIdentifier, ICanonicalName, IConcurrency,
-                                          ITransition, ITimestamp
+public class SchemataProcessTransition : IIdentifier, ICanonicalName, IConcurrency, ITimestamp
 {
-    public virtual string? Process   { get; set; }  // owning process leaf id
-    public virtual string? Token     { get; set; }  // token canonical name (one row per state change)
+    [ResourceReference(typeof(SchemataProcess))]
+    public virtual string? Process   { get; set; }  // owning process canonical name
+
+    [ResourceReference(typeof(SchemataProcessToken))]
+    public virtual string? Token     { get; set; }  // token canonical name
     public virtual TransitionKind Kind { get; set; }  // Move / Cancel / Fail / Fork / Join / Spawn / Compensate
     public virtual string? Previous  { get; set; }  // state before
     public virtual string? Posterior { get; set; }  // state after
-    // ITransition: Event (trigger name), Note, UpdatedBy
+    public virtual string Event      { get; set; }  // trigger name
+    public virtual string? Note      { get; set; }
+    public virtual string? UpdatedBy { get; set; }
 }
 ```
 
@@ -309,21 +314,25 @@ Implementation: `src/Schemata.Flow.Foundation/FlowPersistenceScope.cs`,
 `ProcessSnapshot.CompensationBindings` carries scope owner, activity, and registration order.
 Persistence reconciles that multiset within the process: unchanged rows retain `Uid`, `Name`, and
 canonical name without writes; additions use consumer naming advisors and removals are deleted.
-Terminal processes and empty snapshots clear bindings in the same joined transaction. No new
-logical-key uniqueness constraint or migration path is introduced. Reload supplies the durable
+Terminal processes and empty snapshots clear bindings in the same joined transaction.
+Reload supplies the durable
 bindings through `FlowExecutionContext.LoadedCompensationBindings`; missing handlers fail explicitly.
 
 ## Source advisors
 
 `SchemataProcessSource` rows bind a process, or an individual token, to an application source
 entity. A row with `Token = null` is a process-level binding; a row naming a token scopes the
-binding to that branch. The `(Process, Token, Name)` index is unique, so a binding name identifies
-one declaration within its scope. `UseFlow()` registers the default source advisor
+binding to that branch. Flow matches each binding by `(Process, Token, Name)` within its unit of
+work. `UseFlow()` registers the default source advisor
 `AdviceSourceProjection<TSource>` as a scoped `IFlowSourceAdvisor<TSource>` through
 `TryAddEnumerable` in `SchemataFlowFeature`; it runs with `Order = 0`, and additional
 `IFlowSourceAdvisor<TSource>` implementations stack alongside it. `FlowRunner` drives the pipeline
 once per distinct token per snapshot: projection is a function of state, not of individual
 transition events.
+
+`FlowTaskContext.SourceAsync` checks the current token, then its ancestors, then the process.
+It resolves ancestors through `FlowExecutionContext.FindTokenAsync` and stops at a different
+process. Following a spawner without that lookup fails with `FAILED_PRECONDITION`.
 
 ### Declaring source bindings
 

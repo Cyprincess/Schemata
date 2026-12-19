@@ -143,6 +143,7 @@ public class FlowEffectRecordingShould
             State     = FlowEffectState.Recorded,
         };
         var repository = new Mock<IRepository<SchemataFlowEffectIntent>>();
+        repository.Setup(r => r.Begin(It.IsAny<System.Data.IsolationLevel?>())).Returns(Mock.Of<IUnitOfWork>());
         repository.Setup(r => r.FirstOrDefaultAsync(
                           It.IsAny<System.Func<IQueryable<SchemataFlowEffectIntent>, IQueryable<SchemataFlowEffectIntent>>>(),
                           It.IsAny<CancellationToken>(), It.IsAny<QueryOptions>()))
@@ -221,12 +222,12 @@ public class FlowEffectRecordingShould
     }
 
     [Fact]
-    public async Task Propagate_Post_Commit_Settlement_Failure_Without_Rolling_Back_Committed_Unit_Of_Work() {
-        var unit = new Mock<IUnitOfWork<FakeSqliteContext>>();
-        unit.Setup(u => u.CommitAsync(It.IsAny<CancellationToken>())).Returns(Task.CompletedTask);
+    public async Task Rejected_Effect_Completion_Prevents_The_Process_Commit() {
+        var unit = new Mock<IUnitOfWork>();
+        unit.Setup(u => u.RollbackAsync(It.IsAny<CancellationToken>())).Returns(Task.CompletedTask);
         unit.Setup(u => u.DisposeAsync()).Returns(ValueTask.CompletedTask);
 
-        var provider = PersistenceProvider(unit.Object, "settlement flush boom");
+        var provider = PersistenceProvider(unit.Object, "effect completion rejected");
         await using (provider) {
             var persistence = new ProcessPersistence();
             var definition  = new EffectProcess(_ => ValueTask.CompletedTask);
@@ -240,20 +241,19 @@ public class FlowEffectRecordingShould
                 },
                 CancellationToken.None));
 
-            Assert.Equal("settlement flush boom", error.Message);
-            unit.Verify(u => u.CommitAsync(It.IsAny<CancellationToken>()), Times.Once);
-            unit.Verify(u => u.RollbackAsync(It.IsAny<CancellationToken>()), Times.Never);
-            unit.VerifyGet(u => u.Context, Times.Never);
+            Assert.Equal("effect completion rejected", error.Message);
+            unit.Verify(u => u.CommitAsync(It.IsAny<CancellationToken>()), Times.Never);
+            unit.Verify(u => u.RollbackAsync(It.IsAny<CancellationToken>()), Times.Once);
         }
     }
 
     [Fact]
-    public async Task Preserve_Both_Failures_When_Rollback_Path_Settlement_Flush_Throws() {
-        var unit = new Mock<IUnitOfWork<FakeSqliteContext>>();
+    public async Task Preserve_Both_Failures_When_Recording_An_Unknown_Outcome_Is_Rejected() {
+        var unit = new Mock<IUnitOfWork>();
         unit.Setup(u => u.RollbackAsync(It.IsAny<CancellationToken>())).Returns(Task.CompletedTask);
         unit.Setup(u => u.DisposeAsync()).Returns(ValueTask.CompletedTask);
 
-        var provider = PersistenceProvider(unit.Object, "rollback settlement boom");
+        var provider = PersistenceProvider(unit.Object, "effect outcome write rejected");
         await using (provider) {
             var persistence = new ProcessPersistence();
             var definition = new EffectProcess(context => {
@@ -272,15 +272,15 @@ public class FlowEffectRecordingShould
 
             Assert.Equal(2, error.InnerExceptions.Count);
             Assert.IsType<FlowEffectOutcomeUnknownException>(error.InnerExceptions[0]);
-            Assert.IsType<InvalidOperationException>(error.InnerExceptions[1]);
+            Assert.Equal("effect outcome write rejected", error.InnerExceptions[1].Message);
             unit.Verify(u => u.RollbackAsync(It.IsAny<CancellationToken>()), Times.Once);
-            unit.VerifyGet(u => u.Context, Times.Never);
         }
     }
 
     private static ServiceProvider PersistenceProvider(IUnitOfWork unitOfWork, string updateFailureMessage) {
         var rows = new List<SchemataFlowEffectIntent>();
         var intents = new Mock<IRepository<SchemataFlowEffectIntent>>();
+        intents.Setup(r => r.Begin(It.IsAny<System.Data.IsolationLevel?>())).Returns(Mock.Of<IUnitOfWork>());
         intents.Setup(r => r.FirstOrDefaultAsync(
                           It.IsAny<Func<IQueryable<SchemataFlowEffectIntent>, IQueryable<SchemataFlowEffectIntent>>>(),
                           It.IsAny<CancellationToken>(), It.IsAny<QueryOptions>()))
@@ -290,7 +290,7 @@ public class FlowEffectRecordingShould
 
         var mutation = new Mock<IResourceMutation<SchemataFlowEffectIntent>>();
         mutation.Setup(m => m.CreateAsync(
-                        It.IsAny<SchemataFlowEffectIntent>(), null, It.IsAny<CancellationToken>()))
+                        It.IsAny<SchemataFlowEffectIntent>(), It.Is<IUnitOfWork>(u => u != unitOfWork), It.IsAny<CancellationToken>()))
                 .Callback((SchemataFlowEffectIntent row, IUnitOfWork? _, CancellationToken _) => rows.Add(row))
                 .ReturnsAsync(MutationResult.Applied);
         mutation.Setup(m => m.UpdateAsync(
@@ -307,21 +307,10 @@ public class FlowEffectRecordingShould
         services.AddSingleton(Mock.Of<IRepository<SchemataProcessTransition>>());
         services.AddSingleton(Mock.Of<IRepository<SchemataProcessSource>>());
         services.AddSingleton(Mock.Of<IRepository<SchemataProcessCompensation>>());
-        services.AddScoped(_ => new FakeSqliteContext());
         services.AddScoped(_ => intents.Object);
         services.AddScoped(_ => mutation.Object);
         services.AddScoped<IFlowEffectRecorder, RepositoryFlowEffectRecorder>();
         return services.BuildServiceProvider();
-    }
-
-    public sealed class FakeSqliteContext
-    {
-        public FakeDatabase Database { get; } = new();
-
-        public sealed class FakeDatabase
-        {
-            public string ProviderName => "Microsoft.EntityFrameworkCore.Sqlite";
-        }
     }
 
     private static Mock<IFlowEffectRecorder> Recorder(List<FlowEffectIntent> intents, List<string> calls) {

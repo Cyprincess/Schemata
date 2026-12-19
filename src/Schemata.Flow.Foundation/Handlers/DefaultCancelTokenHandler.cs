@@ -57,7 +57,7 @@ internal sealed class DefaultCancelTokenHandler<TProcess, TToken, TTransition, T
                     });
             }
             if (support.Access is { } access && request.Principal is not null) {
-                await access.RequireEligibilityAsync(FlowOperations.Cancel, process, [target], request.Principal, scope.UnitOfWork, current);
+                await access.RequireEligibilityAsync(FlowConstants.Operations.Cancel, process, [target], request.Principal, scope.UnitOfWork, current);
             }
 
             var before   = FlowHandlerSupport<TProcess, TToken, TTransition, TCompensation, TParticipant, TSource>.WaitingMap(tokens);

@@ -5,15 +5,19 @@ using System.Threading;
 using System.Threading.Tasks;
 using Microsoft.Extensions.DependencyInjection;
 using Schemata.Abstractions;
+using Schemata.Abstractions.Advisors;
 using Schemata.Abstractions.Errors;
 using Schemata.Abstractions.Exceptions;
 using Schemata.Entity.Repository;
+using Schemata.Event.Skeleton.Entities;
 using Schemata.Flow.Foundation;
 using Schemata.Flow.Integration.Tests.Fixtures;
 using Schemata.Flow.Scheduling.Runtime;
 using Schemata.Flow.Skeleton;
 using Schemata.Flow.Skeleton.Runtime;
 using Schemata.Flow.Skeleton.Entities;
+using Schemata.Scheduling.Foundation;
+using Schemata.Scheduling.Skeleton;
 using Schemata.Scheduling.Skeleton.Entities;
 using Xunit;
 
@@ -136,6 +140,161 @@ public sealed class FlowTimerBridgeShould : IClassFixture<TimerBridgeFixture>
         var completed = await ReadTokenAsync(process.CanonicalName!);
         Assert.Null(completed.WaitingAtName);
         Assert.Equal("end", completed.StateName);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Gateway_Bridges_Keep_One_Winner_And_Disarm_On_Cancellation(bool embedded) {
+        var definition = await RegisterAsync(embedded ? typeof(NestedGatewayTimerProcess) : typeof(ReentrantGatewayTimerProcess));
+        var process = await StartAsync(definition);
+
+        var job = Assert.Single(await ReadJobsAsync(process.CanonicalName!));
+        Assert.Equal("redo-message", Assert.Single(await ReadSubscriptionsAsync(process.CanonicalName!)).EventType);
+        var original = await ReadPendingExecutionAsync(job.CanonicalName!);
+        Assert.NotNull(original);
+
+        await CorrelateAsync(process, "redo-message");
+        var rearmed = Assert.Single(await ReadJobsAsync(process.CanonicalName!));
+        Assert.Equal(job.Uid, rearmed.Uid);
+        Assert.NotEqual(job.ScheduleVersion, rearmed.ScheduleVersion);
+        await AssertStaleFiringAsync(rearmed, job.ScheduleVersion);
+        var pending = await ReadPendingExecutionAsync(rearmed.CanonicalName!);
+        Assert.NotNull(pending);
+        await FireExecutionAsync(rearmed, pending);
+
+        Assert.Empty(await ReadSubscriptionsAsync(process.CanonicalName!));
+        Assert.DoesNotContain(await ReadTokensAsync(process.CanonicalName!), token => token.WaitingAtName == "gateway");
+
+        var cancelled = await StartAsync(definition);
+        var staleTimer = Assert.Single(await ReadJobsAsync(cancelled.CanonicalName!));
+        await TerminateAsync(cancelled);
+        Assert.Empty(await ReadSubscriptionsAsync(cancelled.CanonicalName!));
+        Assert.Null(await ReadPendingExecutionAsync(staleTimer.CanonicalName!));
+        await AssertStaleFiringAsync(staleTimer, staleTimer.ScheduleVersion);
+    }
+
+    [Fact]
+    public async Task Vetoed_Schedule_Write_Rolls_Back_The_Wait_And_Preserves_The_Prior_Timer() {
+        var definition = await RegisterAsync(typeof(ReentrantGatewayTimerProcess));
+        _fixture.VetoScheduleCreation = true;
+        try {
+            await Assert.ThrowsAsync<FailedPreconditionException>(() => StartAsync(definition));
+        } finally {
+            _fixture.VetoScheduleCreation = false;
+        }
+        using (var scope = _fixture.CreateScope()) {
+            var processes = scope.ServiceProvider.GetRequiredService<IRepository<SchemataProcess>>();
+            Assert.False(await processes.AnyAsync(query => query.Where(process => process.DefinitionName == definition)));
+        }
+
+        var process = await StartAsync(definition);
+        var previous = Assert.Single(await ReadJobsAsync(process.CanonicalName!));
+        var pending = await ReadPendingExecutionAsync(previous.CanonicalName!);
+        Assert.NotNull(pending);
+
+        _fixture.VetoScheduleUpdate = true;
+        try {
+            await Assert.ThrowsAsync<FailedPreconditionException>(() => CorrelateAsync(process, "redo-message"));
+            await Assert.ThrowsAsync<FailedPreconditionException>(() => TerminateAsync(process));
+        } finally {
+            _fixture.VetoScheduleUpdate = false;
+        }
+
+        Assert.Equal("gateway", (await ReadTokenAsync(process.CanonicalName!)).WaitingAtName);
+        var retained = Assert.Single(await ReadJobsAsync(process.CanonicalName!));
+        Assert.Equal(previous.ScheduleVersion, retained.ScheduleVersion);
+        Assert.Equal(pending.Uid, (await ReadPendingExecutionAsync(previous.CanonicalName!))?.Uid);
+        await FireExecutionAsync(retained, pending);
+    }
+
+    [Fact]
+    public async Task Manual_Run_Cannot_Redirect_A_Current_Timer_To_Another_Process() {
+        var definition = await RegisterAsync(typeof(ReentrantGatewayTimerProcess));
+        var original = await StartAsync(definition);
+        var other = await StartAsync(definition);
+        var job = Assert.Single(await ReadJobsAsync(original.CanonicalName!));
+        var otherJob = Assert.Single(await ReadJobsAsync(other.CanonicalName!));
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        using var scope = _fixture.CreateScope();
+        var services = scope.ServiceProvider;
+        var run = new RunJobHandler<SchemataJob>(services.GetRequiredService<IScheduler>(), services,
+            services.GetRequiredService<IScheduledJobRegistry>());
+
+        var operation = await run.HandleAsync(new() {
+            CanonicalName = job.CanonicalName,
+            Variables = otherJob.Variables,
+        }, new AdviceContext(services), deadline.Token);
+        await _fixture.DispatchPendingAsync();
+        var result = await services.GetRequiredService<IOperationService>()
+            .GetAsync(operation.CanonicalName ?? operation.Name!, deadline.Token);
+
+        Assert.True(result.Done);
+        Assert.NotNull(result.Error);
+        Assert.Equal("gateway", (await ReadTokenAsync(original.CanonicalName!)).WaitingAtName);
+        Assert.Equal("gateway", (await ReadTokenAsync(other.CanonicalName!)).WaitingAtName);
+    }
+
+    [Fact]
+    public async Task Rearm_After_Admission_Rejects_The_Firing_Inside_The_Flow_Turn() {
+        var definition = await RegisterAsync(typeof(ReentrantGatewayTimerProcess));
+        var process = await StartAsync(definition);
+        var job = Assert.Single(await ReadJobsAsync(process.CanonicalName!));
+        var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        _fixture.BeforeTimerTurn = async (request, ct) => {
+            if (request.ProcessCanonicalName != process.CanonicalName) return;
+            entered.SetResult();
+            await release.Task.WaitAsync(ct);
+        };
+
+        using var scope = _fixture.CreateScope();
+        var timer = new FlowTimerJob<SchemataJob>(scope.ServiceProvider);
+        var firing = timer.ExecuteAsync(new() {
+            Job = job.CanonicalName,
+            Variables = job.Variables!,
+            Execution = new() { ScheduleVersion = job.ScheduleVersion },
+        }, deadline.Token);
+
+        try {
+            await entered.Task.WaitAsync(deadline.Token);
+            await CorrelateAsync(process, "redo-message").WaitAsync(deadline.Token);
+            var rearmed = Assert.Single(await ReadJobsAsync(process.CanonicalName!));
+            Assert.NotEqual(job.ScheduleVersion, rearmed.ScheduleVersion);
+        } finally {
+            _fixture.BeforeTimerTurn = null;
+            release.TrySetResult();
+        }
+
+        var stale = await Assert.ThrowsAsync<FailedPreconditionException>(() => firing);
+        Assert.Equal(FlowResources.FLOW_TIMER_STALE_FIRING, Assert.Single(stale.Details!.OfType<ErrorInfoDetail>()).Reason);
+        Assert.Equal("gateway", (await ReadTokenAsync(process.CanonicalName!)).WaitingAtName);
+    }
+
+    [Fact]
+    public async Task Current_Registration_Cannot_Fire_A_Token_That_Left_The_Catch() {
+        var definition = await RegisterAsync(typeof(ParallelTimerProcess));
+        var process = await StartAsync(definition);
+        var tokens = await ReadTokensAsync(process.CanonicalName!);
+        var target = Assert.Single(tokens, token => token.WaitingAtName == "timer-a");
+        var timer = Assert.Single(await ReadJobsAsync(process.CanonicalName!), job => job.Variables!["elementName"] == "timer-a");
+
+        using (var scope = _fixture.CreateScope()) {
+            var repository = scope.ServiceProvider.GetRequiredService<IRepository<SchemataProcessToken>>();
+            var current = await repository.FindAsync([target.Uid]);
+            Assert.NotNull(current);
+            current.WaitingAtName = null;
+            current.StateName = "task-a";
+            current.State = "Active";
+            await repository.UpdateAsync(current);
+            await repository.CommitAsync();
+        }
+
+        await AssertStaleFiringAsync(timer, timer.ScheduleVersion);
+        var remaining = await ReadTokensAsync(process.CanonicalName!);
+        Assert.Equal("task-a", Assert.Single(remaining, token => token.Uid == target.Uid).StateName);
+        Assert.Equal("timer-b", Assert.Single(remaining, token => token.Uid != target.Uid).WaitingAtName);
     }
 
     [Fact]
@@ -296,14 +455,19 @@ public sealed class FlowTimerBridgeShould : IClassFixture<TimerBridgeFixture>
     private async Task<List<SchemataJob>> ReadJobsAsync(string processCanonical) {
         using var scope      = _fixture.CreateScope();
         var       repository = scope.ServiceProvider.GetRequiredService<IRepository<SchemataJob>>();
-        var leaf = processCanonical[(processCanonical.LastIndexOf('/') + 1)..];
         var jobs = new List<SchemataJob>();
         await foreach (var job in repository.ListAsync(
-                           query => query.Where(current => current.Key!.StartsWith($"flow-{leaf}-")))) {
+                           query => query.Where(current => current.Subject == processCanonical))) {
             jobs.Add(job);
         }
 
         return jobs;
+    }
+
+    private async Task<List<SchemataEventSubscription>> ReadSubscriptionsAsync(string processCanonical) {
+        using var scope = _fixture.CreateScope();
+        return await scope.ServiceProvider.GetRequiredService<IRepository<SchemataEventSubscription>>()
+            .ListAsync(query => query.Where(row => row.Target == processCanonical)).ToListAsync();
     }
 
     private async Task<Order> CreateOrderAsync() {

@@ -10,9 +10,7 @@ using Moq;
 using Schemata.Abstractions.Advisors;
 using Schemata.Core.Features;
 using Schemata.Entity.Repository;
-using Schemata.Event.Skeleton;
-using Schemata.Flow.Foundation;
-using Schemata.Flow.Foundation.Features;
+using Schemata.Flow.Foundation.Commands;
 using Schemata.Flow.Skeleton;
 using Schemata.Flow.Skeleton.Builders;
 using Schemata.Flow.Skeleton.Entities;
@@ -25,27 +23,36 @@ namespace Schemata.Flow.Tests;
 
 public sealed class FlowRequestDispatchShould
 {
-    [Fact]
-    public void ConfigureServices_Registers_Keyed_Default_And_Unkeyed_Request_Handler() {
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task StartAsync_Uses_The_Application_Handler_Once(bool useUnkeyedOverride) {
         var services = new ServiceCollection();
         services.AddLogging();
         services.AddOptions<SchemataFlowOptions>();
 
+        var keyed = new Mock<IRequestHandler<StartProcessRequest, SchemataProcess>>(MockBehavior.Strict);
+        var unkeyed = new Mock<IRequestHandler<StartProcessRequest, SchemataProcess>>(MockBehavior.Strict);
+        var selected = useUnkeyedOverride ? unkeyed : keyed;
+        selected.Setup(handler => handler.HandleAsync(
+                     It.IsAny<StartProcessRequest>(), It.IsAny<AdviceContext>(), It.IsAny<CancellationToken>()))
+                .ReturnsAsync((StartProcessRequest request, AdviceContext _, CancellationToken _) =>
+                    new SchemataProcess { DefinitionName = request.DefinitionName, CanonicalName = "processes/custom" });
+
+        services.AddKeyedScoped<IRequestHandler<StartProcessRequest, SchemataProcess>>(FlowConstants.Handlers.Default, (_, _) => keyed.Object);
+        if (useUnkeyedOverride) {
+            services.AddScoped<IRequestHandler<StartProcessRequest, SchemataProcess>>(_ => unkeyed.Object);
+        }
         Configure(new SchemataFlowFeature(), services);
 
-        var request = typeof(FlowRunner).Assembly.GetType(
-            "Schemata.Flow.Foundation.Commands.StartProcessRequest");
-        Assert.NotNull(request);
+        await using var provider = services.BuildServiceProvider();
+        await using var scope = provider.CreateAsyncScope();
+        var process = await scope.ServiceProvider.GetRequiredService<IFlowRunner>().StartAsync("consumer-process");
 
-        var handlerType = typeof(IRequestHandler<,>).MakeGenericType(request, typeof(SchemataProcess));
-        var handlers = typeof(FlowConstants).GetNestedType("Handlers");
-        Assert.NotNull(handlers);
-        var key = handlers.GetField("Default")?.GetRawConstantValue();
-        Assert.NotNull(key);
-
-        using var provider = services.BuildServiceProvider();
-        Assert.NotNull(provider.GetService(handlerType));
-        Assert.NotNull(provider.GetKeyedService(handlerType, key));
+        Assert.Equal("consumer-process", process.DefinitionName);
+        Assert.Equal("processes/custom", process.CanonicalName);
+        selected.Verify(handler => handler.HandleAsync(
+            It.IsAny<StartProcessRequest>(), It.IsAny<AdviceContext>(), It.IsAny<CancellationToken>()), Times.Once);
     }
 
     [Fact]
@@ -78,7 +85,9 @@ public sealed class FlowRequestDispatchShould
         var process = await runner.StartAsync("standalone");
 
         Assert.Equal("standalone", process.DefinitionName);
-        Assert.Null(scope.ServiceProvider.GetService<IEventBus>());
+        processes.Verify(repository => repository.AddAsync(
+            It.Is<SchemataProcess>(stored => stored.DefinitionName == "standalone"),
+            It.IsAny<CancellationToken>(), It.IsAny<MutationOptions>()), Times.Once);
     }
 
     private static void Configure(FeatureBase feature, IServiceCollection services) {

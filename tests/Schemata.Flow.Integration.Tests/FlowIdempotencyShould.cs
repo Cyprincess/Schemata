@@ -82,18 +82,33 @@ public abstract class FlowIdempotencyShould
     }
 
     [Fact]
-    public async Task ConcurrentEffectWrites_ForInsertAndUpdate_LeaveOneRequestRow() {
-        var requestId = $"effect-{Guid.NewGuid():n}";
-        await AssertWriterRaceAsync<SchemataFlowEffectIntent>(
-            () => new() {
-                RequestId = requestId,
-                Process = "processes/process",
-                Token = "processes/process/tokens/token",
-                Task = "task",
-                State = FlowEffectState.Recorded,
-            },
-            row => row.RequestId == requestId,
-            row => row.State = FlowEffectState.Completed);
+    public async Task Concurrent_Recorder_Claims_Admit_Exactly_One_Task() {
+        var intent = new FlowEffectIntent {
+            RequestId = $"effect-{Guid.NewGuid():n}",
+            Process = "processes/process",
+            Token = "processes/process/tokens/token",
+            Task = "task",
+        };
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        var first = ClaimAsync();
+        var second = ClaimAsync();
+        release.SetResult();
+
+        var claims = await Task.WhenAll(first, second).WaitAsync(deadline.Token);
+        Assert.Single(claims, claim => !claim.IsExisting);
+        Assert.Single(claims, claim => claim.IsExisting);
+        Assert.All(claims, claim => Assert.Equal(intent.RequestId, claim.RequestId));
+        Assert.Equal(1, await CountAsync<SchemataFlowEffectIntent>(row => row.RequestId == intent.RequestId));
+
+        async Task<FlowEffectIntent> ClaimAsync() {
+            await release.Task.WaitAsync(deadline.Token);
+            using var scope = _fixture.CreateScope();
+            var recorder = scope.ServiceProvider.GetRequiredService<IFlowEffectRecorder>();
+            var processes = scope.ServiceProvider.GetRequiredService<IRepository<SchemataProcess>>();
+            await using var transition = processes.Begin();
+            return await recorder.RecordIntentAsync(intent, transition, deadline.Token);
+        }
     }
 
     [Theory]

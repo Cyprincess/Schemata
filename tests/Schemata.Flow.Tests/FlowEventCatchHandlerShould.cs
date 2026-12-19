@@ -133,8 +133,10 @@ public class FlowEventCatchHandlerShould
     }
 
     [Trait("Layer", "Unit")]
-    [Fact]
-    public async SystemTask AddsSubscriptionPerBranch_WhenEnteringEventBasedGateway() {
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async SystemTask AddsSubscriptionPerBranch_WhenEnteringEventBasedGateway(bool embedded) {
         var rows    = new List<SchemataEventSubscription>();
         using var services = Provider(Repository(rows).Object, Mutation(rows).Object);
         var advisor = new FlowEventCatchHandler();
@@ -152,19 +154,32 @@ public class FlowEventCatchHandlerShould
         var gateway = new EventBasedGateway { Name = "gw" };
 
         var definition = new ProcessDefinition();
-        definition.Elements.Add(gateway);
-        definition.Elements.Add(pay);
-        definition.Elements.Add(shutdown);
-        definition.Flows.Add(new() { Source = gateway, Target = pay });
-        definition.Flows.Add(new() { Source = gateway, Target = shutdown });
+        if (embedded) {
+            var subprocess = new EmbeddedSubProcess { Name = "embedded" };
+            subprocess.Children.Add(gateway);
+            subprocess.Children.Add(pay);
+            subprocess.Children.Add(shutdown);
+            subprocess.ChildFlows.Add(new() { Source = gateway, Target = pay });
+            subprocess.ChildFlows.Add(new() { Source = gateway, Target = shutdown });
+            definition.Elements.Add(subprocess);
+        } else {
+            definition.Elements.Add(gateway);
+            definition.Elements.Add(pay);
+            definition.Elements.Add(shutdown);
+            definition.Flows.Add(new() { Source = gateway, Target = pay });
+            definition.Flows.Add(new() { Source = gateway, Target = shutdown });
+        }
 
         var process = new SchemataProcess { CanonicalName = "processes/p1" };
 
         await advisor.ArmAsync(Context(services, process, definition, "gw"));
 
-        Assert.Equal(2, rows.Count);
         Assert.Contains(rows, r => r is { SubscriptionId: "flow:processes/p1:catch-pay:processes/p1/tokens/t1", CorrelationKey: "processes/p1" });
         Assert.Contains(rows, r => r is { SubscriptionId: "flow:processes/p1:catch-sig:broadcast", CorrelationKey: null });
+
+        await advisor.ArmAsync(Context(services, process, definition, null, "gw"));
+
+        Assert.Empty(rows);
     }
 
     [Trait("Layer", "Unit")]

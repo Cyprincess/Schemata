@@ -45,6 +45,7 @@ internal static class FlowTestCreation
         IReadOnlyList<ProcessCompensationBinding>? bindings = null,
         Func<ProcessSnapshot, CancellationToken, Task>? persist = null
     ) {
+        var tokens   = services.GetService<IRepository<SchemataProcessToken>>();
         var sources  = services.GetService<IRepository<SchemataProcessSource>>();
         var mutation = services.GetService<IResourceMutation<SchemataProcessSource>>();
 
@@ -52,6 +53,10 @@ internal static class FlowTestCreation
             CreateProcessAsync = (entity, _) => { Assign(entity); return Task.CompletedTask; },
             CreateTokenAsync = (entity, _) => { Assign(entity); return Task.CompletedTask; },
             PersistSnapshotAsync = persist ?? ((_, _) => throw new InvalidOperationException("This engine fixture has no snapshot storage.")),
+            FindTokenAsync = tokens is null
+                ? null
+                : (process, name, ct) => tokens.SingleOrDefaultAsync(
+                    query => query.Where(row => row.Process == process && row.CanonicalName == name), ct),
             NewSourceBinding = (process, token, name) => new() { Process = process, Token = token, Name = name },
             FindPersistedSourceAsync = sources is null
                 ? null

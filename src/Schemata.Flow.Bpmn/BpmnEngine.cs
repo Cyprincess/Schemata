@@ -511,6 +511,7 @@ public sealed class BpmnEngine<TProcess, TToken, TTransition> : IFlowRuntime<TPr
             }
 
             if (inCount > 1) {
+                ParallelGatewayHandler<TProcess, TToken, TTransition>.RecordArrival(definition, pg, outFlow, token);
                 return await ParallelGatewayHandler<TProcess, TToken, TTransition>.ArriveAtJoinAsync(this, definition, process, token, working, pg, current.Name, context, ct);
             }
 

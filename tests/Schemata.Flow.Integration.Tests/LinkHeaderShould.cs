@@ -3,6 +3,8 @@ using System.Collections.Generic;
 using System.Linq;
 using System.Net;
 using System.Net.Http;
+using System.Net.Http.Json;
+using System.Text.Json;
 using System.Threading.Tasks;
 using Grpc.Core;
 using Microsoft.Extensions.DependencyInjection;
@@ -40,17 +42,26 @@ public class LinkHeaderShould : IClassFixture<WebAppFactory>, IClassFixture<Grpc
     public async Task Process_Token_And_Transition_Expose_Relation_Links() {
         var (process, token, transition) = await SeedAsync(_http.Services);
 
-        var processResponse = await _http.CreateClient().GetAsync($"/v1/processes/{process}");
+        using var client = _http.CreateClient();
+        var processResponse = await client.GetAsync($"/v1/processes/{process}");
         Assert.Equal(HttpStatusCode.OK, processResponse.StatusCode);
         var processLinks = Links(processResponse);
         Assert.Single(processLinks, link => link.Rel == "self");
         Assert.Single(processLinks, link => link.Rel == "canonical");
-        Assert.Contains(processLinks, link => link.Rel == "related" && link.Title == "Tokens" && link.Target.EndsWith($"/v1/processes/{process}/tokens"));
-        Assert.Contains(processLinks, link => link.Rel == "related" && link.Title == "Transitions" && link.Target.EndsWith($"/v1/processes/{process}/transitions"));
+        var tokens = Assert.Single(processLinks, link => link.Rel == "related" && link.Title == "Tokens");
+        var transitions = Assert.Single(processLinks, link => link.Rel == "related" && link.Title == "Transitions");
+        Assert.EndsWith($"/v1/processes/{process}/tokens", tokens.Target);
+        Assert.EndsWith($"/v1/processes/{process}/transitions", transitions.Target);
+        var tokenPage = await client.GetFromJsonAsync<JsonElement>(tokens.Target);
+        var transitionPage = await client.GetFromJsonAsync<JsonElement>(transitions.Target);
+        Assert.Equal($"processes/{process}/tokens/{token}",
+            Assert.Single(tokenPage.GetProperty("tokens").EnumerateArray()).GetProperty("name").GetString());
+        Assert.Equal($"processes/{process}/transitions/{transition}",
+            Assert.Single(transitionPage.GetProperty("transitions").EnumerateArray()).GetProperty("name").GetString());
         Assert.Contains(processLinks, link => link.Rel == "related" && link.Target.Contains("/v1/processes:definitions?definitionName=link-definition&definitionVersion=one", StringComparison.Ordinal));
         Assert.DoesNotContain(processLinks, link => link.Target.Contains("catch", StringComparison.OrdinalIgnoreCase));
 
-        var tokenResponse = await _http.CreateClient().GetAsync($"/v1/processes/{process}/tokens/{token}");
+        var tokenResponse = await client.GetAsync($"/v1/processes/{process}/tokens/{token}");
         Assert.Equal(HttpStatusCode.OK, tokenResponse.StatusCode);
         var tokenLinks = Links(tokenResponse);
         var parent     = Assert.Single(tokenLinks, link => link.Rel == "up");
@@ -58,7 +69,7 @@ public class LinkHeaderShould : IClassFixture<WebAppFactory>, IClassFixture<Grpc
         Assert.EndsWith($"/v1/processes/{process}", Assert.Single(tokenLinks, link => link.Title == "process").Target);
         Assert.EndsWith($"/v1/processes/{process}/tokens/{token}", Assert.Single(tokenLinks, link => link.Title == "spawner").Target);
 
-        var transitionResponse = await _http.CreateClient().GetAsync($"/v1/processes/{process}/transitions/{transition}");
+        var transitionResponse = await client.GetAsync($"/v1/processes/{process}/transitions/{transition}");
         Assert.Equal(HttpStatusCode.OK, transitionResponse.StatusCode);
         var transitionLinks = Links(transitionResponse);
         Assert.EndsWith($"/v1/processes/{process}", Assert.Single(transitionLinks, link => link.Rel == "up").Target);

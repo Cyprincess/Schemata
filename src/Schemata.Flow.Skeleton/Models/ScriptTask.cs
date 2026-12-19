@@ -65,7 +65,12 @@ public sealed class ScriptTask<TInput, TResult> : ScriptTask
 
     protected internal override async ValueTask InvokeAsync(FlowTaskContext context, CancellationToken ct) {
         ct.ThrowIfCancellationRequested();
-        FlowTaskBinding.RequireBindings(this, Input, Output);
+        var inputBinding = Input;
+        var outputBinding = Output;
+        if (inputBinding is null || outputBinding is null) {
+            throw FlowTaskBinding.Error(this, FlowResources.FLOW_TASK_BINDING_REQUIRED,
+                "binding", inputBinding is null ? "Input" : "Output");
+        }
         if (string.IsNullOrEmpty(Language)) {
             throw FlowTaskBinding.Error(this, FlowResources.FLOW_TASK_LANGUAGE_REQUIRED, "script", "Language");
         }
@@ -80,14 +85,13 @@ public sealed class ScriptTask<TInput, TResult> : ScriptTask
 
         Func<TInput, TResult> evaluate;
         try {
-            var key = ExpressionCacheKey.Create(Language, Script, typeof(TInput), typeof(TResult), ExpressionCompileOptions.Fingerprint(Options));
-            var expression = ExpressionCache.GetOrAddExpression(key, () => compiler.Compile<TInput, TResult>(compiler.Parse(Script), Options));
+            var expression = compiler.Compile<TInput, TResult>(compiler.Parse(Script), Options);
             evaluate = ExpressionCache.GetOrAddDelegate(expression);
         } catch (Exception exception) when (exception is ExpressionException or ArgumentException or InvalidOperationException or InvalidCastException) {
             throw FlowTaskBinding.Error(this, FlowResources.FLOW_TASK_EXPRESSION_INVALID, "script", "Script", Language, exception);
         }
 
-        var input = await FlowTaskBinding.ReadInputAsync(this, Input!, context, ct);
+        var input = await FlowTaskBinding.ReadInputAsync(this, inputBinding, context, ct);
         ct.ThrowIfCancellationRequested();
         TResult result;
         try {
@@ -100,6 +104,6 @@ public sealed class ScriptTask<TInput, TResult> : ScriptTask
             throw FlowTaskBinding.Error(this, FlowResources.FLOW_TASK_EXPRESSION_INVALID, "script", "Script", Language, expressionError: error);
         }
 
-        await FlowTaskBinding.ApplyOutputAsync(this, Outputs, result, Output!, context, ct);
+        await FlowTaskBinding.ApplyOutputAsync(this, Outputs, result, outputBinding, context, ct);
     }
 }

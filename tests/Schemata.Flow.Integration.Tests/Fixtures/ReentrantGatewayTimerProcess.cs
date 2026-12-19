@@ -2,9 +2,11 @@ using Schemata.Flow.Skeleton.Models;
 
 namespace Schemata.Flow.Integration.Tests.Fixtures;
 
-public sealed class ReentrantGatewayTimerProcess : ProcessDefinition
+public class ReentrantGatewayTimerProcess : ProcessDefinition
 {
-    public ReentrantGatewayTimerProcess() {
+    public ReentrantGatewayTimerProcess() : this(false) { }
+
+    protected ReentrantGatewayTimerProcess(bool embedded) {
         var start   = new FlowEvent { Name = "start", Position = EventPosition.Start };
         var gateway = new EventBasedGateway { Name = "gateway" };
         var redo    = new Message { Name = "redo-message" };
@@ -20,12 +22,29 @@ public sealed class ReentrantGatewayTimerProcess : ProcessDefinition
         };
         var end = new FlowEvent { Name = "end", Position = EventPosition.End };
 
-        Elements.AddRange([start, gateway, redoCatch, timerCatch, end]);
         Messages.Add(redo);
-        Flows.Add(new() { Source = start, Target      = gateway });
-        Flows.Add(new() { Source = gateway, Target    = redoCatch });
-        Flows.Add(new() { Source = gateway, Target    = timerCatch });
-        Flows.Add(new() { Source = redoCatch, Target  = gateway });
-        Flows.Add(new() { Source = timerCatch, Target = end });
+        var elements = new FlowElement[] { start, gateway, redoCatch, timerCatch, end };
+        var flows = new SequenceFlow[] {
+            new() { Source = start, Target = gateway },
+            new() { Source = gateway, Target = redoCatch },
+            new() { Source = gateway, Target = timerCatch },
+            new() { Source = redoCatch, Target = gateway },
+            new() { Source = timerCatch, Target = end },
+        };
+        if (embedded) {
+            var outerStart = new FlowEvent { Name = "outer-start", Position = EventPosition.Start };
+            var subprocess = new EmbeddedSubProcess { Name = "embedded" };
+            var outerEnd = new FlowEvent { Name = "outer-end", Position = EventPosition.End };
+            subprocess.Children.AddRange(elements);
+            subprocess.ChildFlows.AddRange(flows);
+            Elements.AddRange([outerStart, subprocess, outerEnd]);
+            Flows.Add(new() { Source = outerStart, Target = subprocess });
+            Flows.Add(new() { Source = subprocess, Target = outerEnd });
+        } else {
+            Elements.AddRange(elements);
+            Flows.AddRange(flows);
+        }
     }
 }
+
+public sealed class NestedGatewayTimerProcess() : ReentrantGatewayTimerProcess(true);

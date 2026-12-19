@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.Collections.Generic;
 using System.Linq;
 using System.Text.Json;
@@ -39,7 +39,7 @@ public class FlowTimerJobShould
                 It.IsAny<ScheduleJobRequest<SchemataJob>>(), It.IsAny<CancellationToken>()))
             .Callback<ScheduleJobRequest<SchemataJob>, CancellationToken>((request, _) => scheduled = request)
             .ReturnsAsync(Unit.Value);
-        using var services = new ServiceCollection().AddSingleton(dispatcher.Object)
+        using var services = new ServiceCollection().AddSchemataJsonSerializer().AddSingleton(dispatcher.Object)
             .AddSingleton(Mock.Of<IScheduler<SchemataJob, SchemataJobExecution>>())
             .AddSingleton<IScheduledJobRegistry, DefaultScheduledJobRegistry>().BuildServiceProvider();
         var definition = new ProcessDefinition();
@@ -48,6 +48,7 @@ public class FlowTimerJobShould
             Definition = new TimerDefinition { TimerType = TimerType.Duration, TimeExpression = "PT1H", Name = "t" },
         });
         var context = new FlowTransitionContext {
+            UnitOfWork = Mock.Of<IUnitOfWork>(),
             Definition = definition,
             Snapshot = new() { Process = new() { CanonicalName = "processes/owner" }, Tokens = [], Transitions = [] },
             Token = new() { CanonicalName = "processes/owner/tokens/one", ScopeName = string.Empty,
@@ -141,6 +142,26 @@ public class FlowTimerJobShould
         AssertStale(exception);
     }
 
+    [Theory]
+    [Trait("Layer", "Unit")]
+    [InlineData("processName", "processes/other")]
+    [InlineData("tokenName", "processes/p1/tokens/other")]
+    [InlineData("elementName", "other-catch")]
+    [InlineData("timerDef", """{"Name":"t","TimerType":"Duration","TimeExpression":"PT2H"}""")]
+    public async SystemTask Current_Generation_Rejects_Changes_To_The_Persisted_Binding(string key, string overrideValue) {
+        var version = Guid.NewGuid();
+        var runEvent = new Mock<IRequestHandler<RunEventRequest, ProcessSnapshot>>(MockBehavior.Strict);
+        using var provider = ProviderReturning(Registration(JobState.Active, version), runEvent);
+        var job = new FlowTimerJob<SchemataJob>(provider);
+        var context = Firing(version);
+        context.Variables = new Dictionary<string, string?>(context.Variables) { [key] = overrideValue };
+
+        var exception = await Assert.ThrowsAsync<FailedPreconditionException>(() => job.ExecuteAsync(context, CancellationToken.None));
+
+        AssertStale(exception);
+        runEvent.VerifyNoOtherCalls();
+    }
+
     [Fact]
     public async SystemTask Current_Firing_Dispatches_The_RunEvent_Without_A_Caller() {
         var fired   = new List<RunEventRequest>();
@@ -183,7 +204,15 @@ public class FlowTimerJobShould
     }
 
     private static SchemataJob Registration(JobState state, Guid version) {
-        return new() { CanonicalName = JobName, State = state, ScheduleVersion = version };
+        return new() {
+            CanonicalName = JobName,
+            Key = "flow-D7640C1BE224E8DCAC1CB0F73929A61E47BE2E426D012E2D1F165B3F9AC2D7A8",
+            Subject = "processes/p1",
+            JobKey = FlowTimerJob<SchemataJob>.JobKey,
+            State = state,
+            ScheduleVersion = version,
+            Variables = new(Firing(version).Variables),
+        };
     }
 
     private static ServiceProvider ProviderReturning(
@@ -194,7 +223,10 @@ public class FlowTimerJobShould
                 It.IsAny<Func<IQueryable<SchemataJob>, IQueryable<SchemataJob>>>(), It.IsAny<CancellationToken>(), It.IsAny<QueryOptions>()))
             .ReturnsAsync((Func<IQueryable<SchemataJob>, IQueryable<SchemataJob>> query, CancellationToken _, QueryOptions _) =>
                  query((row is null ? Enumerable.Empty<SchemataJob>() : new[] { row }).AsQueryable()).FirstOrDefault());
-        var services = new ServiceCollection().AddSingleton(jobs.Object);
+        var services = new ServiceCollection()
+            .AddSchemataJsonSerializer()
+            .AddSingleton(jobs.Object)
+            .AddSingleton<IScheduledJobRegistry, DefaultScheduledJobRegistry>();
         if (runEvent is not null) {
             services.AddInProcessRequestDispatcher();
             services.AddSingleton(runEvent.Object);

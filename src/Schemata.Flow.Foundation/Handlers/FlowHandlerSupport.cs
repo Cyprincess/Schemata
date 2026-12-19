@@ -16,6 +16,7 @@ using Schemata.Advice;
 using Schemata.Common;
 using Schemata.Entity.Repository;
 using Schemata.Common.Errors;
+using Schemata.Flow.Foundation.Commands;
 using Schemata.Flow.Skeleton;
 using Schemata.Flow.Skeleton.Entities;
 using Schemata.Flow.Skeleton.Models;
@@ -137,7 +138,8 @@ internal sealed class FlowHandlerSupport<TProcess, TToken, TTransition, TCompens
         bool                                                resolveTarget,
         ClaimsPrincipal?                                    principal,
         AdviceContext                                       advice,
-        CancellationToken                                   ct
+        CancellationToken                                   ct,
+        RunEventRequest?                                    addressedEvent = null
     ) {
         ProcessSnapshot? snapshot = null;
 
@@ -156,9 +158,15 @@ internal sealed class FlowHandlerSupport<TProcess, TToken, TTransition, TCompens
                     if (live.Length == 1) tokenName = live[0].CanonicalName;
                 }
                 var targets = tokens.Where(candidate => candidate.CanonicalName == tokenName).ToArray();
-                await access.RequireEligibilityAsync(resolveTarget ? FlowOperations.Correlate : FlowOperations.RunEvent,
+                await access.RequireEligibilityAsync(resolveTarget ? FlowConstants.Operations.Correlate : FlowConstants.Operations.RunEvent,
                     process, targets, principal, scope.UnitOfWork, current);
             }
+            if (addressedEvent is { Registration: { } eventRegistration }) {
+                RequireCurrentTimerCatch(registration.Definition, tokens, addressedEvent, eventRegistration.Element);
+                await services.GetRequiredService<IFlowRunEventValidator>()
+                    .ValidateAsync(addressedEvent, eventRegistration, scope.UnitOfWork, current);
+            }
+
             var before = WaitingMap(tokens);
             snapshot = await engine.TriggerAsync(
                 registration.Definition, process, tokens, context, trigger, payload, tokenName, current);
@@ -168,8 +176,38 @@ internal sealed class FlowHandlerSupport<TProcess, TToken, TTransition, TCompens
             if (Access is { } history) await history.RecordParticipationAsync(process, principal, scope.UnitOfWork, current);
         }, ct);
 
-        await NotifyTransitionResultAsync(snapshot!, ct);
-        return snapshot!;
+        if (snapshot is null) {
+            throw new InvalidOperationException("The trigger did not produce a process snapshot.");
+        }
+
+        await NotifyTransitionResultAsync(snapshot, ct);
+        return snapshot;
+    }
+
+    private static void RequireCurrentTimerCatch(
+        ProcessDefinition definition, IReadOnlyList<TToken> tokens, RunEventRequest request, string element
+    ) {
+        if (request.Token is { } tokenName && request.Trigger is TimerDefinition timer
+         && tokens.FirstOrDefault(candidate => candidate.CanonicalName == tokenName) is { State: "Waiting" or "Active" } token) {
+            var matched = false;
+            foreach (var candidate in ResolveExternalCatches(definition, token)) {
+                if (!FlowEventMatcher.Matches(candidate.Definition, timer)) continue;
+                if (matched || candidate.Name != element || candidate.Definition is not TimerDefinition expected
+                 || expected.TimerType != timer.TimerType || expected.TimeExpression != timer.TimeExpression) {
+                    throw Stale();
+                }
+
+                matched = true;
+            }
+
+            if (matched) return;
+        }
+
+        throw Stale();
+
+        FailedPreconditionException Stale() => new(
+            FlowResources.FLOW_TIMER_STALE_FIRING,
+            new Dictionary<string, string?> { ["name"] = request.ProcessCanonicalName, ["element"] = element });
     }
 
     internal async Task RunAdvisorsAsync(
@@ -209,8 +247,8 @@ internal sealed class FlowHandlerSupport<TProcess, TToken, TTransition, TCompens
     ) {
         var tokens = snapshot.Transitions
                              .Select(transition => transition.Token)
-                             .Where(token => !string.IsNullOrEmpty(token))
-                             .Select(token => token!)
+                             .OfType<string>()
+                             .Where(token => token.Length > 0)
                              .Distinct(StringComparer.Ordinal);
         foreach (var tokenCanonical in tokens) {
             var token = snapshot.Tokens.FirstOrDefault(current => current.CanonicalName == tokenCanonical);
@@ -235,8 +273,11 @@ internal sealed class FlowHandlerSupport<TProcess, TToken, TTransition, TCompens
         }
 
         var handlers = services.GetServices<IFlowCatchHandler>().ToList();
+        var arms = new Dictionary<string, FlowTransitionContext>(StringComparer.Ordinal);
         foreach (var transition in snapshot.Transitions) {
-            var token = snapshot.Tokens.FirstOrDefault(current => current.CanonicalName == transition.Token);
+            if (transition.Token is not { Length: > 0 } tokenName) continue;
+
+            var token = snapshot.Tokens.FirstOrDefault(current => current.CanonicalName == tokenName);
             if (token is null) {
                 continue;
             }
@@ -246,15 +287,16 @@ internal sealed class FlowHandlerSupport<TProcess, TToken, TTransition, TCompens
                 Definition            = registration.Definition,
                 Snapshot              = snapshot,
                 Token                 = TokenSnapshotFactory.From(token),
-                PreviousWaitingAtName = transition.Token is not null
-                                     && before.TryGetValue(transition.Token, out var waiting)
-                    ? waiting
-                    : null,
+                PreviousWaitingAtName = before.TryGetValue(tokenName, out var waiting) ? waiting : null,
                 UnitOfWork = scope.UnitOfWork,
                 Principal  = execution.Principal,
             };
 
             await Advisor.For<IFlowTransitionAdvisor>().RunAsync(advice, context, ct);
+            arms[tokenName] = context;
+        }
+
+        foreach (var context in arms.Values) {
             foreach (var handler in handlers) {
                 await handler.ArmAsync(context, ct);
             }
@@ -265,8 +307,8 @@ internal sealed class FlowHandlerSupport<TProcess, TToken, TTransition, TCompens
         var handlers = services.GetServices<IFlowCatchHandler>().ToList();
         var changed = snapshot.Transitions
                               .Select(transition => transition.Token)
-                              .Where(token => !string.IsNullOrEmpty(token))
-                              .Select(token => token!)
+                              .OfType<string>()
+                              .Where(token => token.Length > 0)
                               .Distinct(StringComparer.Ordinal);
 
         foreach (var tokenName in changed) {
@@ -312,11 +354,13 @@ internal sealed class FlowHandlerSupport<TProcess, TToken, TTransition, TCompens
 
         var (name, type, canonical, stamp) = StartSource(registration, source, sourceType, sourceName);
         var binding = new TSource {
-            Process = process.CanonicalName!, Token = null, Name = name,
+            Process = process.CanonicalName ?? throw new InvalidOperationException("Process canonical name is required."),
+            Token = null, Name = name,
             SourceType = type, Source = canonical, SourceTimestamp = stamp,
         };
         if (stamp is not null) {
-            var worker = SourceWorkers.GetOrAdd(registration.SourceTypes[name].SourceType, CreateSourceWorker)!;
+            var worker = SourceWorkers.GetOrAdd(registration.SourceTypes[name].SourceType, CreateSourceWorker)
+                ?? throw new InvalidOperationException($"Source binding '{name}' requires a canonical-name entity type.");
             await worker.ValidateStartAsync(services, scope.UnitOfWork, binding, ct);
         }
         if (await scope.Mutation<TSource>().CreateAsync(binding, scope.UnitOfWork, ct) == MutationResult.Applied) {
@@ -391,9 +435,12 @@ internal sealed class FlowHandlerSupport<TProcess, TToken, TTransition, TCompens
     }
 
     internal static Dictionary<string, string?> WaitingMap(IEnumerable<SchemataProcessToken> tokens) {
-        return tokens.Where(token => !string.IsNullOrEmpty(token.CanonicalName))
-                     .ToDictionary(
-                          token => token.CanonicalName!, token => token.WaitingAtName, StringComparer.Ordinal);
+        var waiting = new Dictionary<string, string?>(StringComparer.Ordinal);
+        foreach (var token in tokens) {
+            if (token.CanonicalName is { Length: > 0 } name) waiting.Add(name, token.WaitingAtName);
+        }
+
+        return waiting;
     }
 
     internal static TTransition CancelTransition(
@@ -508,7 +555,8 @@ internal sealed class FlowHandlerSupport<TProcess, TToken, TTransition, TCompens
             },
             CreateProcessAsync = (entity, token) => scope.CreateProcessAsync((TProcess)entity, token),
             CreateTokenAsync   = (entity, token) => scope.CreateTokenAsync((TToken)entity, token),
-            PersistSnapshotAsync = (snapshot, token) => RouteCalledSnapshotAsync(scope, context!, snapshot, advice, token),
+            PersistSnapshotAsync = (snapshot, token) => RouteCalledSnapshotAsync(scope,
+                context ?? throw new InvalidOperationException("Flow execution has not started."), snapshot, advice, token),
         };
 
         return context;
@@ -693,7 +741,8 @@ internal sealed class FlowHandlerSupport<TProcess, TToken, TTransition, TCompens
         }
 
         var create = typeof(FlowHandlerSupport<TProcess, TToken, TTransition, TCompensation, TParticipant, TSource>)
-            .GetMethod(nameof(CreateSourceWorkerCore), System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Static)!;
+            .GetMethod(nameof(CreateSourceWorkerCore), System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Static)
+            ?? throw new MissingMethodException(nameof(CreateSourceWorkerCore));
         return (ISourceWorker?)create.MakeGenericMethod(type).Invoke(null, null);
     }
 
@@ -779,7 +828,9 @@ internal sealed class FlowHandlerSupport<TProcess, TToken, TTransition, TCompens
             }
 
             if (entity is IConcurrency concurrency) {
-                await execution.TrackSourceStampAsync(context.Snapshot.Process.CanonicalName!, typeof(TSourceEntity), source, concurrency.Timestamp, ct);
+                var processName = context.Snapshot.Process.CanonicalName
+                    ?? throw new InvalidOperationException("Process canonical name is required.");
+                await execution.TrackSourceStampAsync(processName, typeof(TSourceEntity), source, concurrency.Timestamp, ct);
             }
 
             await Advisor.For<IFlowSourceAdvisor<TSourceEntity>>().RunAsync(advice, context, entity, ct);

@@ -1,3 +1,6 @@
+#nullable enable
+
+using System;
 using System.Security.Claims;
 using Schemata.Flow.Skeleton.Models;
 using Schemata.Messaging.Skeleton;
@@ -17,4 +20,13 @@ public sealed record RunEventRequest(
 ) : ICommand<ProcessSnapshot>, IProcessScoped, IRequestPrincipal
 {
     public ClaimsPrincipal? Principal { get; set; }
+
+    /// <summary>Identifies the registration and exact catch that must still be current at delivery.</summary>
+    public FlowEventRegistration? Registration { get; init; }
 }
+
+/// <summary>Durable event registration identity required to deliver a registered firing.</summary>
+/// <param name="Name">Canonical name of the registration.</param>
+/// <param name="Version">Generation recorded when the firing was created.</param>
+/// <param name="Element">Name of the catch within the process definition.</param>
+public sealed record FlowEventRegistration(string Name, Guid Version, string Element);

@@ -4,6 +4,7 @@ using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
 using Schemata.Core;
 using Schemata.Core.Features;
+using Schemata.Flow.Foundation;
 using Schemata.Flow.Foundation.Features;
 using Schemata.Flow.Scheduling.Handlers;
 using Schemata.Flow.Scheduling.Runtime;
@@ -36,6 +37,7 @@ public sealed class SchemataFlowSchedulingFeature<TJob, TExecution> : FeatureBas
     ) {
         FlowSchedulingLocalization.EnsureRegistered();
         services.TryAddEnumerable(ServiceDescriptor.Scoped<IFlowCatchHandler, FlowTimerCatchHandler<TJob, TExecution>>());
+        services.TryAddScoped<IFlowRunEventValidator, FlowTimerRegistration<TJob>>();
         services.AddScheduledJob<FlowTimerJob<TJob>>();
     }
 }

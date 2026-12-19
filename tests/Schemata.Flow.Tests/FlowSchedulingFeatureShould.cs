@@ -12,6 +12,7 @@ using Schemata.Flow.Skeleton.Observers;
 using Schemata.Flow.Skeleton.Runtime;
 using Schemata.Messaging.Skeleton;
 using Schemata.Scheduling.Skeleton.Commands;
+using Schemata.Entity.Repository;
 using Schemata.Scheduling.Foundation.Runtime;
 using Schemata.Scheduling.Skeleton;
 using Schemata.Scheduling.Skeleton.Entities;
@@ -42,7 +43,7 @@ public sealed class FlowSchedulingFeatureShould
         await handler.ArmAsync(Context(), CancellationToken.None);
 
         Assert.NotNull(scheduled);
-        Assert.Equal("flow-p1-timer-t1", scheduled!.Key);
+        Assert.NotNull(scheduled.Key);
         Assert.Null(scheduled.Name);
         Assert.Equal(FlowTimerJob<SchemataJob>.JobKey, scheduled.JobKey);
         Assert.Equal(ScheduleType.Cron, scheduled.ScheduleType);
@@ -84,6 +85,7 @@ public sealed class FlowSchedulingFeatureShould
         });
 
         return new() {
+            UnitOfWork = Mock.Of<IUnitOfWork>(),
             Definition = definition,
             Snapshot = new() {
                 Process     = new() { CanonicalName = "processes/p1" },

@@ -12,6 +12,7 @@ using FlowEvent = Schemata.Flow.Skeleton.Models.FlowEvent;
 using Signal = Schemata.Flow.Skeleton.Models.Signal;
 using Schemata.Flow.Skeleton.Runtime;
 using Schemata.Flow.Foundation.Commands;
+using Schemata.Flow.Skeleton;
 using Schemata.Flow.Skeleton.Entities;
 using Schemata.Messaging.Skeleton;
 using Schemata.Resource.Skeleton.Commands;
@@ -148,7 +149,7 @@ internal sealed class DefaultThrowSignalHandler<TProcess, TToken, TTransition, T
                 request.Token,
                 request.Principal);
             var result = await dispatcher.SendAsync<ResourceMethodRequest<TProcess, DeliverSignalRequest, SignalDeliveryResult>, SignalDeliveryResult>(
-                new(FlowOperations.Deliver, processCanonicalName, inner, request.Principal), ct);
+                new(FlowConstants.Operations.Deliver, processCanonicalName, inner, request.Principal), ct);
             return (index, result);
         } catch (OperationCanceledException) when (ct.IsCancellationRequested) {
             return (index, new(processCanonicalName, SignalDeliveryStatus.Canceled));

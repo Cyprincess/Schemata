@@ -101,26 +101,18 @@ public sealed class ProcessPersistence<TProcess, TToken, TTransition, TCompensat
 
         var scope = new FlowPersistenceScope<TProcess, TToken, TTransition, TCompensation, TSource>(
             uow, processes, tokens, transitions, sources, compensations, services);
-        var settlements = FlowEffectSettlementQueue.Attach(uow);
         try {
+            await work(scope, ct);
+        } catch (Exception failure) {
             try {
-                await work(scope, ct);
-                await uow.CommitAsync(ct);
-            } catch (Exception failure) {
                 await uow.RollbackAsync(CancellationToken.None);
-                try {
-                    await settlements.FlushAsync(CancellationToken.None);
-                } catch (Exception flushFailure) {
-                    throw new AggregateException(failure, flushFailure);
-                }
-
-                throw;
+            } catch (Exception rollback) {
+                throw new AggregateException(failure, rollback);
             }
-
-            await settlements.FlushAsync(ct);
-        } finally {
-            FlowEffectSettlementQueue.Detach(uow);
+            throw;
         }
+
+        await uow.CommitAsync(ct);
     }
 
     /// <summary>Persists the process, token, and transition rows in a runtime snapshot.</summary>
@@ -282,75 +274,5 @@ public sealed class ProcessPersistence<TProcess, TToken, TTransition, TCompensat
 
         process.Annotations["schemata/flow/idempotency-key"] = process.IdempotencyKey;
         process.IdempotencyKey = null;
-    }
-}
-
-internal sealed class FlowEffectSettlementQueue
-{
-    private static readonly ConditionalWeakTable<IUnitOfWork, FlowEffectSettlementQueue> Attached = new();
-
-    private readonly List<Func<CancellationToken, Task>> _actions = [];
-    private readonly Dictionary<string, FlowEffectIntent> _pending = new(StringComparer.Ordinal);
-
-    internal static FlowEffectSettlementQueue Attach(IUnitOfWork unitOfWork) {
-        var queue = new FlowEffectSettlementQueue();
-        Attached.AddOrUpdate(unitOfWork, queue);
-        return queue;
-    }
-
-    internal static FlowEffectSettlementQueue? TryGet(IUnitOfWork unitOfWork) {
-        return Attached.TryGetValue(unitOfWork, out var queue) ? queue : null;
-    }
-
-    internal static void Detach(IUnitOfWork unitOfWork) {
-        Attached.Remove(unitOfWork);
-    }
-
-    internal bool TryGetPending(string requestId, out FlowEffectIntent? intent) {
-        return _pending.TryGetValue(requestId, out intent);
-    }
-
-    internal void TrackPending(FlowEffectIntent intent, Func<CancellationToken, Task> persist) {
-        _pending[intent.RequestId] = new() {
-            RequestId  = intent.RequestId,
-            Process    = intent.Process,
-            Token      = intent.Token,
-            Task       = intent.Task,
-            State      = intent.State,
-            IsExisting = true,
-        };
-        _actions.Add(persist);
-    }
-
-    internal void SetPendingState(string requestId, FlowEffectState state) {
-        if (_pending.TryGetValue(requestId, out var intent)) {
-            intent.State = state;
-        }
-    }
-
-    internal void Enqueue(Func<CancellationToken, Task> action) {
-        _actions.Add(action);
-    }
-
-    internal async Task FlushAsync(CancellationToken ct) {
-        if (_actions.Count == 0) {
-            _pending.Clear();
-            return;
-        }
-
-        List<Exception>? errors = null;
-        foreach (var action in _actions) {
-            try {
-                await action(ct);
-            } catch (Exception ex) {
-                (errors ??= []).Add(ex);
-            }
-        }
-
-        _actions.Clear();
-        _pending.Clear();
-        if (errors is not null) {
-            throw errors.Count == 1 ? errors[0] : new AggregateException(errors);
-        }
     }
 }

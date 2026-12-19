@@ -7,6 +7,7 @@ using Microsoft.Extensions.DependencyInjection;
 using Schemata.Abstractions.Entities;
 using Schemata.Flow.Foundation.Commands;
 using Schemata.Flow.Foundation.Handlers;
+using Schemata.Flow.Skeleton;
 using Schemata.Flow.Skeleton.Entities;
 using Schemata.Flow.Skeleton.Models;
 using Schemata.Messaging.Skeleton;
@@ -72,7 +73,7 @@ public sealed class FlowRunner<TProcess, TToken>(IServiceProvider services) : IF
         var canonicalName = RequireCanonicalName(process.CanonicalName, nameof(process));
         var dispatcher = services.GetRequiredService<IRequestDispatcher>();
         return new(dispatcher.SendAsync<ResourceMethodRequest<TProcess, CompleteProcessRequest, ProcessSnapshot>, ProcessSnapshot>(
-            new(FlowOperations.Complete, canonicalName, new(canonicalName, token, principal), principal), ct));
+            new(FlowConstants.Operations.Complete, canonicalName, new(canonicalName, token, principal), principal), ct));
     }
 
     public ValueTask<ProcessSnapshot> CorrelateAsync(
@@ -86,7 +87,7 @@ public sealed class FlowRunner<TProcess, TToken>(IServiceProvider services) : IF
         var canonicalName = RequireCanonicalName(process.CanonicalName, nameof(process));
         var dispatcher = services.GetRequiredService<IRequestDispatcher>();
         return new(dispatcher.SendAsync<ResourceMethodRequest<TProcess, CorrelateProcessRequest, ProcessSnapshot>, ProcessSnapshot>(
-            new(FlowOperations.Correlate, canonicalName, new(canonicalName, messageName, payload, token, principal), principal), ct));
+            new(FlowConstants.Operations.Correlate, canonicalName, new(canonicalName, messageName, payload, token, principal), principal), ct));
     }
 
     public ValueTask<ProcessSnapshot> CorrelateAsync(
@@ -100,7 +101,7 @@ public sealed class FlowRunner<TProcess, TToken>(IServiceProvider services) : IF
         var canonicalName = RequireCanonicalName(process.CanonicalName, nameof(process));
         var dispatcher = services.GetRequiredService<IRequestDispatcher>();
         return new(dispatcher.SendAsync<ResourceMethodRequest<TProcess, CorrelateProcessRequest, ProcessSnapshot>, ProcessSnapshot>(
-            new(FlowOperations.Correlate,
+            new(FlowConstants.Operations.Correlate,
                 canonicalName,
                 new(canonicalName, messageName, FlowPayload.Preserve(payload), token, principal),
                 principal), ct));
@@ -115,7 +116,7 @@ public sealed class FlowRunner<TProcess, TToken>(IServiceProvider services) : IF
     ) {
         var dispatcher = services.GetRequiredService<IRequestDispatcher>();
         return new(dispatcher.SendAsync<ResourceMethodRequest<TProcess, ThrowProcessSignalRequest, IReadOnlyList<SignalDeliveryResult>>, IReadOnlyList<SignalDeliveryResult>>(
-            new(FlowOperations.Signal, null, new(signalName, payload, token, principal), principal), ct));
+            new(FlowConstants.Operations.Signal, null, new(signalName, payload, token, principal), principal), ct));
     }
 
     public ValueTask<IReadOnlyList<SignalDeliveryResult>> ThrowSignalAsync(
@@ -127,7 +128,7 @@ public sealed class FlowRunner<TProcess, TToken>(IServiceProvider services) : IF
     ) {
         var dispatcher = services.GetRequiredService<IRequestDispatcher>();
         return new(dispatcher.SendAsync<ResourceMethodRequest<TProcess, ThrowProcessSignalRequest, IReadOnlyList<SignalDeliveryResult>>, IReadOnlyList<SignalDeliveryResult>>(
-            new(FlowOperations.Signal,
+            new(FlowConstants.Operations.Signal,
                 null,
                 new(signalName, FlowPayload.Preserve(payload), token, principal),
                 principal), ct));
@@ -141,7 +142,7 @@ public sealed class FlowRunner<TProcess, TToken>(IServiceProvider services) : IF
         var canonicalName = RequireCanonicalName(process.CanonicalName, nameof(process));
         var dispatcher = services.GetRequiredService<IRequestDispatcher>();
         return new(dispatcher.SendAsync<ResourceMethodRequest<TProcess, TerminateProcessRequest, ProcessSnapshot>, ProcessSnapshot>(
-            new(FlowOperations.Terminate, canonicalName, new(canonicalName, principal), principal), ct));
+            new(FlowConstants.Operations.Terminate, canonicalName, new(canonicalName, principal), principal), ct));
     }
 
     public ValueTask<ProcessSnapshot> CancelTokenAsync(
@@ -152,7 +153,7 @@ public sealed class FlowRunner<TProcess, TToken>(IServiceProvider services) : IF
         var tokenCanonicalName = RequireCanonicalName(token.CanonicalName, nameof(token));
         var dispatcher = services.GetRequiredService<IRequestDispatcher>();
         return new(dispatcher.SendAsync<ResourceMethodRequest<TToken, CancelTokenRequest, ProcessSnapshot>, ProcessSnapshot>(
-            new(FlowOperations.Cancel, tokenCanonicalName, new(RequireCanonicalName(token.Process, nameof(token)), tokenCanonicalName, principal), principal), ct));
+            new(FlowConstants.Operations.Cancel, tokenCanonicalName, new(RequireCanonicalName(token.Process, nameof(token)), tokenCanonicalName, principal), principal), ct));
     }
 
     #endregion
@@ -227,7 +228,7 @@ public sealed class FlowRunner<TProcess, TToken>(IServiceProvider services) : IF
     ) {
         var dispatcher = services.GetRequiredService<IRequestDispatcher>();
         return new(dispatcher.SendAsync<ResourceMethodRequest<TProcess, RunEventRequest, ProcessSnapshot>, ProcessSnapshot>(
-            new(FlowOperations.RunEvent, processName, new(processName, tokenName, trigger, payload), null), ct));
+            new(FlowConstants.Operations.RunEvent, processName, new(processName, tokenName, trigger, payload), null), ct));
     }
 
     private static async ValueTask<TProcess> StartResultAsync(
@@ -237,7 +238,7 @@ public sealed class FlowRunner<TProcess, TToken>(IServiceProvider services) : IF
         CancellationToken   ct
     ) {
         var started = await dispatcher.SendAsync<ResourceMethodRequest<TProcess, StartProcessRequest, SchemataProcess>, SchemataProcess>(
-            new(FlowOperations.Start, null, inner, principal), ct);
+            new(FlowConstants.Operations.Start, null, inner, principal), ct);
         return (TProcess)started;
     }
 

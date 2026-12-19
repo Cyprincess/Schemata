@@ -45,7 +45,7 @@ public sealed class FlowAccessPolicy<TProcess, TToken, TParticipant>(
     public Task<AccessDecision> EvaluateAsync(ResourceTarget target, ClaimsPrincipal? principal, CancellationToken ct = default) {
         if (principal is null || !principal.Identities.Any(identity => identity.IsAuthenticated)) return Task.FromResult(AccessDecision.Denied);
         if (target.Operation is nameof(Operations.Get) or nameof(Operations.List)) return Task.FromResult(AccessDecision.Allowed);
-        var operation = target.Operation == FlowOperations.Deliver ? FlowOperations.Signal : target.Operation;
+        var operation = target.Operation == FlowConstants.Operations.Deliver ? FlowConstants.Operations.Signal : target.Operation;
         return Task.FromResult(HasPermission(operation, target.Entity!, principal) ? AccessDecision.Allowed : AccessDecision.Denied);
     }
 
@@ -85,7 +85,7 @@ public sealed class FlowAccessPolicy<TProcess, TToken, TParticipant>(
         if (process.CanonicalName is not { Length: > 0 } canonical) {
             throw new InvalidOperationException("Process canonical name is required for eligibility.");
         }
-        var entity = operation == FlowOperations.Cancel ? typeof(TToken) : typeof(TProcess);
+        var entity = operation == FlowConstants.Operations.Cancel ? typeof(TToken) : typeof(TProcess);
         RequirePermission(operation, entity, process.CanonicalName, principal);
         if (HasPermission(Administration, typeof(TProcess), principal)) return;
         if (ProcessStates.IsTerminal(process.State)) Deny();
@@ -98,7 +98,7 @@ public sealed class FlowAccessPolicy<TProcess, TToken, TParticipant>(
             && identities.Contains(row.Subject)
             && row.Kind == ProcessParticipationKind.Eligibility && row.RevokedAt == null
             && (row.ExpiresAt == null || row.ExpiresAt > now)), ct).ToListAsync(ct);
-        if (operation == FlowOperations.Terminate) {
+        if (operation == FlowConstants.Operations.Terminate) {
             if (!rows.Any(row => row.Token == null && row.Activity == null)) Deny();
             return;
         }

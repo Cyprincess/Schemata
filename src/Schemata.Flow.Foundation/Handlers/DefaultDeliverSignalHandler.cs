@@ -8,6 +8,7 @@ using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Options;
 using Schemata.Entity.Repository;
 using Schemata.Flow.Foundation.Commands;
+using Schemata.Flow.Skeleton;
 using Schemata.Flow.Skeleton.Entities;
 using Schemata.Flow.Skeleton.Models;
 using Schemata.Messaging.Skeleton;
@@ -63,7 +64,7 @@ internal sealed class DefaultDeliverSignalHandler<TProcess, TToken, TTransition,
                     registration.Definition, process, tokens, context, signal, current);
                 foreach (var token in FlowHandlerSupport<TProcess, TToken, TTransition, TCompensation, TParticipant, TSource>.FilterTargets(targets, request.Token)) {
                     if (support.Access is { } access && request.Principal is not null) {
-                        await access.RequireEligibilityAsync(FlowOperations.Signal, process,
+                        await access.RequireEligibilityAsync(FlowConstants.Operations.Signal, process,
                             tokens.Where(candidate => candidate.CanonicalName == token).ToArray(), request.Principal, scope.UnitOfWork, current);
                     }
                     var before   = FlowHandlerSupport<TProcess, TToken, TTransition, TCompensation, TParticipant, TSource>.WaitingMap(tokens);

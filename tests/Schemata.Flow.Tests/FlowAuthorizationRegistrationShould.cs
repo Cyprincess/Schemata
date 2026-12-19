@@ -10,6 +10,7 @@ using Schemata.Abstractions.Resource;
 using Schemata.Flow.Foundation.Builders;
 using Schemata.Flow.Foundation;
 using Schemata.Flow.Foundation.Commands;
+using Schemata.Flow.Skeleton;
 using Schemata.Flow.Skeleton.Entities;
 using Schemata.Flow.Skeleton.Models;
 using Schemata.Messaging.Skeleton.Advisors;
@@ -54,10 +55,10 @@ public sealed class FlowAuthorizationRegistrationShould
         var services = new ServiceCollection();
         new SchemataFlowBuilder(new(), services).WithAuthorization();
 
-        VerifyAuthorization<ResourceMethodRequest<SchemataProcess, StartProcessRequest, SchemataProcess>, SchemataProcess>(services, new(FlowOperations.Start, null, new("process", null, null, null, null, null), null), FlowOperations.Start, typeof(SchemataProcess));
-        VerifyAuthorization<ResourceMethodRequest<SchemataProcess, Foundation.Commands.CompleteActivityRequest, ProcessSnapshot>, ProcessSnapshot>(services, new(FlowOperations.Complete, "processes/p1", new("processes/p1", null, null), null), FlowOperations.Complete, typeof(SchemataProcess));
-        VerifyAuthorization<ResourceMethodRequest<SchemataProcess, Foundation.Commands.ThrowSignalRequest, IReadOnlyList<SignalDeliveryResult>>, IReadOnlyList<SignalDeliveryResult>>(services, new(FlowOperations.Signal, null, new("signal", null, null, null), null), FlowOperations.Signal, typeof(SchemataProcess));
-        VerifyAuthorization<ResourceMethodRequest<SchemataProcessToken, CancelTokenRequest, ProcessSnapshot>, ProcessSnapshot>(services, new(FlowOperations.Cancel, "processes/p1/tokens/t1", new("processes/p1", "processes/p1/tokens/t1", null), null), FlowOperations.Cancel, typeof(SchemataProcessToken));
+        VerifyAuthorization<ResourceMethodRequest<SchemataProcess, StartProcessRequest, SchemataProcess>, SchemataProcess>(services, new(FlowConstants.Operations.Start, null, new("process", null, null, null, null, null), null), FlowConstants.Operations.Start, typeof(SchemataProcess));
+        VerifyAuthorization<ResourceMethodRequest<SchemataProcess, Foundation.Commands.CompleteActivityRequest, ProcessSnapshot>, ProcessSnapshot>(services, new(FlowConstants.Operations.Complete, "processes/p1", new("processes/p1", null, null), null), FlowConstants.Operations.Complete, typeof(SchemataProcess));
+        VerifyAuthorization<ResourceMethodRequest<SchemataProcess, Foundation.Commands.ThrowSignalRequest, IReadOnlyList<SignalDeliveryResult>>, IReadOnlyList<SignalDeliveryResult>>(services, new(FlowConstants.Operations.Signal, null, new("signal", null, null, null), null), FlowConstants.Operations.Signal, typeof(SchemataProcess));
+        VerifyAuthorization<ResourceMethodRequest<SchemataProcessToken, CancelTokenRequest, ProcessSnapshot>, ProcessSnapshot>(services, new(FlowConstants.Operations.Cancel, "processes/p1/tokens/t1", new("processes/p1", "processes/p1/tokens/t1", null), null), FlowConstants.Operations.Cancel, typeof(SchemataProcessToken));
     }
 
     private static void VerifyAuthorization<TEnvelope, TResponse>(ServiceCollection services, TEnvelope envelope, string operation, Type entity)
@@ -83,7 +84,7 @@ public sealed class FlowAuthorizationRegistrationShould
         using var provider = new ServiceCollection().BuildServiceProvider();
         var resolver = new Mock<IPermissionResolver>(MockBehavior.Strict);
         var matcher  = new Mock<IPermissionMatcher>(MockBehavior.Strict);
-        var request  = new ResourceMethodRequest<SchemataProcess, StartProcessRequest, SchemataProcess>(FlowOperations.Start, null, new("process", null, null, null, null, null), null);
+        var request  = new ResourceMethodRequest<SchemataProcess, StartProcessRequest, SchemataProcess>(FlowConstants.Operations.Start, null, new("process", null, null, null, null, null), null);
         var authentication = new AuthenticationPipelineAdvisor<ResourceMethodRequest<SchemataProcess, StartProcessRequest, SchemataProcess>, SchemataProcess>(
             value => ResourceTarget.Instance(value.Verb, typeof(AnonymousProcess), value.Name));
         var authorization = new AuthorizationPipelineAdvisor<ResourceMethodRequest<SchemataProcess, StartProcessRequest, SchemataProcess>, SchemataProcess>(
@@ -102,6 +103,6 @@ public sealed class FlowAuthorizationRegistrationShould
         matcher.VerifyNoOtherCalls();
     }
 
-    [Anonymous(FlowOperations.Start)]
+    [Anonymous(FlowConstants.Operations.Start)]
     private sealed class AnonymousProcess : SchemataProcess;
 }
