@@ -7,7 +7,6 @@ using Microsoft.AspNetCore.Routing;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
-using Microsoft.Extensions.Logging;
 using Schemata.Abstractions.Modular;
 using Schemata.Core;
 
@@ -25,16 +24,14 @@ namespace Schemata.Modular;
 /// </remarks>
 public sealed class DefaultModulesRunner : IModulesRunner
 {
-    private readonly ILogger<DefaultModulesRunner> _logger;
-    private readonly SchemataOptions               _schemata;
+    private readonly SchemataOptions _schemata;
+    private IModule[] _startups = [];
 
     /// <summary>
     ///     Initializes a new instance of the module runner.
     /// </summary>
     /// <param name="schemata">The Schemata options containing discovered module descriptors.</param>
-    /// <param name="logger">Sink for module lifecycle diagnostics.</param>
-    public DefaultModulesRunner(SchemataOptions schemata, ILogger<DefaultModulesRunner> logger) {
-        _logger   = logger;
+    public DefaultModulesRunner(SchemataOptions schemata) {
         _schemata = schemata;
     }
 
@@ -51,12 +48,12 @@ public sealed class DefaultModulesRunner : IModulesRunner
         }
 
         var startups = modules
+                       .DistinctBy(m => m.EntryType)
                        .Select(m => Utilities.CreateInstance<IModule>(m.EntryType, _schemata.CreateLogger(m.EntryType))
                                ?? throw new InvalidOperationException(
                                    $"Module type {m.EntryType.FullName} has no public constructor."))
-                       .ToList();
-
-        startups.Sort((a, b) => a.Order.CompareTo(b.Order));
+                       .OrderBy(m => m.Order)
+                       .ToArray();
 
         foreach (var startup in startups) {
             services.TryAddSingleton(startup.GetType(), _ => startup);
@@ -69,6 +66,8 @@ public sealed class DefaultModulesRunner : IModulesRunner
 
             Utilities.CallMethod(startup, nameof(ConfigureServices), services, configuration, environment);
         }
+
+        _startups = startups.OrderBy(m => m.Priority).ToArray();
     }
 
     public void ConfigureApplication(
@@ -78,11 +77,7 @@ public sealed class DefaultModulesRunner : IModulesRunner
     ) {
         var sp = app.ApplicationServices;
 
-        var startups = sp.GetServices<IModule>().ToList();
-
-        startups.Sort((a, b) => a.Priority.CompareTo(b.Priority));
-
-        foreach (var startup in startups) {
+        foreach (var startup in _startups) {
             if (startup.GetType()
                        .GetMethod(nameof(ConfigureApplication), BindingFlags.Instance | BindingFlags.Public) is null) {
                 continue;
@@ -100,11 +95,7 @@ public sealed class DefaultModulesRunner : IModulesRunner
     ) {
         var sp = app.ApplicationServices;
 
-        var startups = sp.GetServices<IModule>().ToList();
-
-        startups.Sort((a, b) => a.Priority.CompareTo(b.Priority));
-
-        foreach (var startup in startups) {
+        foreach (var startup in _startups) {
             if (startup.GetType()
                        .GetMethod(nameof(ConfigureEndpoints), BindingFlags.Instance | BindingFlags.Public) is null) {
                 continue;

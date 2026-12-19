@@ -167,23 +167,16 @@ public sealed class SchemataBuilder
 
         Services.Clear();
 
-        var modules = Options.GetFeatures();
-        if (modules is not null) {
-            // OrderBy is a stable sort: features with equal Order keep their registration order,
-            // which List.Sort's unstable ordering would reshuffle.
-            var features = modules.Values.OrderBy(f => f.Order).ToList();
-
-            foreach (var feature in features) {
-                feature.ConfigureServices(services, Options, Configurators, Configuration, Environment);
-            }
-
-            var finalized = Options.GetFeatures();
-            if (finalized is not null) {
-                foreach (var finalizer in finalized.Values.OrderBy(f => f.Order).OfType<IFeatureFinalizer>()) {
-                    finalizer.FinalizeServices(services, Options, Configurators, Configuration, Environment);
-                }
-            }
+        var features = Options.GetFeatures()?.Values.OrderBy(f => f.Order).ToArray() ?? [];
+        foreach (var feature in features) {
+            feature.ConfigureServices(services, Options, Configurators, Configuration, Environment);
         }
+
+        foreach (var finalizer in features.OfType<IFeatureFinalizer>()) {
+            finalizer.FinalizeServices(services, Options, Configurators, Configuration, Environment);
+        }
+
+        Options.SelectedFeatures = Options.GetFeatures()?.Values.OrderBy(f => f.Priority).ToArray() ?? [];
 
         Configurators.Invoke(services);
 

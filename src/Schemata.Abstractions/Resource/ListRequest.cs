@@ -3,8 +3,7 @@ namespace Schemata.Abstractions.Resource;
 /// <summary>
 ///     Standard list-request parameters for
 ///     <seealso href="https://google.aip.dev/132">AIP-132: Standard methods: List</seealso>
-///     with <seealso href="https://google.aip.dev/160">AIP-160: Filtering</seealso>,
-///     ordering, and <seealso href="https://google.aip.dev/158">AIP-158: Pagination</seealso>.
+///     with filtering, ordering, and <seealso href="https://google.aip.dev/158">AIP-158: Pagination</seealso>.
 /// </summary>
 public class ListRequest
 {
@@ -15,7 +14,9 @@ public class ListRequest
     public virtual string? Parent { get; set; }
 
     /// <summary>
-    ///     A filter expression conforming to <seealso href="https://google.aip.dev/160">AIP-160: Filtering</seealso>.
+    ///     An optional filter expression in the selected language. The built-in AIP language supports
+    ///     a subset of <seealso href="https://google.aip.dev/160">AIP-160: Filtering</seealso>.
+    ///     A compiled filter must be translatable by the repository or eligible for residual evaluation.
     /// </summary>
     public virtual string? Filter { get; set; }
 

@@ -140,7 +140,7 @@ public class LinkHeaderShould : IClassFixture<WebAppFactory>
     }
 
     private static string Key(WebLink link) => string.Join("|",
-        link.Target, link.Rel, link.Anchor, link.Hreflang, link.Media, link.Title, link.TitleStar, link.Type,
+        link.Target, link.Rel, link.Anchor, link.Hreflangs is null ? string.Empty : string.Join(",", link.Hreflangs), link.Media, link.Title, link.TitleStar, link.Type,
         link.Extensions is null
             ? string.Empty
             : string.Join(";", link.Extensions.OrderBy(pair => pair.Key, StringComparer.Ordinal)

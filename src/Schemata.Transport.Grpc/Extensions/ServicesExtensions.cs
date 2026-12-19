@@ -5,8 +5,10 @@ using System.Reflection;
 using Grpc.AspNetCore.Server;
 using Grpc.Core;
 using Grpc.Reflection;
+using Microsoft.AspNetCore.RateLimiting;
 using Microsoft.AspNetCore.Routing;
 using Microsoft.Extensions.DependencyInjection.Extensions;
+using Microsoft.Extensions.Options;
 using Schemata.Common;
 using Schemata.Transport.Grpc;
 using Schemata.Transport.Grpc.Interceptors;
@@ -44,6 +46,7 @@ public static class ServicesExtensions
             }
         });
 
+        services.TryAddEnumerable(ServiceDescriptor.Singleton<IPostConfigureOptions<RateLimiterOptions>, GrpcRateLimitRejection>());
         services.TryAddSingleton<ExceptionMappingInterceptor>();
         services.TryAddSingleton<GrpcLinkMetadataInterceptor>();
         services.TryAddScoped<GrpcLinkProjector>();

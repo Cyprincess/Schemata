@@ -1,9 +1,12 @@
 using System;
 using System.Collections.Generic;
+using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Hosting;
+using Microsoft.AspNetCore.Routing;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Moq;
+using Schemata.Abstractions.Modular;
 using Schemata.Core;
 using Schemata.Modular;
 using Schemata.Modular.Features;
@@ -169,6 +172,57 @@ public class AddSchemataModulesShould
 
         Assert.Equal(1, TestRunner.Calls);
         Assert.Equal(1, ((TestRunner)provider.GetRequiredService<IModulesRunner>()).ApplicationCalls);
+    }
+
+    [Fact]
+    public void Run_Each_Selected_Module_Instance_Once_Across_All_Phases() {
+        RecordingModule.Constructions = 0;
+        var services = new ServiceCollection();
+        var selection = new SchemataOptions();
+        var runner = services.AddSchemataModules<DuplicateModuleProvider, DefaultModulesRunner>(
+            selection, Configuration, Environment);
+        Assert.NotNull(runner);
+
+        var unselected = new IndependentModule();
+        services.AddSingleton<IModule>(unselected);
+        using var provider = services.BuildServiceProvider();
+        var app = new ApplicationBuilder(provider);
+        runner.ConfigureApplication(app, Configuration, Environment);
+        runner.ConfigureEndpoints(app, Mock.Of<IEndpointRouteBuilder>(), Configuration, Environment);
+
+        Assert.Equal(1, RecordingModule.Constructions);
+        Assert.Equal(["services", "application", "endpoints"], provider.GetRequiredService<RecordingModule>().Phases);
+        Assert.Equal(["services", "application", "endpoints"], provider.GetRequiredService<IndependentModule>().Phases);
+        Assert.Empty(unselected.Phases);
+    }
+
+    private sealed class DuplicateModuleProvider : IModulesProvider
+    {
+        public IEnumerable<ModuleDescriptor> GetModules() {
+            yield return new("first", typeof(RecordingModule).Assembly, typeof(RecordingModule), typeof(TestProvider));
+            yield return new("duplicate", typeof(RecordingModule).Assembly, typeof(RecordingModule), typeof(OtherProvider));
+            yield return new("independent", typeof(IndependentModule).Assembly, typeof(IndependentModule), typeof(OtherProvider));
+        }
+    }
+
+    private sealed class RecordingModule : LifecycleModule
+    {
+        public static int Constructions { get; set; }
+
+        public RecordingModule() => Constructions++;
+    }
+
+    private sealed class IndependentModule : LifecycleModule;
+
+    private abstract class LifecycleModule : ModuleBase
+    {
+        public List<string> Phases { get; } = [];
+
+        public void ConfigureServices() => Phases.Add("services");
+
+        public void ConfigureApplication() => Phases.Add("application");
+
+        public void ConfigureEndpoints() => Phases.Add("endpoints");
     }
 
     private sealed class TestProvider : IModulesProvider

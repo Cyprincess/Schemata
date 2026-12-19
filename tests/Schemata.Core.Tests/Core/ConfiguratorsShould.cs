@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Globalization;
 using System.Net;
 using System.Text.Json;
 using System.Text.Json.Serialization;
@@ -9,6 +10,7 @@ using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.HttpOverrides;
 using Microsoft.AspNetCore.Mvc;
+using Microsoft.AspNetCore.Routing;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
@@ -185,6 +187,59 @@ public class ConfiguratorsShould
     }
 
     [Fact]
+    public void Repeated_Host_Registration_Rejects_Before_Invoking_The_Second_Callback() {
+        var services = new ServiceCollection();
+        var configuration = new ConfigurationBuilder().Build();
+        var environment = Mock.Of<IWebHostEnvironment>();
+        services.AddSchemata(configuration, environment, schema =>
+            schema.ConfigureServices(staged => staged.AddSingleton(new TestOptions { Value = 42 })));
+
+        Assert.Throws<InvalidOperationException>(() => services.AddSchemata(configuration, environment, schema =>
+            schema.ConfigureServices(staged => staged.AddSingleton(new TestOptions { Value = -1 }))));
+
+        using var provider = services.BuildServiceProvider();
+        Assert.Equal(42, provider.GetRequiredService<TestOptions>().Value);
+    }
+
+    [Fact]
+    public void Use_The_Service_Phases_Feature_Instances_For_Application_And_Endpoints() {
+        var services = new ServiceCollection();
+        var configuration = new ConfigurationBuilder().Build();
+        var environment = Mock.Of<IWebHostEnvironment>();
+        var selected = new PhaseFeature();
+        var late = new LatePhaseFeature();
+        services.AddSchemata(configuration, environment, schema => schema.Options.AddFeature(typeof(PhaseFeature), selected));
+
+        using var provider = services.BuildServiceProvider();
+        provider.GetRequiredService<SchemataOptions>().AddFeature(typeof(LatePhaseFeature), late);
+        var app = new ApplicationBuilder(provider);
+        app.UseSchemata(configuration, environment);
+        Mock.Of<IEndpointRouteBuilder>().UseSchemata(app, configuration, environment);
+
+        Assert.Equal(["services", "application", "endpoints"], selected.Phases);
+        Assert.Empty(late.Phases);
+    }
+
+    [Fact]
+    public void Json_Long_Uses_An_Invariant_Negative_Sign() {
+        var previous = CultureInfo.CurrentCulture;
+        var culture = (CultureInfo)CultureInfo.InvariantCulture.Clone();
+        culture.NumberFormat.NegativeSign = "~";
+        var services = new ServiceCollection();
+        services.AddSchemataJsonSerializer(_ => { });
+        using var provider = services.BuildServiceProvider();
+        var options = provider.GetRequiredService<IOptions<JsonOptions>>().Value.JsonSerializerOptions;
+
+        try {
+            CultureInfo.CurrentCulture = culture;
+            Assert.Equal("\"-9007199254740993\"", JsonSerializer.Serialize(-9007199254740993L, options));
+            Assert.Equal(-9007199254740993L, JsonSerializer.Deserialize<long>("\"-9007199254740993\"", options));
+        } finally {
+            CultureInfo.CurrentCulture = previous;
+        }
+    }
+
+    [Fact]
     public void AddSchemataJsonSerializer_Shapes_Mvc_Json_Options_Without_A_Controllers_Feature() {
         var services = new ServiceCollection();
 
@@ -285,6 +340,22 @@ public class ConfiguratorsShould
 
     [DependsOn("Schemata.Core.Tests.Core.ConfiguratorsShould+" + nameof(DependencyFeature) + ", Schemata.Core.Tests")]
     public sealed class NamedDependentFeature : FeatureBase { }
+
+    private class PhaseFeature : FeatureBase
+    {
+        public List<string> Phases { get; } = [];
+
+        public override void ConfigureServices(IServiceCollection services, SchemataOptions schemata, Configurators configurators,
+            IConfiguration configuration, IWebHostEnvironment environment) => Phases.Add("services");
+
+        public override void ConfigureApplication(IApplicationBuilder app, IConfiguration configuration,
+            IWebHostEnvironment environment) => Phases.Add("application");
+
+        public override void ConfigureEndpoints(IApplicationBuilder app, IEndpointRouteBuilder endpoints,
+            IConfiguration configuration, IWebHostEnvironment environment) => Phases.Add("endpoints");
+    }
+
+    private sealed class LatePhaseFeature : PhaseFeature;
 
     public sealed class TestOptions
     {

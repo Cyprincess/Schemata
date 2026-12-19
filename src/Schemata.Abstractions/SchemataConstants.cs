@@ -132,6 +132,9 @@ public static class SchemataConstants
 
         /// <summary>A replayed request_id carries a payload different from the original request (Status INVALID_ARGUMENT).</summary>
         public const string RequestIdPayloadMismatch = "REQUEST_ID_PAYLOAD_MISMATCH";
+
+        /// <summary>The request identifier exceeds the length or character boundary.</summary>
+        public const string InvalidRequestId = "INVALID_REQUEST_ID";
     }
 
     #endregion

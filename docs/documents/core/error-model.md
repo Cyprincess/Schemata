@@ -64,6 +64,12 @@ text it adds the localized detail using the error metadata as template arguments
 localize field violations by reason when a template needs no arguments. A missing locale or
 unresolvable resource leaves the relevant localized detail absent.
 
+Domain filling and field localization are response-local. The formatter preserves supplied
+`ErrorInfo` reason and metadata and fills a missing domain only when the exception supplies
+one. It preserves existing field-localized text and adds localized text for field reasons that
+resolve to a resource without placeholders. Rendering with a different locale does not mutate
+the original error or field-violation objects.
+
 Keyed exception constructors use invariant text for the developer-facing message and attach
 named arguments to `ErrorInfo.metadata` when present. Use those arguments for structured values
 that callers need; the framework does not extract values back out of free-form messages.
@@ -99,9 +105,10 @@ exceptions caught by the handler, the response takes the exception's `Code` and 
 response with the DI-configured `JsonSerializerOptions`, including the runtime detail shape for
 `IErrorDetail` entries. An unexpected exception is replaced with a generic 500 / `INTERNAL`
 envelope; the request trace identifier is attached without exposing the original message.
-A null response from `CreateErrorResponse` leaves the body empty. A retry delay on the first
-`RetryInfoDetail` becomes `Retry-After`, rounded up to seconds and clamped to the nonnegative
-`Int32` range.
+A null response from `CreateErrorResponse` leaves the body empty. The first valid retry delay
+becomes `Retry-After` in decimal seconds, rounded up without `Int32` truncation. Unspecified,
+negative, and unrepresentable delays are omitted from the shared error details; when none
+remain, the handler omits the header.
 
 `UseRateLimiting()` runs the application's rejection callback first. If the callback has not
 started the response, Core throws `QuotaExceededException`. It uses the explicit lease subject
@@ -129,6 +136,11 @@ the canonical status name to a numeric code and packs the supported details as p
 `Any` messages in `grpc-status-details-bin`. Unrecognized detail types are skipped. Unexpected
 exceptions are logged and mapped to an internal error. The interceptor derives locale from
 `Accept-Language` and request ID from the HTTP context, like the HTTP exception middleware.
+
+For a selected rate-limited gRPC endpoint, middleware rejection can occur before the interceptor
+runs. When the rejection callback leaves the response open and Core raises `QuotaExceededException`,
+the gRPC transport sends an HTTP 200 trailers-only gRPC response with `RESOURCE_EXHAUSTED` and
+`grpc-status-details-bin`. If the callback starts the response, the transport leaves it intact.
 
 ## Protocol requirements
 

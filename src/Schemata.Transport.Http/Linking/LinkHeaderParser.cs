@@ -88,16 +88,20 @@ public static class LinkHeaderParser
             return new List<WebLink>();
         }
 
-        var hreflang = FirstParameter(parameters, "hreflang");
+        List<string>? languages = null;
+        foreach (var parameter in parameters) {
+            if (parameter.Key == "hreflang") (languages ??= []).Add(parameter.Value);
+        }
         var media = FirstParameter(parameters, "media");
         var title = FirstParameter(parameters, "title");
         var titleStar = FirstParameter(parameters, "title*");
         var type = FirstParameter(parameters, "type");
         var extensions = BuildExtensions(parameters);
         var links = new List<WebLink>(relations.Count);
+        var hreflangs = languages?.AsReadOnly();
 
         foreach (var relation in relations) {
-            links.Add(new WebLink(resolvedTarget, relation, resolvedAnchor, hreflang, media, title, titleStar, type,
+            links.Add(new WebLink(resolvedTarget, relation, resolvedAnchor, hreflangs, media, title, titleStar, type,
                 extensions));
         }
 
@@ -106,6 +110,7 @@ public static class LinkHeaderParser
 
     private static List<KeyValuePair<string, string>>? ParseParameters(string value, ref int index) {
         var parameters = new List<KeyValuePair<string, string>>();
+        var seenTitleStar = false;
 
         while (index < value.Length) {
             SkipOws(value, ref index);
@@ -123,26 +128,25 @@ public static class LinkHeaderParser
                 index++;
             }
 
-            var name = value[start..index];
-
+            var name = value[start..index].ToLowerInvariant();
             SkipOws(value, ref index);
 
-            var parameterValue = string.Empty;
-
+            string? parameterValue = string.Empty;
+            var quoted = false;
             if (index < value.Length && value[index] == '=') {
                 index++;
                 SkipOws(value, ref index);
-                if (name.Equals("title*", StringComparison.OrdinalIgnoreCase) && index < value.Length && value[index] == '"') return null;
-
-                parameterValue = index < value.Length && value[index] == '"'
-                    ? ParseQuotedString(value, ref index)
-                    : ParseTokenValue(value, ref index);
+                quoted = index < value.Length && value[index] == '"';
+                parameterValue = quoted ? ParseQuotedString(value, ref index) : ParseTokenValue(value, ref index);
             }
-            if (name.Equals("title*", StringComparison.OrdinalIgnoreCase) && !LinkValue.IsExtValue(parameterValue)) return null;
+            if (parameterValue is null) return null;
 
-            if (name.Length > 0) {
-                parameters.Add(new(name.ToLowerInvariant(), parameterValue));
+            if (name == "title*") {
+                if (seenTitleStar) continue;
+                if (quoted || !LinkValue.IsExtValue(parameterValue)) return null;
+                seenTitleStar = true;
             }
+            if (name.Length > 0) parameters.Add(new(name, parameterValue));
 
             SkipOws(value, ref index);
         }
@@ -150,7 +154,7 @@ public static class LinkHeaderParser
         return parameters;
     }
 
-    private static string ParseQuotedString(string value, ref int index) {
+    private static string? ParseQuotedString(string value, ref int index) {
         index++;
 
         var chars = new StringBuilder();
@@ -162,9 +166,7 @@ public static class LinkHeaderParser
                 case '\\':
                     index++;
 
-                    if (index >= value.Length) {
-                        return chars.ToString();
-                    }
+                    if (index >= value.Length) return null;
 
                     chars.Append(value[index]);
                     index++;
@@ -182,7 +184,7 @@ public static class LinkHeaderParser
             }
         }
 
-        return chars.ToString();
+        return null;
     }
 
     private static string ParseTokenValue(string value, ref int index) {
@@ -209,7 +211,9 @@ public static class LinkHeaderParser
         }
 
         foreach (var relation in value.Split(RelationSeparators, StringSplitOptions.RemoveEmptyEntries)) {
-            relations.Add(relation.ToLowerInvariant());
+            if (LinkValue.IsRelation(relation)) {
+                relations.Add(LinkValue.HasScheme(relation) ? relation : relation.ToLowerInvariant());
+            }
         }
 
         return relations;
@@ -243,14 +247,10 @@ public static class LinkHeaderParser
     private static bool TryResolve(Uri? context, string value, out string resolved) {
         resolved = value;
 
-        if (string.IsNullOrEmpty(value)) {
-            return false;
-        }
-
-        if (LinkValue.HasScheme(value)) {
-            if (LinkValue.IsDrivePath(value)) {
-                return LinkValue.IsUriReference(value, true);
-            }
+        var absoluteReference = LinkValue.HasScheme(value);
+        if (!LinkValue.IsUriReference(value, absoluteReference)) return false;
+        if (absoluteReference) {
+            if (LinkValue.IsDrivePath(value)) return true;
 
             if (!Uri.TryCreate(value, UriKind.Absolute, out var absolute)) {
                 return false;
@@ -262,7 +262,7 @@ public static class LinkHeaderParser
         }
 
         if (context is null) {
-            return Uri.TryCreate(value, UriKind.RelativeOrAbsolute, out _);
+            return true;
         }
 
         if (!Uri.TryCreate(context, value, out var uri)) {

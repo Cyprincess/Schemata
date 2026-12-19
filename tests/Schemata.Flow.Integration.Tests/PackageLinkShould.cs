@@ -50,7 +50,7 @@ public class PackageLinkShould
         Assert.Null(http.Project(definitions, context, new DefaultHttpContext().Request));
         var grpc = new FlowGrpcLinkTargetResolver([]);
         Assert.Null(grpc.Resolve(definitions.Target));
-        Assert.Null(grpc.GetTarget("/schemata.flow.v1.ProcessDefinitionService/ListProcessDefinitions", new Schemata.Flow.Grpc.Wire.ListProcessDefinitionsRequest()));
+        Assert.Null(grpc.GetTarget("/schemata.flow.v1.ProcessDefinitionService/ListProcessDefinitions", new Schemata.Flow.Grpc.Wire.ListProcessDefinitionsRequest(), null));
         Assert.Null(http.Project(new("related", new ResourceInstanceTarget(typeof(PackagedProcess), process.CanonicalName)), context, new DefaultHttpContext().Request));
         Assert.DoesNotContain(contributor.GetLinks(context), link => link.Target is ResourceInstanceTarget { Verb: "catch" });
         Assert.IsType<DomainOperationTarget>(definitions.Target);

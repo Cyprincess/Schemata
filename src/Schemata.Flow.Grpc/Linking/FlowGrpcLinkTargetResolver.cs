@@ -21,7 +21,7 @@ public sealed class FlowGrpcLinkTargetResolver(IEnumerable<EndpointDataSource> s
         });
     }
 
-    public SemanticTarget? GetTarget(string method, object request) => request is ListProcessDefinitionsRequest definitions
+    public SemanticTarget? GetTarget(string method, object request, object? result) => request is ListProcessDefinitionsRequest definitions
         && Method() == method ? new DomainOperationTarget(FlowConstants.LinkOperations.Definitions,
             new Dictionary<string, string?> { ["definitionName"] = definitions.DefinitionName, ["definitionVersion"] = definitions.DefinitionVersion }) : null;
 

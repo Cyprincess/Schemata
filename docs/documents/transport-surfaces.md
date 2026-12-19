@@ -10,40 +10,58 @@ This inventory identifies the framework's remote entry points and their in-proce
 
 ## Resource operations
 
-`MapHttp()` and `MapGrpc()` on the Resource builder activate the HTTP and gRPC features. Register the entity and operation set for the respective transport. Both adapters dispatch to the Resource pipeline; writes go through the resource mutation path.
+The stock HTTP and gRPC adapters map each enabled operation registered for their transport.
+Application advisors choose naming, entitlement, validation and mutation policy. The framework
+owns binding and invocation of that policy, not the application's decisions. **Mapped** describes
+an available endpoint; **source-tested** identifies assertions in the repository, not tests
+executed for this inventory. Both differ from external client verification.
 
-| Operation | HTTP | gRPC | Shared behavior and boundary |
+| Operation | HTTP | gRPC | Selected source evidence |
 | --- | --- | --- | --- |
-| Create | `POST` on the collection | `Create{Singular}` | Application naming policy supplies the resource ID. |
-| Get and List | `GET` on the resource or collection | `Get{Singular}`, `List{Plural}` | Binding and encoding are transport-specific. See [Read pipeline](resource/read-pipeline.md). |
-| Update | `PATCH` on the resource | `Update{Singular}` | The request's field mask and freshness precondition are processed by the update pipeline. |
-| Delete | `DELETE` on the resource | `Delete{Singular}` | Soft deletion and deletion-specific options depend on entity capabilities. |
-| Undelete, expunge, purge, and application actions | Colon-suffixed resource, collection, or operation path | Custom unary RPC | Registration controls availability; routing and RPC names are distinct projections of each registered operation. |
+| Create | Mapped: collection POST | Mapped: `Create{Singular}` | `ResourceHttpIdempotencyShould` checks mixed-transport replay and conflicting payload. `ResourceTargetBindingShould` checks access to a committed Create before replay. |
+| Get and List | Mapped: GET; a nested List binds the parent from the route | Mapped: unary Get/List; a nested List requires an admitted parent argument | `ResourceTargetBindingShould` checks route/query conflicts, cross-parent cursor denial and invalid gRPC parent. The [read pipeline](resource/read-pipeline.md) defines authorization and projection. |
+| Update | Mapped: PATCH | Mapped: `Update{Singular}` | `ResourceTargetBindingShould` checks replay after row-policy changes without repeating the write. Field-mask and freshness decisions are shared. |
+| Delete | Mapped: DELETE | Mapped: `Delete{Singular}` | The [delete pipeline](resource/delete-pipeline.md) defines soft and hard outcomes. The registered entity controls which path is available. |
+| Custom methods, including soft-delete actions | Mapped when registered: colon action on instance or collection | Mapped when registered: custom unary RPC | `ResourceTargetBindingShould` checks shared DTOs across verbs, target binding and scoped replay on both surfaces. The dispatcher owns [method policy and persistence outcomes](resource/custom-methods.md). |
 
-See [Resource interactions](resource/aip-interactions.md) for requirement-by-requirement HTTP and gRPC assessments, including binding, authorization, pagination, and error shape.
+The [Resource interaction matrix](resource/aip-interactions.md) compares the exact wire contracts.
+Mapped actions and equal DTOs alone do not establish end-to-end client parity.
 
-## Security and provisioning protocols
+## In-process managers
 
-| Surface | HTTP | gRPC | Owner and boundary |
+Identity User/Role and Authorization Application/Scope/Token services are in-process APIs.
+The framework does not expose raw manager CRUD over either transport. Security keys, policy,
+sessions, and other runtime services likewise have no dedicated remote management mapping.
+An application can register its own Resources; that does not change the framework-owned
+account, OAuth, or provisioning protocols.
+
+## HTTP protocol surfaces
+
+| Operation group | HTTP | gRPC | Evidence and policy owner |
 | --- | --- | --- | --- |
-| OAuth and OpenID Connect | `/Connect` actions for enabled endpoint features; discovery and keys through `UseWellKnown()` | Not applicable to these protocol endpoints | [Authorization](authorization.md) owns grants, browser interactions, tokens, and discovery. |
-| Dynamic client registration | `/Connect/Register`; `UseDynamicClientRegistration()` enables create/read, with `UseRegistrationReplace()` and `UseRegistrationDelete()` for the other methods | Not applicable to this protocol | The registration handler and application manager share client metadata with the configured application store. |
-| SCIM provisioning and discovery | `/scim/v2`; `UseScim()` on Identity registers Users and Groups, and `UseScim()` on Authorization registers Applications | Not applicable to this protocol | See the [SCIM surface matrix](scim-surface-matrix.md) for methods, limits, and discovery. |
-| Account and browser actions | The Identity authentication controller and enabled Authorization interaction features | No native counterpart | Cookies, forms, and redirects are handled at the HTTP edge. |
-| Native Identity and Authorization managers | No automatic manager CRUD mapping | No automatic manager CRUD mapping | User, Role, Application, Scope, and Token managers remain in-process APIs. A host can separately register application resources; SCIM is a distinct protocol surface. |
-| Security keys, policy, and sessions | No raw security-store management API | No native security-store management API | Resolve the appropriate Security service in process. |
+| Authorization, token, UserInfo, device, introspection, revocation and metadata | Protocol-specific; selected [Connect actions and issuer metadata](authorization.md#endpoints) | Not applicable | Authorization owns protocol admission and errors. Profile-specific internal checks and external limits are in the [interoperability matrix](authorization.md#profile-specific-interoperability-evidence). |
+| Dynamic client registration and management | Protocol-specific; POST/GET with optional PUT and DELETE | Not applicable | The application manager shares registration state with SCIM. The [registration lifecycle](authorization-token-lifecycle.md#registration-access-token-rotation) distinguishes enabled operations and credentials. |
+| SCIM User, Group, Application and discovery | Protocol-specific; routes depend on installed resource handlers | Not applicable | [SCIM’s HTTP matrix](scim-surface-matrix.md) and [provider fixture scope](scim.md#supported-profile-and-verification) cover enabled methods, policy and boundaries. |
+| Identity account actions, interaction approval, browser redirects and logout | Mapped HTTP actions; cookies, forms and redirects are HTTP behaviors | No native Identity self-service mapping; not applicable to redirects and cookies | Identity owns [account and authentication behavior](identity.md); Authorization owns its [browser protocol](authorization.md#interaction-redirect). Real-browser and external RP conformance are not verified. |
+
+These protocol-specific HTTP contracts do not imply gRPC counterparts.
 
 ## Domain and messaging surfaces
 
-| Domain | HTTP activation | gRPC activation | Owner and boundary |
+| Domain and mapped operations | HTTP activation | gRPC activation | Detailed boundary and selected source evidence |
 | --- | --- | --- | --- |
-| Flow | `UseFlow().MapHttp()` | `UseFlow().MapGrpc()` | Process control and definition discovery. See [HTTP](flow/http.md) and [gRPC](flow/grpc.md) for the registered methods. |
-| Scheduling | `UseScheduling().MapHttp()` | `UseScheduling().MapGrpc()` | Scheduled job and operation resources. See [HTTP](scheduling/http.md) and [gRPC](scheduling/grpc.md). |
-| Insight | `UseInsight().MapHttp()` | `UseInsight().MapGrpc()` | Both map a unary query into the same dispatcher; see [Insight transports](insight/transports.md). |
-| Report | `UseReport().MapHttp()` | `UseReport().MapGrpc()` | Report definition and snapshot resources. Map Scheduling separately to poll generation operations. See [Report transports](report/transports.md). |
-| Push | `UsePush().MapHttp()` | `UsePush().UseGrpc()` | Dedicated control-plane contracts; see [Push control plane](push/control-plane.md). |
-| Quota | `UseQuotaAccounting().MapHttp()` | `UseQuotaAccounting().MapGrpc()` | Dedicated accounting and control contracts; see [Quota transports](quota/transports.md). |
-| Messaging | Host-mapped HTTP stream adapter | Host-mapped gRPC stream adapter | Request and stream dispatch are in-process APIs. The RabbitMQ adapter is a separate broker transport. See [Streams](messaging/streams.md). |
+| Flow process reads and actions, token/transition reads, token cancellation, definition discovery | `UseFlow().MapHttp()` | `UseFlow().MapGrpc()` | [HTTP](flow/http.md) and [gRPC](flow/grpc.md) list method-specific options. Runtime stores and engines are not raw remote CRUD. |
+| Scheduling Job CRUD and Run; execution Get/List/Delete/Cancel/Wait | `UseScheduling().MapHttp()` | `UseScheduling().MapGrpc()` | [Scheduling policy](scheduling/overview.md#resource-security) activates both resource types. `SchedulingManagementSecurityShould` checks filtered lists, denied management writes, and independent automatic firing. |
+| Insight unary query | `UseInsight().MapHttp()` | `UseInsight().MapGrpc()` | [Insight transports](insight/transports.md) describe presence and paging. `CanonicalWireShould` asserts omitted, empty and populated Compute cases over JSON and descriptor-built gRPC input. |
+| Report definition and snapshot operations, Generate and row Read | `UseReport().MapHttp()` | `UseReport().MapGrpc()` | [Report transports](report/transports.md) list methods. `ReportGrpcCustomMethodShould` compares inline operation output and snapshot rows with direct Insight, including empty results. Scheduling separately maps polling. |
+| Push subscription management and Send | `UsePush().MapHttp()` | `UsePush().UseGrpc()` | [Push control plane](push/control-plane.md) owns the method, policy and delivery-result comparison. |
+| Quota Reserve, Commit, Release, ListLedger | `UseQuotaAccounting().MapHttp()` | `UseQuotaAccounting().MapGrpc()` | [Quota transports](quota/transports.md) define authorization, subject and policy admission. `QuotaControlGrpcShould` checks mixed-transport state, denied changes and capacity errors using in-repo hosts. |
+| Messaging requests and streams | Host-mapped stream adapters | Host-mapped stream adapters | Dispatch is in process; RabbitMQ is a separate broker transport. See [Streams](messaging/streams.md) for the supported adapter boundaries. |
+
+For changes to a dual-transport native operation, compare binding and policy before dispatch,
+allowed and denied outcomes, persisted state or absence of a write, and the projected response
+or error on both surfaces. Use the existing domain scenarios. Source fixtures are not external
+certification, and operations without a listed scenario are not asserted to have paired coverage.
 
 ## See also
 

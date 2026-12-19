@@ -11,6 +11,7 @@ using Microsoft.AspNetCore.Http;
 using Microsoft.Extensions.Logging;
 using Moq;
 using Schemata.Abstractions;
+using Schemata.Abstractions.Errors;
 using Schemata.Abstractions.Exceptions;
 using Schemata.Transport.Grpc.Interceptors;
 using Schemata.Transport.Grpc.Proto;
@@ -156,6 +157,27 @@ public sealed class ExceptionMappingInterceptorShould
         Assert.Empty(second.QuotaDimensions);
         Assert.Equal(0, second.QuotaValue);
         Assert.False(second.HasFutureQuotaValue);
+    }
+
+    [Fact]
+    public async Task Unrepresentable_Retry_Does_Not_Hide_Quota_Or_Usable_Retry_Details() {
+        var exception = new QuotaExceededException([new() { Subject = "alice", QuotaMetric = "requests" }]);
+        exception.Details!.Add(new RetryInfoDetail { RetryDelay = TimeSpan.MaxValue });
+        exception.Details.Add(new RetryInfoDetail { RetryDelay = TimeSpan.FromMilliseconds(1500) });
+        var interceptor = new ExceptionMappingInterceptor(Mock.Of<ILogger<ExceptionMappingInterceptor>>());
+
+        var thrown = await Assert.ThrowsAsync<RpcException>(() => interceptor.UnaryServerHandler<object, object>(
+            new(), Context(), (_, _) => throw exception));
+
+        Assert.Equal(StatusCode.ResourceExhausted, thrown.StatusCode);
+        var status = Status.Parser.ParseFrom(thrown.Trailers.GetValueBytes("grpc-status-details-bin"));
+        Assert.Equal(8, status.Code);
+        var retry = Assert.Single(status.Details, detail => detail.Is(RetryInfo.Descriptor)).Unpack<RetryInfo>();
+        Assert.Equal(1L, retry.RetryDelay.Seconds);
+        Assert.Equal(500_000_000, retry.RetryDelay.Nanos);
+        var quota = Assert.Single(status.Details, detail => detail.Is(QuotaFailure.Descriptor)).Unpack<QuotaFailure>();
+        Assert.Equal("alice", Assert.Single(quota.Violations).Subject);
+        Assert.Equal("requests", quota.Violations[0].QuotaMetric);
     }
 
     [Fact]
