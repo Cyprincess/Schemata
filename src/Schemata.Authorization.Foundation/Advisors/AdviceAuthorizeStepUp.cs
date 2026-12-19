@@ -27,23 +27,7 @@ public static class AdviceAuthorizeStepUp
     /// <summary>The default advisor ordering value, placed after prompt validation and before consent/auto-approval.</summary>
     public const int DefaultOrder = AdviceAuthorizePrompt.DefaultOrder + 5_000_000;
 
-    internal sealed record EvaluatedRequirements(
-        IReadOnlyList<ResourceAuthenticationRequirement> Requirements,
-        ResourceAuthenticationRequirement                Merged
-    )
-    {
-        internal bool IsSatisfiedBy(string? acr, long? authTime, DateTimeOffset now) {
-            for (var i = 0; i < Requirements.Count; i++) {
-                if (!Requirements[i].IsSatisfiedBy(acr, authTime, now)) {
-                    return false;
-                }
-            }
-
-            return true;
-        }
-    }
-
-    internal static async Task<EvaluatedRequirements?> EvaluateAsync(
+    internal static async Task<ResourceAuthenticationRequirement?> EvaluateAsync(
         IResourceAuthenticationRequirementProvider requirements,
         ClaimsPrincipal?                           principal,
         string?                                    clientId,
@@ -55,20 +39,19 @@ public static class AdviceAuthorizeStepUp
         CancellationToken                          ct
     ) {
         var targets = ResolveTargets(resources, defaultResource, issuer);
-        List<ResourceAuthenticationRequirement>? perResource = null;
+        var policyPrincipal = BuildPolicyPrincipal(principal, clientId);
+        var hasRequirement = false;
         List<string>? acrValues = null;
         TimeSpan? mergedMaxAge = null;
 
         foreach (var target in targets) {
-            var policyPrincipal = BuildPolicyPrincipal(principal, clientId);
             var requirement = await requirements.EvaluateAsync(
                 new(policyPrincipal, target, requestedAcr, maxAge), ct);
             if (requirement is null) {
                 continue;
             }
 
-            perResource ??= [];
-            perResource.Add(requirement);
+            hasRequirement = true;
 
             if (requirement.MaxAge is { } age) {
                 var seconds = (long)age.TotalSeconds;
@@ -81,19 +64,23 @@ public static class AdviceAuthorizeStepUp
                 }
             }
 
-            if (requirement.AcrValues.Count > 0) {
-                acrValues ??= [];
-                foreach (var acr in requirement.AcrValues) {
-                    if (!acrValues.Contains(acr, StringComparer.Ordinal)) {
-                        acrValues.Add(acr);
-                    }
-                }
+            if (requirement.AcrValues.Count == 0) {
+                continue;
+            }
+
+            if (acrValues is null) {
+                acrValues = requirement.AcrValues.Distinct(StringComparer.Ordinal).ToList();
+                continue;
+            }
+
+            acrValues.RemoveAll(acr => !requirement.AcrValues.Contains(acr, StringComparer.Ordinal));
+            if (acrValues.Count == 0) {
+                throw new OAuthException(OAuthErrors.UnmetAuthenticationRequirements,
+                    AuthorizationResources.USER_AUTHENTICATION_REQUIRED);
             }
         }
 
-        return perResource is { Count: > 0 }
-            ? new EvaluatedRequirements(perResource, new ResourceAuthenticationRequirement(acrValues ?? [], mergedMaxAge))
-            : null;
+        return hasRequirement ? new ResourceAuthenticationRequirement(acrValues ?? [], mergedMaxAge) : null;
     }
 
     private static IReadOnlyList<string?> ResolveTargets(
@@ -108,7 +95,7 @@ public static class AdviceAuthorizeStepUp
             }
         }
 
-        return [defaultResource ?? issuer];
+        return [string.IsNullOrWhiteSpace(defaultResource) ? issuer : defaultResource];
     }
 
     private static ClaimsPrincipal BuildPolicyPrincipal(ClaimsPrincipal? principal, string? clientId) {
@@ -160,7 +147,7 @@ public sealed class AdviceAuthorizeStepUp<TApp>(
         long? requestedAge = null;
         if (!string.IsNullOrWhiteSpace(request.MaxAge)) {
             if (!long.TryParse(request.MaxAge, NumberStyles.None, CultureInfo.InvariantCulture, out var parsed)) {
-                throw Redirect(authz, OAuthErrors.InvalidRequest, AuthorizationResources.NOT_SUPPORTED);
+                throw new OAuthException(OAuthErrors.InvalidRequest, AuthorizationResources.NOT_SUPPORTED);
             }
             requestedAge = parsed;
         }
@@ -193,17 +180,18 @@ public sealed class AdviceAuthorizeStepUp<TApp>(
         }
 
         if (request.Prompts.Contains(PromptValues.None)) {
-            throw Redirect(authz, OAuthErrors.UnmetAuthenticationRequirements, AuthorizationResources.USER_AUTHENTICATION_REQUIRED);
+            throw new OAuthException(OAuthErrors.UnmetAuthenticationRequirements, AuthorizationResources.USER_AUTHENTICATION_REQUIRED);
         }
 
-        var acrValues = requestedAcr.ToList();
-        acrValues.AddRange(evaluated.Merged.AcrValues.Where(value => !acrValues.Contains(value, StringComparer.Ordinal)));
-        if (acrValues.Count > 0) {
-            request.AcrValues = string.Join(' ', acrValues);
+        if (evaluated.AcrValues.Count > 0) {
+            var acrValues = requestedAcr.Where(acr => evaluated.AcrValues.Contains(acr, StringComparer.Ordinal))
+                                       .Union(evaluated.AcrValues, StringComparer.Ordinal)
+                                       .ToArray();
             request.AcrValueTokens = new(acrValues, StringComparer.Ordinal);
+            request.AcrValues = string.Join(' ', acrValues);
         }
 
-        if (evaluated.Merged.MaxAge is { } maxAge) {
+        if (evaluated.MaxAge is { } maxAge) {
             var seconds = (long)maxAge.TotalSeconds;
             if (requestedAge is not { } currentAge || seconds < currentAge) {
                 request.MaxAge = seconds.ToString(CultureInfo.InvariantCulture);
@@ -216,11 +204,4 @@ public sealed class AdviceAuthorizeStepUp<TApp>(
 
     #endregion
 
-    private static OAuthException Redirect(AuthorizeContext<TApp> authz, string error, string resourceKey) {
-        return new(error, resourceKey) {
-            RedirectUri  = authz.Request?.RedirectUri,
-            State        = authz.Request?.State,
-            ResponseMode = authz.ResponseMode,
-        };
-    }
 }

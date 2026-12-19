@@ -1,4 +1,5 @@
 ﻿using System;
+using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using System.Text.Json;
@@ -11,6 +12,7 @@ using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Infrastructure;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
+using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Options;
 using Schemata.Abstractions.Advisors;
 using Schemata.Abstractions.Exceptions;
@@ -21,6 +23,7 @@ using Schemata.Authorization.Foundation.Handlers;
 using Schemata.Authorization.Foundation.Managers;
 using Schemata.Authorization.Foundation.Services;
 using Schemata.Authorization.Integration.Tests.Fixtures;
+using Schemata.Authorization.Skeleton;
 using Schemata.Authorization.Skeleton.Advisors;
 using Schemata.Authorization.Skeleton.Contexts;
 using Schemata.Authorization.Skeleton.Entities;
@@ -150,6 +153,11 @@ public class TokenLifecycleShould
         };
         Assert.True(await store.PublishFamilyAsync("family", [refresh], true,
             beforeCommit: (transaction, ct) => applications.EnlistTokenPublicationAsync(transaction, [refresh], ct)));
+        var marker = await services.GetRequiredService<IRepository<SchemataToken>>()
+            .SingleOrDefaultAsync(q => q.Where(t => t.FamilyKey == "family"));
+        Assert.NotNull(marker);
+        Assert.StartsWith("resource-", marker.Name);
+        Assert.Equal("tokens/" + marker.Name, marker.CanonicalName);
         var access = new SchemataToken {
             Name = "access", ReferenceId = "access", Type = TokenTypes.AccessToken,
             Status = TokenStatuses.Valid, Authorization = grant.CanonicalName,
@@ -222,6 +230,10 @@ public class TokenLifecycleShould
         Assert.False(await store.IsFamilyActiveAsync("collision-family"));
         Assert.Null(await store.FindByNameAsync("collision-member"));
         Assert.True(await store.PublishFamilyAsync("live", [new() { Name = "member", Family = "live", Status = TokenStatuses.Valid }], true));
+        var liveMarker = await scope.ServiceProvider.GetRequiredService<IRepository<SchemataToken>>()
+            .SingleOrDefaultAsync(q => q.Where(t => t.FamilyKey == "live"));
+        Assert.NotNull(liveMarker);
+        Assert.StartsWith("resource-", liveMarker.Name);
         Assert.True(await store.InvalidateFamilyAsync("live"));
         Assert.True(await store.InvalidateFamilyAsync("live"));
         Assert.False(await store.PublishFamilyAsync("live", [new() { Name = "rejected-member" }], false));
@@ -291,7 +303,10 @@ public class TokenLifecycleShould
             Name = "loser", ReferenceId = "loser", Family = "rotation", Status = TokenStatuses.Valid,
         }]));
         Assert.False(await store.IsFamilyActiveAsync("rotation"));
-        Assert.Equal(TokenStatuses.Revoked, (await store.FindByReferenceIdAsync("winner"))!.Status);
+        var winnerRow = await store.FindByReferenceIdAsync("winner");
+        Assert.NotNull(winnerRow);
+        Assert.Equal("winner", winnerRow.Name);
+        Assert.Equal(TokenStatuses.Revoked, winnerRow.Status);
         Assert.Null(await store.FindByReferenceIdAsync("loser"));
         await store.CreateAsync(new() { Name = "independent", ReferenceId = "independent", Status = TokenStatuses.Valid });
         Assert.True(await store.TryRedeemAsync((await store.FindByReferenceIdAsync("independent"))!));
@@ -354,6 +369,77 @@ public class TokenLifecycleShould
         if (revalidate) {
             Assert.Equal(TokenStatuses.Revoked, (await persisted.GetAsync(
                 "users/veto", Schemata.Security.Skeleton.SecurityConstants.TokenTypes.SessionParticipant, "sid-1\u001eapplications/client"))!.Status);
+        }
+    }
+
+    [Theory]
+    [Trait("Layer", "Integration")]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Rejected_Online_Session_Removal_Preserves_Authority_And_Participation(bool linq) {
+        const string subject = "users/veto";
+        const string app = "applications/client";
+        const string session = "sid-veto";
+        var veto = new OnlineSessionRemovalVeto();
+        var notifier = new RecordingLogoutNotifier();
+        await using var host = await Host.CreateAsync(linq, services => {
+            services.AddSingleton<IRepositoryRemoveAdvisor<SchemataToken>>(veto);
+            services.AddSingleton<ILogoutNotifier>(notifier);
+        });
+        using var scope = host.Services.CreateScope();
+        var services = scope.ServiceProvider;
+        var tokens = services.GetRequiredService<ITokenStore<SchemataToken>>();
+        var sessions = new DefaultOpSessionService<SchemataToken>(
+            services.GetRequiredService<IOptions<SchemataAuthorizationOptions>>(), tokens: tokens);
+        var logout = new DefaultOpLogoutService<SchemataToken>(
+            sessions, tokens, services, NullLogger<DefaultOpLogoutService<SchemataToken>>.Instance);
+        var generation = await sessions.EstablishOnlineAsync(subject, session);
+        Assert.NotNull(generation);
+        await using (var repository = services.GetRequiredService<IRepository<SchemataToken>>()) {
+            await using var transaction = repository.Begin();
+            await tokens.EnlistParticipantAsync(transaction, subject, session, app);
+            await transaction.CommitAsync();
+        }
+
+        var failure = await Assert.ThrowsAsync<OAuthException>(() => logout.LogoutAsync(null, subject, session));
+
+        Assert.Equal(OAuthErrors.ServerError, failure.Status);
+        Assert.True(await sessions.ValidateOnlineAsync(subject, session, generation));
+        Assert.Single(await tokens.ListParticipantsAsync(subject, session));
+        Assert.Empty(notifier.Sent);
+
+        veto.Enabled = false;
+        await logout.LogoutAsync(null, subject, session);
+        Assert.False(await sessions.ValidateOnlineAsync(subject, session, generation));
+        Assert.Empty(await tokens.ListParticipantsAsync(subject, session));
+        Assert.Equal("https://client.example/logout", Assert.Single(notifier.Sent));
+
+        await sessions.InvalidateAsync(null, subject, session);
+        Assert.False(await sessions.ValidateOnlineAsync(subject, session, generation));
+    }
+
+    private sealed class RecordingLogoutNotifier : ILogoutNotifier
+    {
+        public List<string> Sent { get; } = [];
+
+        public Task<LogoutNotificationSnapshot> PrepareAsync(string? subject, string? session, CancellationToken ct) {
+            return Task.FromResult(new LogoutNotificationSnapshot(["https://client.example/logout"], []));
+        }
+
+        public Task DispatchAsync(LogoutNotificationSnapshot snapshot, CancellationToken ct) {
+            Sent.AddRange(snapshot.FrontChannelUris);
+            return Task.CompletedTask;
+        }
+    }
+
+    private sealed class OnlineSessionRemovalVeto : IRepositoryRemoveAdvisor<SchemataToken>
+    {
+        public bool Enabled { get; set; } = true;
+        public int Order => 0;
+        public Task<AdviseResult> AdviseAsync(
+            AdviceContext context, IRepository<SchemataToken> repository, SchemataToken entity,
+            MutationOptions options, CancellationToken ct) {
+            return Task.FromResult(Enabled && entity.Provider == "op-session" ? AdviseResult.Block : AdviseResult.Continue);
         }
     }
 

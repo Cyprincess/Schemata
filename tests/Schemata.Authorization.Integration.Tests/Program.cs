@@ -17,6 +17,7 @@ using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
 using Schemata.Entity.Repository.Advisors;
 using Schemata.Authorization.Identity;
+using Schemata.Identity.Skeleton.Entities;
 using Schemata.Authorization.Foundation.Authentication;
 using Schemata.Authorization.Foundation.Services;
 using Schemata.Authorization.Skeleton.Advisors;
@@ -33,8 +34,10 @@ using Schemata.Security.Skeleton.Services;
 var options = new WebApplicationOptions { Args = args };
 
 var builder = WebApplication.CreateBuilder(options);
-var useUserInfo = builder.Environment.EnvironmentName is not ("NoUserInfo" or "NoFlows");
-var useFlows    = builder.Environment.EnvironmentName is not ("NoFlows" or "EndSessionOnly");
+var environment = builder.Environment.EnvironmentName;
+var useUserInfo = environment is not ("NoUserInfo" or "NoFlows" or "TokenOnly" or "HistoricalWithoutAuthorize");
+var useFlows    = environment is not ("NoFlows" or "EndSessionOnly" or "ParOnly" or "CodeOnly"
+                                     or "TokenOnly" or "HistoricalWithoutAuthorize" or "CodeExternal" or "ExternalWithoutJar");
 var useDeviceFlow = builder.Environment.EnvironmentName == "DeviceFlow";
 var issuer = builder.Environment.EnvironmentName == "IssuerPath" ? "https://localhost/issuer1"
     : builder.Environment.EnvironmentName == "BrowserProfile"
@@ -87,6 +90,16 @@ builder.UseSchemata(schema => {
 
     schema.UseWellKnown();
     schema.UseSecurity();
+    if (environment == "IdentityClaims") {
+        schema.Services.AddRepository<SchemataUser, EfCoreRepository<AuthorizationDbContext, SchemataUser>>();
+        schema.Services.AddRepository<SchemataRole, EfCoreRepository<AuthorizationDbContext, SchemataRole>>();
+        schema.Services.AddRepository<SchemataUserClaim, EfCoreRepository<AuthorizationDbContext, SchemataUserClaim>>();
+        schema.Services.AddRepository<SchemataRoleClaim, EfCoreRepository<AuthorizationDbContext, SchemataRoleClaim>>();
+        schema.Services.AddRepository<SchemataUserLogin, EfCoreRepository<AuthorizationDbContext, SchemataUserLogin>>();
+        schema.Services.AddRepository<SchemataUserToken, EfCoreRepository<AuthorizationDbContext, SchemataUserToken>>();
+        schema.Services.AddRepository<SchemataUserRole, EfCoreRepository<AuthorizationDbContext, SchemataUserRole>>();
+        schema.UseIdentity();
+    }
     schema.Services.AddSingleton<IInitialAccessTokenValidator>(new Schemata.Authorization.Integration.Tests.TestInitialAccessTokenValidator());
     var authorization = schema.UseAuthorization(o => {
         o.Issuer         = issuer;
@@ -112,16 +125,43 @@ builder.UseSchemata(schema => {
         authorization.UseStatelessJwtValidation().UsePairwiseSubjects().UseDemonstratingProofOfPossession();
     }
 
+    if (builder.Environment.EnvironmentName == "ParOnly") {
+        authorization.UsePushedAuthorizationRequests();
+    }
+
+    if (environment is "CodeOnly" or "CodeExternal" or "ExternalWithoutJar") {
+        authorization.UseAuthorizationCodeFlow();
+    }
+
+    if (environment is "TokenOnly" or "HistoricalWithoutAuthorize") {
+        authorization.UseClientCredentialsFlow();
+    }
+
+    if (environment is "Historical" or "HistoricalWithoutAuthorize") {
+        authorization.UseImplicitFlow().UseHybridFlow().UseNoneFlow();
+    }
+
+    if (environment is "Password" or "IdentityClaims") {
+        authorization.UseResourceOwnerPasswordFlow();
+    }
+
+    if (environment == "IdentityClaims") {
+        authorization.UseIdentity<SchemataUser>();
+    }
+
     if (useFlows) {
         authorization = authorization.UseAuthorizationCodeFlow()
                                      .UseClientCredentialsFlow()
                                      .UseRefreshTokenFlow()
                                      .UseJwtBearerGrant()
-                                     .UseResourceIndicators()
                                      .UseIntrospection()
                                      .UsePushedAuthorizationRequests()
                                      .UseNativeSingleSignOn()
                                      .UseClientAssertionAuthentication();
+        if (builder.Environment.EnvironmentName != "NoResourceIndicators") {
+            authorization.UseResourceIndicators();
+        }
+
         authorization = builder.Environment.EnvironmentName switch {
             "ReversedRegistration" => authorization.UseRegistrationDelete()
                                                    .UseRegistrationReplace()
@@ -152,7 +192,7 @@ builder.UseSchemata(schema => {
         authorization = authorization.UseEndSession();
     }
 
-    if (builder.Environment.EnvironmentName is not ("NoSession" or "AuthenticatedNoSession")) {
+    if (environment is not ("NoSession" or "AuthenticatedNoSession" or "TokenOnly" or "HistoricalWithoutAuthorize")) {
         authorization.UseSessionManagement();
     }
 
@@ -164,11 +204,11 @@ builder.UseSchemata(schema => {
         authorization.UsePairwiseSubjects();
     }
 
-    if (builder.Environment.EnvironmentName is "Jar" or "ExternalJar") {
+    if (environment is "Jar" or "ExternalJar" or "CodeExternal") {
         authorization.UseJwtSecuredAuthorizationRequests();
     }
 
-    if (builder.Environment.EnvironmentName == "ExternalJar") {
+    if (environment is "ExternalJar" or "CodeExternal" or "ExternalWithoutJar") {
         authorization.UseExternalRequestObjects();
     }
 
@@ -190,6 +230,7 @@ builder.UseSchemata(schema => {
         }).AddScheme<AuthenticationSchemeOptions, WebAppFactory.InteractionHandler>(WebAppFactory.InteractionScheme, null);
     }
     if (builder.Environment.EnvironmentName == "Logout") {
+        authorization.UseBackChannelLogout().UsePairwiseSubjects();
         schema.Services.AddAuthentication(o => {
             o.DefaultAuthenticateScheme = Microsoft.AspNetCore.Identity.IdentityConstants.ApplicationScheme;
             o.DefaultChallengeScheme = Microsoft.AspNetCore.Identity.IdentityConstants.ApplicationScheme;
@@ -208,6 +249,12 @@ if (builder.Environment.EnvironmentName == "BrowserProfile") {
 }
 
 var app = builder.Build();
+
+if (builder.Environment.EnvironmentName == "StepUpAudience") {
+    app.MapGet("/test/protected", () => Results.Ok())
+       .WithMetadata(new ResourceAudienceAttribute("https://strong.example"))
+       .RequireAuthorization(new AuthorizeAttribute { AuthenticationSchemes = SchemataAuthorizationSchemes.Bearer });
+}
 
 using (var scope = app.Services.CreateScope()) {
     var factory = scope.ServiceProvider.GetRequiredService<IDbContextFactory<AuthorizationDbContext>>();
@@ -236,15 +283,16 @@ using (var scope = app.Services.CreateScope()) {
     await SeedIssuerKeyAsync("issuer-encryption", SecurityConstants.Usages.Encryption, SecurityConstants.Algorithms.Rsa);
 
     async Task SeedPasswordAsync(SchemataApplication app, string secret) {
-        await securities.CreateAsync(new() {
+        var row = new SchemataSecurity {
             Parent    = SecurityParents.Application(app),
             Key       = app.ClientId,
             Kind      = SecurityConstants.Kinds.Password,
             Usage     = SecurityConstants.Usages.Authentication,
             Algorithm = SecurityConstants.Algorithms.Pbkdf2,
-            Value     = await verifier.HashAsync(secret),
             Status    = SecurityConstants.Statuses.Valid,
-        });
+        };
+        row.Value = await verifier.HashAsync(row, secret);
+        await securities.CreateAsync(row);
     }
 
     var testApp = new SchemataApplication {

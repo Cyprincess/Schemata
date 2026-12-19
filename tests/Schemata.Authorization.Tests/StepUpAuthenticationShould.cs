@@ -94,7 +94,7 @@ public class StepUpAuthenticationShould
 
         Assert.Equal(AdviseResult.Continue, result);
         Assert.True(authz.RequireReauthentication);
-        Assert.Equal($"{Password} {Multifactor}", authz.Request.AcrValues);
+        Assert.Equal(Multifactor, authz.Request.AcrValues);
         Assert.Equal("300", authz.Request.MaxAge);
     }
 
@@ -119,7 +119,8 @@ public class StepUpAuthenticationShould
         var exception = await Assert.ThrowsAsync<OAuthException>(() => advisor.AdviseAsync(new(services), authz));
 
         Assert.Equal(OAuthErrors.UnmetAuthenticationRequirements, exception.Status);
-        Assert.Equal("xyz", exception.State);
+        Assert.Null(exception.RedirectUri);
+        Assert.Null(exception.State);
     }
 
     [Fact]
@@ -196,17 +197,17 @@ public class StepUpAuthenticationShould
     }
 
     [Fact]
-    public async Task Merge_Multiple_Resource_Requirements_To_Minimum_MaxAge_And_Union_AcrValues() {
+    public async Task Merge_Multiple_Resource_Requirements_To_Minimum_MaxAge_And_Common_AcrValues() {
         var contexts = Contexts(new(Password, [], Anchor.AddHours(-1).ToUnixTimeSeconds()));
         var requirements = new Mock<IResourceAuthenticationRequirementProvider>();
         requirements.Setup(value => value.EvaluateAsync(
                 It.Is<ResourceAuthenticationRequirementContext>(c => c.Resource == "https://a.example"),
                 It.IsAny<CancellationToken>()))
-            .ReturnsAsync(new ResourceAuthenticationRequirement(["a"], TimeSpan.FromSeconds(300)));
+            .ReturnsAsync(new ResourceAuthenticationRequirement(["a", "common"], TimeSpan.FromSeconds(300)));
         requirements.Setup(value => value.EvaluateAsync(
                 It.Is<ResourceAuthenticationRequirementContext>(c => c.Resource == "https://b.example"),
                 It.IsAny<CancellationToken>()))
-            .ReturnsAsync(new ResourceAuthenticationRequirement(["b"], TimeSpan.FromSeconds(60)));
+            .ReturnsAsync(new ResourceAuthenticationRequirement(["b", "common"], TimeSpan.FromSeconds(60)));
         var advisor = new AdviceAuthorizeStepUp<SchemataApplication>(
             contexts.Object, Options.Create(new SchemataAuthorizationOptions()), requirements.Object, new FixedClock(Anchor));
         using var services = new ServiceCollection().BuildServiceProvider();
@@ -222,7 +223,7 @@ public class StepUpAuthenticationShould
 
         Assert.Equal(AdviseResult.Continue, result);
         Assert.True(authz.RequireReauthentication);
-        Assert.Equal("a b", authz.Request.AcrValues);
+        Assert.Equal("common", authz.Request.AcrValues);
         Assert.Equal("60", authz.Request.MaxAge);
     }
 
@@ -253,7 +254,7 @@ public class StepUpAuthenticationShould
 
         Assert.Equal(AdviseResult.Continue, result);
         Assert.True(authz.RequireReauthentication);
-        Assert.Equal("urn:loa:1 urn:loa:2", authz.Request.AcrValues);
+        Assert.Equal("urn:loa:2", authz.Request.AcrValues);
         Assert.Equal("60", authz.Request.MaxAge);
     }
 

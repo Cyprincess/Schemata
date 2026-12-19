@@ -15,6 +15,9 @@ using Schemata.Authorization.Foundation.Services;
 using Schemata.Authorization.Skeleton.Entities;
 using Schemata.Authorization.Skeleton.Models;
 using Schemata.Authorization.Skeleton.Services;
+using Schemata.Security.Foundation;
+using Schemata.Security.Skeleton;
+using Schemata.Security.Skeleton.Entities;
 using Xunit;
 using static Schemata.Authorization.Skeleton.AuthorizationConstants;
 
@@ -25,7 +28,10 @@ public sealed class RequestObjectMetadataShould
     [Fact]
     public async Task Apply_The_Oidc_Default_Content_Encryption_And_Echo_Negotiated_Metadata() {
         var options = Options();
-        var advisor = new AdviceRegistrationJwtSecuredAuthorizationRequests<SchemataApplication>(Microsoft.Extensions.Options.Options.Create(options));
+        var store = new TestSecurityStore();
+        TestSecurityKeys.AddEncryptionRow(store, Issuer);
+        var advisor = new AdviceRegistrationJwtSecuredAuthorizationRequests<SchemataApplication, SchemataSecurity>(
+            Microsoft.Extensions.Options.Options.Create(options), CreateDecrypter(options, store));
         var application = new SchemataApplication();
         var context = new AdviceContext(new Mock<IServiceProvider>().Object);
 
@@ -50,7 +56,9 @@ public sealed class RequestObjectMetadataShould
     [InlineData(null, ContentEncryptionAlgorithms.Aes128CbcHmacSha256)]
     [InlineData(EncryptionAlgorithms.RsaOaep256, ContentEncryptionAlgorithms.Aes256CbcHmacSha512)]
     public async Task Reject_Unpaired_Or_Unsupported_Encryption_Metadata(string? alg, string enc) {
-        var advisor = new AdviceRegistrationJwtSecuredAuthorizationRequests<SchemataApplication>(Microsoft.Extensions.Options.Options.Create(Options()));
+        var options = Options();
+        var advisor = new AdviceRegistrationJwtSecuredAuthorizationRequests<SchemataApplication, SchemataSecurity>(
+            Microsoft.Extensions.Options.Options.Create(options), CreateDecrypter(options));
 
         var exception = await Assert.ThrowsAsync<OAuthException>(() => advisor.AdviseAsync(
             new AdviceContext(new Mock<IServiceProvider>().Object),
@@ -63,6 +71,68 @@ public sealed class RequestObjectMetadataShould
 
         Assert.Equal(OAuthErrors.InvalidClientMetadata, exception.Status);
     }
+
+    [Theory]
+    [InlineData(SecurityConstants.Statuses.Valid)]
+    [InlineData(SecurityConstants.Statuses.Staged)]
+    [InlineData(SecurityConstants.Statuses.Retired)]
+    [InlineData(SecurityConstants.Statuses.Revoked)]
+    public async Task Registration_And_Discovery_Agree_On_New_Recipient_Key_Availability(string status) {
+        var store = new TestSecurityStore();
+        var key = TestSecurityKeys.AddEncryptionRow(store, Issuer);
+        key.Status = status;
+        key.RetirementTime = DateTime.UtcNow;
+        var options = Options();
+        var wrapped = Microsoft.Extensions.Options.Options.Create(options);
+        var decrypter = CreateDecrypter(options, store);
+        var registration = new AdviceRegistrationJwtSecuredAuthorizationRequests<SchemataApplication, SchemataSecurity>(wrapped, decrypter);
+        var discovery = new AdviceDiscoveryRequestObject<SchemataSecurity>(decrypter, wrapped,
+            Microsoft.Extensions.Options.Options.Create(new PushedAuthorizationRequestsOptions()));
+        var context = new AdviceContext(new Mock<IServiceProvider>().Object);
+        var document = new Schemata.Authorization.Skeleton.Contexts.DiscoveryContext {
+            Document = new() { AuthorizationEndpoint = Issuer + Endpoints.Authorize },
+        };
+        var request = new RegisterRequest { RequestObjectEncryptionAlg = EncryptionAlgorithms.RsaOaep };
+
+        await discovery.AdviseAsync(context, document);
+        if (status == SecurityConstants.Statuses.Valid) {
+            Assert.Equal([EncryptionAlgorithms.RsaOaep], document.Document.RequestObjectEncryptionAlgValuesSupported);
+            Assert.Equal(AdviseResult.Continue, await registration.AdviseAsync(context, request, new()));
+        } else {
+            Assert.Null(document.Document.RequestObjectEncryptionAlgValuesSupported);
+            var error = await Assert.ThrowsAsync<OAuthException>(() => registration.AdviseAsync(context, request, new()));
+            Assert.Equal(OAuthErrors.InvalidClientMetadata, error.Status);
+        }
+    }
+
+    [Fact]
+    public async Task Reject_Configured_Encryption_When_Only_The_Recipient_Public_Key_Is_Stored() {
+        using var rsa = RSA.Create(2048);
+        var store = new TestSecurityStore();
+        var key = TestSecurityKeys.AddEncryptionRow(store, Issuer, key: rsa);
+        key.Value = rsa.ExportSubjectPublicKeyInfoPem();
+        var options = Options();
+        var decrypter = CreateDecrypter(options, store);
+        var registration = new AdviceRegistrationJwtSecuredAuthorizationRequests<SchemataApplication, SchemataSecurity>(
+            Microsoft.Extensions.Options.Options.Create(options), decrypter);
+
+        Assert.Empty(await decrypter.GetSupportedAlgorithmsAsync());
+        var error = await Assert.ThrowsAsync<OAuthException>(() => registration.AdviseAsync(
+            new AdviceContext(new Mock<IServiceProvider>().Object),
+            new RegisterRequest { RequestObjectEncryptionAlg = EncryptionAlgorithms.RsaOaep },
+            new()));
+        Assert.Equal(OAuthErrors.InvalidClientMetadata, error.Status);
+    }
+
+    internal static RequestObjectDecrypter<SchemataSecurity> CreateDecrypter(
+        JwtSecuredAuthorizationRequestsOptions options, TestSecurityStore? store = null
+    ) => new(
+        Microsoft.Extensions.Options.Options.Create(options),
+        Microsoft.Extensions.Options.Options.Create(new SchemataAuthorizationOptions { Issuer = Issuer }),
+        Microsoft.Extensions.Options.Options.Create(new SchemataSecurityOptions()),
+        store ?? new());
+
+    private const string Issuer = "https://as.example";
 
     [Fact]
     public async Task Roundtrip_Exact_Registered_Request_Uris() {

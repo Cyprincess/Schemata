@@ -108,7 +108,7 @@ public sealed class AdviceAuthorizeClaims<TApp>(
             return AdviseResult.Continue;
         }
 
-        var request = AdvicePushedAuthorizeClaims<TApp>.ParseAndValidateProfile(authz, authz.Request);
+        var request = AdvicePushedAuthorizeClaims<TApp>.ParseAndValidateProfile(authz.Request);
         if (request is null) {
             return AdviseResult.Continue;
         }
@@ -119,7 +119,7 @@ public sealed class AdviceAuthorizeClaims<TApp>(
             // §5.5.1: a sub value mismatch MUST cause the authentication to fail. Silent
             // requests cannot recover; interactive ones re-authenticate as the pinned subject.
             if (IsSilent(authz)) {
-                throw Redirect(authz, OAuthErrors.LoginRequired, AuthorizationResources.USER_AUTHENTICATION_REQUIRED);
+                throw new OAuthException(OAuthErrors.LoginRequired, AuthorizationResources.USER_AUTHENTICATION_REQUIRED);
             }
 
             authz.RequireReauthentication = true;
@@ -141,7 +141,7 @@ public sealed class AdviceAuthorizeClaims<TApp>(
 
             if (!satisfied && authz.Principal?.Identity?.IsAuthenticated == true) {
                 if (IsSilent(authz)) {
-                throw Redirect(authz, OAuthErrors.LoginRequired, AuthorizationResources.USER_AUTHENTICATION_REQUIRED);
+                throw new OAuthException(OAuthErrors.LoginRequired, AuthorizationResources.USER_AUTHENTICATION_REQUIRED);
                 }
 
                 authz.RequireReauthentication = true;
@@ -164,14 +164,6 @@ public sealed class AdviceAuthorizeClaims<TApp>(
     #endregion
 
 
-    private static OAuthException Redirect(AuthorizeContext<TApp> authz, string error, string resourceKey) {
-        return new(error, resourceKey) {
-            RedirectUri  = authz.Request?.RedirectUri,
-            State        = authz.Request?.State,
-            ResponseMode = authz.ResponseMode,
-        };
-    }
-
     private static bool IsSilent(AuthorizeContext<TApp> authz) {
         return authz.Request?.Prompts.Contains(PromptValues.None) == true;
     }
@@ -193,25 +185,18 @@ public sealed class AdvicePushedAuthorizeClaims<TApp> : IPushedAuthorizeAdvisor<
         CancellationToken      ct = default
     ) {
         if (authz.Request is { } request) {
-            ParseAndValidateProfile(authz, request);
+            ParseAndValidateProfile(request);
         }
 
         return Task.FromResult(AdviseResult.Continue);
     }
 
-    internal static ClaimsRequest? ParseAndValidateProfile(
-        AuthorizeContext<TApp> authz,
-        AuthorizeRequest       authorizeRequest
-    ) {
+    internal static ClaimsRequest? ParseAndValidateProfile(AuthorizeRequest authorizeRequest) {
         ClaimsRequest? request;
         try {
             request = ClaimsRequest.Parse(authorizeRequest.Claims);
         } catch (InvalidOperationException) {
-            throw new OAuthException(OAuthErrors.InvalidRequest, AuthorizationResources.CLAIMS_PARAMETER_NOT_VALID) {
-                RedirectUri  = authorizeRequest.RedirectUri,
-                State        = authorizeRequest.State,
-                ResponseMode = authz.ResponseMode,
-            };
+            throw new OAuthException(OAuthErrors.InvalidRequest, AuthorizationResources.CLAIMS_PARAMETER_NOT_VALID);
         }
 
         if (request is null) {
@@ -220,11 +205,7 @@ public sealed class AdvicePushedAuthorizeClaims<TApp> : IPushedAuthorizeAdvisor<
 
         authorizeRequest.RequestedClaims = request;
         if (authorizeRequest.GrantProfile == GrantProfiles.OAuth && request.IdToken is not null) {
-            throw new OAuthException(OAuthErrors.InvalidRequest, AuthorizationResources.NOT_SUPPORTED) {
-                RedirectUri  = authorizeRequest.RedirectUri,
-                State        = authorizeRequest.State,
-                ResponseMode = authz.ResponseMode,
-            };
+            throw new OAuthException(OAuthErrors.InvalidRequest, AuthorizationResources.NOT_SUPPORTED);
         }
 
         return request;

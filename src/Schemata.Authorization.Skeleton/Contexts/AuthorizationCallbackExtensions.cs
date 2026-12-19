@@ -2,31 +2,32 @@ using Schemata.Authorization.Skeleton.Exceptions;
 
 namespace Schemata.Authorization.Skeleton.Contexts;
 
-/// <summary>
-///     Central response finalization for the authorization endpoint: once the client and redirect
-///     have been validated, every failure inherits the validated redirect, preserved state, and
-///     effective response mode from the single request object, so no throw site decorates itself.
-/// </summary>
+/// <summary>Applies validated authorization callback facts to protocol errors.</summary>
 public static class AuthorizationCallbackExtensions
 {
-    /// <summary>
-    ///     Decorates an authorization failure with missing callback facts after client and redirect
-    ///     validation. Existing redirect and state values are preserved, and the validated context
-    ///     supplies a missing response mode.
-    /// </summary>
+    /// <summary>Applies the callback captured by the authorization pipeline.</summary>
     public static OAuthException WithCallback<TApp>(this OAuthException exception, AuthorizeContext<TApp> authz)
         where TApp : Entities.SchemataApplication
     {
-        if (authz.ResponseMode is not { } mode
-         || authz.Request is not { RedirectUri: { } redirectUri } request) {
+        return exception.WithCallback(authz.RedirectUri, authz.State, authz.ResponseMode, authz.SessionState);
+    }
+
+    /// <summary>Applies a validated callback, or clears callback fields for a local error.</summary>
+    public static OAuthException WithCallback(
+        this OAuthException exception, string? redirectUri, string? state, string? mode, string? sessionState = null
+    ) {
+        if (exception.OmitErrorParameters || redirectUri is null || mode is null) {
+            exception.RedirectUri = null;
+            exception.State = null;
+            exception.ResponseMode = null;
+            exception.SessionState = null;
             return exception;
         }
 
-        exception.RedirectUri  ??= redirectUri;
-        exception.State        ??= request.State;
-        exception.ResponseMode ??= mode;
-        exception.SessionState ??= authz.SessionState;
+        exception.RedirectUri = redirectUri;
+        exception.State = state;
+        exception.ResponseMode = mode;
+        exception.SessionState = sessionState;
         return exception;
-
     }
 }

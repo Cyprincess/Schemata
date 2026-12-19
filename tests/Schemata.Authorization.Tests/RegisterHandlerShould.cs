@@ -113,8 +113,8 @@ public class RegisterHandlerShould : IDisposable
 
         verifier ??= new Mock<ISecretVerifier>();
         verifier
-            .Setup(v => v.HashAsync(It.IsAny<string>(), It.IsAny<string?>(), It.IsAny<CancellationToken>()))
-            .ReturnsAsync((string presented, string? _, CancellationToken _) => $"hashed:{presented}");
+            .Setup(v => v.HashAsync(It.IsAny<SchemataSecurity>(), It.IsAny<string>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync((SchemataSecurity _, string presented, CancellationToken _) => $"hashed:{presented}");
 
         var tokens = new Mock<ITokenStore<SchemataToken>>();
         var stored = new List<SchemataToken>();
@@ -773,7 +773,8 @@ public class RegisterHandlerShould : IDisposable
         var jarOptions = new JwtSecuredAuthorizationRequestsOptions();
         jarOptions.SigningAlgorithms.Add(SigningAlgorithms.RsaSha256);
         var par = new AdviceRegistrationPushedAuthorizationRequests<SchemataApplication>();
-        var jar = new AdviceRegistrationJwtSecuredAuthorizationRequests<SchemataApplication>(Options.Create(jarOptions));
+        var jar = new AdviceRegistrationJwtSecuredAuthorizationRequests<SchemataApplication, SchemataSecurity>(
+            Options.Create(jarOptions), RequestObjectMetadataShould.CreateDecrypter(jarOptions));
         var services = new ServiceCollection();
         services.AddSingleton<IRegistrationRequestAdvisor<SchemataApplication>>(par);
         services.AddSingleton<IRegistrationRequestAdvisor<SchemataApplication>>(jar);
@@ -806,7 +807,8 @@ public class RegisterHandlerShould : IDisposable
         jarOptions.SigningAlgorithms.Add(SigningAlgorithms.RsaSha256);
         var services = new ServiceCollection();
         services.AddSingleton<IRegistrationRequestAdvisor<SchemataApplication>>(
-            new AdviceRegistrationJwtSecuredAuthorizationRequests<SchemataApplication>(Options.Create(jarOptions)));
+            new AdviceRegistrationJwtSecuredAuthorizationRequests<SchemataApplication, SchemataSecurity>(
+                Options.Create(jarOptions), RequestObjectMetadataShould.CreateDecrypter(jarOptions)));
         using var sp      = services.BuildServiceProvider();
         var advice = new AdviceContext(sp);
         var created = await handler.HandleAsync(new() {
@@ -1012,9 +1014,9 @@ public class RegisterHandlerShould : IDisposable
         apps.Setup(m => m.DeleteAsync(It.IsAny<SchemataApplication>(), It.IsAny<CancellationToken>()))
             .ThrowsAsync(new AbortedException());
 
-        var deleted = await handler.DeleteAsync(created.ClientId, created.RegistrationAccessToken,advice,  CancellationToken.None);
+        await Assert.ThrowsAsync<AbortedException>(() =>
+            handler.DeleteAsync(created.ClientId, created.RegistrationAccessToken, advice, CancellationToken.None));
 
-        Assert.False(deleted);
         Assert.Single(_registered);
 
         Assert.All(store, t => Assert.Equal(TokenStatuses.Valid, t.Status));
@@ -1113,8 +1115,8 @@ public class RegisterHandlerShould : IDisposable
         var initialAccess = new Mock<IInitialAccessTokenValidator>();
         initialAccess.Setup(v => v.ValidateAsync(It.IsAny<string?>(), It.IsAny<CancellationToken>())).ReturnsAsync(true);
         var verifier = new Mock<ISecretVerifier>();
-        verifier.Setup(v => v.HashAsync(It.IsAny<string>(), It.IsAny<string?>(), It.IsAny<CancellationToken>()))
-            .ReturnsAsync((string s, string? _, CancellationToken _) => $"hashed:{s}");
+        verifier.Setup(v => v.HashAsync(It.IsAny<SchemataSecurity>(), It.IsAny<string>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync((SchemataSecurity _, string s, CancellationToken _) => $"hashed:{s}");
 
         var handler = new RegisterHandler<SchemataApplication, SchemataSecurity, SchemataToken>(
             apps.Object, tokens.Object, TestSecurityKeys.CreateTokenService(options),

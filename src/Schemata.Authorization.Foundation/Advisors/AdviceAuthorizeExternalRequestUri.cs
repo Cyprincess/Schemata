@@ -22,9 +22,9 @@ namespace Schemata.Authorization.Foundation.Advisors;
 ///     objects before PAR resolution. Does not populate <see cref="AuthorizeContext{TApplication}.ResolvedParRequestUri" />.
 /// </summary>
 public sealed class AdviceAuthorizeExternalRequestUri<TApp>(
-    IApplicationManager<TApp>      apps,
-    IExternalRequestObjectResolver external,
-    IOptions<PushedAuthorizationRequestsOptions> par
+    IApplicationManager<TApp> apps,
+    IOptions<PushedAuthorizationRequestsOptions> par,
+    IExternalRequestObjectResolver? external = null
 ) : IAuthorizeRequestAdvisor<TApp>
     where TApp : SchemataApplication
 {
@@ -37,7 +37,7 @@ public sealed class AdviceAuthorizeExternalRequestUri<TApp>(
     ) {
         var request = authz.Request;
         var raw     = request?.RequestUri;
-        if (string.IsNullOrWhiteSpace(raw)) {
+        if (external is null || string.IsNullOrWhiteSpace(raw)) {
             return AdviseResult.Continue;
         }
 

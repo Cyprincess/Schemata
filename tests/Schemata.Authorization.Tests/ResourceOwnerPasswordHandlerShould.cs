@@ -20,6 +20,7 @@ using Schemata.Authorization.Foundation.Handlers;
 using Schemata.Authorization.Identity.Services;
 using Schemata.Authorization.Skeleton;
 using Schemata.Authorization.Skeleton.Advisors;
+using Schemata.Authorization.Skeleton.Contexts;
 using Schemata.Authorization.Skeleton.Entities;
 using Schemata.Authorization.Skeleton.Managers;
 using Schemata.Authorization.Skeleton.Models;
@@ -109,6 +110,19 @@ public class ResourceOwnerPasswordHandlerShould
 
         var error = await Assert.ThrowsAsync<OAuthException>(() => host.handler.HandleAsync(
             Request(), null, null, new AdviceContext(host.services), CancellationToken.None));
+
+        Assert.Equal(OAuthErrors.InvalidGrant, error.Status);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Early_Handled_Token_Result_Cannot_Bypass_User_Validation(bool registerValidator) {
+        var host = CreateHandler(null, registerValidator: registerValidator, handleEarly: true);
+        using var services = host.services;
+
+        var error = await Assert.ThrowsAsync<OAuthException>(() => host.handler.HandleAsync(
+            Request(), null, null, new AdviceContext(services), CancellationToken.None));
 
         Assert.Equal(OAuthErrors.InvalidGrant, error.Status);
     }
@@ -207,7 +221,8 @@ public class ResourceOwnerPasswordHandlerShould
         bool authenticated = true,
         bool registerValidator = true,
         string username = "alice",
-        string password = Password
+        string password = Password,
+        bool handleEarly = false
     ) {
         application ??= Application();
         var client = new Mock<IClientAuthenticationService<SchemataApplication>>(MockBehavior.Strict);
@@ -245,8 +260,22 @@ public class ResourceOwnerPasswordHandlerShould
         }
         services.TryAddEnumerable(ServiceDescriptor.Scoped<
             ITokenRequestAdvisor<SchemataApplication>, AdviceRequestGrantPermission<SchemataApplication>>());
+        if (handleEarly) {
+            services.AddScoped<ITokenRequestAdvisor<SchemataApplication>, HandleTokenRequest>();
+        }
         var provider = services.BuildServiceProvider();
         return (new(client.Object, provider), application, client, validator, provider);
+    }
+
+    private sealed class HandleTokenRequest : ITokenRequestAdvisor<SchemataApplication>
+    {
+        public int Order => int.MaxValue;
+
+        public Task<AdviseResult> AdviseAsync(AdviceContext ctx, TokenRequestContext<SchemataApplication> request,
+                                             CancellationToken ct = default) {
+            request.Result = AuthorizationResult.SignIn(Principal(), new());
+            return Task.FromResult(AdviseResult.Handle);
+        }
     }
 }
 

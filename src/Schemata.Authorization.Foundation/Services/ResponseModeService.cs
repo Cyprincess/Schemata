@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Diagnostics.CodeAnalysis;
 using System.Linq;
 using System.Net;
 using System.Net.Mime;
@@ -53,14 +54,20 @@ public static class ResponseModeService
             return ResponseModes.Query;
         }
 
-        return responseType.Contains(ResponseTypes.Token) || responseType.Contains(ResponseTypes.IdToken)
-            ? ResponseModes.Fragment
-            : ResponseModes.Query;
+        var types = responseType.AsSpan();
+        foreach (var component in types.Split(' ')) {
+            var value = types[component];
+            if (value.SequenceEqual(ResponseTypes.Token) || value.SequenceEqual(ResponseTypes.IdToken)) {
+                return ResponseModes.Fragment;
+            }
+        }
+
+        return ResponseModes.Query;
     }
 
     /// <summary>
     ///     Resolves the effective response mode for a request that already passed redirect validation.
-    ///     An explicit mode must be allowed. An omitted mode uses the response-type default only when allowed.
+    ///     An omitted mode uses the response-type default. An empty allow-list allows all built-in modes.
     /// </summary>
     /// <param name="responseMode">Explicit response_mode value, or null to infer.</param>
     /// <param name="responseType">The response_type value used for inference.</param>
@@ -71,12 +78,12 @@ public static class ResponseModeService
         string?                   responseType,
         IReadOnlySet<string>      allowedModes
     ) {
-        if (!string.IsNullOrWhiteSpace(responseMode)) {
-            return allowedModes.Contains(responseMode) ? responseMode : null;
-        }
+        var mode = ResolveMode(responseMode, responseType);
+        return IsSupported(mode) && (allowedModes.Count == 0 || allowedModes.Contains(mode)) ? mode : null;
+    }
 
-        var inferred = ResolveMode(null, responseType);
-        return allowedModes.Count == 0 || allowedModes.Contains(inferred) ? inferred : null;
+    internal static bool IsSupported([NotNullWhen(true)] string? mode) {
+        return mode is ResponseModes.Query or ResponseModes.Fragment or ResponseModes.FormPost;
     }
 
     /// <summary>

@@ -235,6 +235,9 @@ public static class AuthorizationConstants
         /// <summary>Identifies a projected subject whose canonical value is kept in the mapping store.</summary>
         public const string PairwiseSubject     = "urn:schemata:authorization:pairwise-subject";
 
+        /// <summary>Verified access token subject retained for UserInfo while the principal uses its canonical subject.</summary>
+        public const string IssuedSubject       = "urn:schemata:authorization:issued-subject";
+
         /// <summary>
         ///     Space-joined resource indicators claim, per
         ///     <seealso href="https://www.rfc-editor.org/rfc/rfc8707.html#section-2">

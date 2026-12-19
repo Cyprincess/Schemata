@@ -65,8 +65,14 @@ public static class RegistrationMetadataMapper
     )
         where TApp : SchemataApplication
     {
-        ValidateAbsoluteHttpsMetadata(request);
+        ValidateMetadataUrl(request.JwksUri, "jwks_uri", httpsOnly: true);
+        ValidateMetadataUrl(request.InitiateLoginUri, "initiate_login_uri", httpsOnly: true);
+        ValidateMetadataUrl(request.ClientUri, "client_uri");
+        ValidateMetadataUrl(request.LogoUri, "logo_uri");
+        ValidateMetadataUrl(request.PolicyUri, "policy_uri");
+        ValidateMetadataUrl(request.TosUri, "tos_uri");
         ValidateRequestUris(request);
+        var (displayNames, localizedMetadata) = ReadLocalizedMetadata(request);
         var redirectFlow = UsesRedirectFlow(request);
 
         ValidateApplicationType(request);
@@ -133,24 +139,8 @@ public static class RegistrationMetadataMapper
         application.SoftwareId = request.SoftwareId;
         application.SoftwareVersion = request.SoftwareVersion;
         application.SoftwareStatement = request.SoftwareStatement;
-        application.DisplayNames = null;
-        application.LocalizedMetadata = null;
-        if (request.LocalizedMetadata is { } localized) {
-            foreach (var (name, value) in localized) {
-                var separator = name.IndexOf('#');
-                if (separator <= 0 || separator == name.Length - 1) continue;
-                var field = name[..separator];
-                if (field is not ("client_name" or "client_uri" or "logo_uri" or "policy_uri" or "tos_uri")) continue;
-                if (value.ValueKind != JsonValueKind.String) {
-                    throw OAuthError(OAuthErrors.InvalidClientMetadata, AuthorizationResources.INVALID_CLIENT_METADATA);
-                }
-                if (field == "client_name") {
-                    (application.DisplayNames ??= new())[name[(separator + 1)..]] = value.GetString();
-                } else {
-                    (application.LocalizedMetadata ??= new())[name] = value.GetString()!;
-                }
-            }
-        }
+        application.DisplayNames = displayNames;
+        application.LocalizedMetadata = localizedMetadata;
 
         // Protocol metadata lives in its typed fields; Permissions carries only
         // administrator-granted permission entries (e: endpoints).
@@ -168,7 +158,8 @@ public static class RegistrationMetadataMapper
         return response;
     }
 
-    internal static RegistrationResponse ToResponse(SchemataApplication application) {
+    /// <summary>Maps stored application metadata without reading separately persisted credentials.</summary>
+    public static RegistrationResponse ToResponse(SchemataApplication application) {
         Dictionary<string, JsonElement>? localized = null;
         if (application.DisplayNames is { } names) {
             foreach (var (language, value) in names) (localized ??= new())["client_name#" + language] = JsonSerializer.SerializeToElement(value);
@@ -267,22 +258,45 @@ public static class RegistrationMetadataMapper
         }
     }
 
-    private static void ValidateAbsoluteHttpsMetadata(RegisterRequest request) {
-        foreach (var (value, name) in new (string? Value, string Name)[] {
-                     (request.JwksUri, "jwks_uri"),
-                     (request.InitiateLoginUri, "initiate_login_uri"),
-                 }) {
-            if (value is null) {
-                continue;
-            }
+    private static void ValidateMetadataUrl(string? value, string name, bool httpsOnly = false) {
+        if (value is null) {
+            return;
+        }
 
-            if (!Uri.TryCreate(value, UriKind.Absolute, out var parsed)
-                || parsed.Scheme != Uri.UriSchemeHttps
-                || string.IsNullOrEmpty(parsed.Host)) {
-                throw OAuthError(OAuthErrors.InvalidClientMetadata, AuthorizationResources.REGISTRATION_METADATA_URI_INVALID,
-                    new Dictionary<string, string?> { ["name"] = name, ["value"] = value });
+        if (!Uri.TryCreate(value, UriKind.Absolute, out var parsed)
+            || !parsed.IsWellFormedOriginalString()
+            || string.IsNullOrEmpty(parsed.Host)
+            || (parsed.Scheme != Uri.UriSchemeHttps && (httpsOnly || parsed.Scheme != Uri.UriSchemeHttp))) {
+            throw OAuthError(OAuthErrors.InvalidClientMetadata, httpsOnly
+                    ? AuthorizationResources.REGISTRATION_METADATA_URI_INVALID : AuthorizationResources.REGISTRATION_DISPLAY_URL_INVALID,
+                new Dictionary<string, string?> { ["name"] = name, ["value"] = value });
+        }
+    }
+
+    private static (Dictionary<string, string?>? Names, Dictionary<string, string>? Uris)
+        ReadLocalizedMetadata(RegisterRequest request) {
+        Dictionary<string, string?>? names = null;
+        Dictionary<string, string>? uris = null;
+        if (request.LocalizedMetadata is { } localized) {
+            foreach (var (name, value) in localized) {
+                var separator = name.IndexOf('#');
+                if (separator <= 0 || separator == name.Length - 1) continue;
+                var field = name[..separator];
+                if (field is not ("client_name" or "client_uri" or "logo_uri" or "policy_uri" or "tos_uri")) continue;
+                if (value.ValueKind != JsonValueKind.String || value.GetString() is not { } text) {
+                    throw OAuthError(OAuthErrors.InvalidClientMetadata, AuthorizationResources.INVALID_CLIENT_METADATA);
+                }
+
+                if (field == "client_name") {
+                    (names ??= new())[name[(separator + 1)..]] = text;
+                } else {
+                    ValidateMetadataUrl(text, name);
+                    (uris ??= new())[name] = text;
+                }
             }
         }
+
+        return (names, uris);
     }
 
     private static void ValidateApplicationType(RegisterRequest request) {
@@ -448,9 +462,8 @@ public static class RegistrationMetadataMapper
     ) {
         // The OIDC DCR §2 defaults apply only to the redirect profile; an OAuth-only
         // registration keeps exactly the grants it declared and no response types.
-        List<string>? grantTypes = request.GrantTypes is { Count: > 0 }
-            ? request.GrantTypes
-            : redirectFlow ? [GrantTypes.AuthorizationCode] : null;
+        List<string>? grantTypes = request.GrantTypes
+            ?? (redirectFlow ? [GrantTypes.AuthorizationCode] : null);
         List<string>? responseTypes = request.ResponseTypes is { Count: > 0 }
             ? request.ResponseTypes.Select(SchemataApplicationMetadata.CanonicalizeResponseType).ToList()
             : redirectFlow ? [ResponseTypes.Code] : null;

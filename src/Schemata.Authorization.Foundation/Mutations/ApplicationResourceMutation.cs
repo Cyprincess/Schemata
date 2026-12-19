@@ -7,6 +7,8 @@ using System.Threading.Tasks;
 using Microsoft.Extensions.DependencyInjection;
 using Schemata.Abstractions.Entities;
 using Schemata.Authorization.Skeleton.Entities;
+using Schemata.Authorization.Skeleton.Managers;
+using Schemata.Common.Errors;
 using Schemata.Entity.Repository;
 using Schemata.Security.Skeleton.Entities;
 
@@ -122,24 +124,35 @@ public class ApplicationResourceMutation<TApplication, TAuthorization, TSubjectM
 
         var tokenMutation = Services.GetRequiredService<IResourceMutation<TToken>>();
         foreach (var credential in credentials) {
-            await tokenMutation.DeleteAsync(credential, transaction, Operations.Delete, ct);
+            RequireRemoved<TToken>(await tokenMutation.DeleteAsync(credential, transaction, Operations.Delete, ct), name);
         }
 
         var securityMutation = Services.GetRequiredService<IResourceMutation<TSecurity>>();
         foreach (var material in materials) {
-            await securityMutation.DeleteAsync(material, transaction, Operations.Delete, ct);
+            RequireRemoved<TSecurity>(await securityMutation.DeleteAsync(material, transaction, Operations.Delete, ct), name);
         }
 
         var authorizationMutation = Services.GetRequiredService<IResourceMutation<TAuthorization>>();
         foreach (var grant in grants) {
-            await authorizationMutation.DeleteAsync(grant, transaction, Operations.Expunge, ct);
+            RequireRemoved<TAuthorization>(await authorizationMutation.DeleteAsync(grant, transaction, Operations.Expunge, ct), name);
         }
 
         if (pairs is not null) {
             var mappingMutation = Services.GetRequiredService<IResourceMutation<TSubjectMapping>>();
             foreach (var pair in pairs) {
-                await mappingMutation.DeleteAsync(pair, transaction, Operations.Delete, ct);
+                RequireRemoved<TSubjectMapping>(await mappingMutation.DeleteAsync(pair, transaction, Operations.Delete, ct), name);
             }
+        }
+
+        foreach (var cleanup in Services.GetServices<IApplicationDeletion<TApplication>>()) {
+            await cleanup.StageAsync(application, transaction, ct);
+        }
+    }
+
+    private static void RequireRemoved<TDependent>(MutationResult result, string name) {
+        if (result != MutationResult.Applied) {
+            throw SchemataResourceErrors.PreconditionFailed<TDependent>(name,
+                description: "A blocked dependent removal vetoes the deletion.");
         }
     }
 }

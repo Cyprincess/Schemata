@@ -3,7 +3,6 @@ using Microsoft.Extensions.DependencyInjection.Extensions;
 using Schemata.Authorization.Foundation.Authentication;
 using Schemata.Authorization.Foundation.Advisors;
 using Schemata.Authorization.Foundation.Commands;
-using Schemata.Authorization.Foundation.Extensions;
 using Schemata.Authorization.Foundation.Handlers;
 using Schemata.Authorization.Foundation.Services;
 using Schemata.Authorization.Skeleton;
@@ -48,14 +47,12 @@ public sealed class SessionManagementFeature<TApp> : IAuthorizationFlowFeature
         services.TryAddScoped<SessionStateFormulator>();
         services.TryAddScoped<IAuthorizationResponseContext, AuthorizationResponseContext>();
 
-        services.EnableCapability(schemata, AuthorizationCapabilities.CheckSession);
         services.TryAddScoped<SessionManagementEndpoint, SessionManagementHandler>();
         services.TryAddScoped<
             IRequestHandler<CheckSessionEndpointRequest, string>,
             EndpointDispatchHandler<CheckSessionEndpointRequest, SessionManagementEndpoint, string>>();
 
         services.TryAddEnumerable(ServiceDescriptor.Scoped<IAuthorizeAdvisor<TApp>, AdviceAuthorizeSessionState<TApp>>());
-        services.TryAddEnumerable(ServiceDescriptor.Scoped<IDiscoveryAdvisor, AdviceDiscoverySessionManagement>());
     }
 }
 

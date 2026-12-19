@@ -1,7 +1,6 @@
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
 using Schemata.Authorization.Foundation.Advisors;
-using Schemata.Authorization.Foundation.Authentication;
 using Schemata.Authorization.Foundation.Services;
 using Schemata.Authorization.Skeleton;
 using Schemata.Authorization.Skeleton.Advisors;
@@ -18,10 +17,7 @@ namespace Schemata.Authorization.Foundation.Features;
 ///     . Everything pairwise is registered here: the claims advisor that projects <c>sub</c> for
 ///     applications whose subject type is <c>pairwise</c>, the persistent canonical ⇄ pairwise
 ///     <see cref="PairwiseSubjectTranslator{TApp, TSubjectMapping}" />, and the discovery advisor advertising
-///     <c>pairwise</c> in <c>subject_types_supported</c>. DI presence is the switch: a host that
-///     does not install the feature serves public subjects only, regardless of
-///     <see cref="SchemataAuthorizationOptions.SubjectType" /> or
-///     <see cref="SchemataAuthorizationOptions.PairwiseSalt" />.
+///     <c>pairwise</c> in <c>subject_types_supported</c> when a salt is configured.
 /// </summary>
 /// <typeparam name="TApp">The configured application entity type.</typeparam>
 /// <typeparam name="TSubjectMapping">The configured pairwise subject-mapping entity type.</typeparam>
@@ -41,7 +37,7 @@ public sealed class PairwiseSubjectsFeature<TApp, TSubjectMapping> : IAuthorizat
         services.TryAddEnumerable(ServiceDescriptor.Scoped<IClaimsAdvisor, AdviceClaimsPairwise<TApp, TSubjectMapping>>());
         services.TryAddEnumerable(ServiceDescriptor.Scoped<IDiscoveryAdvisor, AdviceDiscoveryPairwise>());
 
-        // Pairwise (application × canonical-subject) → pairwise-hash mapping lives in
+        // Forward projection is scoped by application, canonical subject and sector. Its durable mapping lives in
         // TSubjectMapping. The hosting startup must register a repository for that
         // entity against its DbContext so AdviceClaimsPairwise (writer) and
         // IPairwiseSubjectTranslator (reader / reverse-lookup) share the same durable table.

@@ -1,7 +1,9 @@
 using System;
 using System.Collections.Generic;
+using System.Linq;
 using Microsoft.Extensions.DependencyInjection.Extensions;
 using Microsoft.AspNetCore.Authentication;
+using Microsoft.AspNetCore.Authorization;
 using Microsoft.Extensions.Options;
 using Schemata.Abstractions;
 using Schemata.Authorization.Foundation;
@@ -77,9 +79,7 @@ public static class ServiceCollectionExtensions
         var flows    = new List<IAuthorizationFlowFeature>();
         var populate = configurators.PopOrDefault<List<IAuthorizationFlowFeature>>();
         populate(flows);
-        flows.Sort((a, b) => a.Order.CompareTo(b.Order));
-
-        foreach (var flow in flows) {
+        foreach (var flow in flows.DistinctBy(flow => flow.GetType()).OrderBy(flow => flow.Order)) {
             flow.ConfigureServices(services, schemata, configurators);
         }
 
@@ -115,11 +115,18 @@ public static class ServiceCollectionExtensions
                      mvc.ModelBinderProviders.Insert(0, new OAuthRequestBinderProvider());
                  });
 
-        // Optional-feature endpoint activation: Connect actions whose backing handlers belong to
-        // uninstalled features are removed from the MVC application model (route absence), while
-        // the Profile policy is registered by the UserInfo feature from the same activation fact.
         services.AddOptions<AspNetCore.Mvc.MvcOptions>()
                 .Configure<IServiceProvider>((mvc, sp) => mvc.Conventions.Add(new ConnectControllerConvention(sp)));
+
+        services.AddOptions<AuthorizationOptions>()
+                .Configure<IServiceProviderIsService, IOptions<SchemataAuthorizationOptions>>((auth, installed, options) => {
+                    if (ConnectControllerConvention.HasAction(installed, nameof(ConnectController.Profile))) {
+                        auth.AddPolicy(SchemataAuthorizationPolicies.Profile, policy => {
+                            policy.RequireAuthenticatedUser();
+                            policy.AddAuthenticationSchemes(options.Value.BearerScheme);
+                        });
+                    }
+                });
 
         // DPoP consumers — the resource-server-side authentication handler above all — resolve
         // these with or without the DPoP flow feature installed.
@@ -127,7 +134,7 @@ public static class ServiceCollectionExtensions
 
         // Protocol wire serializer: NumericDate fields stay JSON numbers on the OAuth/OIDC boundary.
 
-        services.TryAddEnumerable(ServiceDescriptor.Scoped<IDiscoveryAdvisor, AdviceDiscoveryBase>());
+        services.TryAddEnumerable(ServiceDescriptor.Singleton<IDiscoveryAdvisor, AdviceDiscoveryBase>());
         services.TryAddEnumerable(ServiceDescriptor.Scoped<IDiscoveryAdvisor, AdviceDiscoveryClientAuthentication<TApp>>());
         services.TryAddEnumerable(ServiceDescriptor.Scoped<IDiscoveryAdvisor, AdviceDiscoveryAcrValues>());
         services.TryAddScoped<ClientEncryptionKeyResolver<TSecurity>>();

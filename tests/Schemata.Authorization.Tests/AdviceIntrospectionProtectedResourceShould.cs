@@ -32,7 +32,7 @@ public class AdviceIntrospectionProtectedResourceShould
 
     [Fact]
     public async Task Continue_When_An_Access_Token_Audience_Matches_The_Caller_Mapping() {
-        var (advisor, _) = Create([Resource]);
+        var advisor = Create([Resource]);
 
         var result = await advisor.AdviseAsync(Ctx(), Context(TokenTypes.AccessToken, [Resource]));
 
@@ -41,7 +41,7 @@ public class AdviceIntrospectionProtectedResourceShould
 
     [Fact]
     public async Task Block_When_No_Access_Token_Audience_Matches_The_Caller_Mapping() {
-        var (advisor, _) = Create([Resource]);
+        var advisor = Create([Resource]);
 
         var result = await advisor.AdviseAsync(Ctx(), Context(TokenTypes.AccessToken, ["https://other.example.com/"]));
 
@@ -50,7 +50,7 @@ public class AdviceIntrospectionProtectedResourceShould
 
     [Fact]
     public async Task Block_When_The_Audience_Differs_Only_By_Case() {
-        var (advisor, _) = Create([Resource]);
+        var advisor = Create([Resource]);
 
         var result = await advisor.AdviseAsync(Ctx(), Context(TokenTypes.AccessToken, [Resource.ToUpperInvariant()]));
 
@@ -59,7 +59,7 @@ public class AdviceIntrospectionProtectedResourceShould
 
     [Fact]
     public async Task Block_When_The_Caller_Has_No_Mapping() {
-        var (advisor, _) = Create(null);
+        var advisor = Create(null);
 
         var result = await advisor.AdviseAsync(Ctx(), Context(TokenTypes.AccessToken, [Resource]));
 
@@ -68,7 +68,7 @@ public class AdviceIntrospectionProtectedResourceShould
 
     [Fact]
     public async Task Block_When_The_Caller_Mapping_Is_Empty() {
-        var (advisor, _) = Create([]);
+        var advisor = Create([]);
 
         var result = await advisor.AdviseAsync(Ctx(), Context(TokenTypes.AccessToken, [Resource]));
 
@@ -77,7 +77,7 @@ public class AdviceIntrospectionProtectedResourceShould
 
     [Fact]
     public async Task Block_When_The_Caller_Client_Id_Is_Blank() {
-        var (advisor, _) = Create([Resource]);
+        var advisor = Create([Resource]);
 
         var result = await advisor.AdviseAsync(Ctx(), Context(TokenTypes.AccessToken, [Resource], callerClientId: " "));
 
@@ -86,7 +86,7 @@ public class AdviceIntrospectionProtectedResourceShould
 
     [Fact]
     public async Task Block_When_The_Token_Principal_Carries_No_Audience() {
-        var (advisor, _) = Create([Resource]);
+        var advisor = Create([Resource]);
 
         var result = await advisor.AdviseAsync(Ctx(), Context(TokenTypes.AccessToken, []));
 
@@ -95,7 +95,7 @@ public class AdviceIntrospectionProtectedResourceShould
 
     [Fact]
     public async Task Continue_For_Refresh_Tokens_Without_Any_Mapping() {
-        var (advisor, _) = Create(null);
+        var advisor = Create(null);
 
         var result = await advisor.AdviseAsync(Ctx(), Context(TokenTypes.RefreshToken, []));
 
@@ -104,12 +104,12 @@ public class AdviceIntrospectionProtectedResourceShould
 
     [Fact]
     public async Task Throw_InvalidClient_For_Public_Clients() {
-        var (advisor, _) = Create([Resource]);
+        var advisor = new AdviceIntrospectionAdmission<SchemataApplication>(Mock.Of<IApplicationManager<SchemataApplication>>());
         var context = Context(TokenTypes.AccessToken, [Resource]);
         context.Application!.TokenEndpointAuthMethod = ClientAuthMethods.None;
         context.Application.ApplicationType          = ApplicationTypes.Native;
 
-        var ex = await Assert.ThrowsAsync<OAuthException>(() => advisor.AdviseAsync(Ctx(), context));
+        var ex = await Assert.ThrowsAsync<OAuthException>(() => advisor.AdviseAsync(Ctx(), context.Application!));
 
         Assert.Equal(OAuthErrors.InvalidClient, ex.Status);
         Assert.Equal(401, ex.Code);
@@ -117,31 +117,22 @@ public class AdviceIntrospectionProtectedResourceShould
 
     [Fact]
     public async Task Throw_UnauthorizedClient_Without_The_Endpoint_Permission() {
-        var (advisor, manager) = Create([Resource]);
-        manager.Setup(m => m.HasPermissionAsync(
-                   It.IsAny<SchemataApplication?>(), It.IsAny<string?>(), It.IsAny<CancellationToken>()))
-               .ReturnsAsync(false);
+        var advisor = new AdviceIntrospectionAdmission<SchemataApplication>(Mock.Of<IApplicationManager<SchemataApplication>>());
 
         var ex = await Assert.ThrowsAsync<OAuthException>(
-            () => advisor.AdviseAsync(Ctx(), Context(TokenTypes.AccessToken, [Resource])));
+            () => advisor.AdviseAsync(Ctx(), Context(TokenTypes.AccessToken, [Resource]).Application!));
 
         Assert.Equal(OAuthErrors.UnauthorizedClient, ex.Status);
         Assert.Equal(403, ex.Code);
     }
 
-    private static (AdviceIntrospectionProtectedResource<SchemataApplication> Advisor, Mock<IApplicationManager<SchemataApplication>> Manager)
-        Create(List<string>? audiences) {
+    private static AdviceIntrospectionProtectedResource<SchemataApplication> Create(List<string>? audiences) {
         var options = new SchemataAuthorizationOptions();
         if (audiences is not null) {
             options.IntrospectionResourceAudiences[Caller] = audiences;
         }
 
-        var manager = new Mock<IApplicationManager<SchemataApplication>>();
-        manager.Setup(m => m.HasPermissionAsync(
-                   It.IsAny<SchemataApplication?>(), It.IsAny<string?>(), It.IsAny<CancellationToken>()))
-               .ReturnsAsync(true);
-
-        return (new(manager.Object, Options.Create(options)), manager);
+        return new(Options.Create(options));
     }
 
     private static AdviceContext Ctx() {

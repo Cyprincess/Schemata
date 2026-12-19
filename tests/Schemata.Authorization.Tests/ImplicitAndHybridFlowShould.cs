@@ -57,17 +57,23 @@ public class ImplicitAndHybridFlowShould
         Assert.Contains(ResponseTypes.None, options.AllowedResponseTypes);
     }
 
-    [Fact]
-    public async Task Advertise_The_Implicit_Grant_Only_When_A_Degradation_Flow_Installs_The_Advisor() {
-        var ctx = new AdviceContext(new ServiceCollection().BuildServiceProvider());
+    [Theory]
+    [InlineData(null, "id_token", false)]
+    [InlineData("https://issuer.example/Connect/Authorize", "code", false)]
+    [InlineData("https://issuer.example/Connect/Authorize", "id_token", true)]
+    [InlineData("https://issuer.example/Connect/Authorize", "code token", true)]
+    public async Task Advertise_Implicit_Only_With_A_Usable_Implicit_Response(string? endpoint, string responseType, bool supported) {
+        using var services = new ServiceCollection().BuildServiceProvider();
         var document = new DiscoveryDocument {
+            AuthorizationEndpoint = endpoint,
+            ResponseTypesSupported = [responseType],
             GrantTypesSupported = [],
         };
         var discovery = new DiscoveryContext { Document = document };
 
-        await new AdviceDiscoveryImplicitGrant().AdviseAsync(ctx, discovery);
+        await new AdviceDiscoveryImplicitGrant().AdviseAsync(new AdviceContext(services), discovery);
 
-        Assert.Contains(GrantTypes.Implicit, document.GrantTypesSupported!);
+        Assert.Equal(supported, document.GrantTypesSupported.Contains(GrantTypes.Implicit));
     }
 
     [Fact]

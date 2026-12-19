@@ -5,13 +5,15 @@ using System.Threading;
 using System.Threading.Tasks;
 using Microsoft.Extensions.DependencyInjection;
 using Schemata.Abstractions;
-using Schemata.Abstractions.Exceptions;
+using Schemata.Authorization.Skeleton.Exceptions;
 using Schemata.Authorization.Skeleton;
 using Schemata.Authorization.Skeleton.Entities;
 using Schemata.Authorization.Skeleton.Managers;
 using Schemata.Scheduling.Skeleton;
+using Schemata.Scheduling.Skeleton.Entities;
 using Schemata.Security.Skeleton.Entities;
 using Schemata.Security.Skeleton.Services;
+using static Schemata.Authorization.Skeleton.AuthorizationConstants;
 
 namespace Schemata.Authorization.Foundation.Services;
 
@@ -47,14 +49,15 @@ public static class BackChannelLogoutService
 }
 
 /// <summary>
-///     Performs OIDC Back-Channel Logout per
+///     Queues signed OIDC Back-Channel Logout notifications per
 ///     <seealso href="https://openid.net/specs/openid-connect-backchannel-1_0.html">OpenID Connect Back-Channel Logout 1.0</seealso>.
 ///     Discovers session clients from stored participation facts, resolves per-RP subject
 ///     identifiers (pairwise when the pairwise flow feature is installed), and triggers one
 ///     <see cref="BackChannelLogoutJob{TSecurity}" /> per relying party through <see cref="IScheduler" />
 ///     carrying the recipient facts; the job signs the logout token at execution time.
-///     <c>UseScheduling()</c> must be configured at host bootstrap; when the scheduler is absent,
-///     <c>DispatchAsync</c> raises <c>FAILED_PRECONDITION</c> before any notification is attempted.
+///     Without a scheduler, notifications are skipped. This asynchronous profile can redirect the
+///     browser after submission and before delivery. Clients that negotiate ID Token encryption
+///     require an application notifier that supports encrypted Logout Tokens.
 /// </summary>
 /// <typeparam name="TApp">The application entity type.</typeparam>
 /// <typeparam name="TSubjectMapping">The pairwise subject-mapping entity type.</typeparam>
@@ -70,10 +73,6 @@ public sealed class BackChannelLogoutService<TApp, TSubjectMapping, TSecurity, T
     where TSecurity : SchemataSecurity, new()
     where TToken : SchemataToken, new()
 {
-    static BackChannelLogoutService() {
-        AuthorizationLocalization.EnsureRegistered();
-    }
-
     public async Task<LogoutNotificationSnapshot> PrepareAsync(
         string? subject, string? session, CancellationToken ct = default) {
         if (string.IsNullOrWhiteSpace(subject) && string.IsNullOrWhiteSpace(session)) {
@@ -85,24 +84,32 @@ public sealed class BackChannelLogoutService<TApp, TSubjectMapping, TSecurity, T
                            q => q.Where(a => a.BackChannelLogoutUri != null
                                           && a.CanonicalName != null
                                           && clients.Contains(a.CanonicalName)), ct)) {
-            if (app.BackChannelLogoutSessionRequired && string.IsNullOrWhiteSpace(session)) continue;
-            var translator = services.GetService<PairwiseSubjectTranslator<TApp, TSubjectMapping>>();
-            var sub = translator is not null && !string.IsNullOrWhiteSpace(subject)
+            if (app.BackChannelLogoutUri is not { } uri
+             || !string.IsNullOrWhiteSpace(app.IdTokenEncryptedResponseAlg)
+             || (app.BackChannelLogoutSessionRequired && string.IsNullOrWhiteSpace(session))) {
+                continue;
+            }
+
+            if (messages.Count == 0 && services.GetService<IScheduler>() is null) {
+                break;
+            }
+
+            var sub = !string.IsNullOrWhiteSpace(subject)
+                   && services.GetService<PairwiseSubjectTranslator<TApp, TSubjectMapping>>() is { } translator
                 ? await translator.EnsureMappingAsync(app, subject, ct)
                 : subject;
-            messages.Add(new(app.BackChannelLogoutUri!, app.ClientId, sub, session, app.IdTokenSignedResponseAlg));
+            messages.Add(new(uri, app.ClientId, sub, session,
+                TokenService<TSecurity>.ResolveIdTokenSigningAlgorithm(app.IdTokenSignedResponseAlg)));
         }
         return new([], messages);
     }
 
     public async Task DispatchAsync(LogoutNotificationSnapshot snapshot, CancellationToken ct = default) {
         if (snapshot.BackChannelMessages.Count == 0) return;
-        var scheduler = services.GetService<IScheduler>();
-        if (scheduler is null) {
-            throw new FailedPreconditionException(AuthorizationResources.BACK_CHANNEL_LOGOUT_REQUIRES_SCHEDULING);
-        }
+        if (services.GetService<IScheduler>() is not { } scheduler) return;
+
         foreach (var message in snapshot.BackChannelMessages) {
-            await scheduler.TriggerAsync<BackChannelLogoutJob<TSecurity>>(new() {
+            var execution = await scheduler.TriggerAsync<BackChannelLogoutJob<TSecurity>>(new() {
                 Variables = new Dictionary<string, string?> {
                     [BackChannelLogoutService.VariableKeys.Uri]              = message.Uri,
                     [BackChannelLogoutService.VariableKeys.Audience]         = message.Audience,
@@ -111,6 +118,9 @@ public sealed class BackChannelLogoutService<TApp, TSubjectMapping, TSecurity, T
                     [BackChannelLogoutService.VariableKeys.SigningAlgorithm] = message.SigningAlgorithm,
                 },
             }, ct);
+            if (execution.State is ExecutionState.Failed or ExecutionState.Cancelled or ExecutionState.Blocked or ExecutionState.Skipped) {
+                throw new OAuthException(OAuthErrors.ServerError, SchemataResources.INTERNAL, code: 500);
+            }
         }
     }
 }

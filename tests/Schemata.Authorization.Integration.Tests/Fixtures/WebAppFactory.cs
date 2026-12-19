@@ -10,8 +10,6 @@ using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
 using Schemata.Authorization.Foundation.Authentication;
-using Schemata.Authorization.Foundation.Features;
-using Schemata.Core;
 using static Schemata.Abstractions.SchemataConstants;
 
 namespace Schemata.Authorization.Integration.Tests.Fixtures;
@@ -39,13 +37,7 @@ public class WebAppFactory : WebApplicationFactory<Program>
     public WebAppFactory WithSqliteFile(string path) { return new(_environment, _configure, path); }
 
     public WebAppFactory WithHistoricalFlows() {
-        return WithServices(services => {
-            var schemata      = new SchemataOptions();
-            var configurators = new Configurators();
-            new ImplicitFlowFeature().ConfigureServices(services, schemata, configurators);
-            new HybridFlowFeature().ConfigureServices(services, schemata, configurators);
-            new NoneFlowFeature().ConfigureServices(services, schemata, configurators);
-        });
+        return WithEnvironment("Historical");
     }
 
     public WebAppFactory WithAuthenticatedInteraction() {

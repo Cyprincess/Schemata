@@ -1,3 +1,5 @@
+#nullable enable
+
 using System;
 using System.Collections.Generic;
 using System.Linq;
@@ -48,10 +50,18 @@ public sealed class RequestObjectReader<TApp, TSecurity>(
     private readonly TimeProvider _time = time ?? TimeProvider.System;
 
     /// <summary>
-    ///     Verifies the signed request JWT and folds its claims into <paramref name="target" />,
-    ///     replacing any query parameters that the object overrides. Nested objects are decrypted
-    ///     before the same signed-object validation runs.
+    ///     Validates the Request Object and replaces the authorization parameters in
+    ///     <paramref name="target" /> with its claims. A nested object is decrypted before
+    ///     the inner token is validated under the ingress profile.
     /// </summary>
+    /// <param name="assertion">Compact signed or encrypted Request Object.</param>
+    /// <param name="application">Client whose negotiated algorithms and keys apply.</param>
+    /// <param name="target">Authorization request populated from the verified object.</param>
+    /// <param name="atAuthorizationEndpoint">
+    ///     Whether the object arrived on the authorization endpoint. Only this endpoint
+    ///     can use the explicitly enabled unsecured OIDC form.
+    /// </param>
+    /// <param name="ct">Cancellation token.</param>
     /// <exception cref="OAuthException">
     ///     <c>invalid_request_object</c> on signature, claim, or JWE failures; <c>invalid_request</c>
     ///     when the query <c>client_id</c> does not match the JWT <c>client_id</c>.
@@ -60,7 +70,7 @@ public sealed class RequestObjectReader<TApp, TSecurity>(
         string            assertion,
         TApp              application,
         AuthorizeRequest  target,
-        bool              enforceOidcOuterParameters,
+        bool              atAuthorizationEndpoint,
         CancellationToken ct
     ) {
         var segments = assertion.Count(character => character == '.');
@@ -78,8 +88,8 @@ public sealed class RequestObjectReader<TApp, TSecurity>(
             throw new OAuthException(OAuthErrors.InvalidRequestObject, AuthorizationResources.INVALID_REQUEST_OBJECT);
         }
 
-        if (jwt.EncodedSignature.Length == 0
-            && !string.Equals(jwt.Alg, "none", StringComparison.OrdinalIgnoreCase)) {
+        var unsecured = string.Equals(jwt.Alg, SecurityAlgorithms.None, StringComparison.Ordinal);
+        if ((jwt.EncodedSignature.Length == 0) != unsecured) {
             throw InvalidRequestObject();
         }
 
@@ -89,19 +99,19 @@ public sealed class RequestObjectReader<TApp, TSecurity>(
             throw new OAuthException(OAuthErrors.InvalidRequestObject, AuthorizationResources.INVALID_REQUEST_OBJECT);
         }
 
-        var alg = jwt.Alg;
-        if (string.Equals(alg, "none", StringComparison.OrdinalIgnoreCase)) {
-            // A registered request_object_signing_alg fixes the client's algorithm before the
-            // unsigned/signed split; alg=none is legal only without a pinned algorithm and
-            // without any require-signed obligation.
-            if (options.Value.RequireForAllClients
+        var objectScope = jwt.TryGetPayloadValue<string>(Parameters.Scope, out var jarScope) ? jarScope : null;
+        if (unsecured) {
+            if (!atAuthorizationEndpoint
+                || !options.Value.SigningAlgorithms.Contains(SecurityAlgorithms.None)
+                || !ScopeParser.Contains(objectScope, Scopes.OpenId)
+                || options.Value.RequireForAllClients
                 || application.RequireSignedRequestObject == true
-                || application.RequestObjectSigningAlg is { Length: > 0 } registered && !string.Equals(registered, "none", StringComparison.OrdinalIgnoreCase)) {
-                throw new OAuthException(OAuthErrors.InvalidRequestObject, AuthorizationResources.INVALID_REQUEST_OBJECT);
+                || application.RequestObjectSigningAlg is { Length: > 0 } registered && registered != SecurityAlgorithms.None) {
+                throw InvalidRequestObject();
             }
         } else {
             var allowed = ResolveAllowedAlgorithms(application);
-            if (allowed.Count == 0 || !allowed.Contains(alg)) {
+            if (!allowed.Contains(jwt.Alg)) {
                 throw InvalidRequestObject();
             }
 
@@ -156,9 +166,7 @@ public sealed class RequestObjectReader<TApp, TSecurity>(
             throw InvalidRequestObject();
         }
 
-        var objectScope = jwt.TryGetPayloadValue<string>(Parameters.Scope, out var jarScope) ? jarScope : null;
-        if (enforceOidcOuterParameters
-            && ScopeParser.Contains(objectScope, Scopes.OpenId)) {
+        if (unsecured) {
             var queryHasOpenId = ScopeParser.Contains(target.Scope, Scopes.OpenId);
             var objectResponseType = jwt.TryGetPayloadValue<string>(Parameters.ResponseType, out var jarResponseType)
                 ? jarResponseType
@@ -172,6 +180,7 @@ public sealed class RequestObjectReader<TApp, TSecurity>(
 
         var merged = new AuthorizeRequest {
             ClientId = clientId,
+            Scope = objectScope,
         };
 
         if (jwt.TryGetPayloadValue<string>(Parameters.RedirectUri, out var redirectUri)) {
@@ -180,10 +189,6 @@ public sealed class RequestObjectReader<TApp, TSecurity>(
 
         if (jwt.TryGetPayloadValue<string>(Parameters.ResponseType, out var responseType)) {
             merged.ResponseType = responseType;
-        }
-
-        if (jwt.TryGetPayloadValue<string>(Parameters.Scope, out var scope)) {
-            merged.Scope = scope;
         }
 
         if (jwt.TryGetPayloadValue<List<string>>(Parameters.Resource, out var resource)) {

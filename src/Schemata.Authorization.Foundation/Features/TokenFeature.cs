@@ -3,7 +3,6 @@ using Microsoft.Extensions.DependencyInjection.Extensions;
 using Schemata.Authorization.Foundation.Commands;
 using Schemata.Authorization.Foundation.Advisors;
 using Schemata.Authorization.Skeleton.Advisors;
-using Schemata.Authorization.Foundation.Extensions;
 using Schemata.Authorization.Foundation.Handlers;
 using Schemata.Authorization.Skeleton;
 using Schemata.Authorization.Skeleton.Handlers;
@@ -32,7 +31,6 @@ public sealed class TokenFeature : IAuthorizationFlowFeature
     public void ConfigureServices(IServiceCollection services, SchemataOptions schemata, Configurators configurators) {
 
         services.TryAddEnumerable(ServiceDescriptor.Scoped<IDiscoveryAdvisor, AdviceDiscoveryIdTokenEncryption>());
-        services.EnableCapability(schemata, AuthorizationCapabilities.Token);
         services.TryAddScoped<TokenEndpoint, TokenHandler>();
         services.TryAddScoped<
             IRequestHandler<TokenEndpointRequest, AuthorizationResult>,

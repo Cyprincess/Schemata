@@ -721,7 +721,8 @@ public class SessionStateShould
         var authz  = new AuthorizeContext<SchemataApplication> {
             ResponseMode = AuthorizationConstants.ResponseModes.Query,
             SessionState = "direct-session.salt",
-            Request      = new() { RedirectUri = "https://client.example/callback", State = "s1" },
+            RedirectUri  = "https://client.example/callback",
+            State        = "s1",
         };
         var exception = OAuthException
             .FromDescription(AuthorizationConstants.OAuthErrors.AccessDenied, "denied")

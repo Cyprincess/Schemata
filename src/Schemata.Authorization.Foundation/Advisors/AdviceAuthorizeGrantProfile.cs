@@ -56,20 +56,19 @@ public sealed class AdviceAuthorizeGrantProfile<TApp>(
 
         foreach (var scope in scopes) {
             await Permissions.RequireTrueAsync(await apps.HasScopeAsync(authz.Application, scope, ct),
-                OAuthErrors.InvalidScope, AuthorizationResources.INVALID_SCOPE,
-                configure: exception => Configure(exception, authz));
+                OAuthErrors.InvalidScope, AuthorizationResources.INVALID_SCOPE);
         }
 
         var oidc = scopes.Contains(Scopes.OpenId);
         var responses = request.ResponseTypes;
         if (responses.Contains(ResponseTypes.IdToken) && !oidc) {
-            throw Configure(new(OAuthErrors.InvalidScope, AuthorizationResources.INVALID_SCOPE), authz);
+            throw new OAuthException(OAuthErrors.InvalidScope, AuthorizationResources.INVALID_SCOPE);
         }
 
         if (!oidc && (!string.IsNullOrWhiteSpace(request.Nonce)
                       || !string.IsNullOrWhiteSpace(request.IdTokenHint)
                       || scopes.Contains(Scopes.DeviceSso))) {
-            throw Configure(new(OAuthErrors.InvalidRequest, AuthorizationResources.NOT_SUPPORTED), authz);
+            throw new OAuthException(OAuthErrors.InvalidRequest, AuthorizationResources.NOT_SUPPORTED);
         }
 
         request.GrantProfile = oidc ? GrantProfiles.OpenIdConnect : GrantProfiles.OAuth;
@@ -78,10 +77,4 @@ public sealed class AdviceAuthorizeGrantProfile<TApp>(
 
     #endregion
 
-    private static OAuthException Configure(OAuthException exception, AuthorizeContext<TApp> authz) {
-        exception.RedirectUri  = authz.Request?.RedirectUri;
-        exception.State        = authz.Request?.State;
-        exception.ResponseMode = authz.ResponseMode;
-        return exception;
-    }
 }

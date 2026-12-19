@@ -199,6 +199,8 @@ public class AdviceAuthorizeAutoApproveSignInShould
         var authz = CreateGrantedContext();
         Assert.NotNull(authz.Request);
         authz.Request.RedirectUri  = "https://client.example/callback";
+        authz.RedirectUri          = authz.Request.RedirectUri;
+        authz.ResponseMode         = ResponseModes.Query;
         authz.Request.ResponseType = ResponseTypes.Code;
         authz.Request.GrantProfile = GrantProfiles.OpenIdConnect;
 

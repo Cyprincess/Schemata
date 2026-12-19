@@ -5,6 +5,7 @@ using System.Security.Cryptography;
 using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
+using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Options;
 using Microsoft.IdentityModel.Tokens;
 using Schemata.Abstractions;
@@ -69,6 +70,10 @@ public sealed class ParHandler<TApp, TToken>(
         CancellationToken                  ct
     ) {
         try {
+            if (context.ServiceProvider.GetService<AuthorizeEndpoint>() is null) {
+                throw new OAuthException(OAuthErrors.InvalidRequest, AuthorizationResources.REQUEST_URI_NOT_SUPPORTED);
+            }
+
             if (!string.IsNullOrWhiteSpace(request.RequestUri)) {
                 throw new OAuthException(OAuthErrors.InvalidRequest, SchemataResources.NOT_EMPTY, new Dictionary<string, string?> { ["value"] = Parameters.RequestUri });
             }
@@ -109,6 +114,16 @@ public sealed class ParHandler<TApp, TToken>(
             }
 
 
+            if (authz.RedirectUri is null || authz.ResponseMode is null
+             || authz.Request is not { GrantProfile: not null } admitted) {
+                throw new OAuthException(OAuthErrors.InvalidRequest, AuthorizationResources.INVALID_REQUEST);
+            }
+
+            if (admitted.Resource is not null && !context.ServiceProvider.GetServices<IPushedAuthorizeAdvisor<TApp>>()
+                    .Any(advisor => advisor is AdviceAuthorizeResource<TApp>)) {
+                admitted.Resource = null;
+            }
+
             var now        = _time.GetUtcNow().UtcDateTime;
             var expiry     = now + options.Value.Lifetime;
             var random     = Base64UrlEncoder.Encode(RandomNumberGenerator.GetBytes(32));
@@ -121,7 +136,7 @@ public sealed class ParHandler<TApp, TToken>(
                 Status         = TokenStatuses.Valid,
                 Format         = TokenFormats.Reference,
                 ReferenceId    = random,
-                Payload        = JsonSerializer.Serialize(request, json.Value),
+                Payload        = JsonSerializer.Serialize(admitted, json.Value),
                 ExpireTime     = expiry,
             };
             await tokens.CreateAsync(token, ct,
@@ -131,10 +146,8 @@ public sealed class ParHandler<TApp, TToken>(
                 ExpiresIn  = (int)options.Value.Lifetime.TotalSeconds,
             });
         } catch (OAuthException error) {
-            error.RedirectUri = null;
-            error.ResponseMode = null;
-            error.State = null;
             error.OmitErrorParameters = false;
+            error.WithCallback(null, null, null);
             throw;
         }
     }

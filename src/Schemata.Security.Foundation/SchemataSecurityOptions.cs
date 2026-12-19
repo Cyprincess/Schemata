@@ -1,3 +1,5 @@
+#nullable enable
+
 using System;
 using System.Collections.Generic;
 using Schemata.Abstractions;
@@ -14,8 +16,9 @@ public class SchemataSecurityOptions
     /// <summary>Cache lifetime for security key rows fetched from a URI (jwks-uri / public-key-uri). Default: 15 minutes.</summary>
     public TimeSpan KeyCacheLifetime { get; set; } = TimeSpan.FromMinutes(15);
 
-    /// <summary>How long retired keys verify, decrypt, and publish after <see cref="Skeleton.Entities.SchemataSecurity.RetirementTime" />. Default: seven days.</summary>
-    public TimeSpan RetiredKeyRetention { get; set; } = TimeSpan.FromDays(7);
+    /// <summary>How long retired keys verify, decrypt, and publish after <see cref="Skeleton.Entities.SchemataSecurity.RetirementTime" />. Default: fourteen days.</summary>
+    /// <remarks>Set this at least as long as the longest lifetime of an artifact that uses the rotated key.</remarks>
+    public TimeSpan RetiredKeyRetention { get; set; } = TimeSpan.FromDays(14);
 
     /// <summary>Periodic interval for <see cref="Rotations" />. A null interval leaves rotation unscheduled.</summary>
     public TimeSpan? RotationInterval { get; set; }

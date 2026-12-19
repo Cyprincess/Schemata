@@ -13,7 +13,7 @@ using Microsoft.Extensions.DependencyInjection.Extensions;
 using Microsoft.Extensions.Options;
 using Schemata.Authorization.Foundation.Advisors;
 using Schemata.Authorization.Foundation.Authentication;
-using Schemata.Authorization.Foundation.Extensions;
+using Schemata.Authorization.Foundation.Controllers;
 using Schemata.Authorization.Foundation.Handlers;
 using Schemata.Authorization.Foundation.Services;
 using Schemata.Authorization.Skeleton;
@@ -42,6 +42,8 @@ public sealed class SchemataAuthorizationFeature<TApp, TAuth, TScope, TSubjectMa
     where TScope : SchemataScope
     where TSubjectMapping : SchemataSubjectMapping, new()
 {
+    private FeatureBase? _closed;
+
     public override int Priority => SchemataAuthorizationOrders.Feature;
 
     public override void ConfigureServices(
@@ -81,8 +83,17 @@ public sealed class SchemataAuthorizationFeature<TApp, TAuth, TScope, TSubjectMa
             throw new InvalidOperationException($"Unable to instantiate {closedType.FullName}.");
         }
 
-        schemata.AddFeature(closedType, closed);
+        _closed = closed;
         closed.ConfigureServices(services, schemata, configurators, configuration, environment);
+    }
+
+    public override void ConfigureEndpoints(
+        IApplicationBuilder app,
+        IEndpointRouteBuilder endpoints,
+        IConfiguration configuration,
+        IWebHostEnvironment environment
+    ) {
+        _closed?.ConfigureEndpoints(app, endpoints, configuration, environment);
     }
 }
 
@@ -123,7 +134,6 @@ public sealed class SchemataAuthorizationFeature<TApp, TAuth, TScope, TSubjectMa
         AuthorizationLocalization.EnsureRegistered();
         var configure = configurators.PopOrDefault<SchemataAuthorizationOptions>();
 
-        services.GetOrAddAuthorizationCapabilities(schemata);
         services.AddSchemataAuthorizationOptions(configure);
         services.AddSchemataAuthorizationFlows(schemata, configurators);
         services.AddSchemataApplicationPart<SchemataAuthorizationFeature<TApp, TAuth, TScope, TSubjectMapping, TSecurity, TToken>>();
@@ -171,8 +181,8 @@ public sealed class SchemataAuthorizationFeature<TApp, TAuth, TScope, TSubjectMa
 
         // The OIDC metadata profile requires an authorize endpoint; the OAuth profile and JWKS
         // stand alone.
-        if (app.ApplicationServices.GetRequiredService<AuthorizationCapabilityRegistry>()
-               .Has(AuthorizationCapabilities.Authorize)) {
+        if (ConnectControllerConvention.HasAction(app.ApplicationServices.GetRequiredService<IServiceProviderIsService>(),
+                nameof(ConnectController.AuthorizeGet))) {
             endpoints.MapGet(CanonicalIssuer.OpenIdConfiguration(issuer), oidc).AllowAnonymous();
         }
         endpoints.MapGet(CanonicalIssuer.OAuthAuthorizationServer(issuer), oauth).AllowAnonymous();

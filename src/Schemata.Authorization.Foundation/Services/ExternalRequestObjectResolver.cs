@@ -70,16 +70,17 @@ public sealed class ExternalRequestObjectResolver(
     }
 
     internal static byte[]? ReadCommitment(Uri uri) {
-        var fragment = uri.GetComponents(UriComponents.Fragment, UriFormat.Unescaped);
+        var fragment = uri.Fragment;
         if (fragment.Length == 0) {
             return null;
         }
-        if (fragment.Length != 43) {
+        if (fragment.Length != 44) {
             throw new FormatException("The request URI fragment is not a base64url SHA-256 commitment.");
         }
 
-        var commitment = Base64UrlEncoder.DecodeBytes(fragment);
-        if (commitment.Length != 32 || !string.Equals(Base64UrlEncoder.Encode(commitment), fragment, StringComparison.Ordinal)) {
+        var value = fragment[1..];
+        var commitment = Base64UrlEncoder.DecodeBytes(value);
+        if (commitment.Length != 32 || !string.Equals(Base64UrlEncoder.Encode(commitment), value, StringComparison.Ordinal)) {
             throw new FormatException("The request URI fragment is not a canonical SHA-256 commitment.");
         }
         return commitment;

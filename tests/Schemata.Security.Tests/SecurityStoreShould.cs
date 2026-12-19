@@ -4,6 +4,8 @@ using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
 using Moq;
+using Schemata.Abstractions.Entities;
+using Schemata.Abstractions.Exceptions;
 using Schemata.Entity.Repository;
 using Schemata.Security.Foundation.Stores;
 using Schemata.Security.Skeleton.Entities;
@@ -91,6 +93,43 @@ public class SecurityStoreShould
         }
 
         Assert.Equal(new[] { 1, 2, 0 }, found.Select(row => Array.IndexOf(rows, row)));
+    }
+
+    [Theory]
+    [Trait("Layer", "Unit")]
+    [InlineData("create")]
+    [InlineData("update")]
+    [InlineData("delete")]
+    [InlineData("enlisted-create")]
+    [InlineData("standalone-create")]
+    [InlineData("standalone-update")]
+    public async Task Reject_A_Primary_Mutation_Without_Committing_Or_Running_A_Participant(string operation) {
+        var row = new SchemataSecurity { Name = "secret", CanonicalName = "securities/secret" };
+        var work = new Mock<IUnitOfWork>();
+        var (store, _, mutation) = NewStore(repository =>
+            repository.Setup(r => r.Begin(null)).Returns(work.Object));
+        mutation.Setup(m => m.CreateAsync(row, work.Object, CancellationToken.None)).ReturnsAsync(MutationResult.NoWrite);
+        mutation.Setup(m => m.UpdateAsync(row, work.Object, Operations.Update, CancellationToken.None)).ReturnsAsync(MutationResult.NoWrite);
+        mutation.Setup(m => m.DeleteAsync(row, null, Operations.Delete, CancellationToken.None)).ReturnsAsync(MutationResult.NoWrite);
+        mutation.Setup(m => m.CreateAsync(row, null, CancellationToken.None)).ReturnsAsync(MutationResult.NoWrite);
+        mutation.Setup(m => m.UpdateAsync(row, null, Operations.Update, CancellationToken.None)).ReturnsAsync(MutationResult.NoWrite);
+
+        var participated = false;
+        Task Participate(IUnitOfWork _, CancellationToken __) {
+            participated = true;
+            return Task.CompletedTask;
+        }
+
+        await Assert.ThrowsAsync<FailedPreconditionException>(() => operation switch {
+            "create" => store.CreateAsync(row, beforeCommit: Participate),
+            "update" => store.UpdateAsync(row, beforeCommit: Participate),
+            "delete" => store.DeleteAsync(row),
+            "enlisted-create" => store.CreateAsync(row, work.Object),
+            "standalone-create" => store.CreateAsync(row),
+            _ => store.UpdateAsync(row),
+        });
+        Assert.False(participated);
+        work.Verify(w => w.CommitAsync(It.IsAny<CancellationToken>()), Times.Never);
     }
 
     private static (

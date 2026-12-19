@@ -55,7 +55,8 @@ public static class AdviceAuthorizeClientAndRedirect
 /// <seealso cref="AdviceAuthorizeEndpointPermission{TApp}" />
 public sealed class AdviceAuthorizeClientAndRedirect<TApp>(
     IApplicationManager<TApp>              apps,
-    IOptions<SchemataAuthorizationOptions> options
+    IOptions<SchemataAuthorizationOptions> options,
+    IOptions<CodeFlowOptions>?             code = null
 ) : IAuthorizeAdvisor<TApp>, IPushedAuthorizeAdvisor<TApp>
     where TApp : SchemataApplication
 
@@ -69,68 +70,62 @@ public sealed class AdviceAuthorizeClientAndRedirect<TApp>(
         AuthorizeContext<TApp> authz,
         CancellationToken      ct = default
     ) {
-        if (string.IsNullOrWhiteSpace(authz.Request?.ClientId)) {
+        if (authz.Request is not { } request || string.IsNullOrWhiteSpace(request.ClientId)) {
             throw new OAuthException(OAuthErrors.InvalidClient, SchemataResources.NOT_EMPTY, new Dictionary<string, string?> { ["value"] = Parameters.ClientId });
         }
 
-        if (!string.IsNullOrWhiteSpace(authz.Request.ResponseMode)
-         && !options.Value.AllowedResponseModes.Contains(authz.Request.ResponseMode)) {
-            // OIDC Core §3.1.2.6: on the interactive authorization endpoint an unsupported
-            // response mode has no legal delivery encoding, so the wire answer is the bare 400
-            // status. Under PAR validation the RFC 9126 §2.3 JSON error response carries the
-            // error instead. Validated BEFORE the callback is captured so the central
-            // finalizer cannot inherit one.
-            throw new OAuthException(OAuthErrors.InvalidRequest, AuthorizationResources.NOT_SUPPORTED, new Dictionary<string, string?> { ["value"] = Parameters.ResponseMode }) {
-                OmitErrorParameters = true,
-            };
-        }
-
-        var application = await apps.FindByClientIdAsync(authz.Request.ClientId, ct);
+        var application = await apps.FindByClientIdAsync(request.ClientId, ct);
         if (application is null) {
             throw new OAuthException(OAuthErrors.InvalidClient, AuthorizationResources.INVALID_CLIENT_CREDENTIALS);
         }
 
         authz.Application = application;
 
-        if (!await apps.ValidateRedirectUriAsync(authz.Application, authz.Request.RedirectUri, ct)) {
+        var redirectUri = request.RedirectUri;
+        if (string.IsNullOrWhiteSpace(redirectUri) || !await apps.ValidateRedirectUriAsync(application, redirectUri, ct)) {
             throw new OAuthException(OAuthErrors.InvalidRequest, AuthorizationResources.INVALID_REDIRECT_URI);
         }
 
-        // The redirect is now trusted: every later failure — success and error alike — finalizes
-        // from the validated request's redirect and state plus the single effective mode.
-        var effectiveMode = ResponseModeService.ResolveAllowedMode(
-            authz.Request.ResponseMode,
-            authz.Request.ResponseType,
-            options.Value.AllowedResponseModes);
-        if (effectiveMode is null) {
-            throw new OAuthException(OAuthErrors.InvalidRequest, AuthorizationResources.NOT_SUPPORTED, new Dictionary<string, string?> { ["value"] = Parameters.ResponseMode }) {
-                OmitErrorParameters = true,
+        request.ResponseType = string.IsNullOrWhiteSpace(request.ResponseType)
+            ? string.Empty
+            : SchemataApplicationMetadata.CanonicalizeResponseType(request.ResponseType);
+
+        var responseTypeComponents = request.ResponseType.Split(' ', StringSplitOptions.RemoveEmptyEntries);
+        var responseTypes = request.ResponseTypes = new(responseTypeComponents, StringComparer.Ordinal);
+        var allowed = options.Value.AllowedResponseModes;
+        var mode = ResponseModeService.ResolveAllowedMode(request.ResponseMode, request.ResponseType, allowed);
+        var unsafeQuery = mode == ResponseModes.Query && code?.Value.RequireResponseModeSafety != false
+                       && (responseTypes.Contains(ResponseTypes.Token) || responseTypes.Contains(ResponseTypes.IdToken));
+
+        // Token-in-query failures use the fragment error channel only when the server allows it.
+        authz.ResponseMode = unsafeQuery
+            ? ResponseModeService.ResolveAllowedMode(ResponseModes.Fragment, null, allowed)
+            : mode;
+        if (authz.ResponseMode is not null) {
+            authz.RedirectUri = redirectUri;
+            authz.State = request.State;
+        }
+
+        if (authz.ResponseMode is null || unsafeQuery) {
+            throw new OAuthException(OAuthErrors.InvalidRequest, AuthorizationResources.NOT_SUPPORTED,
+                new Dictionary<string, string?> { ["value"] = Parameters.ResponseMode }) {
+                OmitErrorParameters = authz.ResponseMode is null,
             };
         }
 
-        authz.ResponseMode = effectiveMode;
-
-        authz.Request.ResponseType = string.IsNullOrWhiteSpace(authz.Request.ResponseType)
-            ? string.Empty
-            : SchemataApplicationMetadata.CanonicalizeResponseType(authz.Request.ResponseType);
-
-        var responseTypeComponents = authz.Request.ResponseType.Split(' ', StringSplitOptions.RemoveEmptyEntries);
-        authz.Request.ResponseTypes = new(responseTypeComponents, StringComparer.Ordinal);
-
-        var responseTypes = authz.Request.ResponseTypes;
         if (responseTypeComponents.Length > 1 && responseTypes.Contains(ResponseTypes.None)) {
-            throw Configure(new(OAuthErrors.InvalidRequest, AuthorizationResources.NOT_SUPPORTED, new Dictionary<string, string?> { ["value"] = Parameters.ResponseType }), authz);
+            throw new OAuthException(OAuthErrors.InvalidRequest, AuthorizationResources.NOT_SUPPORTED, new Dictionary<string, string?> { ["value"] = Parameters.ResponseType });
         }
 
-        if (!SchemataApplicationMetadata.IsSupportedResponseType(options.Value.AllowedResponseTypes, authz.Request.ResponseType)) {
-            throw Configure(new(OAuthErrors.UnsupportedResponseType, AuthorizationResources.NOT_SUPPORTED, new Dictionary<string, string?> { ["value"] = Parameters.ResponseType }), authz);
+        if (!SchemataApplicationMetadata.IsSupportedResponseType(options.Value.AllowedResponseTypes, request.ResponseType)) {
+            throw new OAuthException(OAuthErrors.UnsupportedResponseType, AuthorizationResources.NOT_SUPPORTED, new Dictionary<string, string?> { ["value"] = Parameters.ResponseType });
         }
 
         // Per-client response-type check: the full normalized combination must appear in the
         // client's registered response_types metadata. Token order is insignificant on both
         // sides ("code id_token" and "id_token code" are the same entry).
-        if (!await apps.HasResponseTypeAsync(authz.Application, authz.Request.ResponseType, ct)) {
-            throw Configure(new(OAuthErrors.UnauthorizedClient, AuthorizationResources.NOT_SUPPORTED, new Dictionary<string, string?> { ["value"] = Parameters.ResponseType }), authz);
+        if (!await apps.HasResponseTypeAsync(application, request.ResponseType, ct)) {
+            throw new OAuthException(OAuthErrors.UnauthorizedClient, AuthorizationResources.NOT_SUPPORTED, new Dictionary<string, string?> { ["value"] = Parameters.ResponseType });
         }
 
         return AdviseResult.Continue;
@@ -138,10 +133,4 @@ public sealed class AdviceAuthorizeClientAndRedirect<TApp>(
 
     #endregion
 
-    private static OAuthException Configure(OAuthException exception, AuthorizeContext<TApp> authz) {
-        exception.RedirectUri   = authz.Request?.RedirectUri;
-        exception.State       ??= authz.Request?.State;
-        exception.ResponseMode ??= authz.ResponseMode;
-        return exception;
-    }
 }

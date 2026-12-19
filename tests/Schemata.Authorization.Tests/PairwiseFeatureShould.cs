@@ -132,6 +132,7 @@ public class PairwiseFeatureShould
         await host.SeedAsync(new() {
             Application = application.CanonicalName,
             Subject = "users/alice",
+            SectorHost = "rp.example",
         });
 
         var attempts = await Task.WhenAll(

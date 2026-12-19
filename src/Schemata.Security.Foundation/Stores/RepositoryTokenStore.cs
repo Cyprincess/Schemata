@@ -205,7 +205,10 @@ public class RepositoryTokenStore<TToken> : ITokenStore<TToken>
             return;
         }
 
-        await repository.RemoveAsync(existing, ct);
+        if (await repository.RemoveAsync(existing, ct) != MutationResult.Applied) {
+            throw SchemataResourceErrors.PreconditionFailed<TToken>(existing.CanonicalName,
+                description: "A blocked slot removal vetoes the write.");
+        }
         await repository.CommitAsync(ct);
     }
 
@@ -362,7 +365,6 @@ public class RepositoryTokenStore<TToken> : ITokenStore<TToken>
                     return false;
                 }
                 marker = new() {
-                    Name       = family,
                     Family     = family,
                     FamilyKey  = family,
                     Provider   = TokenTypes.Family,

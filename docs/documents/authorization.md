@@ -116,8 +116,15 @@ Issuer configuration is accepted only as an absolute HTTPS URI with an authority
 userinfo, query, fragment, or a non-root trailing slash. The value is preserved verbatim as the
 metadata `issuer`, token `iss`, and prefix of advertised protocol endpoints. OIDC and OAuth routes
 share `DiscoveryHandler<TScope, TSecurity>` and its `IDiscoveryAdvisor` pipeline. The document
-advertises host-wide capabilities rather than per-client permissions. `scopes_supported` lists
-stored scope names and is omitted when none exist. `jwks_uri` targets the issuer-derived JWKS route.
+advertises host-wide capabilities rather than per-client permissions. The controller convention
+and endpoint metadata use the same installed request-handler registrations. Grant advisors and
+configured response types report server selections, not a promise that a particular client or
+request can use them. Client metadata (`GrantTypes`, `ResponseTypes`, and `Scope`), endpoint
+permissions, feature policy, and usable key material still govern effective admission.
+`scopes_supported` lists stored scope names and is omitted when none exist. `jwks_uri` targets
+the issuer-derived JWKS route. Without the authorize handler, OAuth metadata still publishes
+but has empty response types and modes and omits browser authorization fields. OIDC metadata
+is not mapped in that profile.
 
 ## Interaction redirect
 
@@ -166,7 +173,7 @@ endpoints below are the ones the code implements:
 | `UseJwtBearerGrant()` | `urn:ietf:params:oauth:grant-type:jwt-bearer` (RFC 7523 §3.1; needs a trusted issuer) | `JwtBearerGrantFeature<TApp, TToken>` |
 | `UseResourceOwnerPasswordFlow()` | Historical `password` token grant; requires an `IResourceOwnerPasswordValidator` | `ResourceOwnerPasswordFlowFeature`; advertises `password` |
 | `UseJwtSecuredAuthorizationRequests()` | By-value Request Object reader, validation and registration advisors; adds no endpoint | `JwtSecuredAuthorizationRequestsFeature`; advertises request support and configured/usable algorithms |
-| `UsePushedAuthorizationRequests()` | `/Connect/Par`, handle redemption and registration advisors; adds `TokenFeature`, not JAR | `PushedAuthorizationRequestsFeature`; advertises PAR endpoint, URI support and required policy |
+| `UsePushedAuthorizationRequests()` | `/Connect/Par`, handle redemption and registration advisors; adds `TokenFeature`, not an authorize endpoint or JAR | `PushedAuthorizationRequestsFeature`; advertises effective PAR endpoint and policy when authorize is installed |
 | `UseSessionManagement()` | `/Connect/CheckSession`, OP state store and `session_state` advisor | `SessionManagementFeature`; advertises `check_session_iframe` |
 | `UseRichAuthorizationRequests()` | `authorization_details` at `/Connect/Authorize` (RFC 9396 §6; ignored when the feature is absent) | `RichAuthorizationRequestsFeature<TApp>`                              |
 | `UseResourceIndicators()`    | `resource` at `/Connect/Authorize` and `/Connect/Token` (RFC 8707 §§2-2.2; ignored when the feature is absent) | `ResourceIndicatorsFeature<TApp>`                                       |
@@ -186,9 +193,6 @@ Implicit, hybrid, and `none` are explicit historical options. Their features ame
 install `UseAuthorizationCodeFlow()` for the shared authorize/interaction handlers. Discovery reads
 the final host-wide `AllowedResponseTypes`/`AllowedResponseModes`; client metadata still restricts
 admission. JAR, PAR, and session management are independently installed capabilities, not grants.
-Sources: `Features/{ImplicitFlowFeature,HybridFlowFeature,NoneFlowFeature}.cs`,
-`SchemataAuthorizationBuilder.cs`, `Handlers/DiscoveryHandler.cs`, and the corresponding
-`AdviceDiscovery{ImplicitGrant,RequestObject,Par,SessionManagement}.cs` in Authorization.Foundation.
 
 ### Historical security profiles
 
@@ -225,10 +229,6 @@ that accepts the resulting risk.
 | `RelaxNonce()` | Stops requiring a `nonce` on front-channel `id_token` responses. A nonce supplied by the client still reaches ID-token issuance. |
 | `RelaxResponseModeSafety()` | Removes the advisor's ban on `query` for token-bearing responses. Server and client response-type admission and the allowed-mode check still apply. |
 | `RelaxRefreshTokenRotation()` | Stops automatically redeeming the presented refresh token on exchange. Grant expiry and family checks still apply; for public clients, preserve rotation or sender constraint under RFC 9700 §2.2.2. |
-
-Sources: `Authentication/{CodeFlowOptions,RefreshTokenFlowOptions}.cs`,
-`Advisors/AdviceAuthorize{Pkce,Nonce,ResponseMode}.cs`, `Advisors/AdviceCodeExchangePkce.cs`,
-and `Handlers/{AuthorizationCodeHandler,RefreshTokenHandler}.cs`.
 
 At `/Connect/Authorize`, omitted `response_mode` defaults to `query` for `code` and `none`, and to
 `fragment` for `token`, `id_token`, and every hybrid combination, per
@@ -303,21 +303,31 @@ encryption key. Decryption accepts current and retained issuer keys, then passes
 through the existing signature and claim validation. JWE authentication, algorithm, and inner-signature
 failures return `invalid_request_object`.
 
-`UseExternalRequestObjects()` enables retrieval through `IExternalRequestObjectResolver` and uses
-`ExternalRequestObjectOptions.Timeout`, `MaximumBodyBytes`, and `CacheLifetime` as retrieval bounds.
-Register every permitted value in the application's `request_uris` metadata. Resolution compares the
-complete request URI with that registration using an ordinal exact match and permits absolute HTTPS
-URIs only. Redirect responses and non-success responses fail retrieval. Cached bodies are keyed by the
-application metadata `Timestamp` and complete URI, so changing either selects a different entry.
+[RFC 9101 signed JAR](https://www.rfc-editor.org/rfc/rfc9101.html#section-4) is distinct from the
+OIDC-compatible unsigned option. The reader accepts `alg=none` only at the authorization
+endpoint, for an object carrying `openid`, when `none` is in the configured algorithm set,
+no global or client signing requirement applies, and any registered signing algorithm allows
+`none`. PAR submission does not accept unsigned objects. Set `JwtSecuredAuthorizationRequestsOptions.RequireForAllClients` for mandatory signed objects.
 
-A request URI fragment can carry the bare base64url-encoded SHA-256 hash of the retrieved bytes. The
-resolver rejects malformed commitments, unsupported fragment formats, and content mismatches. Retrieved
-content enters the same `RequestObjectReader` as a by-value object. Discovery sets
-`request_uri_parameter_supported` and `require_request_uri_registration` when the resolver is enabled.
-The `urn:ietf:params:oauth:request_uri:*` PAR branch runs before external resolution, retains its normal
-redemption and replay behavior, and never requires external registration. [RFC 9101 §§5.2 and 6](https://www.rfc-editor.org/rfc/rfc9101.html#section-5.2)
-defines by-reference retrieval and nested-object validation; [OIDC Dynamic Client Registration §2](https://openid.net/specs/openid-connect-registration-1_0.html#ClientMetadata)
-defines the registration metadata and SHA-256 fragment convention.
+`UseExternalRequestObjects()` supplies `IExternalRequestObjectResolver`. Install both the
+authorize endpoint and `UseJwtSecuredAuthorizationRequests()` for the built-in retrieval and
+request-object pipeline. `ExternalRequestObjectOptions.Timeout`, `MaximumResponseBytes`
+(default 64 KiB; `null` disables the byte limit), and `CacheLifetime` configure retrieval.
+The default resolver compares the complete original URI with the client’s `request_uris`
+using an ordinal exact match. It accepts absolute HTTPS URIs by default and HTTP only when
+`AllowHttpUris` is selected. Redirects and non-success responses fail retrieval. Cached
+bodies are scoped by client, metadata `Timestamp`, and complete URI.
+
+An optional fragment must be the canonical, unpadded base64url encoding of the retrieved
+body’s 32-byte SHA-256 digest. The server strips the fragment from the fetch, rejects an
+invalid commitment or mismatched body, and passes the result to the same request-object reader.
+The URI prefix for a local PAR handle bypasses external retrieval and exact URI registration.
+When PAR is mandatory globally or for the client, an external URI cannot substitute for
+a PAR handle. Discovery reports `request_uri_parameter_supported=false` without local PAR
+or effective external retrieval; either can make it true. Registered external retrieval
+sets `require_request_uri_registration`; that restriction does not apply to server-issued
+PAR handles. With global mandatory PAR, discovery reports direct `request` support as false
+when the request-object advisor is active and does not advertise external registration.
 
 `RequestObjectReader` validates optional `exp` and `nbf` NumericDate claims before merging request
 parameters. The check applies to signed objects and to unsigned objects permitted by the signing
@@ -518,18 +528,19 @@ feature authors; application code registers jobs through `WithJob<T>()`. The job
 `ITokenStore<TToken>.PruneAsync`, and the store owns its clock. This needs
 `SchemataSchedulingFeature` and a registered token repository.
 
-`UseBackChannelLogout()` registers `BackChannelLogoutFeature`, which wires
-`BackChannelLogoutService<TApp>` as the `ILogoutNotifier`, an `HttpClient`, and a transient
-`BackChannelLogoutJob`. The service snapshots the recipient facts (notification URI, audience,
-subject, session, and the client's registered `id_token_signed_response_alg`) into the job
-variables, one job per relying party. At execution time the job builds the logout token and signs
-it through `TokenService.BeginSigningAsync`, so the registered ID-token algorithm becomes the
-logout token's JWS `alg` when the issuer holds a valid signing row serving it; an algorithm with no
-serving row throws. The token gets a two-minute lifetime measured from the execution clock and is POSTed
-form-urlencoded as `logout_token`.
-Missing facts, signing failure, a non-success response, or a non-cancellation transport failure
-throws and Scheduling records the execution as failed. Cancellation, including HTTP timeout,
-leaves the execution running for re-dispatch. The job has no cron schedule.
+`UseBackChannelLogout()` installs the built-in signed-only notifier and on-demand
+`BackChannelLogoutJob<TSecurity>`. Combine it with Scheduling (`IScheduler`) and the
+[logout flow](#protocol-requirement-matrix). Without Scheduling, the notifier skips delivery
+and discovery omits both back-channel support fields. Clients configured for encrypted ID
+tokens are skipped by the built-in notifier; register a custom `ILogoutNotifier` to deliver
+encrypted Logout Tokens where required.
+
+The notifier snapshots the recipient URI, audience, subject, session and registered ID-token
+signing algorithm. It submits one job per relying party. A rejected submission causes an HTTP
+500 `server_error` without the RP redirect. An accepted submission can precede RP receipt; the
+logout response is not a delivery acknowledgment. The job signs a short-lived `logout+jwt`
+at execution time and POSTs it form-urlencoded as `logout_token`. Non-success delivery is a
+job failure, separate from logout submission.
 
 ## Identity bridge
 
@@ -662,7 +673,10 @@ IP redirects retain their existing rules. Native shared secrets identify clients
 confidential identity. `AllowHttpLogoutUris` permits HTTP logout targets only for confidential
 clients; front-channel targets must also share scheme, host, and port with a registered redirect.
 Native post-logout callbacks may use alternate schemes. Public registration JWKS reject private
-and symmetric key material on write and readback.
+and symmetric key material on write and readback. `client_uri`, `logo_uri`, `policy_uri`,
+and `tos_uri`, including localized variants, must be well-formed absolute HTTP or HTTPS URLs
+with a host. Registration checks syntax without fetching those display URLs. Key retrieval
+and authorization callbacks each have a separate policy.
 
 `UseDemonstratingProofOfPossession()` installs DPoP. `DPopOptions` configures asymmetric signing
 algorithms, the proof time window (30 seconds), the nonce lifetime (5 minutes), and the
@@ -687,7 +701,11 @@ Register an `IResourceAuthenticationRequirementProvider` when resources require 
 recent sign-in. After token validation, the resource handler compares the token's `acr` and
 `auth_time` against the provider policy. On a `401 insufficient_user_authentication` challenge,
 carry the supplied `acr_values` and `max_age` to `/Connect/Authorize`; the authorize stage can
-require fresh authentication and approval checks the resulting event. `UseClaimsParameter()`
+require fresh authentication and approval checks the resulting event. The authorize policy
+evaluates each nonblank requested resource, or falls back to the configured default resource
+then the issuer. The tightest maximum age applies; nonempty acceptable ACR sets are intersected
+by ordinal equality. An empty intersection returns `unmet_authentication_requirements`.
+`UseClaimsParameter()`
 activates a separate extension for OIDC `claims` requests; the resource step-up provider does not
 need it. See [RFC 9470 §§3–6](https://www.rfc-editor.org/rfc/rfc9470.html#section-3).
 
@@ -725,7 +743,7 @@ configured gRPC API does not supply a gRPC `/Connect` endpoint or HTTP challenge
 | Key selection during rotation ([RFC 7517 §4.5](https://www.rfc-editor.org/rfc/rfc7517.html#section-4.5)) | **Application responsibility**. Use distinct `kid` values for different keys and coordinate rotation with relying-party cache lifetimes. | **Not applicable** |
 | Framing and CORS ([RFC 9700 §§2.6, 4.16](https://www.rfc-editor.org/rfc/rfc9700.html#section-4.16)) | **Enforced** defaults on Connect MVC pages: `X-Frame-Options: DENY` and `frame-ancestors 'none'`. The check-session iframe overrides those headers intentionally. **Application responsibility**: application pages, overrides and cross-origin request policy, including keeping the authorize endpoint out of CORS. | **Not applicable** |
 | OP session management ([OIDC Session Management §3](https://openid.net/specs/openid-connect-session-1_0.html#ChangeNotification)) | **Enforced** when installed and OP state is available: emit `session_state` and validate iframe messages against registered origins. **Application responsibility**: embed and validate messages, and account for browser storage policy. | **Not applicable** |
-| Logout ([RP-Initiated Logout §§2–3](https://openid.net/specs/openid-connect-rpinitiated-1_0.html#RPLogout), [Front-Channel Logout §2](https://openid.net/specs/openid-connect-frontchannel-1_0.html#OPLogout), [Back-Channel Logout §2.4](https://openid.net/specs/openid-connect-backchannel-1_0.html#LogoutToken)) | **Enforced** for installed capabilities: exact registered redirect, session invalidation before notification dispatch, paired `iss`/`sid` in front-channel requests when a SID is available, and signed `logout+jwt` back-channel messages. **Partial** for hints: the server does not decrypt ID tokens encrypted to an RP-only key. | **Not applicable** |
+| Logout ([RP-Initiated Logout §§2–3](https://openid.net/specs/openid-connect-rpinitiated-1_0.html#RPLogout), [Front-Channel Logout §2](https://openid.net/specs/openid-connect-frontchannel-1_0.html#OPLogout), [Back-Channel Logout §2.4](https://openid.net/specs/openid-connect-backchannel-1_0.html#LogoutToken)) | **Enforced** for installed capabilities: exact registered redirect, session invalidation before notification dispatch, paired `iss`/`sid` in front-channel requests when a SID is available, and signed `logout+jwt` messages when Scheduling is configured. **Partial** for encrypted clients: the built-in notifier is signed-only and the server does not decrypt hints encrypted to an RP-only key. | **Not applicable** |
 
 Source owners: `Binding/OAuth{FormBinder,QueryBinder,BinderHelpers}.cs`, `Controllers/ConnectController*.cs`,
 `Filters/{OAuthExceptionFilter,NoCacheResponseAttribute,CheckSessionFrameAttribute}.cs`,
@@ -746,6 +764,23 @@ request, so subsequent issuance in the same request cannot resurrect the cleared
 Token-endpoint grants keep their validated lineage from the request properties; the session
 service is only consulted at the interactive login callback.
 
+## Profile-specific interoperability evidence
+
+The following entries identify in-repository assertions, not certification or results from
+independent clients. Real-browser and external RP conformance have not been verified.
+
+| Profile | In-repository scenario | Application responsibility and verification limit |
+| --- | --- | --- |
+| Public Code + PKCE | `BrowserProfileHostShould` checks S256 metadata, missing-PKCE denial, query and `form_post` code callbacks, origin headers, and a DPoP nonce retry. `DcrNoneClientFlowShould` checks public code exchange and refresh without a secret. | Register the redirect, supply login and consent, and validate issuer, state, nonce and tokens. See the [browser recipe](../cookbook/oidc-server.md#browser-verification-scope) for the pending browser checks. |
+| Confidential clients | `ClientAssertionEndpointHttpFlowShould` checks configured assertion methods and rejects method and algorithm mismatches. | Protect client credentials and select the authentication method and verification material for each registration. Independent confidential-client interoperability was not exercised. |
+| Dynamic registration and management | `RegisterManagementAuthShould` checks bearer parsing and authenticated read; `RegisterReplaceFlowShould` exercises management updates. | Install the desired methods and supply admission and initial-token validation as applicable. No external registration client was exercised. |
+| JAR and PAR | `ExternalRequestUriFlowShould` checks registered retrieval, malformed commitments and body limits; `ParDpopCompositionShould` checks PAR binding and redemption. | Configure algorithms, keys, registered URIs, and fetch policy. A PAR handle is not external request-object support. |
+| Issuer metadata | `EndpointActivationShould` compares mapped routes and discovery fields; `IssuerPathDiscoveryShould` checks issuer-path metadata and JWKS. | Publish exact issuer URLs and usable signing keys. Metadata assertions are not proof of client acceptance. |
+| Sender constraints and step-up | `BrowserProfileHostShould` checks a token nonce challenge; `ParDpopCompositionShould` checks a bound PAR proof. | Maintain key continuity and shared atomic replay state; supply resource authentication requirements and an authentication context provider for step-up. No browser-side DPoP proof was observed. |
+| Sessions and logout | `LogoutHttpShould` checks session binding, missing or rejected Scheduling submission, and queued delivery using an in-repo receiver. | Implement the OP interaction and RP validation. Iframe, cookie, form submission and external RP receipt have not been verified. |
+| Explicit historical choices | `HistoricalBrowserFlowShould` covers registered implicit, hybrid and `none` responses, validated redirect errors, and the response-mode safety opt-out. | Historical availability does not change RFC 9700 or RFC 10017. The password grant and each `Relax*` setting remain explicit choices. |
+| CIBA | Deferred; no CIBA endpoint or interoperability evidence. | Device authorization and back-channel logout are different contracts. |
+
 ## Caveats
 
 - Token cleanup needs `SchemataSchedulingFeature` and a registered token repository.
@@ -759,3 +794,4 @@ service is only consulted at the interactive login callback.
 - [OIDC Server cookbook](../cookbook/oidc-server.md) — seed a client and drive the code + PKCE flow
 - [Identity](identity.md) — the user store the bridge reads
 - [Authorization guide](../guides/authorization.md) for a confidential client and a protected resource
+- [Transport surfaces](transport-surfaces.md#http-protocol-surfaces) for HTTP protocol ownership.

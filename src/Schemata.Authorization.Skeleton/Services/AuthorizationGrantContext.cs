@@ -22,7 +22,7 @@ public sealed class AuthorizationGrantContext
     /// <summary>Trusted source that established or continued the context (normally the server-selected grant type).</summary>
     public string? Source { get; set; }
 
-    /// <summary>Effective scope of this continuation; narrowing updates descendants only.</summary>
+    /// <summary>The scope of this credential, including the original scope ceiling on a refresh token.</summary>
     public string? Scope { get; set; }
 
     /// <summary>Optional OP session association.</summary>

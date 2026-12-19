@@ -58,15 +58,9 @@ public sealed class ResourceOwnerPasswordHandler<TApp>(
             Proof = proof,
         };
 
-        switch (await Advisor.For<ITokenRequestAdvisor<TApp>>().RunAsync(context, tokenContext, ct)) {
-            case AdviseResult.Continue:
-                break;
-            case AdviseResult.Handle when tokenContext.Result is { } granted:
-                GrantCredentials.Attach(granted, tokenContext.Binding, null);
-                return granted;
-            case AdviseResult.Block:
-            default:
-                throw new OAuthException(OAuthErrors.InvalidClient, AuthorizationResources.INVALID_CLIENT_CREDENTIALS);
+        var decision = await Advisor.For<ITokenRequestAdvisor<TApp>>().RunAsync(context, tokenContext, ct);
+        if (decision != AdviseResult.Continue && (decision != AdviseResult.Handle || tokenContext.Result is null)) {
+            throw new OAuthException(OAuthErrors.InvalidClient, AuthorizationResources.INVALID_CLIENT_CREDENTIALS);
         }
 
         var validator = services.GetService<IResourceOwnerPasswordValidator>();
@@ -78,6 +72,11 @@ public sealed class ResourceOwnerPasswordHandler<TApp>(
         if (principal?.Identity is not ClaimsIdentity source
          || string.IsNullOrWhiteSpace(principal.FindFirst(IdentityClaims.Subject)?.Value)) {
             throw new OAuthException(OAuthErrors.InvalidGrant, AuthorizationResources.INVALID_GRANT);
+        }
+
+        if (decision == AdviseResult.Handle && tokenContext.Result is { } granted) {
+            GrantCredentials.Attach(granted, tokenContext.Binding, null);
+            return granted;
         }
 
         var claims = principal.Claims.ToList();

@@ -113,6 +113,7 @@ public class AuthorizationDetailsEchoShould
         await service.IssueAsync(principal, new Dictionary<string, string?> {
             [Properties.ResponseType]        = ResponseTypes.Code,
             [Properties.RedirectUri]         = "https://client.example/callback",
+            [Properties.ResponseMode]        = ResponseModes.Query,
             [Properties.Scope]               = Scopes.OpenId,
             [Properties.AuthorizationDetails] = Grant,
         }, AuthorizationSignInResponseKind.Callback);

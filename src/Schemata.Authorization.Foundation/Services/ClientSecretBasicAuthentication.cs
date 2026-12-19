@@ -67,27 +67,32 @@ public sealed class ClientSecretBasicAuthentication<TApp, TSecurity>(
         try {
             decoded = Encoding.UTF8.GetString(Convert.FromBase64String(header[(Schemes.Basic + " ").Length..].Trim()));
         } catch (FormatException) {
-            throw new OAuthException(OAuthErrors.InvalidClient, AuthorizationResources.INVALID_CLIENT_CREDENTIALS);
+            throw new OAuthException(OAuthErrors.InvalidClient, AuthorizationResources.INVALID_CLIENT_CREDENTIALS,
+                code: (int)HttpStatusCode.Unauthorized);
         }
 
         var colon = decoded.IndexOf(':');
         if (colon < 0) {
-            throw new OAuthException(OAuthErrors.InvalidClient, AuthorizationResources.INVALID_CLIENT_CREDENTIALS);
+            throw new OAuthException(OAuthErrors.InvalidClient, AuthorizationResources.INVALID_CLIENT_CREDENTIALS,
+                code: (int)HttpStatusCode.Unauthorized);
         }
 
         var id     = WebUtility.UrlDecode(decoded[..colon]);
         var secret = WebUtility.UrlDecode(decoded[(colon + 1)..]);
 
         if (string.IsNullOrWhiteSpace(id)) {
-            throw new OAuthException(OAuthErrors.InvalidClient, SchemataResources.NOT_EMPTY, new Dictionary<string, string?> { ["value"] = Parameters.ClientId });
+            throw new OAuthException(OAuthErrors.InvalidClient, SchemataResources.NOT_EMPTY,
+                new Dictionary<string, string?> { ["value"] = Parameters.ClientId }, (int)HttpStatusCode.Unauthorized);
         }
 
         var app = await apps.FindByClientIdAsync(id, ct);
         if (app is null) {
-            throw new OAuthException(OAuthErrors.InvalidClient, AuthorizationResources.INVALID_CLIENT_CREDENTIALS);
+            throw new OAuthException(OAuthErrors.InvalidClient, AuthorizationResources.INVALID_CLIENT_CREDENTIALS,
+                code: (int)HttpStatusCode.Unauthorized);
         }
 
-        await ClientSecretValidator.ValidateAsync(securities, verifier, app, secret, ct);
+        await ClientSecretValidator.ValidateAsync(securities, verifier, app, secret, ct,
+            failureCode: (int)HttpStatusCode.Unauthorized);
 
         return app;
     }

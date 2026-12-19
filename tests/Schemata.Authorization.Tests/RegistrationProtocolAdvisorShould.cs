@@ -7,6 +7,7 @@ using Schemata.Authorization.Foundation.Advisors;
 using Schemata.Authorization.Foundation.Authentication;
 using Schemata.Authorization.Skeleton.Entities;
 using Schemata.Authorization.Skeleton.Models;
+using Schemata.Security.Skeleton.Entities;
 using Xunit;
 using static Schemata.Authorization.Skeleton.AuthorizationConstants;
 
@@ -32,7 +33,8 @@ public class RegistrationProtocolAdvisorShould
     public async Task Shared_Mapper_Preserves_Validated_Jar_Metadata() {
         var options = new JwtSecuredAuthorizationRequestsOptions();
         options.SigningAlgorithms.Add(SigningAlgorithms.RsaSha256);
-        var advisor = new AdviceRegistrationJwtSecuredAuthorizationRequests<SchemataApplication>(Options.Create(options));
+        var advisor = new AdviceRegistrationJwtSecuredAuthorizationRequests<SchemataApplication, SchemataSecurity>(
+            Options.Create(options), RequestObjectMetadataShould.CreateDecrypter(options));
         var application = new SchemataApplication();
         var response = new RegistrationResponse();
         var ctx = new AdviceContext(new ServiceCollection().BuildServiceProvider());
@@ -58,8 +60,9 @@ public class RegistrationProtocolAdvisorShould
 
     [Fact]
     public async Task Reject_Unsupported_Jwt_Request_Metadata_Through_The_Protocol_Advisor() {
-        var advisor = new AdviceRegistrationJwtSecuredAuthorizationRequests<SchemataApplication>(
-            Options.Create(new JwtSecuredAuthorizationRequestsOptions()));
+        var options = new JwtSecuredAuthorizationRequestsOptions();
+        var advisor = new AdviceRegistrationJwtSecuredAuthorizationRequests<SchemataApplication, SchemataSecurity>(
+            Options.Create(options), RequestObjectMetadataShould.CreateDecrypter(options));
         var ctx = new AdviceContext(new ServiceCollection().BuildServiceProvider());
 
         var exception = await Assert.ThrowsAsync<OAuthException>(() => advisor.AdviseAsync(

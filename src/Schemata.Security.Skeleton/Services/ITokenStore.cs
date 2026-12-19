@@ -47,7 +47,7 @@ public interface ITokenStore<TToken> where TToken : SchemataToken, new()
     /// <summary>Stores <paramref name="value" /> under (parent, provider, key), creating the row when absent.</summary>
     Task SetAsync(string? parent, string provider, string key, string? value, TimeSpan? ttl, CancellationToken ct = default);
 
-    /// <summary>Removes the slot row under (parent, provider, key), when present.</summary>
+    /// <summary>Removes the slot under (parent, provider, key). Absence is idempotent; a rejected removal fails.</summary>
     Task RemoveAsync(string? parent, string provider, string key, CancellationToken ct = default);
 
     /// <summary>Finds a token by its opaque reference identifier; only the reference persists for opaque tokens.</summary>

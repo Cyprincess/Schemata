@@ -41,9 +41,7 @@ public class CustomAuthorizationEntitiesShould
     [Fact]
     public void Close_The_Graph_On_The_Host_Entities_And_The_Security_Token() {
         var builder = WebApplication.CreateBuilder();
-        SchemataOptions? options = null;
         builder.UseSchemata(schema => {
-            options = schema.Options;
             schema.UseSecurity<MySecurity, MyToken>()
                   .UseAuthorization<MyApplication, MyGrant, MyScope, MyMapping>(o => o.Issuer = "https://as.example")
                   .UsePairwiseSubjects();
@@ -63,18 +61,12 @@ public class CustomAuthorizationEntitiesShould
                                     && d.ImplementationType == typeof(ClientSecretBasicAuthentication<MyApplication, MySecurity>));
         Assert.Contains(services, d => d.ServiceType == typeof(PairwiseSubjectTranslator<MyApplication, MyMapping>));
         Assert.DoesNotContain(services, d => d.ServiceType == typeof(PairwiseSubjectTranslator<SchemataApplication, SchemataSubjectMapping>));
-        Assert.NotNull(options);
-        Assert.True(options.HasFeature(typeof(SchemataAuthorizationFeature<MyApplication, MyGrant, MyScope, MyMapping, MySecurity, MyToken>)));
-        Assert.False(options.HasFeature(
-            typeof(SchemataAuthorizationFeature<SchemataApplication, SchemataAuthorization, SchemataScope, SchemataSubjectMapping, SchemataSecurity, SchemataToken>)));
     }
 
     [Fact]
     public void Close_The_Graph_When_UseAuthorization_Precedes_UseSecurity() {
         var builder = WebApplication.CreateBuilder();
-        SchemataOptions? options = null;
         builder.UseSchemata(schema => {
-            options = schema.Options;
             schema.UseAuthorization<MyApplication, MyGrant, MyScope, MyMapping>(o => {
                       o.Issuer         = "https://as.example";
                       o.InteractionUri = "https://as.example/interact";
@@ -83,14 +75,6 @@ public class CustomAuthorizationEntitiesShould
                   .UsePairwiseSubjects();
             schema.UseSecurity<MySecurity, MyToken>();
         });
-
-        using var app = builder.Build();
-        var capabilities = app.Services.GetRequiredService<AuthorizationCapabilityRegistry>();
-        Assert.True(capabilities.Has(AuthorizationCapabilities.Authorize));
-        Assert.True(capabilities.Has(AuthorizationCapabilities.Token));
-        Assert.True(capabilities.Has(AuthorizationCapabilities.Interact));
-        Assert.NotNull(options);
-        Assert.True(options.HasFeature(typeof(SchemataAuthorizationFeature<MyApplication, MyGrant, MyScope, MyMapping, MySecurity, MyToken>)));
 
         Assert.Contains(builder.Services, d => d.ServiceType == typeof(IResourceMutation<MyApplication>)
                                             && d.ImplementationType == typeof(ApplicationResourceMutation<MyApplication, MyGrant, MyMapping, MySecurity, MyToken>));
@@ -217,7 +201,9 @@ public class CustomAuthorizationEntitiesShould
 
     [Fact]
     public async Task Persist_Pairwise_Subjects_Through_The_Host_Mapping_Entity() {
-        var application = new MyApplication { ClientId = "client-1", CanonicalName = "applications/client-1" };
+        var application = new MyApplication {
+            ClientId = "client-1", CanonicalName = "applications/client-1", SectorIdentifierUri = "https://rp.example",
+        };
         var rows        = new List<MyMapping>();
         var mappings    = Repository<MyMapping>();
         mappings.Setup(r => r.FirstOrDefaultAsync(

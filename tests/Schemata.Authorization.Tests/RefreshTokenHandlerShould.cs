@@ -197,17 +197,18 @@ public class RefreshTokenHandlerShould
     }
 
     [Fact]
-    public async Task Downgrade_An_Oidc_Branch_When_Openid_Is_Dropped_Without_Allowing_Reupgrade() {
+    public async Task Keep_The_Refresh_Grant_While_Requesting_A_Strict_Access_Scope_Subset() {
         var f = await CreateFixture("openid profile");
         var advice = new AdviceContext(f.Sp);
         var result = await f.Handler.HandleAsync(CreateRequest("profile"), null, null,advice,  CancellationToken.None);
 
         var grant = AuthorizationGrantContexts.Deserialize(result.Properties![Properties.GrantContext]);
-        Assert.Equal(GrantProfiles.OAuth, grant!.Profile);
-        f.RefreshToken.GrantContext = result.Properties[Properties.GrantContext];
-        Assert.Equal("profile", grant.Scope);
-        await Assert.ThrowsAsync<OAuthException>(() => f.Handler.HandleAsync(
-            CreateRequest("openid profile"), null, null,advice,  CancellationToken.None));
+        Assert.Equal("profile", result.Properties[Properties.Scope]);
+        Assert.Equal(GrantProfiles.OpenIdConnect, grant!.Profile);
+        Assert.Equal("openid profile", grant.Scope);
+        var error = await Assert.ThrowsAsync<OAuthException>(() => f.Handler.HandleAsync(
+            CreateRequest("openid profile email"), null, null, advice, CancellationToken.None));
+        Assert.Equal(OAuthErrors.InvalidScope, error.Status);
     }
 
     #region Nested type: Fixture

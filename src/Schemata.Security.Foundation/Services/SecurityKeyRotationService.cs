@@ -1,6 +1,10 @@
+#nullable enable
+
 using System;
+using System.Collections.Generic;
 using System.Data;
 using System.Linq;
+using System.Security.Cryptography;
 using System.Threading;
 using System.Threading.Tasks;
 using Microsoft.Extensions.DependencyInjection;
@@ -26,21 +30,26 @@ public sealed class SecurityKeyRotationService<TSecurity>(
 {
     private readonly TimeProvider _time = time ?? TimeProvider.System;
 
-    /// <summary>Publishes a staged credential before switching the active row in one serializable transaction.</summary>
+    /// <summary>Stages a usable credential, then activates it and retires older rows in one serializable transaction.</summary>
     /// <param name="parent">Canonical parent owning the key slot.</param>
     /// <param name="usage">Purpose whose active credential rotates.</param>
     /// <param name="algorithm">Stored algorithm requested from the generator.</param>
     /// <param name="ct">Cancellation token.</param>
     /// <returns>The activated credential.</returns>
-    /// <exception cref="AbortedException">The active row changed after its concurrency stamp was captured.</exception>
+    /// <exception cref="AbortedException">The active slot changed after its concurrency stamps were captured.</exception>
+    /// <exception cref="InvalidOperationException">The generator did not supply a usable credential with a distinct key id.</exception>
     public async Task<TSecurity> RotateAsync(string parent, string usage, string algorithm, CancellationToken ct) {
         ArgumentException.ThrowIfNullOrWhiteSpace(parent);
         ArgumentException.ThrowIfNullOrWhiteSpace(usage);
         ArgumentException.ThrowIfNullOrWhiteSpace(algorithm);
 
-        var previous = await FindActiveAsync(parent, usage, algorithm, ct);
-        var previousUid = previous?.Uid;
-        var previousTimestamp = previous?.Timestamp;
+        var previous = new Dictionary<Guid, Guid>();
+        await foreach (var row in securities.ListByParentAsync(parent, usage: usage, status: SecurityConstants.Statuses.Valid, ct: ct)) {
+            if (string.Equals(row.Algorithm, algorithm, StringComparison.Ordinal)) {
+                previous.Add(row.Uid, row.Timestamp);
+            }
+        }
+
         var generated = await generator.GenerateAsync(new(parent, usage, algorithm), ct)
                      ?? throw new InvalidOperationException("The security key generator returned no credential.");
         generated.Parent = parent;
@@ -49,11 +58,18 @@ public sealed class SecurityKeyRotationService<TSecurity>(
         generated.Status = SecurityConstants.Statuses.Staged;
         generated.ActivationTime = null;
         generated.RetirementTime = null;
+        ValidateMaterial(generated, usage, algorithm);
+        await foreach (var row in securities.ListByParentAsync(parent, usage: usage, ct: ct)) {
+            if (string.Equals(row.Kid, generated.Kid, StringComparison.Ordinal)) {
+                throw new InvalidOperationException("The generated key id already exists for this purpose.");
+            }
+        }
+
         var staged = await securities.CreateAsync(generated, ct)
                   ?? throw new InvalidOperationException("The staged security key was not created.");
 
         try {
-            return await ActivateStagedAsync(parent, usage, algorithm, staged, previousUid, previousTimestamp, ct);
+            return await ActivateStagedAsync(parent, usage, algorithm, staged, previous, ct);
         } catch {
             await CleanupStagedAsync(staged);
             throw;
@@ -65,8 +81,7 @@ public sealed class SecurityKeyRotationService<TSecurity>(
         string usage,
         string algorithm,
         TSecurity staged,
-        Guid? previousUid,
-        Guid? previousTimestamp,
+        Dictionary<Guid, Guid> previous,
         CancellationToken ct
     ) {
         await using var repository = services.GetRequiredService<IRepository<TSecurity>>();
@@ -77,14 +92,21 @@ public sealed class SecurityKeyRotationService<TSecurity>(
             throw new InvalidOperationException("The staged security key is not available for activation.");
         }
 
-        var current = await repository.FirstOrDefaultAsync(query => query
-            .Where(row => row.Parent == parent
-                       && row.Usage == usage
-                       && row.Algorithm == algorithm
-                       && row.Status == SecurityConstants.Statuses.Valid)
-            .OrderByDescending(row => row.CreateTime)
-            .ThenBy(row => row.Key), ct);
-        if (current?.Uid != previousUid || current?.Timestamp != previousTimestamp) {
+        var current = new List<TSecurity>();
+        await foreach (var row in repository.ListAsync(query => query.Where(row => row.Parent == parent
+            && row.Usage == usage && row.Algorithm == algorithm && row.Status == SecurityConstants.Statuses.Valid), ct)) {
+            if (!previous.TryGetValue(row.Uid, out var timestamp) || row.Timestamp != timestamp) {
+                throw new AbortedException();
+            }
+
+            current.Add(row);
+        }
+        if (current.Count != previous.Count) {
+            throw new AbortedException();
+        }
+
+        if (await repository.AnyAsync(query => query.Where(row => row.Parent == parent && row.Usage == usage
+            && row.Kid == pending.Kid && row.Uid != pending.Uid && row.Status != SecurityConstants.Statuses.Staged), ct)) {
             throw new AbortedException();
         }
 
@@ -93,14 +115,10 @@ public sealed class SecurityKeyRotationService<TSecurity>(
         pending.ActivationTime = now;
         await RequireApplied(mutation.UpdateAsync(pending, transaction, Operations.Update, ct));
 
-        if (current is not null) {
-            if (previousTimestamp is { } timestamp) {
-                current.Timestamp = timestamp;
-            }
-
-            current.Status = SecurityConstants.Statuses.Retired;
-            current.RetirementTime = now;
-            await RequireApplied(mutation.UpdateAsync(current, transaction, Operations.Update, ct));
+        foreach (var row in current) {
+            row.Status = SecurityConstants.Statuses.Retired;
+            row.RetirementTime = now;
+            await RequireApplied(mutation.UpdateAsync(row, transaction, Operations.Update, ct));
         }
 
         await transaction.CommitAsync(ct);
@@ -120,15 +138,50 @@ public sealed class SecurityKeyRotationService<TSecurity>(
         }, ex => ex is AbortedException aborted && DatabaseErrorClassifier.IsTransientConflict(aborted), CancellationToken.None);
     }
 
-    private async Task<TSecurity?> FindActiveAsync(string parent, string usage, string algorithm, CancellationToken ct) {
-        await foreach (var row in securities.ListByParentAsync(
-                           parent, usage: usage, status: SecurityConstants.Statuses.Valid, ct: ct)) {
-            if (string.Equals(row.Algorithm, algorithm, StringComparison.Ordinal)) {
-                return row;
-            }
+    private static void ValidateMaterial(TSecurity generated, string usage, string algorithm) {
+        if (string.IsNullOrWhiteSpace(generated.Kid)) {
+            throw new InvalidOperationException("The generated key requires a key id.");
         }
 
-        return null;
+        try {
+            using var material = generated.ToInlineKeyMaterial();
+            switch (material?.Material) {
+                case SecurityKeyMaterial.RsaKey { Key: { KeySize: >= 2048 } rsa }:
+                    if (usage == SecurityConstants.Usages.Signing) {
+                        rsa.SignData("rotation"u8, HashAlgorithmName.SHA256, RSASignaturePadding.Pkcs1);
+                        return;
+                    }
+                    if (usage == SecurityConstants.Usages.Encryption) {
+                        var padding = RSAEncryptionPadding.OaepSHA1;
+                        rsa.Decrypt(rsa.Encrypt("rotation"u8, padding), padding);
+                        return;
+                    }
+                    break;
+                case SecurityKeyMaterial.EcKey { Key: var ec } when usage == SecurityConstants.Usages.Signing:
+                    var (curve, hash) = algorithm switch {
+                        SecurityConstants.Algorithms.P256 => (ECCurve.NamedCurves.nistP256, HashAlgorithmName.SHA256),
+                        SecurityConstants.Algorithms.P384 => (ECCurve.NamedCurves.nistP384, HashAlgorithmName.SHA384),
+                        SecurityConstants.Algorithms.P521 => (ECCurve.NamedCurves.nistP521, HashAlgorithmName.SHA512),
+                        _ => default,
+                    };
+                    if (hash != default && ec.ExportParameters(false).Curve.Oid.Value == curve.Oid.Value) {
+                        ec.SignData("rotation"u8, hash);
+                        return;
+                    }
+                    break;
+                case SecurityKeyMaterial.Symmetric { Key.Length: >= 32 } when usage == SecurityConstants.Usages.Signing && algorithm == "HS256":
+                case SecurityKeyMaterial.Symmetric { Key.Length: >= 48 } when usage == SecurityConstants.Usages.Signing && algorithm == "HS384":
+                case SecurityKeyMaterial.Symmetric { Key.Length: >= 64 } when usage == SecurityConstants.Usages.Signing && algorithm == "HS512":
+                case SecurityKeyMaterial.Symmetric { Key.Length: 16 } when usage == SecurityConstants.Usages.Encryption && algorithm == "A128KW":
+                case SecurityKeyMaterial.Symmetric { Key.Length: 24 } when usage == SecurityConstants.Usages.Encryption && algorithm == "A192KW":
+                case SecurityKeyMaterial.Symmetric { Key.Length: 32 } when usage == SecurityConstants.Usages.Encryption && algorithm == "A256KW":
+                    return;
+            }
+        } catch (Exception error) when (error is CryptographicException or NotSupportedException) {
+            throw new InvalidOperationException("The generated key cannot serve the requested slot.", error);
+        }
+
+        throw new InvalidOperationException("The generated key cannot serve the requested slot.");
     }
 
     private static async Task RequireApplied(Task<MutationResult> update) {

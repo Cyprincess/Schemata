@@ -70,8 +70,9 @@ public class AuthorizeCallbackFinalizationShould
         AuthorizeContext<SchemataApplication>                 authz
     ) {
         var ctx = new AdviceContext(new ServiceCollection().BuildServiceProvider());
-        return await Assert.ThrowsAsync<OAuthException>(
+        var error = await Assert.ThrowsAsync<OAuthException>(
             () => advisor.AdviseAsync(ctx, authz, CancellationToken.None));
+        return error.WithCallback(authz);
     }
 
 
@@ -178,22 +179,22 @@ public class AuthorizeCallbackFinalizationShould
     }
 
     [Fact]
-    public void WithCallback_Completes_An_Existing_Redirect_With_The_Validated_Mode() {
-        var authz = new AuthorizeContext<SchemataApplication> {
-            ResponseMode = ResponseModes.Fragment,
-            Request      = new() { RedirectUri = "https://localhost/callback", State = "the-state" },
-        };
-        var ex = new OAuthException(OAuthErrors.AccessDenied, "denied") {
+    public async Task Finalization_Uses_The_Validated_Facts_Even_If_A_Later_Advisor_Changes_The_Request() {
+        var (advisor, authz) = Advisor(App(ResponseTypes.Code), ResponseTypes.Code);
+        using var provider = new ServiceCollection().BuildServiceProvider();
+        await advisor.AdviseAsync(new AdviceContext(provider), authz);
+        authz.Request!.RedirectUri = "https://elsewhere.example/cb";
+        authz.Request.State = "mutated-state";
+
+        var result = new OAuthException(OAuthErrors.AccessDenied, "denied") {
             RedirectUri = "https://elsewhere.example/cb",
-            State       = "other",
-        };
+            State = "other",
+            ResponseMode = ResponseModes.Fragment,
+        }.WithCallback(authz);
 
-        var result = ex.WithCallback(authz);
-
-        Assert.Same(ex, result);
-        Assert.Equal("https://elsewhere.example/cb", result.RedirectUri);
-        Assert.Equal("other", result.State);
-        Assert.Equal(ResponseModes.Fragment, result.ResponseMode);
+        Assert.Equal("https://localhost/callback", result.RedirectUri);
+        Assert.Equal("the-state", result.State);
+        Assert.Equal(ResponseModes.Query, result.ResponseMode);
     }
 
     [Fact]

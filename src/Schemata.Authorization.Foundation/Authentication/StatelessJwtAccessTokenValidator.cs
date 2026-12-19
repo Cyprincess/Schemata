@@ -30,7 +30,7 @@ public sealed class StatelessJwtAccessTokenValidator<TApp, TSecurity, TToken>(
     public async Task<ValidatedAccessToken?> ValidateAsync(string token, string scheme, CancellationToken ct = default) {
         var verified = await issuer.ValidateSignedAccessTokenAsync(token, ct);
         if (verified.Principal is not { Identity: ClaimsIdentity identity } principal
-         || verified.Subject is not { } subject || verified.ClientId is not { } client
+         || verified.Subject is not { } issuedSubject || verified.ClientId is not { } client
          || scheme == Schemes.Dpop && verified.Thumbprint is null
          || principal.MatchAccessTokenAudience(options.Value) is not { } resource) {
             return null;
@@ -39,6 +39,7 @@ public sealed class StatelessJwtAccessTokenValidator<TApp, TSecurity, TToken>(
         var application = await applications.FindByClientIdAsync(client, ct);
         if (application?.CanonicalName is not { Length: > 0 } nonceScope) return null;
 
+        var subject = issuedSubject;
         if (subjects is not null) {
             var canonical = await subjects.ToCanonicalAsync(subject, principal, ct);
             if (string.IsNullOrWhiteSpace(canonical)
@@ -50,8 +51,9 @@ public sealed class StatelessJwtAccessTokenValidator<TApp, TSecurity, TToken>(
             return null;
         }
 
-        var claims = identity.Claims.Where(c => c.Type is not (IdentityClaims.Subject or Claims.PairwiseSubject))
-                             .Append(new(IdentityClaims.Subject, subject));
+        var claims = identity.Claims.Where(c => c.Type is not (IdentityClaims.Subject or Claims.PairwiseSubject or Claims.IssuedSubject))
+                             .Append(new(IdentityClaims.Subject, subject))
+                             .Append(new(Claims.IssuedSubject, issuedSubject));
         return new(new(new ClaimsIdentity(claims, scheme, IdentityClaims.Subject, IdentityClaims.Role)),
             resource, nonceScope, verified.Thumbprint);
     }

@@ -68,11 +68,7 @@ public sealed class AdviceAuthorizeResource<TApp> : IAuthorizeAdvisor<TApp>, IPu
                 continue;
             }
 
-            throw new OAuthException(OAuthErrors.InvalidTarget, AuthorizationResources.INVALID_TARGET) {
-                RedirectUri  = authz.Request.RedirectUri,
-                State        = authz.Request.State,
-                ResponseMode = authz.ResponseMode,
-            };
+            throw new OAuthException(OAuthErrors.InvalidTarget, AuthorizationResources.INVALID_TARGET);
         }
 
         return Task.FromResult(AdviseResult.Continue);

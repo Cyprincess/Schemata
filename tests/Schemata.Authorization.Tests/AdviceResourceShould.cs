@@ -80,8 +80,6 @@ public class AdviceResourceShould
             var ex = await Assert.ThrowsAsync<OAuthException>(() => advisor.AdviseAsync(ctx, authz));
 
             Assert.Equal(OAuthErrors.InvalidTarget, ex.Status);
-            Assert.Equal(TestRedirectUri, ex.RedirectUri);
-            Assert.Equal("xyz", ex.State);
         }
 
         [Fact]

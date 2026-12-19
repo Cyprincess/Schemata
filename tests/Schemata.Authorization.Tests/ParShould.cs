@@ -22,6 +22,7 @@ using Schemata.Authorization.Skeleton;
 using Schemata.Authorization.Skeleton.Advisors;
 using Schemata.Authorization.Skeleton.Contexts;
 using Schemata.Authorization.Skeleton.Entities;
+using Schemata.Authorization.Skeleton.Handlers;
 using Schemata.Authorization.Skeleton.Managers;
 using Schemata.Authorization.Skeleton.Models;
 using Schemata.Authorization.Skeleton.Services;
@@ -145,6 +146,23 @@ public class ParShould
         Assert.Equal(OAuthErrors.InvalidRequest, exception.Status);
     }
 
+    [Theory]
+    [InlineData(null)]
+    [InlineData("")]
+    public async Task Reject_Par_Handles_Without_A_Stored_Request_And_Do_Not_Redeem_Them(string? payload) {
+        var application = Application();
+        var token = Token(application, Now.AddMinutes(1));
+        token.Payload = payload;
+        var tokens = Tokens(token);
+        var advisor = Advisor(application, tokens);
+
+        var error = await Assert.ThrowsAsync<OAuthException>(() =>
+            advisor.AdviseAsync(new AdviceContext(Mock.Of<IServiceProvider>()), Context()));
+
+        Assert.Equal(OAuthErrors.InvalidRequestUri, error.Status);
+        tokens.Verify(store => store.TryRedeemAsync(token, It.IsAny<CancellationToken>()), Times.Never);
+    }
+
     [Fact]
     public async Task Reject_A_Non_Par_Request_Uri() {
         var app     = Application();
@@ -178,15 +196,17 @@ public class ParShould
               .ReturnsAsync((SchemataToken? token, CancellationToken _, Func<Schemata.Entity.Repository.IUnitOfWork, CancellationToken, Task>? _) => token!);
         var server = new SchemataAuthorizationOptions { Issuer = "https://issuer.example" };
         var options = new PushedAuthorizationRequestsOptions { Lifetime = TimeSpan.FromSeconds(90) };
+        var services = new ServiceCollection();
+        var apps = AddParAdmission(services, app, server);
         var handler = new ParHandler<SchemataApplication, SchemataToken>(
-            new Mock<IApplicationManager<SchemataApplication>>().Object,
+            apps,
             client.Object,
             tokens.Object,
             Options.Create(server),
             Options.Create(options),
             Options.Create(new JsonSerializerOptions()),
             new FakeTimeProvider(Now));
-        using var provider = new ServiceCollection().BuildServiceProvider();
+        using var provider = services.BuildServiceProvider();
         var advice  = new AdviceContext(provider);
         var request = new AuthorizeRequest {
             ClientId     = ClientId,
@@ -240,22 +260,17 @@ public class ParShould
               .Callback((SchemataToken? token, CancellationToken _, Func<Schemata.Entity.Repository.IUnitOfWork, CancellationToken, Task>? _) => stored = token)
               .ReturnsAsync((SchemataToken? token, CancellationToken _, Func<Schemata.Entity.Repository.IUnitOfWork, CancellationToken, Task>? _) => token!);
         var proofs = new DPopProofValidator<SchemataToken>(ParCache(), new Mock<ITokenStore<SchemataToken>>().Object, Options.Create(new DPopOptions()), new FakeTimeProvider(Now));
-        var apps   = new Mock<IApplicationManager<SchemataApplication>>();
-        apps.SetupTypedMetadata();
-        apps.Setup(value => value.FindByClientIdAsync(ClientId, It.IsAny<CancellationToken>()))
-            .ReturnsAsync(app);
         var advisor = new AdvicePushedAuthorizeDpopJkt<SchemataApplication, SchemataToken>(proofs, Options.Create(server));
         var services = new ServiceCollection();
-        services.AddSingleton<IApplicationManager<SchemataApplication>>(apps.Object);
+        var apps = AddParAdmission(services, app, server);
         services.AddSingleton(proofs);
-        services.AddSingleton(Options.Create(server));
         services.AddSingleton<IPushedAuthorizeAdvisor<SchemataApplication>>(advisor);
 
         using var provider = services.BuildServiceProvider();
         var advice  = new AdviceContext(provider);
         var options = new PushedAuthorizationRequestsOptions { Lifetime = TimeSpan.FromSeconds(90) };
         var handler = new ParHandler<SchemataApplication, SchemataToken>(
-            apps.Object,
+            apps,
             client.Object,
             tokens.Object,
             Options.Create(server),
@@ -396,16 +411,17 @@ apps.SetupTypedMetadata();
         var interactiveAdvisor = new Mock<IAuthorizeAdvisor<SchemataApplication>>(MockBehavior.Strict);
         var interactiveRequestAdvisor = new Mock<IAuthorizeRequestAdvisor<SchemataApplication>>(MockBehavior.Strict);
 
+        var server = new SchemataAuthorizationOptions { Issuer = "https://issuer.example" };
         var services = new ServiceCollection();
+        var apps = AddParAdmission(services, app, server);
         services.AddSingleton(pushedAdvisor.Object);
         services.AddSingleton(interactiveAdvisor.Object);
         services.AddSingleton(interactiveRequestAdvisor.Object);
         using var provider = services.BuildServiceProvider();
 
-        var server  = new SchemataAuthorizationOptions { Issuer = "https://issuer.example" };
         var options = new PushedAuthorizationRequestsOptions { Lifetime = TimeSpan.FromSeconds(90) };
         var handler = new ParHandler<SchemataApplication, SchemataToken>(
-            new Mock<IApplicationManager<SchemataApplication>>().Object,
+            apps,
             client.Object,
             tokens.Object,
             Options.Create(server),
@@ -443,6 +459,26 @@ apps.SetupTypedMetadata();
         Assert.Equal(AdviseResult.Continue, await prompt.AdviseAsync(ctx, authz));
         Assert.Equal(AdviseResult.Continue, await claims.AdviseAsync(ctx, authz));
         Assert.NotNull(authz.Request.RequestedClaims);
+    }
+
+    private static IApplicationManager<SchemataApplication> AddParAdmission(
+        IServiceCollection services, SchemataApplication app, SchemataAuthorizationOptions options
+    ) {
+        var apps = new Mock<IApplicationManager<SchemataApplication>>();
+        apps.SetupTypedMetadata();
+        app.ResponseTypes = [ResponseTypes.Code];
+        app.Scope = "openid profile";
+        options.AllowedResponseTypes.Add(ResponseTypes.Code);
+        apps.Setup(manager => manager.FindByClientIdAsync(ClientId, It.IsAny<CancellationToken>())).ReturnsAsync(app);
+        apps.Setup(manager => manager.ValidateRedirectUriAsync(app, "https://client.example/callback", It.IsAny<CancellationToken>()))
+            .ReturnsAsync(true);
+
+        services.AddSingleton(new Mock<AuthorizeEndpoint>().Object);
+        services.AddSingleton(apps.Object);
+        services.AddSingleton(Options.Create(options));
+        services.AddScoped<IPushedAuthorizeAdvisor<SchemataApplication>, AdviceAuthorizeClientAndRedirect<SchemataApplication>>();
+        services.AddScoped<IPushedAuthorizeAdvisor<SchemataApplication>, AdviceAuthorizeGrantProfile<SchemataApplication>>();
+        return apps.Object;
     }
 
     private static AdviceContext Advice() {

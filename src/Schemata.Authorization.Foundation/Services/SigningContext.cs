@@ -1,3 +1,5 @@
+#nullable enable
+
 using System;
 using System.Collections.Generic;
 using System.Threading.Tasks;
@@ -18,13 +20,11 @@ public sealed class SigningContext : IAsyncDisposable
         SigningCredentials         signing,
         SigningCredentials         primary,
         EncryptingCredentials?     encrypting,
-        TokenValidationParameters  validation,
         IReadOnlyList<IDisposable> leases
     ) {
         Signing    = signing;
         Primary    = primary;
         Encrypting = encrypting;
-        Validation = validation;
         Leases     = leases;
     }
 
@@ -46,8 +46,6 @@ public sealed class SigningContext : IAsyncDisposable
 
     /// <summary>The JWS algorithm of <see cref="Signing" />; hash-claim digest sizes follow it.</summary>
     public string Algorithm => Signing.Algorithm;
-
-    internal TokenValidationParameters Validation { get; }
 
     private IReadOnlyList<IDisposable> Leases { get; }
 

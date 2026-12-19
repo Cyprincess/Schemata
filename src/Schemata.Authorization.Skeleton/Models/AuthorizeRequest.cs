@@ -180,7 +180,7 @@ public class AuthorizeRequest
     /// </summary>
     public string? DpopJkt { get; set; }
 
-    /// <summary>Mechanism for returning parameters, e.g. <c>"query"</c>, <c>"fragment"</c>, <c>"form_post"</c>.</summary>
+    /// <summary>The requested response mode; the stored interaction carries the validated effective mode.</summary>
     public string? ResponseMode { get; set; }
 
     /// <summary>

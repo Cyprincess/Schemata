@@ -27,11 +27,12 @@ absolute bound rather than a sliding or inactivity window.
 
 ## Refresh family fencing
 
-Refresh grants carry a family identifier separate from authorization, session and device
-identifiers. Ordinary token rows keep consumer-owned resource names. When the repository token
-store creates an internal family marker, it sets that marker's `Family`, `FamilyKey`, `Key` and
-`Name` to the family identifier. With rotation enabled, the store commits predecessor redemption,
-successor rows and the marker version in one unit of work.
+Refresh grants carry a family identifier separate from authorization, session, device, and token
+resource identities. The repository store uses `FamilyKey` with the family marker type to find
+the marker; the marker’s `Family` and `Key` also carry the family identifier. Consumers supply
+resource `Name` on the marker and ordinary token rows through the same naming policy. With
+rotation enabled, the store commits predecessor redemption, successor rows, and the marker
+version in one unit of work.
 
 Revocation of a family-bound refresh token or reuse of a redeemed token by its bound client
 invalidates the family marker and revokes its token rows. A rotation cannot publish successors
@@ -166,6 +167,14 @@ The source paths are `src/Schemata.Security.Skeleton/Entities/SchemataToken.cs`,
 and `src/Schemata.Authorization.Foundation/Services/SecurityParents.cs`.
 
 ## Native SSO issuance
+
+On code exchange, `AdviceCodeExchangeDeviceSecret` uses the effective grant after scope
+narrowing, not the original code scope alone. The grant must remain OIDC, include `openid` and
+`device_sso`, and have a session identifier; the client must allow `device_sso`. An OAuth-only
+exchange rejects a supplied `device_secret`. A valid existing secret must match the client,
+device, session and active family to be reused. When starting offline authority from a code,
+removing `offline_access` causes `invalid_grant` before publishing a new secret if no matching
+family is established. Removing `device_sso` omits Native SSO issuance.
 
 `UseNativeSingleSignOn()` routes the ID-token/device-secret exchange through
 `NativeSsoTokenExchangeHandler` and the shared `AuthorizationSignInService`. The issuer applies

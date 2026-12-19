@@ -4,6 +4,7 @@ using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
 using Moq;
+using Schemata.Authorization.Skeleton.Exceptions;
 using Schemata.Authorization.Foundation.Services;
 using Schemata.Authorization.Skeleton.Entities;
 using Schemata.Authorization.Skeleton.Managers;
@@ -34,7 +35,7 @@ public class BackChannelLogoutServiceShould
         Assert.Equal("client-1", message.Audience);
         Assert.Equal("user-1", message.Subject);
         Assert.Equal("sid-1", message.SessionId);
-        Assert.Null(message.SigningAlgorithm);
+        Assert.Equal(SigningAlgorithms.RsaSha256, message.SigningAlgorithm);
     }
 
     [Fact]
@@ -85,6 +86,56 @@ public class BackChannelLogoutServiceShould
     }
 
     [Fact]
+    public async Task Skip_Scheduler_Resolution_When_There_Are_No_Recipients() {
+        var provider = new Mock<IServiceProvider>(MockBehavior.Strict);
+        var service = Create(provider.Object);
+
+        var snapshot = await service.PrepareAsync("user-1", "sid-1");
+        await service.DispatchAsync(snapshot);
+
+        Assert.Empty(snapshot.BackChannelMessages);
+        provider.Verify(s => s.GetService(typeof(IScheduler)), Times.Never);
+    }
+
+    [Fact]
+    public async Task Skip_Notification_With_A_Recipient_And_No_Scheduler() {
+        var provider = new Mock<IServiceProvider>();
+        var service = Create(provider.Object, App());
+        var snapshot = await service.PrepareAsync("user-1", "sid-1");
+
+        await service.DispatchAsync(snapshot);
+
+        Assert.Empty(snapshot.BackChannelMessages);
+    }
+
+    [Fact]
+    public async Task Signed_Only_Delivery_Does_Not_Queue_For_An_Encrypted_Profile() {
+        var app = App();
+        app.IdTokenEncryptedResponseAlg = EncryptionAlgorithms.RsaOaep;
+        var service = Create(app);
+
+        var snapshot = await service.PrepareAsync("user-1", "sid-1");
+
+        Assert.Empty(snapshot.BackChannelMessages);
+    }
+
+    [Fact]
+    public async Task A_Failed_Scheduler_Outcome_Is_Not_Treated_As_Queued() {
+        var scheduler = new Mock<IScheduler>();
+        scheduler.Setup(s => s.TriggerAsync<BackChannelLogoutJob<SchemataSecurity>>(
+            It.IsAny<JobContext>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new SchemataJobExecution { State = ExecutionState.Failed });
+        var services = new Mock<IServiceProvider>();
+        services.Setup(s => s.GetService(typeof(IScheduler))).Returns(scheduler.Object);
+        var service = Create(services.Object, App());
+        var snapshot = await service.PrepareAsync("user-1", "sid-1");
+
+        var error = await Assert.ThrowsAsync<OAuthException>(() => service.DispatchAsync(snapshot));
+
+        Assert.Equal(OAuthErrors.ServerError, error.Status);
+    }
+
+    [Fact]
     public async Task Dispatch_The_Recipient_Facts_As_Job_Variables() {
         JobContext? triggered = null;
         var scheduler = new Mock<IScheduler>();
@@ -104,13 +155,15 @@ public class BackChannelLogoutServiceShould
         Assert.Equal("client-1", triggered.Variables[BackChannelLogoutService.VariableKeys.Audience]);
         Assert.Equal("user-1", triggered.Variables[BackChannelLogoutService.VariableKeys.Subject]);
         Assert.Equal("sid-1", triggered.Variables[BackChannelLogoutService.VariableKeys.SessionId]);
-        Assert.Null(triggered.Variables[BackChannelLogoutService.VariableKeys.SigningAlgorithm]);
+        Assert.Equal(SigningAlgorithms.RsaSha256, triggered.Variables[BackChannelLogoutService.VariableKeys.SigningAlgorithm]);
     }
 
     private static BackChannelLogoutService<SchemataApplication, SchemataSubjectMapping, SchemataSecurity, SchemataToken> Create(
         params SchemataApplication[] applications
     ) {
-        return Create(null, applications);
+        var provider = new Mock<IServiceProvider>();
+        provider.Setup(s => s.GetService(typeof(IScheduler))).Returns(Mock.Of<IScheduler>());
+        return Create(provider.Object, applications);
     }
 
     private static BackChannelLogoutService<SchemataApplication, SchemataSubjectMapping, SchemataSecurity, SchemataToken> Create(

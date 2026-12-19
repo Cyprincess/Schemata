@@ -52,30 +52,32 @@ public class TokenEndpointShould : IClassFixture<WebAppFactory>
     }
 
     [Fact]
-    public async Task InvalidGrantType_ReturnsError() {
+    public async Task InvalidGrantType_ReturnsBadRequestWithUnsupportedGrantType() {
         var content = new FormUrlEncodedContent(new Dictionary<string, string> {
             ["grant_type"] = "unsupported_grant", ["client_id"] = "test-client", ["client_secret"] = "test-secret",
         });
 
         var response = await _client.PostAsync("/connect/token", content);
 
-        Assert.NotEqual(HttpStatusCode.OK, response.StatusCode);
+        Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
 
-        var json = await JsonDocument.ParseAsync(await response.Content.ReadAsStreamAsync());
-        Assert.True(json.RootElement.TryGetProperty("error", out var _));
+        using var json = await JsonDocument.ParseAsync(await response.Content.ReadAsStreamAsync());
+        Assert.Equal("unsupported_grant_type", json.RootElement.GetProperty("error").GetString());
+        Assert.False(json.RootElement.TryGetProperty("access_token", out _));
     }
 
     [Fact]
-    public async Task InvalidClientCredentials_ReturnsError() {
+    public async Task InvalidClientCredentials_InFormReturnBadRequestWithInvalidClient() {
         var content = new FormUrlEncodedContent(new Dictionary<string, string> {
             ["grant_type"] = "client_credentials", ["client_id"] = "test-client", ["client_secret"] = "wrong-secret",
         });
 
         var response = await _client.PostAsync("/connect/token", content);
 
-        Assert.NotEqual(HttpStatusCode.OK, response.StatusCode);
+        Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
 
-        var json = await JsonDocument.ParseAsync(await response.Content.ReadAsStreamAsync());
-        Assert.True(json.RootElement.TryGetProperty("error", out var _));
+        using var json = await JsonDocument.ParseAsync(await response.Content.ReadAsStreamAsync());
+        Assert.Equal("invalid_client", json.RootElement.GetProperty("error").GetString());
+        Assert.False(json.RootElement.TryGetProperty("access_token", out _));
     }
 }

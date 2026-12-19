@@ -120,15 +120,16 @@ public class NativeSsoNoSessionHostShould
             Scope        = "openid device_sso offline_access",
         };
         await apps.CreateAsync(app);
-        await securities.CreateAsync(new() {
+        var row = new SchemataSecurity {
             Parent    = SecurityParents.Application(app),
             Key       = Source,
             Kind      = SecurityConstants.Kinds.Password,
             Usage     = SecurityConstants.Usages.Authentication,
             Algorithm = SecurityConstants.Algorithms.Pbkdf2,
-            Value     = await verifier.HashAsync("native-secret"),
             Status    = SecurityConstants.Statuses.Valid,
-        });
+        };
+        row.Value = await verifier.HashAsync(row, "native-secret");
+        await securities.CreateAsync(row);
     }
 
     private static async Task<JsonElement> IssueCodeAndExchange(HttpClient client, WebAppFactory factory) {
@@ -142,6 +143,7 @@ public class NativeSsoNoSessionHostShould
             [Properties.ResponseType] = ResponseTypes.Code,
             [Properties.Scope] = Scope,
             [Properties.RedirectUri] = Issuer + "/callback",
+            [Properties.ResponseMode] = ResponseModes.Query,
             [Properties.GrantProfile] = GrantProfiles.OpenIdConnect,
         }, AuthorizationSignInResponseKind.Callback);
         Assert.NotNull(code.Callback);

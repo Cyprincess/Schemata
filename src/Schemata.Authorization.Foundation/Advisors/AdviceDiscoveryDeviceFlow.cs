@@ -32,11 +32,8 @@ public sealed class AdviceDiscoveryDeviceFlow : IDiscoveryAdvisor
         DiscoveryContext  discovery,
         CancellationToken ct = default
     ) {
-        var issuer = discovery.Issuer;
-
         discovery.Document                             ??= new();
         discovery.Document.GrantTypesSupported         ??= [];
-        discovery.Document.DeviceAuthorizationEndpoint =   CanonicalIssuer.Combine(issuer, Endpoints.Device);
         discovery.Document.GrantTypesSupported.Add(GrantTypes.DeviceCode);
 
         return Task.FromResult(AdviseResult.Continue);

@@ -1,20 +1,20 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using System.Net;
+using System.Net.Http;
 using System.Security.Claims;
 using System.Security.Cryptography;
 using System.Text.Json;
 using System.Threading.Tasks;
+using System.Web;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.IdentityModel.JsonWebTokens;
 using Microsoft.IdentityModel.Tokens;
 using Schemata.Authorization.Foundation.Services;
 using Schemata.Authorization.Integration.Tests.Fixtures;
-using Schemata.Authorization.Skeleton;
 using Schemata.Authorization.Skeleton.Entities;
 using Schemata.Authorization.Skeleton.Managers;
-using Schemata.Authorization.Skeleton.Services;
-using Schemata.Security.Foundation;
 using Schemata.Security.Skeleton;
 using Schemata.Security.Skeleton.Entities;
 using Schemata.Security.Skeleton.Services;
@@ -27,41 +27,65 @@ namespace Schemata.Authorization.Integration.Tests;
 [Trait("Layer", "Component")]
 public class EncryptedIdTokenFlowShould
 {
+    private const string ClientId = "encrypted-client";
+    private const string RedirectUri = "https://rp.example/cb";
+    private const string PkceChallenge = "E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM";
+    private const string PkceVerifier = "dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk";
+
     [Fact]
     public async Task Encrypt_Token_Response_And_Callback_After_All_Inner_Claims_Are_Complete() {
-        using var factory = new WebAppFactory();
+        using var factory = new WebAppFactory().WithHistoricalFlows().WithAuthenticatedInteraction();
         using var clientKey = RSA.Create(2048);
         await SeedAsync(factory, clientKey);
+        using var client = factory.CreateClient(new() { AllowAutoRedirect = false });
         using var scope = factory.Services.CreateScope();
-        var services = scope.ServiceProvider;
-        var signIn = services.GetRequiredService<IAuthorizationSignInService>();
-        var principal = new ClaimsPrincipal(new ClaimsIdentity([
-            new Claim("sub", "users/alice"), new Claim("sid", "sid-a"), new Claim("client_id", "encrypted-client"),
-        ], "host"));
-        var properties = new Dictionary<string, string?> {
-            [Properties.GrantType] = GrantTypes.AuthorizationCode,
-            [Properties.Scope] = Scopes.OpenId,
-            [Properties.SessionId] = "sid-a",
-            [Properties.GrantProfile] = GrantProfiles.OpenIdConnect,
-            [Properties.Nonce] = "nonce-1",
+
+        using var authorize = await client.GetAsync(Endpoints.Authorize
+            + $"?client_id={ClientId}&redirect_uri={Uri.EscapeDataString(RedirectUri)}"
+            + "&response_type=code%20id_token%20token&scope=openid&nonce=nonce-1&state=state-1"
+            + $"&code_challenge={PkceChallenge}&code_challenge_method=S256");
+        Assert.Equal(HttpStatusCode.Redirect, authorize.StatusCode);
+        var interaction = Assert.IsType<Uri>(authorize.Headers.Location);
+        Assert.Equal("https://localhost/interact", interaction.GetLeftPart(UriPartial.Path));
+        var fields = HttpUtility.ParseQueryString(interaction.Query);
+        using var approval = new HttpRequestMessage(HttpMethod.Post, "/connect/interact") {
+            Content = new FormUrlEncodedContent(new Dictionary<string, string> {
+                [Parameters.Code] = Assert.IsType<string>(fields[Parameters.Code]),
+                [Parameters.CodeType] = Assert.IsType<string>(fields[Parameters.CodeType]),
+            }),
         };
+        approval.Headers.Authorization = new(WebAppFactory.InteractionScheme);
 
-        var token = await signIn.IssueAsync(principal, properties, AuthorizationSignInResponseKind.Token);
-        properties[Properties.ResponseType] = "code id_token token";
-        properties[Properties.RedirectUri] = "https://rp.example/cb";
-        var callback = await signIn.IssueAsync(principal, properties, AuthorizationSignInResponseKind.Callback);
-
-        var tokenClaims = await DecryptAndValidateAsync(services, clientKey, token.Token!.IdToken!);
-        Assert.Equal("nonce-1", tokenClaims.FindFirst(Claims.Nonce)?.Value);
-        AssertHash(token.Token.AccessToken!, tokenClaims.FindFirst(Claims.AtHash)?.Value);
-        var callbackParameters = callback.Callback!.Parameters;
-        var callbackClaims = await DecryptAndValidateAsync(services, clientKey, callbackParameters[Parameters.IdToken]!);
+        using var callback = await client.SendAsync(approval);
+        Assert.Equal(HttpStatusCode.Redirect, callback.StatusCode);
+        var location = Assert.IsType<Uri>(callback.Headers.Location);
+        Assert.Equal(RedirectUri, location.GetLeftPart(UriPartial.Path));
+        var callbackParameters = HttpUtility.ParseQueryString(location.Fragment.TrimStart('#'));
+        var code = Assert.IsType<string>(callbackParameters[Parameters.Code]);
+        var callbackClaims = await DecryptAndValidateAsync(scope.ServiceProvider, clientKey,
+            Assert.IsType<string>(callbackParameters[Parameters.IdToken]));
         Assert.Equal("nonce-1", callbackClaims.FindFirst(Claims.Nonce)?.Value);
-        AssertHash(callbackParameters[Parameters.AccessToken]!, callbackClaims.FindFirst(Claims.AtHash)?.Value);
-        AssertHash(callbackParameters[Parameters.Code]!, callbackClaims.FindFirst("c_hash")?.Value);
+        AssertHash(Assert.IsType<string>(callbackParameters[Parameters.AccessToken]), callbackClaims.FindFirst(Claims.AtHash)?.Value);
+        AssertHash(code, callbackClaims.FindFirst(Claims.CHash)?.Value);
+
+        using var grant = new FormUrlEncodedContent(new Dictionary<string, string> {
+            [Parameters.ClientId] = ClientId,
+            [Parameters.Code] = code,
+            [Parameters.GrantType] = GrantTypes.AuthorizationCode,
+            [Parameters.RedirectUri] = RedirectUri,
+            ["code_verifier"] = PkceVerifier,
+        });
+        using var token = await client.PostAsync(Endpoints.Token, grant);
+        Assert.Equal(HttpStatusCode.OK, token.StatusCode);
+        using var tokenBody = await JsonDocument.ParseAsync(await token.Content.ReadAsStreamAsync());
+        var tokenClaims = await DecryptAndValidateAsync(scope.ServiceProvider, clientKey,
+            Assert.IsType<string>(tokenBody.RootElement.GetProperty("id_token").GetString()));
+        Assert.Equal("nonce-1", tokenClaims.FindFirst(Claims.Nonce)?.Value);
+        AssertHash(Assert.IsType<string>(tokenBody.RootElement.GetProperty("access_token").GetString()),
+            tokenClaims.FindFirst(Claims.AtHash)?.Value);
 
         using var discovery = await JsonDocument.ParseAsync(
-            await factory.CreateClient().GetStreamAsync("/.well-known/openid-configuration"));
+            await client.GetStreamAsync("/.well-known/openid-configuration"));
         Assert.Equal([EncryptionAlgorithms.RsaOaep],
             discovery.RootElement.GetProperty("id_token_encryption_alg_values_supported").EnumerateArray().Select(value => value.GetString()));
         Assert.Equal([
@@ -97,10 +121,11 @@ public class EncryptedIdTokenFlowShould
         using var scope = factory.Services.CreateScope();
         var services = scope.ServiceProvider;
         var application = new SchemataApplication {
-            Name = "encrypted-client", ClientId = "encrypted-client", TokenEndpointAuthMethod = ClientAuthMethods.None,
+            Name = ClientId, ClientId = ClientId, TokenEndpointAuthMethod = ClientAuthMethods.None,
             GrantTypes = [GrantTypes.AuthorizationCode, GrantTypes.Implicit],
+            Permissions = ["e:/Connect/Authorize", "e:/Connect/Token"],
             ResponseTypes = [ResponseTypes.Code, "code id_token token"], Scope = Scopes.OpenId,
-            RedirectUris = ["https://rp.example/cb"], IdTokenEncryptedResponseAlg = EncryptionAlgorithms.RsaOaep,
+            RedirectUris = [RedirectUri], IdTokenEncryptedResponseAlg = EncryptionAlgorithms.RsaOaep,
         };
         await services.GetRequiredService<IApplicationManager<SchemataApplication>>().CreateAsync(application);
         var key = clientKey.ExportParameters(false);

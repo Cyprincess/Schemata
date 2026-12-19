@@ -5,6 +5,7 @@ using System.Linq;
 using System.Security.Cryptography;
 using System.Threading;
 using System.Threading.Tasks;
+using Microsoft.AspNetCore.Builder;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Infrastructure;
 using Microsoft.Extensions.DependencyInjection;
@@ -79,16 +80,17 @@ public sealed class SecurityKeyRotationShould
     [Fact]
     public async Task Concurrent_Rotation_Commits_One_Transition_And_Keeps_The_Previous_Key_Retained() {
         var generator = new BarrierGenerator();
-        await using var host = await RotationHost.CreateAsync(new(), services => {
+        void Configure(IServiceCollection services) =>
             services.Replace(ServiceDescriptor.Singleton<ISecurityKeyGenerator<SchemataSecurity>>(generator));
-        });
+        await using var host = await RotationHost.CreateAsync(new(), Configure);
+        await using var node = await RotationHost.CreateAsync(new(), Configure, host.DatabasePath);
         await using (var scope = host.Services.CreateAsyncScope()) {
             await SeedActiveAsync(scope.ServiceProvider, SecurityConstants.Usages.Signing);
         }
 
         var previousUid = (await ActiveAsync(host.Services, SecurityConstants.Usages.Signing)).Uid;
         await using var firstScope = host.Services.CreateAsyncScope();
-        await using var secondScope = host.Services.CreateAsyncScope();
+        await using var secondScope = node.Services.CreateAsyncScope();
         var first = firstScope.ServiceProvider.GetRequiredService<SecurityKeyRotationService<SchemataSecurity>>()
             .RotateAsync(Parent, SecurityConstants.Usages.Signing, SecurityConstants.Algorithms.Rsa, default);
         var second = secondScope.ServiceProvider.GetRequiredService<SecurityKeyRotationService<SchemataSecurity>>()
@@ -156,7 +158,7 @@ public sealed class SecurityKeyRotationShould
         SchemataSecurity rotatedEc;
         await using (var scope = host.Services.CreateAsyncScope()) {
             rotatedEc = await scope.ServiceProvider.GetRequiredService<SecurityKeyRotationService<SchemataSecurity>>()
-                .RotateAsync(Parent, SecurityConstants.Usages.Signing, "ES256", default);
+                .RotateAsync(Parent, SecurityConstants.Usages.Signing, SecurityConstants.Algorithms.P256, default);
         }
 
         await using var verify = host.Services.CreateAsyncScope();
@@ -166,6 +168,53 @@ public sealed class SecurityKeyRotationShould
         var ecRow  = Assert.Single(rows, row => row.Uid == rotatedEc.Uid);
         Assert.Equal(SecurityConstants.Statuses.Valid, rsaRow.Status);
         Assert.Equal(SecurityConstants.Statuses.Valid, ecRow.Status);
+        using var loaded = ECDsa.Create();
+        loaded.ImportFromPem(ecRow.Value);
+        var proof = loaded.SignData("signing probe"u8, HashAlgorithmName.SHA256);
+        Assert.True(ec.VerifyData("signing probe"u8, proof, HashAlgorithmName.SHA256));
+    }
+
+    [Theory]
+    [InlineData(SecurityConstants.Usages.Signing)]
+    [InlineData(SecurityConstants.Usages.Encryption)]
+    public async Task Reject_Public_Only_Generated_Material_Without_Replacing_The_Active_Key(string usage) {
+        using var rsa = RSA.Create(2048);
+        var generator = new Mock<ISecurityKeyGenerator<SchemataSecurity>>();
+        generator.Setup(g => g.GenerateAsync(It.IsAny<SecurityKeyGenerationContext>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new SchemataSecurity {
+                Kind = SecurityConstants.Kinds.PrivateKey,
+                Kid = "public-only",
+                Value = rsa.ExportSubjectPublicKeyInfoPem(),
+            });
+        await using var host = await RotationHost.CreateAsync(new(), services => {
+            services.Replace(ServiceDescriptor.Singleton<ISecurityKeyGenerator<SchemataSecurity>>(generator.Object));
+        });
+        await using var scope = host.Services.CreateAsyncScope();
+        var previous = await SeedActiveAsync(scope.ServiceProvider, usage);
+        var rotation = scope.ServiceProvider.GetRequiredService<SecurityKeyRotationService<SchemataSecurity>>();
+
+        await Assert.ThrowsAsync<InvalidOperationException>(() =>
+            rotation.RotateAsync(Parent, usage, SecurityConstants.Algorithms.Rsa, default));
+
+        var current = Assert.Single(await ListAsync(scope.ServiceProvider.GetRequiredService<ISecurityStore<SchemataSecurity>>(), usage));
+        Assert.Equal(previous.Uid, current.Uid);
+        Assert.Equal(SecurityConstants.Statuses.Valid, current.Status);
+    }
+
+    [Fact]
+    public async Task Rotate_All_Previously_Active_Rows_In_The_Same_Slot() {
+        await using var host = await RotationHost.CreateAsync(new());
+        await using var scope = host.Services.CreateAsyncScope();
+        var first = await SeedActiveAsync(scope.ServiceProvider, SecurityConstants.Usages.Signing);
+        var second = await SeedActiveAsync(scope.ServiceProvider, SecurityConstants.Usages.Signing);
+        var rotation = scope.ServiceProvider.GetRequiredService<SecurityKeyRotationService<SchemataSecurity>>();
+
+        var selected = await rotation.RotateAsync(Parent, SecurityConstants.Usages.Signing, SecurityConstants.Algorithms.Rsa, default);
+
+        var rows = await ListAsync(scope.ServiceProvider.GetRequiredService<ISecurityStore<SchemataSecurity>>(), SecurityConstants.Usages.Signing);
+        Assert.Equal(selected.Uid, Assert.Single(rows, row => row.Status == SecurityConstants.Statuses.Valid).Uid);
+        Assert.Equal(Now.UtcDateTime, Assert.Single(rows, row => row.Uid == first.Uid && row.Status == SecurityConstants.Statuses.Retired).RetirementTime);
+        Assert.Equal(Now.UtcDateTime, Assert.Single(rows, row => row.Uid == second.Uid && row.Status == SecurityConstants.Statuses.Retired).RetirementTime);
     }
 
     [Fact]
@@ -198,6 +247,34 @@ public sealed class SecurityKeyRotationShould
         Assert.Equal("external-key", rotated.Kid);
         Assert.Equal(pem, rotated.Value);
         Assert.Equal(SecurityConstants.Statuses.Valid, rotated.Status);
+    }
+
+    [Theory]
+    [InlineData(false, true, false)]
+    [InlineData(true, false, false)]
+    [InlineData(true, true, true)]
+    public void Only_Publish_Rotation_To_The_Scheduler_With_An_Interval_And_Slots(
+        bool hasInterval, bool hasSlots, bool expected
+    ) {
+        var builder = WebApplication.CreateBuilder();
+        builder.UseSchemata(schema => schema.UseSecurity(options => {
+            if (hasInterval) {
+                options.RotationInterval = TimeSpan.FromHours(1);
+            }
+            if (hasSlots) {
+                options.Rotations.Add(new() { Parent = Parent });
+            }
+        }));
+
+        using var services = builder.Services.BuildServiceProvider();
+        var jobs = services.GetRequiredService<IOptions<SchemataSchedulingOptions>>().Value.Jobs;
+        if (expected) {
+            var rotation = Assert.Single(jobs);
+            Assert.Equal(typeof(SecurityKeyRotationJob<SchemataSecurity>), rotation.JobType);
+            Assert.IsType<PeriodicSchedule>(rotation.Schedule);
+        } else {
+            Assert.Empty(jobs);
+        }
     }
 
     [Fact]
@@ -340,20 +417,23 @@ public sealed class SecurityKeyRotationShould
 
     private sealed class RotationHost : IAsyncDisposable
     {
-        private readonly string _path;
+        private readonly bool _ownsDatabase;
 
-        private RotationHost(ServiceProvider services, string path) {
+        private RotationHost(ServiceProvider services, string path, bool ownsDatabase) {
             Services = services;
-            _path = path;
+            DatabasePath = path;
+            _ownsDatabase = ownsDatabase;
         }
 
         public ServiceProvider Services { get; }
+        public string DatabasePath { get; }
 
         public static async Task<RotationHost> CreateAsync(
             SchemataSecurityOptions options,
-            Action<IServiceCollection>? configure = null
+            Action<IServiceCollection>? configure = null,
+            string? sharedPath = null
         ) {
-            var path = Path.Combine(Path.GetTempPath(), $"schemata-key-rotation-{Guid.NewGuid():n}.db");
+            var path = sharedPath ?? Path.Combine(Path.GetTempPath(), $"schemata-key-rotation-{Guid.NewGuid():n}.db");
             var services = new ServiceCollection();
             services.AddDbContextFactory<Context>(db => db.UseSqlite($"Data Source={path};Pooling=False")
                 .ReplaceService<IModelCustomizer, SchemataModelCustomizer>());
@@ -371,14 +451,14 @@ public sealed class SecurityKeyRotationShould
             var root = services.BuildServiceProvider();
             await using var context = await root.GetRequiredService<IDbContextFactory<Context>>().CreateDbContextAsync();
             await context.Database.EnsureCreatedAsync();
-            return new(root, path);
+            return new(root, path, sharedPath is null);
         }
 
         public async ValueTask DisposeAsync() {
             await Services.DisposeAsync();
             Microsoft.Data.Sqlite.SqliteConnection.ClearAllPools();
-            if (File.Exists(_path)) {
-                File.Delete(_path);
+            if (_ownsDatabase && File.Exists(DatabasePath)) {
+                File.Delete(DatabasePath);
             }
         }
     }

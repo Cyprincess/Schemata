@@ -11,7 +11,6 @@ using Microsoft.Extensions.Options;
 using Microsoft.IdentityModel.JsonWebTokens;
 using Microsoft.IdentityModel.Tokens;
 using Schemata.Abstractions;
-using Schemata.Abstractions.Exceptions;
 using Schemata.Authorization.Skeleton.Exceptions;
 using Schemata.Advice;
 using Schemata.Abstractions.Advisors;
@@ -90,6 +89,7 @@ public sealed class RegisterHandler<TApp, TSecurity, TToken>(
         }
 
         request = await PrepareRequestAsync(request, ct);
+        PairwiseSubjectPolicy.ValidateRegistration(request.SubjectType, context.ServiceProvider, options.Value);
 
         var application = await RegistrationMetadataMapper.ToApplicationAsync<TApp>(
             request, options, http, ct);
@@ -114,28 +114,15 @@ public sealed class RegisterHandler<TApp, TSecurity, TToken>(
         var reference = issuer.CreateReference();
         await tokens.CreateAsync(CreateRegistrationToken(created, reference), transaction, ct);
 
-        var response = RegistrationMetadataMapper.ToResponse(created);
-        if (request.Jwks is { ValueKind: JsonValueKind.Object } jwks) {
-            response.Jwks = jwks.Clone();
+        var response = BuildWriteResponse(created, clientId, request, plainSecret, reference);
+        await RunWriteResponseAdvisorsAsync(context, created, response, ct);
+        var committed = false;
+        ObserveCommit(transaction, () => committed = true);
+        try {
+            await transaction.CommitAsync(ct);
+        } catch (Exception error) when (committed) {
+            throw PostCommitFailure(error);
         }
-        if (!string.IsNullOrWhiteSpace(request.JwksUri)) {
-            response.JwksUri = request.JwksUri;
-        }
-        response.ClientId                 = created.ClientId;
-        response.ClientSecret             = plainSecret;
-        response.ClientSecretExpiresAt    = plainSecret is null ? null : 0; // 0 = does not expire
-        response.RegistrationAccessToken  = reference;
-        response.RegistrationClientUri    = BuildRegistrationClientUri(options.Value, clientId);
-
-        if (await Advisor.For<IRegistrationResponseAdvisor<TApp>>()
-                         .RunAsync(context, created, response, ct) != AdviseResult.Continue) {
-            throw new OAuthException(
-                OAuthErrors.InvalidClientMetadata,
-                AuthorizationResources.INVALID_CLIENT_CREDENTIALS);
-        }
-
-        await transaction.CommitAsync(ct);
-
         return response;
     }
 
@@ -212,6 +199,7 @@ public sealed class RegisterHandler<TApp, TSecurity, TToken>(
         }
 
         request = await PrepareRequestAsync(request, ct);
+        PairwiseSubjectPolicy.ValidateRegistration(request.SubjectType, context.ServiceProvider, options.Value);
         var hadSecret = RequiresClientSecret(application);
         var nextMethod = string.IsNullOrWhiteSpace(request.TokenEndpointAuthMethod)
             ? ClientAuthMethods.ClientSecretBasic : request.TokenEndpointAuthMethod;
@@ -229,40 +217,53 @@ public sealed class RegisterHandler<TApp, TSecurity, TToken>(
 
         await ValidateResponseAlgorithmsAsync(application, ct);
 
+        if (application.ClientId is not { Length: > 0 } clientIdValue || token.ReferenceId is not { Length: > 0 } currentReference) {
+            return null;
+        }
+
         var requiresSecret = RequiresClientSecret(application);
-        var issueSecret = !hadSecret && requiresSecret
-                       && !await HasActiveClientSecretAsync(application, ct);
-        string? plainSecret = null;
+        var issueSecret = !hadSecret && requiresSecret && !await HasActiveClientSecretAsync(application, ct);
+        var committed = false;
+        RegistrationResponse? response = null;
 
-        await using var transaction = apps.BeginProvisioning();
-        await apps.UpdateAsync(application, transaction, ct);
-        await securityMetadata.ReplaceAsync(application, request, transaction, ct);
-        if (hadSecret && !requiresSecret) {
-            await securityMetadata.RevokeClientSecretsAsync(application, transaction, ct);
-        }
-        if (issueSecret && application.ClientId is { Length: > 0 } clientIdValue) {
-            plainSecret = await StageClientSecretAsync(application, clientIdValue, transaction, ct);
-        }
-        await transaction.CommitAsync(ct);
+        async Task StageAsync(IUnitOfWork transaction, string reference, CancellationToken cancellation) {
+            await apps.UpdateAsync(application, transaction, cancellation);
+            await securityMetadata.ReplaceAsync(application, request, transaction, cancellation);
+            if (hadSecret && !requiresSecret) {
+                await securityMetadata.RevokeClientSecretsAsync(application, transaction, cancellation);
+            }
+            var plainSecret = issueSecret
+                ? await StageClientSecretAsync(application, clientIdValue, transaction, cancellation)
+                : null;
 
-        var response = await RegistrationMetadataMapper.ToResponse(application, securityMetadata, ct);
-        if (await Advisor.For<IRegistrationResponseAdvisor<TApp>>()
-                          .RunAsync(context, application, response, ct) != AdviseResult.Continue) {
-            return null;
+            response = BuildWriteResponse(application, clientIdValue, request, plainSecret, reference);
+            await RunWriteResponseAdvisorsAsync(context, application, response, cancellation);
+            ObserveCommit(transaction, () => committed = true);
         }
 
-        response.ClientId              = application.ClientId;
-        response.ClientSecret          = plainSecret;
-        response.ClientSecretExpiresAt = plainSecret is null ? null : 0;
-        response.RegistrationClientUri = BuildRegistrationClientUri(options.Value, application.ClientId!);
-        var reference = await CurrentOrRotatedRegistrationTokenAsync(application, token, ct);
-        if (reference is null) {
-            return null;
+        try {
+            if (options.Value.RotateRegistrationTokens) {
+                var reference = issuer.CreateReference();
+                var successor = CreateRegistrationToken(application, reference);
+                if (!await tokens.TryRotateAsync(token, [successor], ct, async (transaction, cancellation) => {
+                        await StageAsync(transaction, reference, cancellation);
+                        await apps.EnlistTokenPublicationAsync(transaction, [successor], cancellation);
+                    })) {
+                    if (committed) {
+                        throw new InvalidOperationException("The rotation failed after publication.");
+                    }
+                    return null;
+                }
+            } else {
+                await using var transaction = apps.BeginProvisioning();
+                await StageAsync(transaction, currentReference, ct);
+                await transaction.CommitAsync(ct);
+            }
+        } catch (Exception error) when (committed) {
+            throw PostCommitFailure(error);
         }
 
-        response.RegistrationAccessToken = reference;
-
-        return response;
+        return response ?? throw new InvalidOperationException("The registration store did not stage the replacement.");
     }
 
     public override async Task<bool> DeleteAsync(
@@ -278,12 +279,7 @@ public sealed class RegisterHandler<TApp, TSecurity, TToken>(
 
         var (application, _) = authorized.Value;
 
-        try {
-            await apps.DeleteAsync(application, ct);
-        } catch (AbortedException) {
-            return false;
-        }
-
+        await apps.DeleteAsync(application, ct);
         return true;
     }
 
@@ -317,6 +313,44 @@ public sealed class RegisterHandler<TApp, TSecurity, TToken>(
                 ? _time.GetUtcNow().UtcDateTime.Add(lifetime)
                 : null,
         };
+    }
+
+    private static void ObserveCommit(IUnitOfWork transaction, Action onCommit) {
+        transaction.AddCommitSink(CommitOrders.Domain, _ => {
+            onCommit();
+            return Task.CompletedTask;
+        });
+    }
+
+    private static InvalidOperationException PostCommitFailure(Exception error) {
+        return new("The client registration was committed, but a post-commit operation failed.", error);
+    }
+
+    private RegistrationResponse BuildWriteResponse(
+        TApp application, string clientId, RegisterRequest request, string? plainSecret, string reference
+    ) {
+        var response = RegistrationMetadataMapper.ToResponse(application);
+        if (request.Jwks is { ValueKind: JsonValueKind.Object } jwks) {
+            response.Jwks = jwks.Clone();
+        }
+        if (!string.IsNullOrWhiteSpace(request.JwksUri)) {
+            response.JwksUri = request.JwksUri;
+        }
+        response.ClientId = clientId;
+        response.ClientSecret = plainSecret;
+        response.ClientSecretExpiresAt = plainSecret is null ? null : 0;
+        response.RegistrationAccessToken = reference;
+        response.RegistrationClientUri = BuildRegistrationClientUri(options.Value, clientId);
+        return response;
+    }
+
+    private static async Task RunWriteResponseAdvisorsAsync(
+        AdviceContext context, TApp application, RegistrationResponse response, CancellationToken ct
+    ) {
+        if (await Advisor.For<IRegistrationResponseAdvisor<TApp>>()
+                         .RunAsync(context, application, response, ct) != AdviseResult.Continue) {
+            throw new OAuthException(OAuthErrors.InvalidClientMetadata, AuthorizationResources.INVALID_CLIENT_CREDENTIALS);
+        }
     }
 
     private static string BuildRegistrationClientUri(SchemataAuthorizationOptions options, string clientId) {
@@ -487,16 +521,16 @@ public sealed class RegisterHandler<TApp, TSecurity, TToken>(
     ) {
         var symmetric = application.TokenEndpointAuthMethod == ClientAuthMethods.ClientSecretJwt;
         var secret    = RegistrationMetadataMapper.Base64UrlEncode(RandomNumberGenerator.GetBytes(symmetric ? 64 : 32));
-        var material  = symmetric ? secret : await verifier.HashAsync(secret, ct: ct);
-        await securities.CreateAsync(new() {
+        var row = new TSecurity {
             Parent    = SecurityParents.Application(application),
             Key       = clientId,
             Kind      = symmetric ? SecurityConstants.Kinds.Secret : SecurityConstants.Kinds.Password,
             Usage     = SecurityConstants.Usages.Authentication,
             Algorithm = symmetric ? application.TokenEndpointAuthSigningAlg ?? SigningAlgorithms.HmacSha256 : SecurityConstants.Algorithms.Pbkdf2,
-            Value     = material,
             Status    = SecurityConstants.Statuses.Valid,
-        }, transaction, ct);
+        };
+        row.Value = symmetric ? secret : await verifier.HashAsync(row, secret, ct);
+        await securities.CreateAsync(row, transaction, ct);
         return secret;
     }
 
@@ -519,7 +553,7 @@ public sealed class RegisterHandler<TApp, TSecurity, TToken>(
     /// <summary>Checks current signing capability for the client's protected responses.</summary>
     private async Task ValidateResponseAlgorithmsAsync(TApp application, CancellationToken ct) {
         var idAlgorithm = SchemataApplicationMetadata.HasScope(application, Scopes.OpenId)
-            ? application.IdTokenSignedResponseAlg ?? SigningAlgorithms.RsaSha256 : null;
+            ? TokenService<TSecurity>.ResolveIdTokenSigningAlgorithm(application.IdTokenSignedResponseAlg) : null;
         var userInfoAlgorithm = application.UserinfoSignedResponseAlg;
         var needsId = !string.IsNullOrWhiteSpace(idAlgorithm);
         var needsUserInfo = !string.IsNullOrWhiteSpace(userInfoAlgorithm);

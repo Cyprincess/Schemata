@@ -44,6 +44,7 @@ public class AdviceClaimsPairwiseShould
             ClientId      = "client-1",
             CanonicalName = "applications/client-1",
             SubjectType   = SubjectTypes.Pairwise,
+            SectorIdentifierUri = "https://client.example",
         };
         var apps = new Mock<IApplicationManager<SchemataApplication>>();
         apps.Setup(m => m.FindByClientIdAsync("client-1", It.IsAny<CancellationToken>())).ReturnsAsync(app);
@@ -58,10 +59,13 @@ public class AdviceClaimsPairwiseShould
                     Application     = "applications/client-1",
                     Subject         = "users/alice",
                     PairwiseSubject = "pairwise-1",
+                    SectorHost      = "client.example",
                 });
+        var subjects = new Mock<ISubjectIdentifierService>();
+        subjects.Setup(s => s.Resolve("users/alice", app)).Returns("pairwise-1");
         var translator = new PairwiseSubjectTranslator<SchemataApplication, SchemataSubjectMapping>(
             apps.Object,
-            new Mock<ISubjectIdentifierService>().Object,
+            subjects.Object,
             mappings.Object,
             new Mock<IResourceMutation<SchemataSubjectMapping>>().Object,
             new ServiceCollection().AddSingleton(mappings.Object).BuildServiceProvider());
@@ -169,12 +173,8 @@ public class AdviceClaimsPairwiseShould
             new ServiceCollection().AddSingleton(mappings.Object).BuildServiceProvider());
 
         var caller   = new ClaimsPrincipal(new ClaimsIdentity([new(Claims.ClientId, "client-1")], "grant"));
-        var forward  = await translator.ToPairwiseAsync("users/alice", caller);
-        var backward = await translator.ToCanonicalAsync("pairwise-stored", caller);
-
-        // A stored row resolves without consulting the sector-dependent owner probe.
-        Assert.Equal("pairwise-stored", forward);
-        Assert.Equal("users/alice", backward);
+        await Assert.ThrowsAnyAsync<InvalidOperationException>(() => translator.ToPairwiseAsync("users/alice", caller));
+        Assert.Equal("users/alice", await translator.ToCanonicalAsync("pairwise-stored", caller));
         mappings.Verify(m => m.Begin(It.IsAny<IsolationLevel?>()), Times.Never);
     }
 }

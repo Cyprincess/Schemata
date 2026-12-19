@@ -5,7 +5,6 @@ using Schemata.Abstractions.Advisors;
 using Schemata.Authorization.Foundation.Authentication;
 using Schemata.Authorization.Skeleton.Advisors;
 using Schemata.Authorization.Skeleton.Contexts;
-using static Schemata.Authorization.Skeleton.AuthorizationConstants;
 
 namespace Schemata.Authorization.Foundation.Advisors;
 
@@ -27,12 +26,10 @@ public sealed class AdviceDiscoveryPar(IOptions<PushedAuthorizationRequestsOptio
         DiscoveryContext  discovery,
         CancellationToken ct = default
     ) {
-        var issuer = discovery.Issuer;
-
-        discovery.Document                                  ??= new();
-        discovery.Document.PushedAuthorizationRequestEndpoint =   CanonicalIssuer.Combine(issuer, Endpoints.Par);
-        discovery.Document.RequestUriParameterSupported       =   true;
-        discovery.Document.RequirePushedAuthorizationRequests =   options.Value.RequireForAllClients;
+        if (discovery.Document is { PushedAuthorizationRequestEndpoint: not null } document) {
+            document.RequestUriParameterSupported = true;
+            document.RequirePushedAuthorizationRequests = options.Value.RequireForAllClients;
+        }
 
         return Task.FromResult(AdviseResult.Continue);
     }

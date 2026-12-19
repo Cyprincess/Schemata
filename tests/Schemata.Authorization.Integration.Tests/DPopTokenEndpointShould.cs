@@ -68,8 +68,9 @@ public class DPopTokenEndpointShould : IDisposable
         Assert.Equal(HttpStatusCode.BadRequest, first.StatusCode);
 
         var challenge = JsonDocument.Parse(await first.Content.ReadAsStreamAsync()).RootElement;
-        Assert.Equal(OAuthErrors.UseDpopNonce, challenge.GetProperty("error").GetString());
-        var nonce = first.Headers.GetValues(Headers.DpopNonce).Single();
+        Assert.Equal("use_dpop_nonce", challenge.GetProperty("error").GetString());
+        var nonce = Assert.Single(first.Headers.GetValues("DPoP-Nonce"));
+        Assert.False(string.IsNullOrWhiteSpace(nonce));
 
         var (proof, jkt) = Proof(nonce);
         var second = await client.SendAsync(Form("test-client", "test-secret", proof));
@@ -77,10 +78,10 @@ public class DPopTokenEndpointShould : IDisposable
         Assert.Equal(HttpStatusCode.OK, second.StatusCode);
 
         var token = JsonDocument.Parse(await second.Content.ReadAsStreamAsync()).RootElement;
-        Assert.Equal(Schemes.Dpop, token.GetProperty("token_type").GetString());
+        Assert.Equal("DPoP", token.GetProperty("token_type").GetString());
         var jwt = new JsonWebTokenHandler().ReadJsonWebToken(token.GetProperty("access_token").GetString());
-        Assert.True(jwt.TryGetPayloadValue<JsonElement>(Claims.Cnf, out var cnf));
-        Assert.Equal(jkt, cnf.GetProperty(Claims.Jkt).GetString());
+        Assert.True(jwt.TryGetPayloadValue<JsonElement>("cnf", out var cnf));
+        Assert.Equal(jkt, cnf.GetProperty("jkt").GetString());
     }
     [Fact]
     public async Task Reject_A_Proof_Less_Request_From_A_Bound_Client() {
@@ -108,13 +109,13 @@ public class DPopTokenEndpointShould : IDisposable
         // RFC 9449 §4.3 step 1: a second field value makes the header ambiguous.
         var (proof, _) = Proof(null);
         using var ambiguous = Form("test-client", "test-secret", null);
-        Assert.True(ambiguous.Headers.TryAddWithoutValidation(Headers.Dpop, new[] { proof, "garbage" }));
+        Assert.True(ambiguous.Headers.TryAddWithoutValidation("DPoP", new[] { proof, "garbage" }));
 
         var response = await client.SendAsync(ambiguous);
 
         Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
         var error = JsonDocument.Parse(await response.Content.ReadAsStreamAsync()).RootElement;
-        Assert.Equal(OAuthErrors.InvalidDpopProof, error.GetProperty("error").GetString());
+        Assert.Equal("invalid_dpop_proof", error.GetProperty("error").GetString());
     }
     [Fact]
     public async Task Treat_A_Lowercase_Dpop_Field_Name_As_The_Proof_Header() {
@@ -303,6 +304,7 @@ public class DPopTokenEndpointShould : IDisposable
             [Properties.Scope]        = "openid offline_access",
             [Properties.GrantProfile] = GrantProfiles.OpenIdConnect,
             [Properties.RedirectUri]  = RedirectUri,
+            [Properties.ResponseMode] = ResponseModes.Query,
             [Properties.DpopJkt]      = jkt,
         }, AuthorizationSignInResponseKind.Callback);
         Assert.NotNull(response.Callback);
@@ -379,7 +381,7 @@ public class DPopTokenEndpointShould : IDisposable
             Content = new FormUrlEncodedContent(fields),
         };
         if (proof is not null) {
-            request.Headers.Add(Headers.Dpop, proof);
+            request.Headers.Add("DPoP", proof);
         }
 
         return request;
@@ -428,7 +430,7 @@ public class DPopTokenEndpointShould : IDisposable
         }
 
         var proof = new JsonWebTokenHandler().CreateToken(new SecurityTokenDescriptor {
-            TokenType              = TokenMediaTypes.DpopJwt,
+            TokenType              = "dpop+jwt",
             Claims                 = claims,
             SigningCredentials     = new(key, "RS256"),
             AdditionalHeaderClaims = new Dictionary<string, object> { ["jwk"] = jwk },

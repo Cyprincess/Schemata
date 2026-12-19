@@ -310,6 +310,7 @@ public class RichAuthorizationFlowShould
             [Properties.ResponseType]         = ResponseTypes.Code,
             [Properties.Scope]                = "openid offline_access",
             [Properties.RedirectUri]          = RedirectUri,
+            [Properties.ResponseMode]         = ResponseModes.Query,
             [Properties.GrantProfile]         = GrantProfiles.OpenIdConnect,
             [Properties.AuthorizationDetails] = details,
         };

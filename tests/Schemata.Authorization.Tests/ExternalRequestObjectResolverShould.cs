@@ -122,7 +122,7 @@ public sealed class ExternalRequestObjectResolverShould
     [Fact]
     public async Task Feature_Applies_Safe_Defaults_And_Honors_Host_Overrides() {
         var services = new ServiceCollection();
-        var feature  = new ExternalRequestObjectsFeature<SchemataApplication>();
+        var feature  = new ExternalRequestObjectsFeature();
         var configurators = new Configurators();
         configurators.Set<ExternalRequestObjectOptions>(o => {
             o.MaximumResponseBytes = null;
@@ -156,7 +156,7 @@ public sealed class ExternalRequestObjectResolverShould
     [Fact]
     public async Task Honor_Longer_Host_Http_Client_Timeout_Override_End_To_End() {
         var services      = new ServiceCollection();
-        var feature       = new ExternalRequestObjectsFeature<SchemataApplication>();
+        var feature       = new ExternalRequestObjectsFeature();
         var configurators = new Configurators();
         configurators.Set<ExternalRequestObjectOptions>(o => o.Timeout = TimeSpan.FromMilliseconds(50));
         feature.ConfigureServices(services, new(), configurators);

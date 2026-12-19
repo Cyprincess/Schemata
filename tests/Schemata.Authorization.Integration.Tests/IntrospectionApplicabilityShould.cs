@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Net;
 using System.Net.Http;
 using System.Security.Claims;
+using System.Text;
 using System.Text.Encodings.Web;
 using System.Text.Json;
 using System.Threading.Tasks;
@@ -10,7 +11,12 @@ using Microsoft.AspNetCore.Authentication;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
+using Microsoft.Extensions.Time.Testing;
 using Schemata.Authorization.Integration.Tests.Fixtures;
+using Schemata.Authorization.Skeleton.Entities;
+using Schemata.Authorization.Skeleton.Managers;
+using Schemata.Security.Skeleton.Entities;
+using Schemata.Security.Skeleton.Services;
 using Xunit;
 using static Schemata.Abstractions.SchemataConstants;
 using static Schemata.Authorization.Skeleton.AuthorizationConstants;
@@ -91,6 +97,90 @@ public class IntrospectionApplicabilityShould
         Assert.True(body.GetProperty("active").GetBoolean());
     }
 
+    [Theory]
+    [InlineData(Endpoints.Introspect)]
+    [InlineData(Endpoints.Revoke)]
+    public async Task Deny_An_Unadmitted_Caller_Regardless_Of_Token_State(string endpoint) {
+        var clock = new FakeTimeProvider(DateTimeOffset.UtcNow);
+        using var factory = new WebAppFactory().WithEnvironment("Revocation")
+                                               .WithServices(services => services.AddSingleton<TimeProvider>(clock));
+        using var client = factory.CreateClient();
+        var expired = await Mint(client);
+        clock.Advance(TimeSpan.FromHours(2));
+        var live = await Mint(client);
+        using var scope = factory.Services.CreateScope();
+        var services = scope.ServiceProvider;
+        var tokens = services.GetRequiredService<ITokenStore<SchemataToken>>();
+        const string missing = "missing-token";
+
+        foreach (var token in new[] { missing, expired, live }) {
+            using var denied = await PostEndpoint(client, endpoint, token, "test-client", "test-secret");
+            Assert.Equal(HttpStatusCode.Forbidden, denied.StatusCode);
+            using var error = JsonDocument.Parse(await denied.Content.ReadAsStringAsync());
+            Assert.Equal(OAuthErrors.UnauthorizedClient, error.RootElement.GetProperty("error").GetString());
+        }
+
+        var liveRow = await tokens.FindByReferenceIdAsync(live);
+        Assert.NotNull(liveRow);
+        Assert.Equal(TokenStatuses.Valid, liveRow.Status);
+        Assert.Equal(TokenStatuses.Valid, (await tokens.FindByReferenceIdAsync(expired))?.Status);
+        if (endpoint == Endpoints.Introspect) {
+            using var unknown = await Introspect(client, missing, "introspect-client", "introspect-secret");
+            await AssertOpaqueInactive(unknown);
+            using var elapsed = await Introspect(client, expired, "introspect-client", "introspect-secret");
+            await AssertOpaqueInactive(elapsed);
+        } else {
+            var apps = services.GetRequiredService<IApplicationManager<SchemataApplication>>();
+            var app = await apps.FindByClientIdAsync("test-client");
+            Assert.NotNull(app);
+            app.Permissions = [PermissionPrefixes.Endpoint + Endpoints.Revoke];
+            await apps.UpdateAsync(app);
+            using var unknown = await PostEndpoint(client, endpoint, missing, "test-client", "test-secret");
+            Assert.Equal(HttpStatusCode.OK, unknown.StatusCode);
+        }
+    }
+
+    [Theory]
+    [InlineData(Endpoints.Introspect)]
+    [InlineData(Endpoints.Revoke)]
+    public async Task Challenge_With_Basic_When_A_Presented_Client_Secret_Is_Wrong(string endpoint) {
+        using var factory = new WebAppFactory().WithEnvironment("Revocation");
+        using var client = factory.CreateClient();
+        using var scope = factory.Services.CreateScope();
+        var apps = scope.ServiceProvider.GetRequiredService<IApplicationManager<SchemataApplication>>();
+        var app = await apps.FindByClientIdAsync("introspect-client");
+        Assert.NotNull(app);
+        app.TokenEndpointAuthMethod = ClientAuthMethods.ClientSecretBasic;
+        app.Permissions = [PermissionPrefixes.Endpoint + endpoint];
+        await apps.UpdateAsync(app);
+        using var authorized = BasicRequest(endpoint, "introspect-secret");
+        using var accepted = await client.SendAsync(authorized);
+        Assert.Equal(HttpStatusCode.OK, accepted.StatusCode);
+
+        using var request = BasicRequest(endpoint, "wrong-secret");
+
+        using var response = await client.SendAsync(request);
+
+        Assert.Equal(HttpStatusCode.Unauthorized, response.StatusCode);
+        Assert.Equal(Schemes.Basic, Assert.Single(response.Headers.WwwAuthenticate).Scheme);
+        using var error = JsonDocument.Parse(await response.Content.ReadAsStringAsync());
+        Assert.Equal(OAuthErrors.InvalidClient, error.RootElement.GetProperty("error").GetString());
+    }
+
+    private static HttpRequestMessage BasicRequest(string endpoint, string secret) {
+        return new(HttpMethod.Post, endpoint) {
+            Content = new FormUrlEncodedContent([new("token", "missing-token")]),
+            Headers = { Authorization = new(Schemes.Basic,
+                Convert.ToBase64String(Encoding.UTF8.GetBytes("introspect-client:" + secret))) },
+        };
+    }
+
+    private static Task<HttpResponseMessage> PostEndpoint(HttpClient client, string endpoint, string token, string id, string secret) {
+        return client.PostAsync(endpoint, new FormUrlEncodedContent(new Dictionary<string, string> {
+            ["token"] = token, ["client_id"] = id, ["client_secret"] = secret,
+        }));
+    }
+
     private static async Task<string> Mint(HttpClient client) {
         using var response = await client.PostAsync(Endpoints.Token, new FormUrlEncodedContent(new Dictionary<string, string> {
             ["grant_type"]    = GrantTypes.ClientCredentials,
@@ -140,11 +230,7 @@ public class IntrospectionApplicabilityShould
     }
 
     private static Task<HttpResponseMessage> Introspect(HttpClient client, string token, string id, string secret) {
-        return client.PostAsync("/connect/introspect", new FormUrlEncodedContent(new Dictionary<string, string> {
-            ["token"]         = token,
-            ["client_id"]     = id,
-            ["client_secret"] = secret,
-        }));
+        return PostEndpoint(client, Endpoints.Introspect, token, id, secret);
     }
 
     private static async Task AssertOpaqueInactive(HttpResponseMessage response) {

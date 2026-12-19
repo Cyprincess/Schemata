@@ -1,3 +1,4 @@
+using System;
 using System.Collections.Generic;
 using System.Linq;
 using System.Net;
@@ -34,12 +35,15 @@ public sealed class OAuthExceptionFilter(
             }
         }
 
-        if (oauth is not { RedirectUri: { } redirectUri, ResponseMode: { } responseMode }) {
-            // RFC 6749 §5.2: an invalid_client error answered with HTTP 401 MUST carry a WWW-Authenticate
-            // challenge naming the scheme the client used; Basic is the scheme this server accepts on the
-            // Authorization header.
-            if (oauth is { Code: (int)HttpStatusCode.Unauthorized, Status: OAuthErrors.InvalidClient }) {
-                context.HttpContext.Response.Headers.WWWAuthenticate = Schemes.Basic;
+        if (oauth.OmitErrorParameters || oauth is not { RedirectUri: { } redirectUri, ResponseMode: { } responseMode }) {
+            // RFC 6749 §5.2 challenges the scheme presented for header-based client authentication.
+            var responseHeaders = context.HttpContext.Response.Headers;
+            if (oauth is { Code: (int)HttpStatusCode.Unauthorized, Status: OAuthErrors.InvalidClient }
+                && responseHeaders.WWWAuthenticate.Count == 0
+                && context.HttpContext.Request.Headers.Authorization.Any(value =>
+                       string.Equals(value, Schemes.Basic, StringComparison.OrdinalIgnoreCase)
+                       || value?.StartsWith(Schemes.Basic + " ", StringComparison.OrdinalIgnoreCase) == true)) {
+                responseHeaders.WWWAuthenticate = Schemes.Basic;
             }
 
             if (oauth.OmitErrorParameters) {
@@ -74,10 +78,7 @@ public sealed class OAuthExceptionFilter(
         }
 
 
-        context.Result = ResponseModeService.CreateCallback(redirectUri,
-                                                            parameters.Where(p => p.Value is not null)
-                                                                      .ToDictionary(p => p.Key, p => p.Value),
-                                                            responseMode);
+        context.Result = ResponseModeService.CreateCallback(redirectUri, parameters, responseMode);
 
         context.ExceptionHandled = true;
     }

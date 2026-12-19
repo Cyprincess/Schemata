@@ -26,6 +26,18 @@ public class AdviceAuthorizePromptShould
     /// <summary>Last authentication two hours before the clock anchor: beyond any small max_age.</summary>
     private static readonly long StaleAuthTime = Anchor.AddHours(-2).ToUnixTimeSeconds();
 
+    [Theory]
+    [InlineData("Login")]
+    [InlineData("login app_specific")]
+    public async Task Reject_Prompt_Values_Outside_The_Case_Sensitive_Protocol_Vocabulary(string prompt) {
+        var (advisor, ctx) = Create(FreshAuthTime);
+        var authz = new AuthorizeContext<SchemataApplication> { Request = new() { Prompt = prompt } };
+
+        var error = await Assert.ThrowsAsync<OAuthException>(() => advisor.AdviseAsync(ctx, authz));
+
+        Assert.Equal(OAuthErrors.InvalidRequest, error.Status);
+    }
+
     [Fact]
     public async Task Continue_When_Auth_Time_Is_Inside_The_Max_Age_Window() {
         var (advisor, ctx) = Create(FreshAuthTime);

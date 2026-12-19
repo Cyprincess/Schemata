@@ -122,7 +122,7 @@ public class AdviceAuthorizeResponseTypeShould
         var (advisor, ctx) = Create("code");
 
         var ex = await Assert.ThrowsAsync<OAuthException>(() => advisor.AdviseAsync(
-                                                              ctx, Authz(Req("code", "form_post"))));
+                                                              ctx, Authz(Req("code", "unsupported"))));
         Assert.Equal(OAuthErrors.InvalidRequest, ex.Status);
     }
 

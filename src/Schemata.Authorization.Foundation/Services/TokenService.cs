@@ -1,3 +1,5 @@
+#nullable enable
+
 using System;
 using System.Collections.Generic;
 using System.Linq;
@@ -42,6 +44,8 @@ public class TokenService<TSecurity>(
     IAccessJwtClaimsProjector?             accessJwtClaims = null
 ) where TSecurity : SchemataSecurity, new()
 {
+    internal static string ResolveIdTokenSigningAlgorithm(string? registered) => registered ?? SigningAlgorithms.RsaSha256;
+
     private readonly JsonWebTokenHandler          _handler = new() { SetDefaultTimesOnTokenCreation = false };
     private readonly SchemataAuthorizationOptions _options = options.Value;
     private readonly TimeProvider                 _time    = time ?? TimeProvider.System;
@@ -59,36 +63,29 @@ public class TokenService<TSecurity>(
     /// <summary>
     ///     Resolves the signing context for one operation: the newest valid signing row is
     ///     primary, a non-blank <paramref name="algorithm" /> (OIDC Registration §2
-    ///     <c>id_token_signed_response_alg</c>) selects the newest valid row serving it, valid
-    ///     and retained retired rows verify, and the newest valid encryption row (when present)
-    ///     encrypts. Staged, expired retired, and revoked rows cannot sign, verify, encrypt, or
-    ///     decrypt. Each operation reads eligible rows afresh, then leases their imported keys.
+    ///     <c>id_token_signed_response_alg</c>) selects the newest valid row serving it, and
+    ///     the newest valid encryption row (when present) encrypts. Each operation leases the
+    ///     selected issuance keys.
     /// </summary>
     /// <param name="algorithm">Negotiated JWS signing algorithm; blank selects the primary row.</param>
     /// <param name="ct">Cancellation token.</param>
     /// <exception cref="InvalidOperationException">No valid signing row exists, a selected row
     /// carries no key material or algorithm, the negotiated algorithm has no serving row, or a
-    /// multi-row verification set carries a blank key id.</exception>
+    /// multi-row active signing set carries a blank key id.</exception>
     /// <exception cref="NotSupportedException">A private-key row fails its algorithm-driven
     /// key import; see <see cref="SecurityKeyMaterialExtensions.ToKeyMaterialAsync" />.</exception>
     public async ValueTask<SigningContext> BeginSigningAsync(string? algorithm = null, CancellationToken ct = default) {
-        return await ResolveContextAsync(algorithm, ct);
-    }
-
-    private async Task<SigningContext> ResolveContextAsync(string? algorithm, CancellationToken ct) {
         var leases = new List<IDisposable>();
         try {
             var now = _time.GetUtcNow();
-            var trusted = await ListRowsAsync(SecurityConstants.Usages.Signing, now, ct);
-            var primary = trusted.FirstOrDefault(
+            var signingRows = await ListRowsAsync(SecurityConstants.Usages.Signing, now, ct);
+            var primary = signingRows.FirstOrDefault(
                               row => row.Status == SecurityConstants.Statuses.Valid)
                           ?? throw new InvalidOperationException(
                               string.Format(AuthorizationResources.GetResourceString(AuthorizationResources.NOT_CONFIGURED), "Signing key"));
 
-            // With multiple verification keys the kid header is the only way to route a
-            // signature to its key, so every key in a set must carry a key id. A single
-            // bare key remains valid: RFC 7517 §4.5 makes kid a SHOULD, not a MUST.
-            if (trusted.Count > 1 && trusted.Any(row => string.IsNullOrEmpty(row.Kid))) {
+            if (signingRows.Count(row => row.Status == SecurityConstants.Statuses.Valid) > 1
+                && signingRows.Any(row => row.Status == SecurityConstants.Statuses.Valid && string.IsNullOrWhiteSpace(row.Kid))) {
                 throw new InvalidOperationException(
                     string.Format(SchemataResources.GetResourceString(SchemataResources.NOT_EMPTY), "Key id"));
             }
@@ -98,12 +95,11 @@ public class TokenService<TSecurity>(
             var primaryCredentials = CreateSigningCredentials(primary, primaryKey);
 
             SigningCredentials signing = primaryCredentials;
-            (TSecurity Row, SecurityKey Key)? selection = null;
             if (!string.IsNullOrWhiteSpace(algorithm)
              && !string.Equals(primaryCredentials.Algorithm, algorithm, StringComparison.Ordinal)) {
                 // A negotiated algorithm the issuer cannot serve fails explicitly instead of
                 // silently signing with a different one.
-                var selected = trusted.FirstOrDefault(
+                var selected = signingRows.FirstOrDefault(
                                    row => row.Status == SecurityConstants.Statuses.Valid
                                        && string.Equals(SecurityKeyAdapter.ToSigningAlgorithm(row.Algorithm ?? string.Empty),
                                                         algorithm, StringComparison.Ordinal))
@@ -112,52 +108,22 @@ public class TokenService<TSecurity>(
                 var selectedKey = Borrow(selected, leases) ?? throw new InvalidOperationException(
                     string.Format(AuthorizationResources.GetResourceString(AuthorizationResources.NOT_CONFIGURED), "Signing key"));
                 signing = CreateSigningCredentials(selected, selectedKey);
-                selection = (selected, selectedKey);
-            }
-
-            var keys = new List<SecurityKey>();
-            foreach (var row in trusted) {
-                SecurityKey key;
-                if (ReferenceEquals(row, primary)) {
-                    key = primaryKey;
-                } else if (selection is { } chosen && ReferenceEquals(row, chosen.Row)) {
-                    key = chosen.Key;
-                } else if (Borrow(row, leases) is { } imported) {
-                    key = imported;
-                } else {
-                    continue;
-                }
-
-                keys.Add(key);
             }
 
             EncryptingCredentials? encrypting = null;
-            var decryption = new List<SecurityKey>();
-            foreach (var row in await ListRowsAsync(SecurityConstants.Usages.Encryption, now, ct)) {
-                if (Borrow(row, leases) is not { } key) {
-                    throw new InvalidOperationException(
-                        string.Format(AuthorizationResources.GetResourceString(AuthorizationResources.NOT_CONFIGURED), "Encryption key"));
-                }
-                decryption.Add(key);
-                if (encrypting is null && row.Status == SecurityConstants.Statuses.Valid) {
-                    var algorithmName = row.Algorithm ?? throw new InvalidOperationException(
-                        string.Format(AuthorizationResources.GetResourceString(AuthorizationResources.MISSING_DEPENDENT_SETTING),
-                                      "Encryption key", "Encryption algorithm"));
-                    encrypting = new(key, SecurityKeyAdapter.ToEncryptionAlgorithm(algorithmName), _options.ContentEncryptionAlgorithm) {
-                        CryptoProviderFactory = NoProviderCache,
-                    };
-                }
+            var encryptionRows = await ListRowsAsync(SecurityConstants.Usages.Encryption, now, ct);
+            if (encryptionRows.FirstOrDefault(row => row.Status == SecurityConstants.Statuses.Valid) is { } recipient) {
+                var key = Borrow(recipient, leases) ?? throw new InvalidOperationException(
+                    string.Format(AuthorizationResources.GetResourceString(AuthorizationResources.NOT_CONFIGURED), "Encryption key"));
+                var algorithmName = recipient.Algorithm ?? throw new InvalidOperationException(
+                    string.Format(AuthorizationResources.GetResourceString(AuthorizationResources.MISSING_DEPENDENT_SETTING),
+                                  "Encryption key", "Encryption algorithm"));
+                encrypting = new(key, SecurityKeyAdapter.ToEncryptionAlgorithm(algorithmName), _options.ContentEncryptionAlgorithm) {
+                    CryptoProviderFactory = NoProviderCache,
+                };
             }
 
-            var validation = new TokenValidationParameters {
-                ValidIssuer        = _options.Issuer,
-                ValidateAudience   = false,
-                IssuerSigningKeys  = keys,
-                TokenDecryptionKeys = decryption,
-                ClockSkew          = _options.TokenValidationClockSkew,
-            };
-
-            return new(signing, primaryCredentials, encrypting, validation, leases);
+            return new(signing, primaryCredentials, encrypting, leases);
         } catch {
             SigningContext.ReleaseLeases(leases);
             throw;
@@ -190,6 +156,28 @@ public class TokenService<TSecurity>(
     internal void ProjectAccessJwtClaims(List<Claim> claims, string? subject, AuthorizationGrantContext? grant) {
         accessJwtClaims?.Project(claims, subject, grant);
     }
+
+    private async Task<List<SecurityKey>> BorrowKeysAsync(
+        string usage, DateTimeOffset now, List<IDisposable> leases, CancellationToken ct
+    ) {
+        var trusted = new List<SecurityKey>();
+        foreach (var row in await ListRowsAsync(usage, now, ct)) {
+            if (Borrow(row, leases) is { } key) trusted.Add(key);
+        }
+
+        return trusted;
+    }
+
+    private TokenValidationParameters ValidationParameters(List<SecurityKey> signingKeys, bool lifetime) => new() {
+        ValidIssuer = _options.Issuer,
+        ValidateIssuer = true,
+        ValidateAudience = false,
+        RequireSignedTokens = true,
+        IssuerSigningKeys = signingKeys,
+        ClockSkew = _options.TokenValidationClockSkew,
+        ValidateLifetime = lifetime,
+        LifetimeValidator = _validateLifetime,
+    };
 
     private SecurityKey? Borrow(TSecurity row, List<IDisposable> leases) {
         if (keys.Borrow(row, () => Import(row)) is not { } lease) return null;
@@ -391,21 +379,8 @@ public class TokenService<TSecurity>(
 
         var leases = new List<IDisposable>();
         try {
-            var trusted = new List<SecurityKey>();
-            var now = _time.GetUtcNow();
-            foreach (var row in await ListRowsAsync(SecurityConstants.Usages.Signing, now, ct)) {
-                if (Borrow(row, leases) is { } key) trusted.Add(key);
-            }
-
-            var parameters = new TokenValidationParameters {
-                ValidIssuer = _options.Issuer,
-                ValidateIssuer = true,
-                ValidateAudience = false,
-                IssuerSigningKeys = trusted,
-                RequireSignedTokens = true,
-                ClockSkew = _options.TokenValidationClockSkew,
-                LifetimeValidator = _validateLifetime,
-            };
+            var trusted = await BorrowKeysAsync(SecurityConstants.Usages.Signing, _time.GetUtcNow(), leases, ct);
+            var parameters = ValidationParameters(trusted, lifetime: true);
             var result = await _handler.ValidateTokenAsync(token, parameters);
             if (!result.IsValid || result.SecurityToken is not JsonWebToken jwt || !IsAccessTokenMediaType(jwt.Typ)
              || _time.GetUtcNow().UtcDateTime >= jwt.ValidTo) {
@@ -468,25 +443,31 @@ public class TokenService<TSecurity>(
             return (null, null, null, null);
         }
 
-        await using var context = await ResolveContextAsync(null, CancellationToken.None);
-        var parameters = context.Validation.Clone();
+        var leases = new List<IDisposable>();
+        try {
+            var now = _time.GetUtcNow();
+            var trusted = await BorrowKeysAsync(SecurityConstants.Usages.Signing, now, leases, CancellationToken.None);
+            var parameters = ValidationParameters(trusted, lifetime);
+            if (token.Count(character => character == '.') == 4) {
+                parameters.TokenDecryptionKeys = await BorrowKeysAsync(SecurityConstants.Usages.Encryption, now, leases, CancellationToken.None);
+            }
 
-        parameters.ValidateLifetime = lifetime;
-        parameters.LifetimeValidator = _validateLifetime;
+            if (!string.IsNullOrWhiteSpace(audience)) {
+                parameters.ValidAudience = audience;
+                parameters.ValidateAudience = true;
+            }
 
-        if (!string.IsNullOrWhiteSpace(audience)) {
-            parameters.ValidAudience    = audience;
-            parameters.ValidateAudience = true;
+            var result = await _handler.ValidateTokenAsync(token, parameters);
+            if (!result.IsValid) {
+                return (null, null, null, null);
+            }
+
+            var verified = result.SecurityToken as JsonWebToken;
+            var profile = verified?.InnerToken ?? verified;
+            return (new(DetachIdentity(result.ClaimsIdentity, profile)), profile?.Typ, profile?.ValidTo, profile?.Alg);
+        } finally {
+            SigningContext.ReleaseLeases(leases);
         }
-
-        var result = await _handler.ValidateTokenAsync(token, parameters);
-        if (!result.IsValid) {
-            return (null, null, null, null);
-        }
-
-        var verified = result.SecurityToken is JsonWebToken jwt ? jwt : null;
-        var profile = verified?.InnerToken ?? verified;
-        return (new(DetachIdentity(result.ClaimsIdentity, profile)), profile?.Typ, profile?.ValidTo, profile?.Alg);
     }
 
     private static CaseSensitiveClaimsIdentity DetachIdentity(ClaimsIdentity source, JsonWebToken? profile) {

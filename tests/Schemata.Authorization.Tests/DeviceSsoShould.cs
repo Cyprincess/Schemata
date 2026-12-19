@@ -573,8 +573,6 @@ public class DeviceSsoShould
                   Type = TokenTypes.AccessToken, Status = TokenStatuses.Valid, SessionId = "sid-1",
                   Application = source.CanonicalName, Parent = "user-1", ExpireTime = Now.UtcDateTime.AddHours(1),
               }));
-        var subjects = new Mock<ISubjectIdentifierService>();
-        subjects.Setup(s => s.Resolve("user-1", source)).Returns("user-1");
         using var services = new ServiceCollection().BuildServiceProvider();
         var authorizations = new Mock<IAuthorizationManager<SchemataAuthorization>>();
         authorizations.Setup(a => a.ListAsync("user-1", target.CanonicalName, It.IsAny<CancellationToken>()))
@@ -584,7 +582,7 @@ public class DeviceSsoShould
             }));
 
         var handler = new NativeSsoTokenExchangeHandler<SchemataApplication, SchemataAuthorization, SchemataSecurity, SchemataToken>(
-            tokens.Object, issuer, apps.Object, Options.Create(options), subjects.Object, services,
+            tokens.Object, issuer, apps.Object, Options.Create(options), services,
             authorizations.Object, new ExplicitConsentModelProvider(), FixedTime());
 
         var result = await handler.HandleAsync(target, new() {
@@ -746,7 +744,6 @@ public class DeviceSsoShould
             TestSecurityKeys.CreateTokenService(new() { Issuer = Issuer }, time: FixedTime()),
             apps.Object,
             ServerOptions(),
-            new Mock<ISubjectIdentifierService>().Object,
             nativeServices,
             Mock.Of<IAuthorizationManager<SchemataAuthorization>>(), new ExplicitConsentModelProvider(),
             FixedTime());
@@ -969,8 +966,6 @@ public class DeviceSsoShould
                                                It.IsAny<Func<Schemata.Entity.Repository.IUnitOfWork, CancellationToken, Task>?>()))
               .Callback((SchemataToken token, CancellationToken _, Func<Schemata.Entity.Repository.IUnitOfWork, CancellationToken, Task>? _) => created.Add(token))
               .ReturnsAsync((SchemataToken token, CancellationToken _, Func<Schemata.Entity.Repository.IUnitOfWork, CancellationToken, Task>? _) => token);
-        var subjects = new Mock<ISubjectIdentifierService>();
-        subjects.Setup(s => s.Resolve("user-1", source)).Returns("user-1");
         var services = new ServiceCollection().BuildServiceProvider();
         var authorizations = new Mock<IAuthorizationManager<SchemataAuthorization>>();
         authorizations.Setup(a => a.ListAsync("user-1", target.CanonicalName, It.IsAny<CancellationToken>()))
@@ -979,7 +974,7 @@ public class DeviceSsoShould
                 Type = AuthorizationTypes.Permanent, Scopes = "openid profile",
             } } : Array.Empty<SchemataAuthorization>()));
         var handler = new NativeSsoTokenExchangeHandler<SchemataApplication, SchemataAuthorization, SchemataSecurity, SchemataToken>(
-            tokens.Object, issuer, apps.Object, Options.Create(options), subjects.Object, services,
+            tokens.Object, issuer, apps.Object, Options.Create(options), services,
             authorizations.Object, new ExplicitConsentModelProvider(), FixedTime());
         var request = new TokenRequest {
             SubjectToken      = idToken,

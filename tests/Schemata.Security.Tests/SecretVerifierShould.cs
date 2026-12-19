@@ -16,8 +16,8 @@ public class SecretVerifierShould
     public async Task Hash_Then_Verify_With_The_Same_Presented_Password_Returns_True() {
         var verifier = NewVerifier();
 
-        var hash = await verifier.HashAsync("s3cret");
-        var row  = new SchemataSecurity { Kind = Kinds.Password, Value = hash };
+        var row = new SchemataSecurity { Kind = Kinds.Password };
+        row.Value = await verifier.HashAsync(row, "s3cret");
 
         Assert.True(await verifier.VerifyAsync(row, "s3cret"));
     }
@@ -26,8 +26,8 @@ public class SecretVerifierShould
     public async Task Verify_With_A_Wrong_Presented_Password_Returns_False() {
         var verifier = NewVerifier();
 
-        var hash = await verifier.HashAsync("s3cret");
-        var row  = new SchemataSecurity { Kind = Kinds.Password, Value = hash };
+        var row = new SchemataSecurity { Kind = Kinds.Password };
+        row.Value = await verifier.HashAsync(row, "s3cret");
 
         Assert.False(await verifier.VerifyAsync(row, "wrong"));
     }
@@ -37,9 +37,12 @@ public class SecretVerifierShould
         var verifier = NewVerifier(services => services.AddKeyedScoped<IPasswordHasher<SchemataSecurity>>(
             Algorithms.Bcrypt, (_, _) => new StubHasher("bcrypt-stamp")));
 
-        var hash = await verifier.HashAsync("s3cret", Algorithms.Bcrypt);
+        var row = new SchemataSecurity { Kind = Kinds.Password, Algorithm = Algorithms.Bcrypt, Key = "first" };
+        row.Value = await verifier.HashAsync(row, "s3cret");
+        var other = new SchemataSecurity { Kind = row.Kind, Algorithm = row.Algorithm, Key = "second", Value = row.Value };
 
-        Assert.Equal("bcrypt-stamp:s3cret", hash);
+        Assert.True(await verifier.VerifyAsync(row, "s3cret"));
+        Assert.False(await verifier.VerifyAsync(other, "s3cret"));
     }
 
     [Fact]
@@ -47,8 +50,8 @@ public class SecretVerifierShould
         var verifier = NewVerifier(services => services.AddKeyedScoped<IPasswordHasher<SchemataSecurity>>(
             Algorithms.Bcrypt, (_, _) => new StubHasher("bcrypt-stamp")));
 
-        var hit    = new SchemataSecurity { Kind = Kinds.Password, Algorithm = Algorithms.Bcrypt, Value = "bcrypt-stamp:s3cret" };
-        var missed = new SchemataSecurity { Kind = Kinds.Password, Algorithm = Algorithms.Bcrypt, Value = "bcrypt-stamp:other" };
+        var hit    = new SchemataSecurity { Kind = Kinds.Password, Algorithm = Algorithms.Bcrypt, Key = "first", Value = "bcrypt-stamp:first:s3cret" };
+        var missed = new SchemataSecurity { Kind = Kinds.Password, Algorithm = Algorithms.Bcrypt, Key = "second", Value = hit.Value };
 
         Assert.True(await verifier.VerifyAsync(hit, "s3cret"));
         Assert.False(await verifier.VerifyAsync(missed, "s3cret"));
@@ -58,8 +61,8 @@ public class SecretVerifierShould
     public async Task An_Unregistered_Algorithm_Falls_Back_To_The_Default_Hasher() {
         var verifier = NewVerifier();
 
-        var hash = await verifier.HashAsync("s3cret", Algorithms.Argon2Id);
-        var row  = new SchemataSecurity { Kind = Kinds.Password, Algorithm = Algorithms.Argon2Id, Value = hash };
+        var row = new SchemataSecurity { Kind = Kinds.Password, Algorithm = Algorithms.Argon2Id };
+        row.Value = await verifier.HashAsync(row, "s3cret");
 
         Assert.True(await verifier.VerifyAsync(row, "s3cret"));
         Assert.False(await verifier.VerifyAsync(row, "wrong"));
@@ -79,7 +82,8 @@ public class SecretVerifierShould
 
         var blankStored     = new SchemataSecurity { Kind = Kinds.Password, Value = "" };
         var blankSecret     = new SchemataSecurity { Kind = Kinds.Secret,    Value = "" };
-        var blankPresented  = new SchemataSecurity { Kind = Kinds.Password, Value = await verifier.HashAsync("s3cret") };
+        var blankPresented  = new SchemataSecurity { Kind = Kinds.Password };
+        blankPresented.Value = await verifier.HashAsync(blankPresented, "s3cret");
 
         Assert.False(await verifier.VerifyAsync(blankSecret, "plain"));
         Assert.False(await verifier.VerifyAsync(blankStored, "s3cret"));
@@ -117,11 +121,11 @@ public class SecretVerifierShould
     private sealed class StubHasher(string marker) : IPasswordHasher<SchemataSecurity>
     {
         public string HashPassword(SchemataSecurity user, string password) {
-            return $"{marker}:{password}";
+            return $"{marker}:{user.Key}:{password}";
         }
 
         public PasswordVerificationResult VerifyHashedPassword(SchemataSecurity user, string hashedPassword, string providedPassword) {
-            return hashedPassword == $"{marker}:{providedPassword}"
+            return hashedPassword == $"{marker}:{user.Key}:{providedPassword}"
                 ? PasswordVerificationResult.Success
                 : PasswordVerificationResult.Failed;
         }

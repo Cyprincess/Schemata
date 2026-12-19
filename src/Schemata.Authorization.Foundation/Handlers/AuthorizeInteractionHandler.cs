@@ -15,6 +15,7 @@ using Schemata.Authorization.Foundation.Advisors;
 using Schemata.Authorization.Foundation.Services;
 using Schemata.Authorization.Skeleton;
 using Schemata.Authorization.Skeleton.Advisors;
+using Schemata.Authorization.Skeleton.Contexts;
 using Schemata.Authorization.Skeleton.Entities;
 using Schemata.Security.Skeleton.Entities;
 using Schemata.Security.Skeleton.Services;
@@ -31,7 +32,7 @@ namespace Schemata.Authorization.Foundation.Handlers;
 
 /// <summary>
 ///     Handles the consent/login interaction flow for the OAuth 2.0 authorization endpoint.
-///     An SPA calls GET to render the consent screen and POST to approve or deny.
+///     The interaction host uses GET for consent details, POST to approve, and DELETE to refuse.
 ///     Implements <see cref="IInteractionHandler" /> for <see cref="TokenTypeUris.Interaction" />.
 /// </summary>
 public sealed class AuthorizeInteractionHandler<TApp, TAuth, TScope, TToken> : IInteractionHandler
@@ -147,12 +148,6 @@ public sealed class AuthorizeInteractionHandler<TApp, TAuth, TScope, TToken> : I
                                        return scope;
                                    }, ct).ToListAsync(ct);
 
-        // Re-resolve response_mode from response_type when it was not explicitly
-        // provided, so the SPA can display the correct callback method.
-        if (!string.IsNullOrWhiteSpace(authorize.ResponseType)) {
-            authorize.ResponseMode = ResponseModeService.ResolveMode(authorize.ResponseMode, authorize.ResponseType);
-        }
-
         var client = new ApplicationResponse { ClientId = application.ClientId };
         application.CopyLabels(client);
 
@@ -233,7 +228,6 @@ public sealed class AuthorizeInteractionHandler<TApp, TAuth, TScope, TToken> : I
         }
 
         var response = new ClaimsPrincipal(new ClaimsIdentity(claims, SchemataAuthorizationSchemes.Bearer));
-        var mode     = ResponseModeService.ResolveMode(authorize.ResponseMode, authorize.ResponseType);
 
         // The grant set was validated at the authorize leg and stamped onto the interaction
         // payload as normalized JSON; it is null when the feature is absent.
@@ -301,7 +295,7 @@ public sealed class AuthorizeInteractionHandler<TApp, TAuth, TScope, TToken> : I
             [Properties.ResponseType]        = authorize.ResponseType,
             [Properties.Nonce]               = authorize.Nonce,
             [Properties.RedirectUri]         = authorize.RedirectUri,
-            [Properties.ResponseMode]        = mode,
+            [Properties.ResponseMode]        = authorize.ResponseMode,
             [Properties.State]               = authorize.State,
             [Properties.CodeChallenge]       = authorize.CodeChallenge,
             [Properties.CodeChallengeMethod] = authorize.CodeChallengeMethod,
@@ -368,7 +362,9 @@ public sealed class AuthorizeInteractionHandler<TApp, TAuth, TScope, TToken> : I
             maxAge,
             ct);
         if (evaluated is null
-         || evaluated.IsSatisfiedBy(authentication?.Acr, authentication?.AuthTime, _time.GetUtcNow())) {
+         || (evaluated.IsSatisfiedBy(authentication?.Acr, authentication?.AuthTime, _time.GetUtcNow())
+          && (authorize.AuthenticationRequiredAfter is not { } boundary
+           || authentication?.AuthTime >= boundary))) {
             return;
         }
 
@@ -377,22 +373,20 @@ public sealed class AuthorizeInteractionHandler<TApp, TAuth, TScope, TToken> : I
             AuthorizationResources.USER_AUTHENTICATION_REQUIRED);
     }
 
-    /// <summary>
-    ///     Denies the authorization request by revoking the interaction token.
-    ///     No consent record is created.
-    /// </summary>
+    /// <summary>Consumes the pending interaction and returns an OAuth refusal to its callback.</summary>
     /// <param name="request">Interaction request containing the reference token code.</param>
     /// <param name="ct">A cancellation token.</param>
     public async Task DenyAsync(InteractRequest request, CancellationToken ct) {
         var interaction = await _tokens.FindByReferenceIdAsync(request.Code, ct);
-        if (interaction is null) {
-            return;
-        }
-        if (interaction.Type != TokenTypes.Interaction) {
+        if (interaction is not { Status: TokenStatuses.Valid, Type: TokenTypes.Interaction, Payload: { Length: > 0 } payload }
+         || (interaction.ExpireTime is { } expiry && expiry <= _time.GetUtcNow().UtcDateTime)
+         || JsonSerializer.Deserialize<AuthorizeRequest>(payload, _json.Value) is not { } authorize
+         || !await _tokens.TryRedeemAsync(interaction, ct)) {
             throw new OAuthException(OAuthErrors.InvalidGrant, AuthorizationResources.INVALID_GRANT);
         }
 
-        await _tokens.RevokeAsync(interaction, ct);
+        throw new OAuthException(OAuthErrors.AccessDenied, AuthorizationResources.ACCESS_DENIED)
+            .WithCallback(authorize.RedirectUri, authorize.State, authorize.ResponseMode);
     }
 
     #endregion

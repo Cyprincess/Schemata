@@ -8,7 +8,6 @@ using Schemata.Abstractions;
 using Schemata.Authorization.Foundation.Authentication;
 using Schemata.Authorization.Skeleton;
 using Schemata.Authorization.Skeleton.Entities;
-using static Schemata.Authorization.Skeleton.AuthorizationConstants;
 
 namespace Schemata.Authorization.Foundation.Services;
 
@@ -42,9 +41,7 @@ public class SubjectIdentifierService(IOptions<SchemataAuthorizationOptions> opt
     ///     ID tokens and UserInfo responses.
     /// </returns>
     public string Resolve(string userId, SchemataApplication application) {
-        var type = application.SubjectType ?? _options.SubjectType;
-
-        if (type != SubjectTypes.Pairwise) {
+        if (!PairwiseSubjectPolicy.UsesPairwise(application.SubjectType, _options)) {
             return userId;
         }
 
@@ -84,19 +81,17 @@ public class SubjectIdentifierService(IOptions<SchemataAuthorizationOptions> opt
 
     #endregion
 
-    private static string GetSector(SchemataApplication application) {
+    internal static string GetSector(SchemataApplication application) {
         if (!string.IsNullOrWhiteSpace(application.SectorIdentifierUri)) {
             return new Uri(application.SectorIdentifierUri).Host;
         }
 
         var redirect = application.RedirectUris?.FirstOrDefault();
         if (string.IsNullOrWhiteSpace(redirect)) {
-            throw new SubjectSectorUnavailableException();
+            throw new InvalidOperationException(
+                AuthorizationResources.GetResourceString(AuthorizationResources.SECTOR_IDENTIFIER_URI_REQUIRED));
         }
 
         return new Uri(redirect).Host;
     }
 }
-
-internal sealed class SubjectSectorUnavailableException() : InvalidOperationException(
-    AuthorizationResources.GetResourceString(AuthorizationResources.SECTOR_IDENTIFIER_URI_REQUIRED));

@@ -1,5 +1,6 @@
 using System;
 using System.IO;
+using System.Linq;
 using System.Threading.Tasks;
 using LinqToDB;
 using LinqToDB.Data;
@@ -152,8 +153,10 @@ public class CustomTokenEntityShould
             Assert.True(await familyStore.RotateFamilyAsync(familyRow, [successor]));
             Assert.True(await familyStore.InvalidateFamilyAsync("family"));
 
-            var marker = await familyStore.FindByNameAsync("family");
+            var marker = await familyScope.ServiceProvider.GetRequiredService<IRepository<MyToken>>()
+                .SingleOrDefaultAsync(q => q.Where(t => t.FamilyKey == "family"));
             Assert.NotNull(marker);
+            Assert.NotEqual("family", marker.Name);
             Assert.Equal(Statuses.FamilyInvalidated, marker.Status);
             Assert.Equal(Statuses.Revoked, (await familyStore.FindByReferenceIdAsync("family-second"))!.Status);
         }

@@ -1,17 +1,24 @@
 using System;
 using System.Collections.Generic;
+using System.Linq;
 using System.Net;
 using System.Net.Http;
 using System.Net.Http.Json;
 using System.Text.Json;
+using System.Threading;
 using System.Threading.Tasks;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Mvc.Testing;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
+using Schemata.Abstractions.Advisors;
+using Schemata.Authorization.Foundation.Commands;
+using Schemata.Authorization.Skeleton;
 using Schemata.Authorization.Skeleton.Handlers;
+using Schemata.Messaging.Skeleton;
 using Schemata.Authorization.Integration.Tests.Fixtures;
 using Xunit;
+using static Schemata.Authorization.Skeleton.AuthorizationConstants;
 
 namespace Schemata.Authorization.Integration.Tests;
 
@@ -36,6 +43,38 @@ public class EndpointActivationShould : IClassFixture<WebAppFactory>
             ["grant_type"] = "client_credentials",
         }));
         Assert.Equal(HttpStatusCode.InternalServerError, response.StatusCode);
+    }
+
+    [Theory]
+    [InlineData("NoFlows")]
+    [InlineData("Testing")]
+    public async Task Advertise_And_Dispatch_A_Consumer_Token_Handler(string environment) {
+        var handler = new ConsumerTokenHandler();
+        using var factory = _factory.WithEnvironment(environment).WithServices(services =>
+            services.Replace(ServiceDescriptor.Scoped<IRequestHandler<TokenEndpointRequest, AuthorizationResult>>(_ => handler)));
+        using var client = factory.CreateClient();
+        using var discovery = await client.GetAsync("/.well-known/oauth-authorization-server");
+        Assert.Equal(HttpStatusCode.OK, discovery.StatusCode);
+        var metadata = await discovery.Content.ReadFromJsonAsync<JsonElement>();
+        Assert.Equal("https://localhost/Connect/Token", metadata.GetProperty("token_endpoint").GetString());
+
+        using var token = await client.PostAsync("/Connect/Token", new FormUrlEncodedContent(new Dictionary<string, string> {
+            ["grant_type"] = "client_credentials",
+        }));
+        Assert.Equal(HttpStatusCode.OK, token.StatusCode);
+        var result = await token.Content.ReadFromJsonAsync<JsonElement>();
+        Assert.Equal("consumer", result.GetProperty("handler").GetString());
+        Assert.Equal(1, handler.Calls);
+    }
+
+    private sealed class ConsumerTokenHandler : IRequestHandler<TokenEndpointRequest, AuthorizationResult>
+    {
+        public int Calls { get; private set; }
+
+        public Task<AuthorizationResult> HandleAsync(TokenEndpointRequest request, AdviceContext advice, CancellationToken ct) {
+            Calls++;
+            return Task.FromResult(AuthorizationResult.Content(new { Handler = "consumer" }));
+        }
     }
 
     private WebApplicationFactory<Program> WithoutUserInfo() {
@@ -98,9 +137,9 @@ public class EndpointActivationShould : IClassFixture<WebAppFactory>
         Assert.Equal(HttpStatusCode.OK, discovery.StatusCode);
         var document = await discovery.Content.ReadFromJsonAsync<JsonElement>();
         Assert.False(document.TryGetProperty("token_endpoint", out _));
-        Assert.False(document.TryGetProperty("grant_types_supported", out _));
+        Assert.Equal(0, document.GetProperty("grant_types_supported").GetArrayLength());
         Assert.False(document.TryGetProperty("code_challenge_methods_supported", out _));
-        Assert.False(document.TryGetProperty("response_modes_supported", out _));
+        Assert.Equal(0, document.GetProperty("response_modes_supported").GetArrayLength());
         Assert.False(document.TryGetProperty("scopes_supported", out _));
     }
 
@@ -116,27 +155,56 @@ public class EndpointActivationShould : IClassFixture<WebAppFactory>
 
 
     [Theory]
-    [InlineData("NoFlows", false, false)]
-    [InlineData("Testing", false, true)]
-    [InlineData("Jar", true, true)]
-    public async Task Par_And_Jar_Discovery_Fields_Reflect_Feature_Activation(
-        string environment,
-        bool   expectRequest,
-        bool   expectRequestUri
+    [InlineData("TokenOnly", false, false, false, false)]
+    [InlineData("HistoricalWithoutAuthorize", false, false, false, false)]
+    [InlineData("CodeOnly", true, false, false, false)]
+    [InlineData("Testing", true, true, false, false)]
+    [InlineData("Jar", true, true, true, false)]
+    [InlineData("CodeExternal", true, false, true, true)]
+    [InlineData("ExternalWithoutJar", true, false, false, false)]
+    public async Task Discovery_Profiles_Report_Only_Usable_Endpoints_And_Request_Representations(
+        string environment, bool authorize, bool localPar, bool requestObject, bool external
     ) {
         using var factory = _factory.WithWebHostBuilder(builder => builder.UseEnvironment(environment));
-        using var client  = factory.CreateClient();
+        using var client = factory.CreateClient(new() { AllowAutoRedirect = false });
+        using var authorizeResult = await client.GetAsync(Endpoints.Authorize);
+        Assert.Equal(!authorize, authorizeResult.StatusCode == HttpStatusCode.NotFound);
+        using var parResult = await client.PostAsync(Endpoints.Par, new FormUrlEncodedContent([]));
+        Assert.Equal(!localPar, parResult.StatusCode == HttpStatusCode.NotFound);
 
-        var response = await client.GetAsync(environment == "NoFlows"
-            ? "/.well-known/oauth-authorization-server" : "/.well-known/openid-configuration");
-        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
-        var document = await response.Content.ReadFromJsonAsync<JsonElement>();
+        foreach (var oidc in new[] { false, true }) {
+            using var response = await client.GetAsync(oidc
+                ? "/.well-known/openid-configuration" : "/.well-known/oauth-authorization-server");
+            if (oidc && !authorize) {
+                Assert.Equal(HttpStatusCode.NotFound, response.StatusCode);
+                continue;
+            }
 
-        Assert.Equal(expectRequest,
-            document.TryGetProperty("request_parameter_supported", out var request) && request.GetBoolean());
-        Assert.Equal(expectRequestUri,
-            document.TryGetProperty("request_uri_parameter_supported", out var requestUri) && requestUri.GetBoolean());
-        Assert.False(document.TryGetProperty("require_request_uri_registration", out _));
+            Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+            var document = await response.Content.ReadFromJsonAsync<JsonElement>();
+            Assert.Equal(authorize, document.TryGetProperty("authorization_endpoint", out _));
+            Assert.Equal("https://localhost" + Endpoints.Token, document.GetProperty("token_endpoint").GetString());
+            Assert.Equal(localPar, document.TryGetProperty("pushed_authorization_request_endpoint", out _));
+            Assert.Equal(localPar, document.TryGetProperty("registration_endpoint", out _));
+            Assert.Equal(requestObject,
+                document.TryGetProperty("request_parameter_supported", out var request) && request.GetBoolean());
+            Assert.Equal(localPar || external, document.GetProperty("request_uri_parameter_supported").GetBoolean());
+            Assert.Equal(external,
+                document.TryGetProperty("require_request_uri_registration", out var registration) && registration.GetBoolean());
+
+            var responses = document.GetProperty("response_types_supported").EnumerateArray();
+            Assert.Equal(authorize, responses.Any(value => value.GetString() == ResponseTypes.Code));
+            var modes = document.GetProperty("response_modes_supported").EnumerateArray();
+            Assert.Equal(authorize, modes.Any(value => value.GetString() == ResponseModes.Query));
+            Assert.DoesNotContain(modes, value => value.GetString() == ResponseModes.Fragment);
+            var grants = document.GetProperty("grant_types_supported").EnumerateArray();
+            Assert.Equal(authorize, grants.Any(value => value.GetString() == GrantTypes.AuthorizationCode));
+            Assert.DoesNotContain(grants, value => value.GetString() == GrantTypes.Implicit);
+            if (!authorize) {
+                Assert.Equal(GrantTypes.ClientCredentials, Assert.Single(grants).GetString());
+                Assert.False(document.TryGetProperty("id_token_signing_alg_values_supported", out _));
+            }
+        }
     }
 
     [Theory]

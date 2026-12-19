@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Net;
 using System.Net.Http;
+using System.Net.Http.Json;
 using System.Security.Cryptography;
 using System.Linq;
 using System.Text;
@@ -14,6 +15,7 @@ using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.TestHost;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.DependencyInjection.Extensions;
 using Microsoft.Extensions.Options;
 using Microsoft.IdentityModel.JsonWebTokens;
 using Microsoft.IdentityModel.Tokens;
@@ -58,6 +60,15 @@ public sealed class ExternalRequestUriFlowShould
         using var error = await JsonDocument.ParseAsync(await response.Content.ReadAsStreamAsync());
         Assert.Equal(OAuthErrors.InvalidRequest, error.RootElement.GetProperty("error").GetString());
         Assert.Equal(0, fetches);
+        if (serverPolicy) {
+            foreach (var endpoint in new[] { "/.well-known/openid-configuration", "/.well-known/oauth-authorization-server" }) {
+                var discovery = await client.GetFromJsonAsync<JsonElement>(endpoint);
+                Assert.True(discovery.GetProperty("request_uri_parameter_supported").GetBoolean());
+                Assert.True(discovery.GetProperty("require_pushed_authorization_requests").GetBoolean());
+                Assert.False(discovery.GetProperty("request_parameter_supported").GetBoolean());
+                Assert.False(discovery.TryGetProperty("require_request_uri_registration", out _));
+            }
+        }
     }
 
     [Fact]
@@ -79,10 +90,112 @@ public sealed class ExternalRequestUriFlowShould
         Assert.Equal(HttpStatusCode.Found, response.StatusCode);
         Assert.Equal(1, fetches);
 
+        using var cached = await client.GetAsync(Endpoints.Authorize
+            + "?client_id=code-client&response_type=code&scope=openid&request_uri=" + Uri.EscapeDataString(uri));
+        Assert.Equal(HttpStatusCode.Found, cached.StatusCode);
+        Assert.Equal(1, fetches);
+
+        foreach (var unregistered in new[] { uri.Replace("rp.example", "RP.example", StringComparison.Ordinal), uri + "x" }) {
+            using var rejected = await client.GetAsync(Endpoints.Authorize
+                + "?client_id=code-client&request_uri=" + Uri.EscapeDataString(unregistered));
+            Assert.Equal(HttpStatusCode.BadRequest, rejected.StatusCode);
+            using var error = await JsonDocument.ParseAsync(await rejected.Content.ReadAsStreamAsync());
+            Assert.Equal(OAuthErrors.InvalidRequestUri, error.RootElement.GetProperty("error").GetString());
+        }
+        Assert.Equal(1, fetches);
+
         using var discovery = await JsonDocument.ParseAsync(
             await client.GetStreamAsync("/.well-known/openid-configuration"));
         Assert.True(discovery.RootElement.GetProperty("request_uri_parameter_supported").GetBoolean());
         Assert.True(discovery.RootElement.GetProperty("require_request_uri_registration").GetBoolean());
+    }
+
+    [Theory]
+    [InlineData("#", 0)]
+    [InlineData("#malformed", 0)]
+    [InlineData("", 1)]
+    public async Task Reject_Registered_Request_Uri_With_Invalid_Fragment_Or_Oversize_Body(string fragment, int expectedFetches) {
+        using var clientKey = RSA.Create(2048);
+        var assertion = Mint(clientKey);
+        var uri = "https://rp.example/request" + fragment;
+        var fetches = 0;
+        await using var server = await Endpoint(_ => {
+            fetches++;
+            return assertion;
+        });
+        await using var factory = Factory(server).WithServices(services =>
+            services.Configure<ExternalRequestObjectOptions>(options => options.MaximumResponseBytes = 128));
+        using var client = factory.CreateClient(new() { AllowAutoRedirect = false });
+        await SeedRegistration(factory, clientKey, [uri]);
+
+        using var response = await client.GetAsync(Endpoints.Authorize
+            + "?client_id=code-client&request_uri=" + Uri.EscapeDataString(uri));
+        Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
+        using var error = await JsonDocument.ParseAsync(await response.Content.ReadAsStreamAsync());
+        Assert.Equal(OAuthErrors.InvalidRequestUri, error.RootElement.GetProperty("error").GetString());
+        Assert.Equal(expectedFetches, fetches);
+    }
+
+    [Fact]
+    public async Task A_Changed_Registered_Commitment_Refetches_The_Request_Object() {
+        using var clientKey = RSA.Create(2048);
+        var original = Mint(clientKey);
+        var changed = Mint(clientKey, "NzbLsXh8uDCcd-6MNwXF4W_7noWXFZAfHkxZsRGC9Xs");
+        const string url = "https://rp.example/request";
+        var body = original;
+        var fetches = 0;
+        await using var server = await Endpoint(_ => {
+            fetches++;
+            return body;
+        });
+        await using var factory = Factory(server);
+        using var client = factory.CreateClient(new() { AllowAutoRedirect = false });
+        var firstUri = Commit(url, original);
+        await SeedRegistration(factory, clientKey, [firstUri]);
+        using var first = await client.GetAsync(AuthorizeRequest(firstUri));
+        Assert.Equal(HttpStatusCode.Found, first.StatusCode);
+
+        var currentUri = Commit(url, changed);
+        using (var scope = factory.Services.CreateScope()) {
+            var apps = scope.ServiceProvider.GetRequiredService<IApplicationManager<SchemataApplication>>();
+            var app = await apps.FindByClientIdAsync("code-client");
+            Assert.NotNull(app);
+            app.RequestUris = [currentUri];
+            await apps.UpdateAsync(app);
+        }
+        using var mismatch = await client.GetAsync(AuthorizeRequest(currentUri));
+        Assert.Equal(HttpStatusCode.BadRequest, mismatch.StatusCode);
+        using var error = await JsonDocument.ParseAsync(await mismatch.Content.ReadAsStreamAsync());
+        Assert.Equal(OAuthErrors.InvalidRequestUri, error.RootElement.GetProperty("error").GetString());
+
+        body = changed;
+        using var fresh = await client.GetAsync(AuthorizeRequest(currentUri));
+        Assert.Equal(HttpStatusCode.Found, fresh.StatusCode);
+        Assert.Equal(3, fetches);
+    }
+
+    [Theory]
+    [InlineData("ExternalWithoutJar", false)]
+    [InlineData("CodeExternal", true)]
+    public async Task External_Request_Uri_Requires_Both_A_Resolver_And_Shared_Jar(
+        string environment, bool removeResolver
+    ) {
+        await using var factory = new WebAppFactory().WithEnvironment(environment).WithServices(services => {
+            if (removeResolver) services.RemoveAll<IExternalRequestObjectResolver>();
+        });
+        using var client = factory.CreateClient(new() { AllowAutoRedirect = false });
+        using var discovery = await JsonDocument.ParseAsync(await client.GetStreamAsync("/.well-known/openid-configuration"));
+        Assert.False(discovery.RootElement.GetProperty("request_uri_parameter_supported").GetBoolean());
+        Assert.False(discovery.RootElement.TryGetProperty("require_request_uri_registration", out _));
+
+        using var response = await client.GetAsync(AuthorizeRequest("https://rp.example/request")
+            + "&redirect_uri=https%3A%2F%2Flocalhost%2Fcallback&state=s"
+            + "&code_challenge=E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM&code_challenge_method=S256");
+
+        var error = response.Headers.Location is { } callback
+            ? HttpUtility.ParseQueryString(callback.Query)[Parameters.Error]
+            : (await response.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("error").GetString();
+        Assert.Equal(OAuthErrors.RequestUriNotSupported, error);
     }
 
     [Fact]
@@ -256,6 +369,9 @@ public sealed class ExternalRequestUriFlowShould
         Assert.False(customResponse.Content.Headers.Contains("Content-Security-Policy"));
         Assert.False(customResponse.Headers.Contains("Content-Security-Policy"));
     }
+
+    private static string AuthorizeRequest(string uri) => Endpoints.Authorize
+        + "?client_id=code-client&response_type=code&scope=openid&request_uri=" + Uri.EscapeDataString(uri);
 
     private static WebAppFactory Factory(WebApplication server) {
         return new WebAppFactory().WithEnvironment("ExternalJar").WithServices(services => {

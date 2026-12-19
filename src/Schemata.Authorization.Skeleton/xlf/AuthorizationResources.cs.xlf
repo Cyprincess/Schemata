@@ -2,6 +2,11 @@
 <xliff xmlns="urn:oasis:names:tc:xliff:document:1.2" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" version="1.2" xsi:schemaLocation="urn:oasis:names:tc:xliff:document:1.2 xliff-core-1.2-transitional.xsd">
   <file datatype="xml" source-language="en" target-language="cs" original="../AuthorizationResources.resx">
     <body>
+      <trans-unit id="REGISTRATION_DISPLAY_URL_INVALID">
+        <source>'{name}' must be an absolute HTTP or HTTPS URL: '{value}'.</source>
+        <target state="new">'{name}' must be an absolute HTTP or HTTPS URL: '{value}'.</target>
+        <note />
+      </trans-unit>
       <trans-unit id="UNSUPPORTED_ALGORITHM">
         <source>Unsupported algorithm: {0}.</source>
         <target state="translated">Nepodporovaný algoritmus: {0}.</target>

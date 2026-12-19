@@ -1,54 +1,53 @@
+#nullable enable
+
 using System;
-using System.Collections.Generic;
 using Microsoft.AspNetCore.Mvc.ApplicationModels;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Options;
+using Schemata.Abstractions;
 using Schemata.Authorization.Foundation.Authentication;
+using Schemata.Authorization.Foundation.Commands;
+using Schemata.Authorization.Foundation.Queries;
 using Schemata.Authorization.Skeleton;
+using Schemata.Authorization.Skeleton.Models;
+using Schemata.Messaging.Skeleton;
 
 namespace Schemata.Authorization.Foundation.Controllers;
 
-/// <summary>
-///     Removes <see cref="ConnectController" /> actions whose backing capability is not enabled.
-///     Route absence — not a runtime dispatch failure — is the contract for an inactive capability.
-/// </summary>
-public sealed class ConnectControllerConvention : IControllerModelConvention
+/// <summary>Maps Connect actions backed by installed request handlers at the configured issuer path.</summary>
+public sealed class ConnectControllerConvention(IServiceProvider services) : IControllerModelConvention
 {
-    private static readonly IReadOnlyDictionary<string, string> Capabilities = new Dictionary<string, string> {
-        [nameof(ConnectController.AuthorizeGet)]       = AuthorizationCapabilities.Authorize,
-        [nameof(ConnectController.AuthorizePost)]      = AuthorizationCapabilities.Authorize,
-        [nameof(ConnectController.CheckSession)]       = AuthorizationCapabilities.CheckSession,
-        [nameof(ConnectController.Device)]             = AuthorizationCapabilities.Device,
-        [nameof(ConnectController.EndSessionGet)]      = AuthorizationCapabilities.EndSession,
-        [nameof(ConnectController.EndSessionPost)]     = AuthorizationCapabilities.EndSession,
-        [nameof(ConnectController.Interact)]           = AuthorizationCapabilities.Interact,
-        [nameof(ConnectController.ApproveInteraction)] = AuthorizationCapabilities.Interact,
-        [nameof(ConnectController.DenyInteraction)]    = AuthorizationCapabilities.Interact,
-        [nameof(ConnectController.Introspect)]         = AuthorizationCapabilities.Introspect,
-        [nameof(ConnectController.Par)]                = AuthorizationCapabilities.Par,
-        [nameof(ConnectController.Profile)]            = AuthorizationCapabilities.Profile,
-        [nameof(ConnectController.Revoke)]             = AuthorizationCapabilities.Revoke,
-        [nameof(ConnectController.Token)]              = AuthorizationCapabilities.Token,
-        [nameof(ConnectController.Register)]           = AuthorizationCapabilities.Register,
-        [nameof(ConnectController.RegisterRead)]       = AuthorizationCapabilities.Register,
-        [nameof(ConnectController.RegisterReplace)]    = AuthorizationCapabilities.RegisterReplace,
-        [nameof(ConnectController.RegisterDelete)]     = AuthorizationCapabilities.RegisterDelete,
-    };
-
-    private readonly IServiceProvider _services;
-
-    public ConnectControllerConvention(IServiceProvider services) { _services = services; }
-
-    #region IControllerModelConvention Members
+    internal static bool HasAction(IServiceProviderIsService installed, string action) {
+        return action switch {
+            nameof(ConnectController.AuthorizeGet) or nameof(ConnectController.AuthorizePost) =>
+                installed.IsService(typeof(IRequestHandler<AuthorizeEndpointRequest, AuthorizationResult>)),
+            nameof(ConnectController.CheckSession) => installed.IsService(typeof(IRequestHandler<CheckSessionEndpointRequest, string>)),
+            nameof(ConnectController.Device) => installed.IsService(typeof(IRequestHandler<DeviceAuthorizeEndpointRequest, AuthorizationResult>)),
+            nameof(ConnectController.EndSessionGet) or nameof(ConnectController.EndSessionPost) =>
+                installed.IsService(typeof(IRequestHandler<EndSessionEndpointRequest, AuthorizationResult>)),
+            nameof(ConnectController.Interact) => installed.IsService(typeof(IRequestHandler<InteractionDetailsQuery, AuthorizationResult>)),
+            nameof(ConnectController.ApproveInteraction) => installed.IsService(typeof(IRequestHandler<InteractionApproveRequest, AuthorizationResult>)),
+            nameof(ConnectController.DenyInteraction) => installed.IsService(typeof(IRequestHandler<InteractionDenyRequest, Unit>)),
+            nameof(ConnectController.Introspect) => installed.IsService(typeof(IRequestHandler<IntrospectionEndpointQuery, IntrospectionResponse>)),
+            nameof(ConnectController.Par) => installed.IsService(typeof(IRequestHandler<ParEndpointRequest, AuthorizationResult>)),
+            nameof(ConnectController.Profile) => installed.IsService(typeof(IRequestHandler<UserInfoEndpointQuery, AuthorizationResult>)),
+            nameof(ConnectController.Revoke) => installed.IsService(typeof(IRequestHandler<RevokeEndpointRequest, Unit>)),
+            nameof(ConnectController.Token) => installed.IsService(typeof(IRequestHandler<TokenEndpointRequest, AuthorizationResult>)),
+            nameof(ConnectController.Register) => installed.IsService(typeof(IRequestHandler<RegisterEndpointQuery, RegistrationResponse>)),
+            nameof(ConnectController.RegisterRead) => installed.IsService(typeof(IRequestHandler<RegisterReadQuery, RegistrationResponse?>)),
+            nameof(ConnectController.RegisterReplace) => installed.IsService(typeof(IRequestHandler<RegisterReplaceQuery, RegistrationResponse?>)),
+            nameof(ConnectController.RegisterDelete) => installed.IsService(typeof(IRequestHandler<RegisterDeleteQuery, bool>)),
+            _ => false,
+        };
+    }
 
     public void Apply(ControllerModel controller) {
         if (controller.ControllerType != typeof(ConnectController)) {
             return;
         }
 
-        var capabilities = _services.GetRequiredService<AuthorizationCapabilityRegistry>();
-
-        var issuer = CanonicalIssuer.Validate(_services.GetRequiredService<IOptions<SchemataAuthorizationOptions>>().Value.Issuer);
+        var installed = services.GetRequiredService<IServiceProviderIsService>();
+        var issuer = CanonicalIssuer.Validate(services.GetRequiredService<IOptions<SchemataAuthorizationOptions>>().Value.Issuer);
         foreach (var selector in controller.Selectors) {
             if (selector.AttributeRouteModel is { } route) {
                 route.Template = "~" + CanonicalIssuer.Path(issuer) + "/Connect";
@@ -56,12 +55,9 @@ public sealed class ConnectControllerConvention : IControllerModelConvention
         }
 
         for (var i = controller.Actions.Count - 1; i >= 0; i--) {
-            if (!Capabilities.TryGetValue(controller.Actions[i].ActionName, out var capability)
-             || !capabilities.Has(capability)) {
+            if (!HasAction(installed, controller.Actions[i].ActionName)) {
                 controller.Actions.RemoveAt(i);
             }
         }
     }
-
-    #endregion
 }

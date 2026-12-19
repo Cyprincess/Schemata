@@ -65,7 +65,7 @@ public sealed class BackChannelLogoutJob<TSecurity>(
         if (!string.IsNullOrWhiteSpace(session)) claims.Add(new(Claims.SessionId, session));
 
         var issuedAt = _time.GetUtcNow();
-        await using var signing = await issuer.BeginSigningAsync(algorithm, ct);
+        await using var signing = await issuer.BeginSigningAsync(TokenService<TSecurity>.ResolveIdTokenSigningAlgorithm(algorithm), ct);
         var jwt = issuer.CreateToken(
             signing, signing.Signing, claims, issuedAt, issuedAt + BackChannelLogoutService.LogoutTokenLifetime,
             typ: TokenMediaTypes.Logout);

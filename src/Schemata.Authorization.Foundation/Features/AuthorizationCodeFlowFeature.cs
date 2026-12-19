@@ -5,7 +5,6 @@ using Schemata.Abstractions;
 using Schemata.Authorization.Foundation.Advisors;
 using Schemata.Authorization.Foundation.Authentication;
 using Schemata.Authorization.Foundation.Commands;
-using Schemata.Authorization.Foundation.Extensions;
 using Schemata.Authorization.Foundation.Handlers;
 using Schemata.Authorization.Foundation.Services;
 using Schemata.Authorization.Skeleton.Advisors;
@@ -75,7 +74,6 @@ public sealed class AuthorizationCodeFlowFeature<TApp, TAuth, TScope, TSecurity,
             }
         });
 
-        services.EnableCapability(schemata, AuthorizationCapabilities.Authorize);
         services.TryAddScoped<AuthorizeEndpoint, AuthorizeHandler<TApp, TSecurity, TToken>>();
         services.TryAddScoped<
             IRequestHandler<AuthorizeEndpointRequest, AuthorizationResult>,
@@ -92,7 +90,6 @@ public sealed class AuthorizationCodeFlowFeature<TApp, TAuth, TScope, TSecurity,
         services.TryAddEnumerable(ServiceDescriptor.Scoped<IAuthorizeAdvisor<TApp>, AdviceAuthorizeGrantProfile<TApp>>());
         services.TryAddEnumerable(ServiceDescriptor.Scoped<IAuthorizeAdvisor<TApp>, AdviceAuthorizePkce<TApp>>());
         services.TryAddEnumerable(ServiceDescriptor.Scoped<IAuthorizeAdvisor<TApp>, AdviceAuthorizeNonce<TApp>>());
-        services.TryAddEnumerable(ServiceDescriptor.Scoped<IAuthorizeAdvisor<TApp>, AdviceAuthorizeResponseMode<TApp>>());
         services.TryAddEnumerable(ServiceDescriptor.Scoped<IAuthorizeAdvisor<TApp>, AdviceAuthorizePrompt<TApp>>());
         services.TryAddEnumerable(ServiceDescriptor.Scoped<IAuthorizeAdvisor<TApp>, AdviceAuthorizeConsent<TApp, TAuth>>());
         services.TryAddEnumerable(ServiceDescriptor.Scoped<IAuthorizeAdvisor<TApp>, AdviceAuthorizeAutoApproveSignIn<TApp, TAuth>>());
@@ -102,7 +99,6 @@ public sealed class AuthorizationCodeFlowFeature<TApp, TAuth, TScope, TSecurity,
         services.TryAddEnumerable(ServiceDescriptor.Scoped<IPushedAuthorizeAdvisor<TApp>, AdviceAuthorizeGrantProfile<TApp>>());
         services.TryAddEnumerable(ServiceDescriptor.Scoped<IPushedAuthorizeAdvisor<TApp>, AdviceAuthorizePkce<TApp>>());
         services.TryAddEnumerable(ServiceDescriptor.Scoped<IPushedAuthorizeAdvisor<TApp>, AdviceAuthorizeNonce<TApp>>());
-        services.TryAddEnumerable(ServiceDescriptor.Scoped<IPushedAuthorizeAdvisor<TApp>, AdviceAuthorizeResponseMode<TApp>>());
         services.TryAddEnumerable(ServiceDescriptor.Scoped<IPushedAuthorizeAdvisor<TApp>, AdvicePushedAuthorizePrompt<TApp>>());
         services.TryAddSingleton<IConsentModelProvider, ExplicitConsentModelProvider>();
 

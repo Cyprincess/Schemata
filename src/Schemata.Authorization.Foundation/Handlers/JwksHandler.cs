@@ -1,3 +1,5 @@
+#nullable enable
+
 using System;
 using System.Collections.Generic;
 using System.Linq;
@@ -23,10 +25,8 @@ namespace Schemata.Authorization.Foundation.Handlers;
 /// <summary>
 ///     JWKS endpoint per
 ///     <seealso href="https://www.rfc-editor.org/rfc/rfc7517.html">RFC 7517: JSON Web Key (JWK)</seealso>.
-///     Publishes the public key material of the signing rows stored under the issuer:
-///     staged, valid, and retained retired rows publish; expired retired and revoked rows do not.
-///     Any symmetric row keeps the whole set private and yields an empty <c>keys</c> array,
-///     per RFC 7517 §4.2.
+///     Publishes the issuer's active and retained public keys. Signing keys are also
+///     pre-published while staged. Symmetric signing keeps the set private.
 /// </summary>
 /// <exception cref="NotSupportedException">A signing row carries no publishable material or
 /// cannot be imported under its declared key algorithm.</exception>
@@ -43,7 +43,8 @@ public sealed class JwksHandler<TSecurity>(
     /// <param name="ct">A cancellation token.</param>
     public async Task<AuthorizationResult> ExecuteAsync(CancellationToken ct = default) {
         var now = (time ?? TimeProvider.System).GetUtcNow();
-        var parent = SecurityParents.Issuer(options.Value.Issuer!);
+        var issuer = options.Value.Issuer ?? throw new InvalidOperationException("The authorization issuer is not configured.");
+        var parent = SecurityParents.Issuer(issuer);
         var signingRows = await CollectPublishedRowsAsync(parent, SecurityConstants.Usages.Signing, now, ct);
 
         if (signingRows.Count == 0) {
@@ -73,15 +74,16 @@ public sealed class JwksHandler<TSecurity>(
             }
 
             foreach (var row in encryptionRows) {
-                var material = await row.ToKeyMaterialAsync(client, cache, security.Value, ct)
-                            ?? throw new NotSupportedException(
-                                string.Format(AuthorizationResources.GetResourceString(AuthorizationResources.NOT_SUPPORTED), row.Kind));
-                loaded.Add(material);
-                if (material.Material is SecurityKeyMaterial.Symmetric) {
+                if (row.Kind != SecurityConstants.Kinds.PrivateKey
+                    || SecurityKeyAdapter.ToEncryptionAlgorithm(row.Algorithm) is not { } algorithm
+                    || row.ToInlineKeyMaterial() is not { } material) {
                     continue;
                 }
 
-                materials.Add((material, JsonWebKeyUseNames.Enc));
+                loaded.Add(material);
+                if (RequestObjectDecrypter<TSecurity>.CreateDecryptionKey(material, algorithm) is not null) {
+                    materials.Add((material, JsonWebKeyUseNames.Enc));
+                }
             }
 
             var entries = new List<JwkEntry>(materials.Count);
@@ -125,7 +127,8 @@ public sealed class JwksHandler<TSecurity>(
     ) {
         var rows = new List<TSecurity>();
         await foreach (var row in securities.ListByParentAsync(parent, null, usage, null, ct)) {
-            if (row.Status is SecurityConstants.Statuses.Staged or SecurityConstants.Statuses.Valid
+            if (row.Status == SecurityConstants.Statuses.Valid
+             || usage == SecurityConstants.Usages.Signing && row.Status == SecurityConstants.Statuses.Staged
              || SecurityKeyLifecycle.IsRetained(row, now, security.Value.RetiredKeyRetention)) {
                 rows.Add(row);
             }

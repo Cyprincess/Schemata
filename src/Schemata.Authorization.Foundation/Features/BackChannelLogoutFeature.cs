@@ -15,7 +15,8 @@ namespace Schemata.Authorization.Foundation.Features;
 ///     Registers the OIDC Back-Channel Logout infrastructure per
 ///     <seealso href="https://openid.net/specs/openid-connect-backchannel-1_0.html">OpenID Connect Back-Channel Logout 1.0</seealso>
 ///     :
-///     logout queue, HTTP-backed notifier, and discovery metadata.
+///     an asynchronous notifier that submits to an installed scheduler, HTTP delivery jobs,
+///     and discovery metadata. Submission can complete before the relying party is notified.
 /// </summary>
 /// <typeparam name="TApp">The application entity type.</typeparam>
 /// <typeparam name="TSubjectMapping">The pairwise subject-mapping entity type.</typeparam>

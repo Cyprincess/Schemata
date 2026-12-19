@@ -202,8 +202,8 @@ public class StepUpFlowShould
         Assert.Equal(HttpStatusCode.BadRequest, rejectResponse.StatusCode);
 
         var mergedProvider = new ResourceMapRequirementProvider(new Dictionary<string, ResourceAuthenticationRequirement?> {
-            ["https://a.example"] = new(["urn:example:a"], TimeSpan.FromSeconds(300)),
-            ["https://b.example"] = new(["urn:example:b"], TimeSpan.FromSeconds(60)),
+            ["https://a.example"] = new([Password, Multifactor], TimeSpan.FromSeconds(300)),
+            ["https://b.example"] = new([Unsatisfiable, Multifactor], TimeSpan.FromSeconds(60)),
         });
         using var mergedFactory = NewFactoryWithProvider(mergedProvider, environment: "NoClaims");
         var mergedClient = mergedFactory.CreateClient(new() { AllowAutoRedirect = false });
@@ -218,7 +218,74 @@ public class StepUpFlowShould
         using var json = await JsonDocument.ParseAsync(await details.Content.ReadAsStreamAsync());
         var req = json.RootElement.GetProperty("request");
         Assert.Equal("60", req.GetProperty("max_age").GetString());
-        Assert.Equal("urn:example:a urn:example:b", req.GetProperty("acr_values").GetString());
+        Assert.Equal(Multifactor, req.GetProperty("acr_values").GetString());
+    }
+
+    [Fact]
+    public async Task Reject_Disjoint_Resource_Acr_Requirements_Before_Interaction() {
+        using var factory = NewFactoryWithProvider(new ResourceMapRequirementProvider(
+            new Dictionary<string, ResourceAuthenticationRequirement?> {
+                ["https://a.example"] = new([Password], null),
+                ["https://b.example"] = new([Multifactor], null),
+            }));
+        using var client = factory.CreateClient(new() { AllowAutoRedirect = false });
+        using var response = await client.GetAsync(AuthorizeUrl()
+            + "&resource=https%3A%2F%2Fa.example&resource=https%3A%2F%2Fb.example");
+
+        Assert.Equal(HttpStatusCode.Redirect, response.StatusCode);
+        Assert.Equal(RedirectUri, response.Headers.Location!.GetLeftPart(UriPartial.Path));
+        var query = QueryHelpers.ParseQuery(response.Headers.Location.Query);
+        Assert.Equal(OAuthErrors.UnmetAuthenticationRequirements, query[Parameters.Error].ToString());
+        Assert.Equal("xyz", query[Parameters.State].ToString());
+        Assert.False(query.ContainsKey(Parameters.Code));
+    }
+
+    [Fact]
+    public async Task Ignore_Raw_Resource_Input_And_Preserve_Default_Audience_Without_Indicators() {
+        using var factory = NewFactoryWithProvider(new ResourceMapRequirementProvider(
+            new Dictionary<string, ResourceAuthenticationRequirement?> {
+                ["https://a.example"] = new([Multifactor], null),
+            }), environment: "NoResourceIndicators");
+        using var client = factory.CreateClient(new() { AllowAutoRedirect = false });
+        client.DefaultRequestHeaders.Authorization = new(SessionScheme);
+
+        var interaction = await BeginAuthorizationForResources(client, ["https://a.example"]);
+        var code = await Approve(client, interaction, stepUp: false);
+        var issued = await Exchange(client, code);
+        var access = Payload(issued.GetProperty(Parameters.AccessToken).GetString()!);
+        Assert.Equal("https://localhost", access.GetProperty(Claims.Audience).GetString());
+        Assert.Equal(Password, access.GetProperty(Claims.Acr).GetString());
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Challenge_The_Protected_Target_Regardless_Of_Token_Audience_Order(bool reverse) {
+        using var factory = NewFactoryWithProvider(new ResourceMapRequirementProvider(
+            new Dictionary<string, ResourceAuthenticationRequirement?> {
+                ["https://strong.example"] = Requirement,
+                ["https://localhost"] = null,
+            }), environment: "StepUpAudience").WithServices(services => services.PostConfigure<SchemataAuthorizationOptions>(options => {
+                options.ResourceAudiences = ["https://localhost", "https://strong.example"];
+            }));
+        string[] audiences = reverse ? ["https://strong.example", "https://localhost"] : ["https://localhost", "https://strong.example"];
+        var token = await MintResourceToken(factory, Password, StaleAuthTime, audiences: audiences);
+
+        using var client = factory.CreateClient();
+        using var request = ResourceRequest(token, path: "/test/protected");
+        using var response = await client.SendAsync(request);
+
+        Assert.Equal(HttpStatusCode.Unauthorized, response.StatusCode);
+        var challenge = Assert.Single(response.Headers.WwwAuthenticate, value => value.Scheme == Schemes.Bearer);
+        Assert.Contains($"error=\"{OAuthErrors.InsufficientUserAuthentication}\"", challenge.Parameter);
+        Assert.Contains($"acr_values=\"{Multifactor}\"", challenge.Parameter);
+
+        var unrelated = await MintResourceToken(factory, Multifactor, FreshAuthTime);
+        using var unrelatedRequest = ResourceRequest(unrelated, path: "/test/protected");
+        using var wrongAudience = await client.SendAsync(unrelatedRequest);
+        Assert.Equal(HttpStatusCode.Unauthorized, wrongAudience.StatusCode);
+        var wrongChallenge = Assert.Single(wrongAudience.Headers.WwwAuthenticate, value => value.Scheme == Schemes.Bearer);
+        Assert.Contains($"error=\"{OAuthErrors.InvalidToken}\"", wrongChallenge.Parameter);
     }
 
     [Fact]
@@ -366,8 +433,10 @@ public class StepUpFlowShould
         return JsonDocument.Parse(await response.Content.ReadAsStreamAsync()).RootElement.Clone();
     }
 
-    private static HttpRequestMessage ResourceRequest(string token, string? proof = null, string scheme = Schemes.Bearer) {
-        var request = new HttpRequestMessage(HttpMethod.Get, Endpoints.Profile) {
+    private static HttpRequestMessage ResourceRequest(
+        string token, string? proof = null, string scheme = Schemes.Bearer, string path = Endpoints.Profile
+    ) {
+        var request = new HttpRequestMessage(HttpMethod.Get, path) {
             Headers = { Authorization = new(scheme, token) },
         };
         if (proof is not null) {
@@ -380,19 +449,22 @@ public class StepUpFlowShould
         WebAppFactory factory,
         string acr,
         long authTime,
-        string? jkt = null
+        string? jkt = null,
+        string[]? audiences = null
     ) {
         using var scope = factory.Services.CreateScope();
         var services = scope.ServiceProvider;
         var app = await AppName(factory);
         var claims = new List<Claim> {
             new(IdentityClaims.Subject, app),
-            new(Claims.Audience, "https://localhost"),
             new(Claims.Scope, $"{Scopes.OpenId} {Scopes.Profile}"),
             new(Claims.ClientId, "test-client"),
             new(Claims.Acr, acr),
             new(Claims.AuthTime, authTime.ToString(System.Globalization.CultureInfo.InvariantCulture), ClaimValueTypes.Integer64),
         };
+        foreach (var audience in audiences ?? ["https://localhost"]) {
+            claims.Add(new(Claims.Audience, audience));
+        }
         if (jkt is not null) {
             claims.Add(new(Claims.Cnf, $"{{\"jkt\":\"{jkt}\"}}", JsonClaimValueTypes.Json));
         }

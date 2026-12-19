@@ -5,7 +5,6 @@ using Schemata.Abstractions;
 using Schemata.Authorization.Foundation.Advisors;
 using Schemata.Authorization.Foundation.Authentication;
 using Schemata.Authorization.Foundation.Commands;
-using Schemata.Authorization.Foundation.Extensions;
 using Schemata.Authorization.Foundation.Handlers;
 using Schemata.Messaging.Skeleton;
 using Schemata.Authorization.Skeleton;
@@ -56,7 +55,6 @@ public sealed class DeviceFlowFeature<TApp, TAuth, TScope, TToken> : IAuthorizat
             }
         });
 
-        services.EnableCapability(schemata, AuthorizationCapabilities.Device);
         services.TryAddScoped<DeviceAuthorizeEndpoint, DeviceAuthorizeHandler<TApp, TToken>>();
         services.TryAddScoped<
             IRequestHandler<DeviceAuthorizeEndpointRequest, AuthorizationResult>,

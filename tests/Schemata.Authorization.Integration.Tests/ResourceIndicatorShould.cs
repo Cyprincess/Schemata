@@ -15,6 +15,10 @@ using Microsoft.IdentityModel.Tokens;
 using Schemata.Authorization.Foundation.Authentication;
 using Schemata.Authorization.Foundation.Services;
 using Schemata.Authorization.Skeleton.Services;
+using Schemata.Authorization.Skeleton.Entities;
+using Schemata.Authorization.Skeleton.Managers;
+using Schemata.Security.Skeleton.Entities;
+using Schemata.Security.Skeleton.Services;
 using Microsoft.Extensions.Options;
 using Schemata.Authorization.Integration.Tests.Fixtures;
 using Xunit;
@@ -285,6 +289,100 @@ public class ResourceIndicatorShould
         Assert.Equal(OAuthErrors.InvalidTarget, query["error"]);
     }
 
+    [Fact]
+    public async Task Rotate_A_Narrowed_Access_Token_Without_Narrowing_The_Refresh_Grant() {
+        using var factory = New_Jwt_Factory();
+        using var client = factory.CreateClient();
+        const string originalScope = "openid offline_access";
+        var code = await Mint_Code(factory, [], originalScope);
+        using var initial = await RedeemCode(client, code);
+        Assert.Equal(HttpStatusCode.OK, initial.StatusCode);
+        using var original = await JsonDocument.ParseAsync(await initial.Content.ReadAsStreamAsync());
+        var firstRefresh = original.RootElement.GetProperty(Parameters.RefreshToken).GetString()!;
+
+        using var narrow = await Refresh(client, firstRefresh, Scopes.OfflineAccess);
+        Assert.Equal(HttpStatusCode.OK, narrow.StatusCode);
+        using var narrowed = await JsonDocument.ParseAsync(await narrow.Content.ReadAsStreamAsync());
+        Assert.Equal(Scopes.OfflineAccess, narrowed.RootElement.GetProperty(Parameters.Scope).GetString());
+        Assert.Equal(Scopes.OfflineAccess, Payload(narrowed.RootElement.GetProperty(Parameters.AccessToken).GetString()!)
+            .GetProperty(Claims.Scope).GetString());
+        Assert.False(narrowed.RootElement.TryGetProperty(Parameters.IdToken, out _));
+        var replacement = narrowed.RootElement.GetProperty(Parameters.RefreshToken).GetString()!;
+        Assert.NotEqual(firstRefresh, replacement);
+
+        await using (var scope = factory.Services.CreateAsyncScope()) {
+            var tokens = scope.ServiceProvider.GetRequiredService<ITokenStore<SchemataToken>>();
+            var predecessor = (await tokens.FindByReferenceIdAsync(firstRefresh))!;
+            var retained = (await tokens.FindByReferenceIdAsync(replacement))!;
+            var scoped = (await tokens.FindByReferenceIdAsync(narrowed.RootElement.GetProperty(Parameters.AccessToken).GetString()))!;
+            Assert.Equal(TokenStatuses.Redeemed, predecessor.Status);
+            Assert.Equal(TokenStatuses.Valid, retained.Status);
+            Assert.False(string.IsNullOrWhiteSpace(retained.Family));
+            Assert.Equal(predecessor.Family, retained.Family);
+            Assert.Equal(retained.Family, scoped.Family);
+            var ceiling = JsonSerializer.Deserialize<AuthorizationGrantContext>(retained.GrantContext!, Schemata.Common.SchemataJson.Default)!;
+            var accessGrant = JsonSerializer.Deserialize<AuthorizationGrantContext>(scoped.GrantContext!, Schemata.Common.SchemataJson.Default)!;
+            Assert.Equal(originalScope, ceiling.Scope);
+            Assert.Equal(GrantProfiles.OpenIdConnect, ceiling.Profile);
+            Assert.Equal(Scopes.OfflineAccess, accessGrant.Scope);
+            Assert.Equal(GrantProfiles.OAuth, accessGrant.Profile);
+        }
+
+        using var expanded = await Refresh(client, replacement, originalScope + " profile");
+        Assert.Equal(HttpStatusCode.BadRequest, expanded.StatusCode);
+        using var error = await JsonDocument.ParseAsync(await expanded.Content.ReadAsStreamAsync());
+        Assert.Equal(OAuthErrors.InvalidScope, error.RootElement.GetProperty(Parameters.Error).GetString());
+
+        using var restored = await Refresh(client, replacement, originalScope);
+        Assert.Equal(HttpStatusCode.OK, restored.StatusCode);
+        using var renewed = await JsonDocument.ParseAsync(await restored.Content.ReadAsStreamAsync());
+        Assert.Equal(originalScope, renewed.RootElement.GetProperty(Parameters.Scope).GetString());
+        Assert.Equal(originalScope, Payload(renewed.RootElement.GetProperty(Parameters.AccessToken).GetString()!)
+            .GetProperty(Claims.Scope).GetString());
+        Assert.False(string.IsNullOrWhiteSpace(renewed.RootElement.GetProperty(Parameters.IdToken).GetString()));
+    }
+
+    [Theory]
+    [InlineData("CodeOnly", true)]
+    [InlineData("Authenticated", false)]
+    public async Task Omit_Refresh_Token_When_The_Host_Or_Client_Cannot_Redeem_It(
+        string environment, bool clientPermitsRefresh
+    ) {
+        using var factory = new WebAppFactory().WithEnvironment(environment);
+        using var client = factory.CreateClient();
+        if (!clientPermitsRefresh) {
+            await using var scope = factory.Services.CreateAsyncScope();
+            var applications = scope.ServiceProvider.GetRequiredService<IApplicationManager<SchemataApplication>>();
+            var app = (await applications.FindByClientIdAsync("code-client"))!;
+            app.GrantTypes = [GrantTypes.AuthorizationCode];
+            await applications.UpdateAsync(app);
+        }
+
+        var code = await Mint_Code(factory, [], "openid offline_access");
+        using var response = await RedeemCode(client, code);
+
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        using var token = await JsonDocument.ParseAsync(await response.Content.ReadAsStreamAsync());
+        Assert.False(string.IsNullOrWhiteSpace(token.RootElement.GetProperty(Parameters.AccessToken).GetString()));
+        Assert.False(token.RootElement.TryGetProperty(Parameters.RefreshToken, out _));
+    }
+
+    private static Task<HttpResponseMessage> RedeemCode(HttpClient client, string code) => client.SendAsync(Token([
+        new(Parameters.GrantType, GrantTypes.AuthorizationCode),
+        new(Parameters.ClientId, "code-client"),
+        new(Parameters.ClientSecret, "code-secret"),
+        new(Parameters.Code, code),
+        new(Parameters.RedirectUri, RedirectUri),
+    ]));
+
+    private static Task<HttpResponseMessage> Refresh(HttpClient client, string refresh, string scope) => client.SendAsync(Token([
+        new(Parameters.GrantType, GrantTypes.RefreshToken),
+        new(Parameters.ClientId, "code-client"),
+        new(Parameters.ClientSecret, "code-secret"),
+        new(Parameters.RefreshToken, refresh),
+        new(Parameters.Scope, scope),
+    ]));
+
     private static async Task Assert_InvalidTarget(HttpResponseMessage response) {
         Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
 
@@ -351,6 +449,7 @@ public class ResourceIndicatorShould
             [Properties.ResponseType] = ResponseTypes.Code,
             [Properties.Scope]        = scopes,
             [Properties.RedirectUri]  = RedirectUri,
+            [Properties.ResponseMode] = ResponseModes.Query,
         };
         properties[Properties.GrantProfile] = GrantProfiles.OpenIdConnect;
         if (resources.Length > 0) {

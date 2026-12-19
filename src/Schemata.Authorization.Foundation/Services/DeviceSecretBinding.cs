@@ -41,22 +41,22 @@ internal static class DeviceSecretBinding
             && string.Equals(token.Family, expected.Family, StringComparison.Ordinal)
             && ScopeParser.Parse(stored.Scope).SetEquals(ScopeParser.Parse(expected.Scope))
             && AuthenticationMatches(stored.Authentication, expected.Authentication)
-            && OnlineAuthorityMatches(stored, expected);
+            && SessionAuthorityMatches(stored, expected);
     }
 
     // An online secret stays bound to the exact online-authority generation it was issued under;
     // expiry or logout followed by reauthorization yields a fresh generation and a fresh secret.
-    private static bool OnlineAuthorityMatches(AuthorizationGrantContext stored, AuthorizationGrantContext expected) {
+    private static bool SessionAuthorityMatches(AuthorizationGrantContext stored, AuthorizationGrantContext expected) {
         if (!string.Equals(stored.NativeSessionKind, expected.NativeSessionKind, StringComparison.Ordinal)) {
             return false;
         }
 
-        if (expected.NativeSessionKind != NativeSessionKinds.Online) {
-            return true;
-        }
-
-        return !string.IsNullOrWhiteSpace(expected.OnlineSessionAuthority)
-            && string.Equals(stored.OnlineSessionAuthority, expected.OnlineSessionAuthority, StringComparison.Ordinal);
+        return expected.NativeSessionKind switch {
+            NativeSessionKinds.Offline => stored.FamilyEstablished,
+            NativeSessionKinds.Online => !string.IsNullOrWhiteSpace(expected.OnlineSessionAuthority)
+                && string.Equals(stored.OnlineSessionAuthority, expected.OnlineSessionAuthority, StringComparison.Ordinal),
+            _ => false,
+        };
     }
 
     private static bool AuthenticationMatches(AuthenticationContext? left, AuthenticationContext? right) {

@@ -74,8 +74,12 @@ public sealed class DiscoveryHandler<TScope, TSecurity>(
 
         var document = new DiscoveryDocument {
             Issuer                 = issuer,
-            ResponseTypesSupported = responseTypes.Count > 0 ? responseTypes : null,
-            ResponseModesSupported = config.AllowedResponseModes.Count > 0 ? [..config.AllowedResponseModes] : null,
+            ResponseTypesSupported = responseTypes,
+            GrantTypesSupported = [],
+            RequestUriParameterSupported = false,
+            ResponseModesSupported = config.AllowedResponseModes.Count > 0
+                ? [..config.AllowedResponseModes]
+                : [ResponseModes.Query, ResponseModes.Fragment, ResponseModes.FormPost],
             SubjectTypesSupported = [SubjectTypes.Public],
             IdTokenSigningAlgValuesSupported           = algorithms.Count > 0 ? algorithms : null,
             ClaimsSupported                            = config.SupportedClaims.Count > 0 ? [..config.SupportedClaims] : null,

@@ -62,6 +62,18 @@ public class BackChannelLogoutJobShould
     }
 
     [Fact]
+    public async Task Use_The_Rs256_Id_Token_Default_Even_With_A_Different_Primary_Key() {
+        var clock = new FakeTimeProvider(new(2026, 9, 24, 12, 0, 0, TimeSpan.Zero));
+        var handler = new StubHandler(_ => new(HttpStatusCode.OK));
+        var job = CreateJob(handler, clock, SecurityConstants.Algorithms.P256, SecurityConstants.Algorithms.Rsa);
+
+        await job.ExecuteAsync(Context(), CancellationToken.None);
+
+        var jwt = new JsonWebTokenHandler().ReadJsonWebToken(FormValue(handler.Body, Parameters.LogoutToken));
+        Assert.Equal(SigningAlgorithms.RsaSha256, jwt.Alg);
+    }
+
+    [Fact]
     public async Task Sign_The_Logout_Token_With_The_Registered_Algorithm_When_The_Issuer_Serves_It() {
         var clock   = new FakeTimeProvider(new(2026, 9, 24, 12, 0, 0, TimeSpan.Zero));
         var handler = new StubHandler(_ => new(HttpStatusCode.OK));

@@ -1,5 +1,6 @@
 using Microsoft.EntityFrameworkCore;
 using Schemata.Authorization.Skeleton.Entities;
+using Schemata.Identity.Skeleton.Entities;
 using Schemata.Security.Skeleton.Entities;
 
 namespace Schemata.Authorization.Integration.Tests.Fixtures;
@@ -26,5 +27,12 @@ public class AuthorizationDbContext : DbContext
 
     protected override void OnModelCreating(ModelBuilder modelBuilder) {
         modelBuilder.Entity<ApplicationLifecycleShould.SoftApplication>().HasBaseType((System.Type?)null);
+        modelBuilder.Entity<SchemataUser>();
+        modelBuilder.Entity<SchemataRole>();
+        modelBuilder.Entity<SchemataUserClaim>();
+        modelBuilder.Entity<SchemataRoleClaim>();
+        modelBuilder.Entity<SchemataUserLogin>();
+        modelBuilder.Entity<SchemataUserToken>();
+        modelBuilder.Entity<SchemataUserRole>();
     }
 }

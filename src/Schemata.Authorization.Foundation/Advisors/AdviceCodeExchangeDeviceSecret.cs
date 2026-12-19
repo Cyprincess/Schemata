@@ -85,13 +85,20 @@ public sealed class AdviceCodeExchangeDeviceSecret<TApp, TToken> : ICodeExchange
             throw new OAuthException(OAuthErrors.InvalidScope, AuthorizationResources.INVALID_SCOPE);
         }
 
+        // An offline code carries no online authority to fall back on after scope narrowing.
+        if (grant.NativeSessionKind == NativeSessionKinds.Offline && !grant.FamilyEstablished
+            && !ScopeParser.Contains(scope, Scopes.OfflineAccess)) {
+            throw new OAuthException(OAuthErrors.InvalidGrant, AuthorizationResources.INVALID_GRANT);
+        }
+
         // §3.4: invalid supplied secret is treated as absent. If a valid one is supplied, reuse it.
         if (!string.IsNullOrWhiteSpace(request.DeviceSecret)) {
             var existing = await _tokens.FindByReferenceIdAsync(request.DeviceSecret, ct);
             if (existing is not null) {
                 var proposedFamily = grant.Family;
                 grant.Family = existing.Family;
-                if (DeviceSecretBinding.IsUsable(existing, client, sid, device, grant, _time.GetUtcNow().UtcDateTime)) {
+                if (DeviceSecretBinding.IsUsable(existing, client, sid, device, grant, _time.GetUtcNow().UtcDateTime)
+                    && grant.Family is { } family && await _tokens.IsFamilyActiveAsync(family, ct)) {
                     grant.FamilyEstablished = true;
                     exchange.DeviceSecret = new DeviceSecretIssuance(
                         existing.ReferenceId!, existing.DeviceId, existing.Application, existing.SessionId,

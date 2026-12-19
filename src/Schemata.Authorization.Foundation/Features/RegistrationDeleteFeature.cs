@@ -1,6 +1,5 @@
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
-using Schemata.Authorization.Foundation.Extensions;
 using Schemata.Authorization.Foundation.Handlers;
 using Schemata.Authorization.Foundation.Queries;
 using Schemata.Authorization.Skeleton;
@@ -38,7 +37,6 @@ public sealed class RegistrationDeleteFeature<TApp, TSecurity, TToken> : IAuthor
     public int Order => RegistrationDeleteFeature.DefaultOrder;
 
     public void ConfigureServices(IServiceCollection services, SchemataOptions schemata, Configurators configurators) {
-        services.EnableCapability(schemata, AuthorizationCapabilities.RegisterDelete);
         services.TryAddScoped<RegisterEndpoint, RegisterHandler<TApp, TSecurity, TToken>>();
         services.TryAddScoped<
             IRequestHandler<RegisterDeleteQuery, bool>,

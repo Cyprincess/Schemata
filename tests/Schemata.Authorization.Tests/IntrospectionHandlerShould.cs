@@ -15,6 +15,7 @@ using Schemata.Authorization.Foundation.Handlers;
 using Schemata.Authorization.Foundation.Services;
 using Schemata.Authorization.Skeleton.Advisors;
 using Schemata.Authorization.Skeleton.Entities;
+using Schemata.Authorization.Skeleton.Managers;
 using Schemata.Security.Skeleton.Entities;
 using Schemata.Security.Skeleton.Services;
 using Schemata.Authorization.Skeleton.Models;
@@ -83,6 +84,22 @@ public class IntrospectionHandlerShould
             }),
             ExpireTime  = Now.AddHours(1).UtcDateTime,
         };
+    }
+
+    [Fact]
+    [Trait("Layer", "Unit")]
+    public async Task Deny_An_Unadmitted_Caller_Without_Reading_The_Token_Store() {
+        var fixture = CreateFixture();
+        using var services = new ServiceCollection().AddSingleton<IIntrospectionAdmissionAdvisor<SchemataApplication>>(
+            new AdviceIntrospectionAdmission<SchemataApplication>(Mock.Of<IApplicationManager<SchemataApplication>>()))
+            .BuildServiceProvider();
+
+        var error = await Assert.ThrowsAsync<OAuthException>(() => fixture.Handler.HandleAsync(
+            new IntrospectRequest { Token = "presented-token" }, null, new(services), CancellationToken.None));
+
+        Assert.Equal(403, error.Code);
+        Assert.Equal(OAuthErrors.UnauthorizedClient, error.Status);
+        fixture.Tokens.Verify(t => t.FindByReferenceIdAsync(It.IsAny<string>(), It.IsAny<CancellationToken>()), Times.Never);
     }
 
     [Fact]

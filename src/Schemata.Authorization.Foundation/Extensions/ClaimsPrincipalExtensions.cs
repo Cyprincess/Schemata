@@ -23,12 +23,9 @@ internal static class ClaimsPrincipalExtensions
     private const string ScopeClaim = AuthorizationConstants.Claims.Scope;
 
     internal static string? MatchAccessTokenAudience(this ClaimsPrincipal principal, SchemataAuthorizationOptions options) {
-        var audiences = options.ResourceAudiences;
         foreach (var claim in principal.FindAll(AuthorizationConstants.Claims.Audience)) {
             var value = claim.Value;
-            if (!string.IsNullOrWhiteSpace(value) && (audiences is { Count: > 0 }
-                ? audiences.Contains(value)
-                : value == options.DefaultResource || value == options.Issuer)) {
+            if (!string.IsNullOrWhiteSpace(value) && options.AcceptsResourceAudience(value)) {
                 return value;
             }
         }

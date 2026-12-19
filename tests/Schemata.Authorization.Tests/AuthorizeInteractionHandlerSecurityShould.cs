@@ -32,16 +32,18 @@ public class AuthorizeInteractionHandlerSecurityShould
     private const string AccessTokenReference = "access-ref";
 
     [Fact]
-    public async Task Deny_Revokes_Only_The_Interaction_Token_And_Leaves_The_Access_Token_Reference_Valid() {
-        var (handler, tokens, _, interaction, accessToken) = CreateFixture();
+    public async Task Denial_Consumes_The_Interaction_And_Finalizes_Only_Its_Validated_Callback() {
+        var (handler, _, _, interaction, accessToken) = CreateFixture();
 
-        await handler.DenyAsync(new() { Code = InteractionCode }, CancellationToken.None);
+        var denied = await Assert.ThrowsAsync<OAuthException>(() =>
+            handler.DenyAsync(new() { Code = InteractionCode }, CancellationToken.None));
 
-        Assert.Equal(TokenStatuses.Revoked, interaction.Status);
+        Assert.Equal(OAuthErrors.AccessDenied, denied.Status);
+        Assert.Equal("https://localhost/callback", denied.RedirectUri);
+        Assert.Equal(ResponseModes.Query, denied.ResponseMode);
+        Assert.Equal("state-1", denied.State);
+        Assert.Equal(TokenStatuses.Redeemed, interaction.Status);
         Assert.Equal(TokenStatuses.Valid, accessToken.Status);
-        tokens.Verify(t => t.RevokeAsync(interaction, It.IsAny<CancellationToken>()), Times.Once);
-        tokens.Verify(t => t.RevokeAsync(accessToken, It.IsAny<CancellationToken>()), Times.Never);
-        tokens.Verify(t => t.FindByReferenceIdAsync(AccessTokenReference, It.IsAny<CancellationToken>()), Times.Never);
     }
 
     [Fact]
@@ -221,6 +223,8 @@ apps.SetupTypedMetadata();
             ClientId     = "browser-client",
             RedirectUri  = "https://localhost/callback",
             ResponseType = ResponseTypes.Code,
+            ResponseMode = ResponseModes.Query,
+            State        = "state-1",
             Scope        = "openid",
             MaxAge       = maxAge,
             Claims       = claims,
@@ -249,6 +253,9 @@ apps.SetupTypedMetadata();
               .ReturnsAsync(interaction);
         tokens.Setup(t => t.FindByReferenceIdAsync(AccessTokenReference, It.IsAny<CancellationToken>()))
               .ReturnsAsync(accessToken);
+        tokens.Setup(t => t.TryRedeemAsync(interaction, It.IsAny<CancellationToken>()))
+              .Callback(() => interaction.Status = TokenStatuses.Redeemed)
+              .ReturnsAsync(true);
         tokens.Setup(t => t.RevokeAsync(It.IsAny<SchemataToken>(), It.IsAny<CancellationToken>()))
               .Callback((SchemataToken token, CancellationToken _) => token.Status = TokenStatuses.Revoked)
               .Returns(Task.CompletedTask);

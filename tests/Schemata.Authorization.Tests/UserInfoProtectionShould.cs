@@ -77,13 +77,14 @@ public class UserInfoProtectionShould
                 new { kty = oldPublic.Kty, n = oldPublic.N, e = oldPublic.E, alg = "RSA-OAEP-256" },
                 new { kty = oldPublic.Kty, n = oldPublic.N, e = oldPublic.E, key_ops = new[] { "verify" } },
                 new { kty = weakPublic.Kty, n = weakPublic.N, e = weakPublic.E },
-                new { kty = publicKey.Kty, n = publicKey.N, e = publicKey.E },
+                new { kty = publicKey.Kty, n = publicKey.N, e = publicKey.E, kid = "enc-current" },
             } }),
         });
         var result = await Create(app, store).ProtectAsync(app.ClientId, new Dictionary<string, object> { ["sub"] = "users/alice" });
         Assert.NotNull(result);
         var token = new JsonWebToken(result.Value);
         Assert.Equal("A128CBC-HS256", token.Enc);
+        Assert.Equal("enc-current", token.Kid);
         var validated = await new JsonWebTokenHandler().ValidateTokenAsync(result.Value, new TokenValidationParameters {
             TokenDecryptionKey = new RsaSecurityKey(currentKey), RequireSignedTokens = false,
             ValidateAudience = false, ValidateIssuer = false, ValidateLifetime = true,

@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Linq;
 using System.Security.Claims;
 using System.Text.Json;
 using System.Threading;
@@ -73,7 +74,8 @@ public sealed class AuthorizeHandler<TApp, TSecurity, TToken>(
         try {
             stage = await Advisor.For<IAuthorizeRequestAdvisor<TApp>>().RunAsync(context, authz, ct);
         } catch (OAuthException ex) {
-            throw ex.WithCallback(authz);
+            ex.WithCallback(authz);
+            throw;
         }
 
         switch (stage) {
@@ -97,10 +99,16 @@ public sealed class AuthorizeHandler<TApp, TSecurity, TToken>(
             authz.Request.AuthorizationDetails = null;
         }
 
+        if (authz.Request.Resource is not null && !context.ServiceProvider.GetServices<IAuthorizeAdvisor<TApp>>()
+                .Any(advisor => advisor is AdviceAuthorizeResource<TApp>)) {
+            authz.Request.Resource = null;
+        }
+
         try {
             stage = await Advisor.For<IAuthorizeAdvisor<TApp>>().RunAsync(context, authz, ct);
         } catch (OAuthException ex) {
-            throw ex.WithCallback(authz);
+            ex.WithCallback(authz);
+            throw;
         }
 
         switch (stage) {
@@ -116,6 +124,10 @@ public sealed class AuthorizeHandler<TApp, TSecurity, TToken>(
         if (authz.Application is null) {
             throw new OAuthException(OAuthErrors.InvalidClient, AuthorizationResources.INVALID_CLIENT_CREDENTIALS).WithCallback(authz);
         }
+
+        authz.Request.RedirectUri   = authz.RedirectUri;
+        authz.Request.State         = authz.State;
+        authz.Request.ResponseMode  = authz.ResponseMode;
 
         if (!authz.RequireReauthentication && authz.Request.Authentication is not null) {
             authz.Request.AuthenticationSubject = authz.Principal?.FindFirstValue(SchemataConstants.IdentityClaims.Subject);

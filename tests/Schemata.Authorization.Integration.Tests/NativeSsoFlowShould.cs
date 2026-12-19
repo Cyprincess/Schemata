@@ -137,6 +137,48 @@ public class NativeSsoFlowShould
     }
 
     [Fact]
+    public async Task Issue_In_The_New_Sector_And_Keep_Old_Tokens_Bound_To_Their_Issued_Subject() {
+        using var factory = NewFactory(TokenFormats.Reference);
+        using var client = factory.CreateClient();
+        await SeedClients(factory, pairwise: true);
+        var source = await IssueSource(factory, client);
+        var before = await Exchange(client, source);
+        var beforeSubject = new JsonWebToken(before.GetProperty("id_token").GetString()!).Subject;
+        var repeated = await Exchange(client, source);
+        Assert.Equal(beforeSubject, new JsonWebToken(repeated.GetProperty("id_token").GetString()!).Subject);
+
+        using var scope = factory.Services.CreateScope();
+        var services = scope.ServiceProvider;
+        var apps = services.GetRequiredService<IApplicationManager<SchemataApplication>>();
+        var app = await apps.FindByClientIdAsync(Target);
+        Assert.NotNull(app);
+        app.SectorIdentifierUri = "https://replacement.example/sector.json";
+        await apps.UpdateAsync(app);
+        var sourceApp = await apps.FindByClientIdAsync(Source);
+        Assert.NotNull(sourceApp);
+        sourceApp.SectorIdentifierUri = "https://replacement-source.example/sector.json";
+        await apps.UpdateAsync(sourceApp);
+
+        var after = await Exchange(client, source);
+        var afterSubject = new JsonWebToken(after.GetProperty("id_token").GetString()!).Subject;
+        Assert.NotEqual(Subject, afterSubject);
+        Assert.NotEqual(beforeSubject, afterSubject);
+
+        var translator = services.GetRequiredService<IPairwiseSubjectTranslator>();
+        var caller = new ClaimsPrincipal(new ClaimsIdentity([new(Claims.ClientId, Target)], "test"));
+        Assert.Equal(Subject, await translator.ToCanonicalAsync(beforeSubject, caller));
+        Assert.Equal(Subject, await translator.ToCanonicalAsync(afterSubject, caller));
+
+        foreach (var (token, subject) in new[] { (before, beforeSubject), (after, afterSubject) }) {
+            using var request = new HttpRequestMessage(HttpMethod.Get, Endpoints.Profile);
+            request.Headers.Authorization = new(Schemes.Bearer, token.GetProperty("access_token").GetString());
+            using var response = await client.SendAsync(request);
+            Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+            Assert.Equal(subject, (await Read(response)).GetProperty("sub").GetString());
+        }
+    }
+
+    [Fact]
     public async Task Preserve_External_Resources_Across_Dispatch_And_Deny_The_Issuer_Resource() {
         using var factory = NewFactory(TokenFormats.Reference);
         using var client = factory.CreateClient();
@@ -192,6 +234,107 @@ public class NativeSsoFlowShould
         Assert.Equal(before, await SecretCount(factory));
         Assert.True((await Introspect(client, refreshed.GetProperty("access_token").GetString()!))
             .GetProperty("active").GetBoolean());
+    }
+
+    [Fact]
+    public async Task Logout_Invalidates_Online_Exchange_And_Refresh_But_Preserves_Offline_Authority() {
+        const string onlineScope = "openid device_sso";
+        using var factory = NewFactory(TokenFormats.Reference);
+        using var client = factory.CreateClient();
+        await SeedClients(factory);
+        var online = await IssueSource(factory, client, onlineScope);
+        var offline = await IssueSource(factory, client);
+        var sid = SidOf(online);
+        Assert.NotEqual(sid, SidOf(offline));
+        var exchanged = await Exchange(client, online);
+
+        using var scope = factory.Services.CreateScope();
+        var services = scope.ServiceProvider;
+        var tokens = services.GetRequiredService<ITokenStore<SchemataToken>>();
+        var row = await tokens.FindByReferenceIdAsync(exchanged.GetProperty("access_token").GetString());
+        Assert.NotNull(row);
+        var family = row.Family;
+        Assert.NotNull(family);
+
+        // The ordinary online code exchange issues no refresh token. Seed an issuance with the
+        // target exchange's established family and its inherited online session dependency.
+        var signIn = services.GetRequiredService<IAuthorizationSignInService>();
+        var principal = new ClaimsPrincipal(new ClaimsIdentity([
+            new(IdentityClaims.Subject, Subject), new(Claims.ClientId, Target),
+        ], "test"));
+        var dependent = await signIn.IssueAsync(principal, new Dictionary<string, string?> {
+            [Properties.GrantType] = GrantTypes.RefreshToken,
+            [Properties.GrantContext] = row.GrantContext,
+            [Properties.Scope] = Scopes.OpenId,
+            [Properties.SessionId] = sid,
+        }, AuthorizationSignInResponseKind.Token);
+        var refresh = dependent.Token?.RefreshToken;
+        Assert.NotNull(refresh);
+        var rotated = (await Token(client, RefreshFields(refresh))).GetProperty("refresh_token").GetString();
+        Assert.NotNull(rotated);
+        Assert.NotEqual(refresh, rotated);
+
+        await services.GetRequiredService<IOpLogoutService>().LogoutAsync(null, Subject, sid);
+
+        Assert.True(await tokens.IsFamilyActiveAsync(family));
+        await AssertInvalidGrant(client, ExchangeFields(online, []));
+        await AssertInvalidGrant(client, RefreshFields(rotated));
+        await Exchange(client, offline);
+        Assert.NotEqual(offline.GetProperty("refresh_token").GetString(),
+            (await Refresh(client, offline)).GetProperty("refresh_token").GetString());
+
+        static List<KeyValuePair<string, string>> RefreshFields(string token) => [
+            new("grant_type", GrantTypes.RefreshToken), new("client_id", Target),
+            new("client_secret", "native-secret"), new("refresh_token", token),
+        ];
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Narrowed_Code_Exchange_Cannot_Publish_An_Offline_Secret_Without_Refresh(bool supplySecret) {
+        using var factory = NewFactory(TokenFormats.Reference);
+        using var client = factory.CreateClient();
+        await SeedClients(factory);
+        var original = await IssueSource(factory, client);
+        await Exchange(client, original);
+        var before = await SecretCount(factory);
+
+        var code = await IssueCode(factory, Scope, SidOf(original));
+        var fields = CodeFields(code);
+        fields.Add(new("scope", "openid device_sso"));
+        if (supplySecret) {
+            fields.Add(new("device_secret", original.GetProperty("device_secret").GetString()!));
+        }
+        await AssertInvalidGrant(client, fields);
+
+        Assert.Equal(before, await SecretCount(factory));
+        var refreshed = await Refresh(client, original, original.GetProperty("device_secret").GetString());
+        Assert.Equal(original.GetProperty("device_secret").GetString(), refreshed.GetProperty("device_secret").GetString());
+        await Exchange(client, refreshed);
+    }
+
+    [Fact]
+    public async Task Device_Secret_Expiry_Ends_Exchange_Without_Revoking_Its_Offline_Family() {
+        var clock = new FakeTimeProvider(DateTimeOffset.UtcNow);
+        using var factory = NewFactory(TokenFormats.Reference, clock: clock).WithServices(services =>
+            services.Configure<NativeSingleSignOnOptions>(options => options.DeviceSecretLifetime = TimeSpan.FromMinutes(1)));
+        using var client = factory.CreateClient();
+        await SeedClients(factory);
+        var source = await IssueSource(factory, client);
+        await Exchange(client, source);
+
+        clock.Advance(TimeSpan.FromMinutes(1));
+        await AssertInvalidGrant(client, ExchangeFields(source, []));
+        var refreshed = await Refresh(client, source);
+        Assert.NotEqual(source.GetProperty("device_secret").GetString(), refreshed.GetProperty("device_secret").GetString());
+        await Exchange(client, refreshed);
+    }
+
+    private static async Task AssertInvalidGrant(HttpClient client, List<KeyValuePair<string, string>> fields) {
+        using var response = await client.PostAsync(Endpoints.Token, new FormUrlEncodedContent(fields));
+        Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
+        Assert.Equal(OAuthErrors.InvalidGrant, (await Read(response)).GetProperty("error").GetString());
     }
 
     [Fact]
@@ -302,19 +445,31 @@ Permissions = ["e:/Connect/Token"],
                 Name = "consent-" + clientId, Application = app.CanonicalName, Subject = Subject,
                 Type = AuthorizationTypes.Permanent, Status = TokenStatuses.Valid, Scopes = app.Scope,
             });
-            await securities.CreateAsync(new() {
+            var row = new SchemataSecurity {
                 Parent = SecurityParents.Application(app),
                 Key = clientId,
                 Kind = SecurityConstants.Kinds.Password,
                 Usage = SecurityConstants.Usages.Authentication,
                 Algorithm = SecurityConstants.Algorithms.Pbkdf2,
-                Value = await verifier.HashAsync("native-secret"),
                 Status = SecurityConstants.Statuses.Valid,
-            });
+            };
+            row.Value = await verifier.HashAsync(row, "native-secret");
+            await securities.CreateAsync(row);
         }
     }
 
-    private static async Task<JsonElement> IssueSource(WebAppFactory factory, HttpClient client) {
+    private static async Task<JsonElement> IssueSource(WebAppFactory factory, HttpClient client, string requestedScope = Scope) {
+        var source = await Token(client, CodeFields(await IssueCode(factory, requestedScope)));
+        AssertDeviceSecretBinding(source);
+        return source;
+    }
+
+    private static List<KeyValuePair<string, string>> CodeFields(string code) => [
+        new("grant_type", GrantTypes.AuthorizationCode), new("client_id", Source),
+        new("client_secret", "native-secret"), new("redirect_uri", Issuer + "/callback"), new("code", code),
+    ];
+
+    private static async Task<string> IssueCode(WebAppFactory factory, string requestedScope, string? sid = null) {
         using var scope = factory.Services.CreateScope();
         var signIn = scope.ServiceProvider.GetRequiredService<IAuthorizationSignInService>();
         var principal = new ClaimsPrincipal(new ClaimsIdentity([
@@ -323,18 +478,14 @@ Permissions = ["e:/Connect/Token"],
         var code = await signIn.IssueAsync(principal, new Dictionary<string, string?> {
             [Properties.GrantType] = GrantTypes.AuthorizationCode,
             [Properties.ResponseType] = ResponseTypes.Code,
-            [Properties.Scope] = Scope,
+            [Properties.Scope] = requestedScope,
             [Properties.RedirectUri] = Issuer + "/callback",
+            [Properties.ResponseMode] = ResponseModes.Query,
             [Properties.GrantProfile] = GrantProfiles.OpenIdConnect,
+            [Properties.SessionId] = sid,
         }, AuthorizationSignInResponseKind.Callback);
         Assert.NotNull(code.Callback);
-        var source = await Token(client, [
-            new("grant_type", GrantTypes.AuthorizationCode), new("client_id", Source),
-            new("client_secret", "native-secret"), new("redirect_uri", Issuer + "/callback"),
-            new("code", code.Callback.Parameters[Parameters.Code]!),
-        ]);
-        AssertDeviceSecretBinding(source);
-        return source;
+        return code.Callback.Parameters[Parameters.Code]!;
     }
 
     private static void AssertDeviceSecretBinding(JsonElement response) {
@@ -354,7 +505,10 @@ Permissions = ["e:/Connect/Token"],
         return sid;
     }
 
-    private static Task<JsonElement> Exchange(HttpClient client, JsonElement source, params string[] resources) {
+    private static Task<JsonElement> Exchange(HttpClient client, JsonElement source, params string[] resources) =>
+        Token(client, ExchangeFields(source, resources));
+
+    private static List<KeyValuePair<string, string>> ExchangeFields(JsonElement source, string[] resources) {
         var fields = new List<KeyValuePair<string, string>> {
             new("grant_type", GrantTypes.TokenExchange), new("client_id", Target),
             new("client_secret", "native-secret"), new("subject_token", source.GetProperty("id_token").GetString()!),
@@ -364,7 +518,7 @@ Permissions = ["e:/Connect/Token"],
             new("requested_token_type", TokenTypeUris.AccessToken), new("audience", Issuer), new("scope", "openid"),
         };
         fields.AddRange(resources.Select(resource => new KeyValuePair<string, string>("resource", resource)));
-        return Token(client, fields);
+        return fields;
     }
 
     private static Task<JsonElement> Refresh(HttpClient client, JsonElement source, string? secret = null) {

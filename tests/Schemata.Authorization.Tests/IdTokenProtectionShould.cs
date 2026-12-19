@@ -66,7 +66,7 @@ public class IdTokenProtectionShould
     }
 
     [Theory]
-    [InlineData(EncryptionAlgorithms.RsaOaep256, EncryptionAlgorithms.RsaOaep)]
+    [InlineData(EncryptionAlgorithms.RsaOaep, EncryptionAlgorithms.RsaOaep256)]
     [InlineData("unsupported", EncryptionAlgorithms.RsaOaep)]
     public async Task Reject_Incompatible_Or_Unsupported_Recipient_Algorithms(string registered, string keyAlgorithm) {
         var store = new TestSecurityStore();
@@ -74,8 +74,49 @@ public class IdTokenProtectionShould
         var application = await SeedAsync(store, clientKey, registered, keyAlgorithm);
         var signed = SignedToken();
 
-        await Assert.ThrowsAnyAsync<Exception>(
+        await Assert.ThrowsAsync<InvalidOperationException>(
             () => Create(store).ProtectAsync(application, signed, default));
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task Fail_When_Negotiated_Encryption_Is_No_Longer_Advertised(bool withdrawAlgorithm) {
+        var store = new TestSecurityStore();
+        using var clientKey = RSA.Create(2048);
+        var application = await SeedAsync(store, clientKey, EncryptionAlgorithms.RsaOaep);
+        var options = new SchemataAuthorizationOptions();
+        if (withdrawAlgorithm) {
+            options.SupportedIdTokenEncryptionAlgorithms.Remove(EncryptionAlgorithms.RsaOaep);
+        } else {
+            options.SupportedIdTokenEncryptionMethods.Remove(ContentEncryptionAlgorithms.Aes128CbcHmacSha256);
+        }
+
+        await Assert.ThrowsAsync<InvalidOperationException>(() =>
+            Create(store, options).ProtectAsync(application, SignedToken(), default));
+    }
+
+    [Theory]
+    [InlineData("rollover-key")]
+    [InlineData(null)]
+    public async Task Require_An_Identifiable_Encryption_Key_In_A_Multi_Key_Set(string? rolloverKid) {
+        var store = new TestSecurityStore();
+        using var oldKey = RSA.Create(2048);
+        using var rolloverKey = RSA.Create(2048);
+        var application = await SeedAsync(store, oldKey, EncryptionAlgorithms.RsaOaep, rollover: rolloverKey, rolloverKid: rolloverKid);
+        var protector = Create(store);
+        var signed = SignedToken();
+
+        if (rolloverKid is null) {
+            await Assert.ThrowsAsync<InvalidOperationException>(() => protector.ProtectAsync(application, signed, default));
+            return;
+        }
+
+        var encrypted = new JsonWebToken(await protector.ProtectAsync(application, signed, default));
+        Assert.Equal(rolloverKid, encrypted.Kid);
+        Assert.Equal(signed, Handler.DecryptToken(encrypted, new TokenValidationParameters {
+            TokenDecryptionKey = new RsaSecurityKey(rolloverKey) { KeyId = rolloverKid },
+        }));
     }
 
     private static string SignedToken() {
@@ -92,32 +133,41 @@ public class IdTokenProtectionShould
         TestSecurityStore store,
         RSA clientKey,
         string registered,
-        string? keyAlgorithm = null
+        string? keyAlgorithm = null,
+        RSA? rollover = null,
+        string? rolloverKid = null
     ) {
         var application = new SchemataApplication {
             Name = "client", ClientId = "client", CanonicalName = "applications/client",
             IdTokenEncryptedResponseAlg = registered,
         };
-        var key = JsonWebKeyConverter.ConvertFromRSASecurityKey(new RsaSecurityKey(clientKey));
+        var keys = new System.Collections.Generic.List<object> { PublicKey(clientKey, keyAlgorithm ?? registered, null) };
+        if (rollover is not null) {
+            keys.Add(PublicKey(rollover, registered, rolloverKid));
+        }
         await store.CreateAsync(new SchemataSecurity {
             Parent = SecurityParents.Application(application), Kind = SecurityConstants.Kinds.Jwks,
             Status = SecurityConstants.Statuses.Valid,
-            Value = JsonSerializer.Serialize(new {
-                keys = new object[] {
-                    new { kty = key.Kty, n = key.N, e = key.E, use = "enc", alg = keyAlgorithm ?? registered },
-                },
-            }),
+            Value = JsonSerializer.Serialize(new { keys }),
         });
         return application;
     }
 
-    private static IdTokenResponseProtector<SchemataSecurity> Create(TestSecurityStore store) {
+    private static object PublicKey(RSA rsa, string algorithm, string? kid) {
+        var key = JsonWebKeyConverter.ConvertFromRSASecurityKey(new RsaSecurityKey(rsa));
+        return new { kty = key.Kty, n = key.N, e = key.E, use = "enc", alg = algorithm, kid };
+    }
+
+    private static IdTokenResponseProtector<SchemataSecurity> Create(
+        TestSecurityStore store,
+        SchemataAuthorizationOptions? options = null
+    ) {
         var http = new Mock<IHttpClientFactory>();
         http.Setup(h => h.CreateClient(It.IsAny<string>())).Returns(new HttpClient());
         var resolver = new ClientEncryptionKeyResolver<SchemataSecurity>(
             store, http.Object, Mock.Of<ICacheProvider>(),
             Microsoft.Extensions.Options.Options.Create(new SchemataSecurityOptions()));
-        return new(resolver);
+        return new(resolver, Microsoft.Extensions.Options.Options.Create(options ?? new SchemataAuthorizationOptions()));
     }
 }
 

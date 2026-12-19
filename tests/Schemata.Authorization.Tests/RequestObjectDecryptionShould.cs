@@ -62,17 +62,68 @@ public sealed class RequestObjectDecryptionShould : IDisposable
         Assert.Equal(assertion, target.Request);
     }
 
+    [Theory]
+    [InlineData(false, false, false)]
+    [InlineData(true, false, false)]
+    [InlineData(false, true, false)]
+    [InlineData(true, true, true)]
+    public async Task Accept_An_Unsecured_Inner_Object_Only_For_Opted_In_Direct_Oidc(
+        bool direct, bool allowUnsecured, bool accepted
+    ) {
+        var options = Options();
+        if (allowUnsecured) options.SigningAlgorithms.Add(SecurityAlgorithms.None);
+        var application = Application();
+        application.RequestObjectSigningAlg = null;
+        var target = Query();
+        var assertion = Encrypt(MintSigned(sign: false));
+
+        if (!accepted) {
+            var error = await Assert.ThrowsAsync<OAuthException>(() =>
+                Reader(options).ReadAsync(assertion, application, target, direct, CancellationToken.None));
+            Assert.Equal(OAuthErrors.InvalidRequestObject, error.Status);
+            Assert.Null(target.State);
+            return;
+        }
+
+        await Reader(options).ReadAsync(assertion, application, target, direct, CancellationToken.None);
+
+        Assert.Equal("encrypted-state", target.State);
+    }
+
     [Fact]
-    public async Task Decrypt_With_A_Retained_Issuer_Key() {
+    public async Task Accept_A_Signed_Encrypted_Jar_With_Only_Client_Id_Outside_The_Object() {
+        var target = new AuthorizeRequest { ClientId = ClientId };
+
+        var options = Options();
+        options.SigningAlgorithms.Add(SecurityAlgorithms.None);
+        await Reader(options).ReadAsync(Mint(), Application(), target, true, CancellationToken.None);
+
+        Assert.Equal(ResponseTypes.Code, target.ResponseType);
+        Assert.Equal("openid encrypted", target.Scope);
+        Assert.Equal("encrypted-state", target.State);
+    }
+
+    [Theory]
+    [InlineData(SecurityConstants.Statuses.Valid, true)]
+    [InlineData(SecurityConstants.Statuses.Retired, true)]
+    [InlineData(SecurityConstants.Statuses.Staged, false)]
+    [InlineData(SecurityConstants.Statuses.Revoked, false)]
+    public async Task Decrypt_Only_With_An_Active_Or_Retained_Issuer_Key(string status, bool accepted) {
         SeedRows();
-        var retired = _rows.Single(row => row.Usage == SecurityConstants.Usages.Encryption);
-        retired.Status = SecurityConstants.Statuses.Retired;
-        retired.RetirementTime = DateTime.UtcNow.AddMinutes(-5);
+        var key = _rows.Single(row => row.Usage == SecurityConstants.Usages.Encryption);
+        key.Status = status;
+        key.RetirementTime = DateTime.UtcNow.AddMinutes(-5);
         var assertion = Mint();
         var target = Query();
 
-        await Reader().ReadAsync(assertion, Application(), target, true, CancellationToken.None);
+        if (!accepted) {
+            var error = await Assert.ThrowsAsync<OAuthException>(() =>
+                Reader().ReadAsync(assertion, Application(), target, true, CancellationToken.None));
+            Assert.Equal(OAuthErrors.InvalidRequestObject, error.Status);
+            return;
+        }
 
+        await Reader().ReadAsync(assertion, Application(), target, true, CancellationToken.None);
         Assert.Equal("encrypted-state", target.State);
     }
 
@@ -123,8 +174,9 @@ public sealed class RequestObjectDecryptionShould : IDisposable
         var options = Options();
         options.ContentEncryptionAlgorithms.Add(ContentEncryptionAlgorithms.Aes128CbcHmacSha256);
         var decrypter = Decrypter(options);
-        var advisor = new AdviceDiscoveryRequestObject<SchemataSecurity>(decrypter, Microsoft.Extensions.Options.Options.Create(options));
-        var discovery = new DiscoveryContext { Document = new() };
+        var advisor = new AdviceDiscoveryRequestObject<SchemataSecurity>(decrypter, Microsoft.Extensions.Options.Options.Create(options),
+            Microsoft.Extensions.Options.Options.Create(new PushedAuthorizationRequestsOptions()));
+        var discovery = new DiscoveryContext { Document = new() { AuthorizationEndpoint = Issuer + Endpoints.Authorize } };
 
         await advisor.AdviseAsync(new AdviceContext(new Mock<IServiceProvider>().Object), discovery);
 
@@ -136,8 +188,8 @@ public sealed class RequestObjectDecryptionShould : IDisposable
         ], discovery.Document.RequestObjectEncryptionEncValuesSupported);
     }
 
-    private RequestObjectReader<SchemataApplication, SchemataSecurity> Reader() {
-        var options = Options();
+    private RequestObjectReader<SchemataApplication, SchemataSecurity> Reader(JwtSecuredAuthorizationRequestsOptions? options = null) {
+        options ??= Options();
         return new(
             Microsoft.Extensions.Options.Options.Create(options),
             Microsoft.Extensions.Options.Options.Create(new SchemataAuthorizationOptions { Issuer = Issuer }),
@@ -158,8 +210,6 @@ public sealed class RequestObjectDecryptionShould : IDisposable
             Microsoft.Extensions.Options.Options.Create(options ?? Options()),
             Microsoft.Extensions.Options.Options.Create(new SchemataAuthorizationOptions { Issuer = Issuer }),
             Microsoft.Extensions.Options.Options.Create(new SchemataSecurityOptions { RetiredKeyRetention = TimeSpan.FromDays(1) }),
-            HttpFactory(),
-            Cache(),
             SecurityStore());
     }
 
@@ -267,7 +317,7 @@ public sealed class RequestObjectDecryptionShould : IDisposable
         return string.Join('.', parts);
     }
 
-    private string MintSigned() {
+    private string MintSigned(bool sign = true) {
         return new JsonWebTokenHandler { SetDefaultTimesOnTokenCreation = false }.CreateToken(new SecurityTokenDescriptor {
             Issuer = ClientId,
             Audience = Issuer,
@@ -277,7 +327,9 @@ public sealed class RequestObjectDecryptionShould : IDisposable
                 [Parameters.Scope] = "openid encrypted",
                 [Parameters.State] = "encrypted-state",
             },
-            SigningCredentials = new(new RsaSecurityKey(_clientKey) { KeyId = ClientKeyId }, SigningAlgorithms.RsaSha256),
+            SigningCredentials = sign
+                ? new(new RsaSecurityKey(_clientKey) { KeyId = ClientKeyId }, SigningAlgorithms.RsaSha256)
+                : null,
         });
     }
 

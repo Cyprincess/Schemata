@@ -65,7 +65,7 @@ public class SchemataSecurityFeature<TSecurity, TToken> : FeatureBase, ISecurity
         services.TryAddSingleton<ISecurityKeyCache, SecurityKeyCache>();
         services.TryAddScoped<ISecurityKeyGenerator<TSecurity>, RsaSecurityKeyGenerator<TSecurity>>();
         services.TryAddScoped<SecurityKeyRotationService<TSecurity>>();
-        services.AddScheduledJob<SecurityKeyRotationJob<TSecurity>>();
+        services.TryAddTransient<SecurityKeyRotationJob<TSecurity>>();
         services.AddOptions<SchemataSchedulingOptions>().Configure<IOptions<SchemataSecurityOptions>>((scheduling, configured) => {
             var security = configured.Value;
             if (security.RotationInterval is not { } interval || security.Rotations.Count == 0) {

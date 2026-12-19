@@ -66,6 +66,11 @@ public sealed class IntrospectionHandler<TApp, TSecurity, TToken>(
             throw new OAuthException(OAuthErrors.InvalidClient, AuthorizationResources.INVALID_CLIENT_CREDENTIALS);
         }
 
+        if (await Advisor.For<IIntrospectionAdmissionAdvisor<TApp>>().RunAsync(context, application, ct)
+            != AdviseResult.Continue) {
+            throw new OAuthException(OAuthErrors.UnauthorizedClient, AuthorizationResources.UNAUTHORIZED_GRANT_TYPE, code: 403);
+        }
+
         var entity = await tokens.FindByReferenceIdAsync(request.Token, ct);
         if (string.IsNullOrWhiteSpace(entity?.Payload)) {
             return new() { Active = false };
@@ -91,7 +96,7 @@ public sealed class IntrospectionHandler<TApp, TSecurity, TToken>(
                 Scope     = principal.FindFirstValue(Claims.Scope),
                 ClientId  = principal.FindFirstValue(Claims.ClientId),
                 Username  = principal.FindFirstValue(Claims.Name),
-                // RFC 7662 §2.2 requires token_type; the DPoP flow feature's advisor refines bound tokens.
+                // The DPoP advisor refines this optional token_type field for bound tokens.
                 TokenType = Schemes.Bearer,
                 Exp       = GetUnixTimestamp(principal, Claims.Expiration),
                 Iat       = GetUnixTimestamp(principal, Claims.IssuedAt),

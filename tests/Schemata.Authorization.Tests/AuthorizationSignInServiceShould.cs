@@ -32,6 +32,7 @@ using Schemata.Authorization.Foundation.Services;
 using Schemata.Authorization.Skeleton;
 using Schemata.Authorization.Skeleton.Advisors;
 using Schemata.Authorization.Skeleton.Entities;
+using Schemata.Authorization.Skeleton.Handlers;
 using Schemata.Common;
 using Schemata.Core.Building;
 using Schemata.Security.Foundation.Stores;
@@ -155,6 +156,7 @@ public class AuthorizationSignInServiceShould
                 [Properties.GrantType] = GrantTypes.AuthorizationCode,
                 [Properties.ResponseType] = ResponseTypes.Code,
                 [Properties.RedirectUri] = "https://client.example/callback",
+                [Properties.ResponseMode] = ResponseModes.Query,
                 [Properties.Scope] = Scopes.OpenId,
             }, AuthorizationSignInResponseKind.Callback));
 
@@ -295,6 +297,7 @@ public class AuthorizationSignInServiceShould
             [Properties.GrantType] = GrantTypes.AuthorizationCode,
             [Properties.ResponseType] = $"{ResponseTypes.Code} {ResponseTypes.IdToken}",
             [Properties.RedirectUri] = "https://client.example/callback",
+            [Properties.ResponseMode] = ResponseModes.Fragment,
             [Properties.Scope] = Scopes.OpenId,
             [Properties.SessionId] = "sid-1",
             [Properties.GrantProfile] = GrantProfiles.OpenIdConnect,
@@ -483,6 +486,7 @@ public class AuthorizationSignInServiceShould
         await service.IssueAsync(principal, new Dictionary<string, string?> {
             [Properties.ResponseType] = ResponseTypes.Code,
             [Properties.RedirectUri]  = "https://client.example/callback",
+            [Properties.ResponseMode] = ResponseModes.Query,
             [Properties.Scope]        = Scopes.OpenId,
             [Properties.DpopJkt]      = Thumbprint,
         }, AuthorizationSignInResponseKind.Callback);
@@ -495,7 +499,7 @@ public class AuthorizationSignInServiceShould
     }
     [Fact]
     public async Task Inherit_The_Cnf_Binding_Into_The_Refresh_Token() {
-        using var provider = new ServiceCollection()
+        using var provider = WithRefresh(new ServiceCollection())
                             .AddSingleton<IClaimsAdvisor>(new AdviceClaimsDpopBinding())
                             .BuildServiceProvider();
         var (service, tokens) = Create(provider, TokenFormats.Jwt);
@@ -504,6 +508,7 @@ public class AuthorizationSignInServiceShould
               .ReturnsAsync((SchemataToken? token, CancellationToken _, Func<Schemata.Entity.Repository.IUnitOfWork, CancellationToken, Task>? _) => token!);
         var principal = new ClaimsPrincipal(new ClaimsIdentity([
             new(IdentityClaims.Subject, "user-1"),
+            new(Claims.ClientId, "client-1"),
         ], "grant"));
 
         var result = await service.IssueAsync(principal, new Dictionary<string, string?> {
@@ -549,6 +554,7 @@ public class AuthorizationSignInServiceShould
             [Properties.GrantType]    = GrantTypes.AuthorizationCode,
             [Properties.ResponseType] = ResponseTypes.Code,
             [Properties.RedirectUri] = "https://client.example/callback",
+            [Properties.ResponseMode] = ResponseModes.Query,
             [Properties.Scope]       = $"{Scopes.OpenId} {Scopes.OfflineAccess}",
         }, AuthorizationSignInResponseKind.Callback);
 
@@ -643,7 +649,7 @@ public class AuthorizationSignInServiceShould
 
     [Fact]
     public async Task Persist_The_Same_Absolute_Expiry_In_Refresh_Jwt_Row_And_Grant() {
-        using var provider = new ServiceCollection().BuildServiceProvider();
+        using var provider = WithRefresh(new ServiceCollection()).BuildServiceProvider();
         var clock = new FakeTimeProvider(new(2026, 9, 22, 0, 0, 0, TimeSpan.Zero));
         var (service, tokens) = Create(
             provider, TokenFormats.Jwt, time: clock, refreshLifetime: TimeSpan.FromHours(2));
@@ -706,7 +712,7 @@ public class AuthorizationSignInServiceShould
 
     [Fact]
     public async Task Retain_A_Shorter_Policy_Bound_Across_Repeated_Rotations() {
-        using var provider = new ServiceCollection().BuildServiceProvider();
+        using var provider = WithRefresh(new ServiceCollection()).BuildServiceProvider();
         var clock = new FakeTimeProvider(new(2026, 9, 22, 0, 0, 0, TimeSpan.Zero));
         var (service, tokens) = Create(
             provider, TokenFormats.Reference, time: clock, refreshLifetime: TimeSpan.FromMinutes(30));
@@ -822,7 +828,7 @@ public class AuthorizationSignInServiceShould
     public async Task Resolve_The_Signing_Selection_Once_For_The_Whole_Issuance() {
         var store = new TestSecurityStore();
         TestSecurityKeys.AddSigningRow(store, "https://issuer.example");
-        using var provider = new ServiceCollection().BuildServiceProvider();
+        using var provider = WithRefresh(new ServiceCollection()).BuildServiceProvider();
         var application = new SchemataApplication {
             Uid           = Guid.NewGuid(),
             ClientId      = "client-1",
@@ -914,6 +920,7 @@ public class AuthorizationSignInServiceShould
             [Properties.GrantProfile] = GrantProfiles.OpenIdConnect,
             [Properties.ResponseType] = ResponseTypes.Token,
             [Properties.RedirectUri]  = "https://client.example/callback",
+            [Properties.ResponseMode] = ResponseModes.Fragment,
         }, AuthorizationSignInResponseKind.Callback);
 
         Assert.Null(result.Token);
@@ -945,6 +952,7 @@ public class AuthorizationSignInServiceShould
             [Properties.GrantProfile] = GrantProfiles.OpenIdConnect,
             [Properties.ResponseType] = responseType,
             [Properties.RedirectUri]  = "https://client.example/callback",
+            [Properties.ResponseMode] = ResponseModes.Fragment,
             [Properties.Scope]        = Scopes.OpenId,
             [Properties.SessionId]    = "sid-1",
         };
@@ -984,6 +992,7 @@ public class AuthorizationSignInServiceShould
             [Properties.GrantType]    = GrantTypes.AuthorizationCode,
             [Properties.ResponseType] = ResponseTypes.Code,
             [Properties.RedirectUri]  = "https://client.example/callback",
+            [Properties.ResponseMode] = ResponseModes.Query,
             [Properties.Scope]        = $"{Scopes.OpenId} {Scopes.DeviceSso}",
             [Properties.GrantProfile] = GrantProfiles.OpenIdConnect,
         }, AuthorizationSignInResponseKind.Callback);
@@ -1013,6 +1022,7 @@ public class AuthorizationSignInServiceShould
             [Properties.GrantType]    = GrantTypes.AuthorizationCode,
             [Properties.ResponseType] = ResponseTypes.Code,
             [Properties.RedirectUri]  = "https://client.example/callback",
+            [Properties.ResponseMode] = ResponseModes.Query,
             [Properties.Scope]        = $"{Scopes.OpenId} {Scopes.DeviceSso}",
             [Properties.GrantProfile] = GrantProfiles.OpenIdConnect,
         }, AuthorizationSignInResponseKind.Callback));
@@ -1141,6 +1151,7 @@ public class AuthorizationSignInServiceShould
             new Dictionary<string, string?> {
                 [Properties.ResponseType] = responseType,
                 [Properties.RedirectUri] = "https://client.example/callback",
+                [Properties.ResponseMode] = ResponseModes.FormPost,
                 [Properties.GrantType] = GrantTypes.AuthorizationCode,
                 [Properties.Scope] = Scopes.OpenId,
                 [Properties.SessionId] = "sid-1",
@@ -1181,6 +1192,7 @@ public class AuthorizationSignInServiceShould
         var response = await service.IssueAsync(principal, new Dictionary<string, string?> {
             [Properties.ResponseType] = ResponseTypes.Token, [Properties.GrantType] = GrantTypes.AuthorizationCode,
             [Properties.RedirectUri] = "https://client.example/callback", [Properties.Scope] = Scopes.OpenId,
+            [Properties.ResponseMode] = ResponseModes.Fragment,
             [Properties.SessionId] = "sid-1", [Properties.GrantProfile] = GrantProfiles.OpenIdConnect,
         }, AuthorizationSignInResponseKind.Callback);
 
@@ -1270,6 +1282,7 @@ public class AuthorizationSignInServiceShould
             principal, new Dictionary<string, string?> {
                 [Properties.ResponseType] = ResponseTypes.Code,
                 [Properties.RedirectUri]  = "https://client.example/callback",
+                [Properties.ResponseMode] = ResponseModes.Query,
                 [Properties.Scope]        = Scopes.OpenId,
                 [Properties.GrantContext] = AuthorizationGrantContexts.Serialize(grant),
             }, AuthorizationSignInResponseKind.Callback));
@@ -1368,6 +1381,9 @@ public class AuthorizationSignInServiceShould
             };
             var apps = new Mock<IApplicationManager<SchemataApplication>>();
             apps.SetupTypedMetadata();
+            app.GrantTypes = [GrantTypes.RefreshToken];
+            apps.Setup(a => a.HasPermissionAsync(app, PermissionPrefixes.Endpoint + Endpoints.Token, It.IsAny<CancellationToken>()))
+                .ReturnsAsync(true);
             apps.Setup(a => a.FindByClientIdAsync("client-1", It.IsAny<CancellationToken>())).ReturnsAsync(app);
             apps.Setup(a => a.EnlistTokenPublicationAsync(
                     It.IsAny<IUnitOfWork>(), It.IsAny<IReadOnlyCollection<SchemataToken>>(), It.IsAny<CancellationToken>()))
@@ -1436,7 +1452,7 @@ public class AuthorizationSignInServiceShould
             schema.AddMetadataReader(new SystemComponentModelDataAnnotationsSchemaAttributeReader());
             var dataOptions = new DataOptions().UseSQLite($"Data Source={dbPath};Pooling=False").UseMappingSchema(schema);
 
-            var services = new ServiceCollection();
+            var services = WithRefresh(new ServiceCollection());
             services.AddLogging();
             services.AddOptions();
             services.AddScoped(_ => new LinqTokenConnection(dataOptions));
@@ -1484,6 +1500,9 @@ public class AuthorizationSignInServiceShould
             };
             var apps = new Mock<IApplicationManager<SchemataApplication>>();
             apps.SetupTypedMetadata();
+            app.GrantTypes = [GrantTypes.RefreshToken];
+            apps.Setup(a => a.HasPermissionAsync(app, PermissionPrefixes.Endpoint + Endpoints.Token, It.IsAny<CancellationToken>()))
+                .ReturnsAsync(true);
             apps.Setup(a => a.FindByClientIdAsync("client-1", It.IsAny<CancellationToken>())).ReturnsAsync(app);
             apps.Setup(a => a.EnlistTokenPublicationAsync(
                     It.IsAny<IUnitOfWork>(), It.IsAny<IReadOnlyCollection<SchemataToken>>(), It.IsAny<CancellationToken>()))
@@ -1569,6 +1588,7 @@ public class AuthorizationSignInServiceShould
             [Properties.GrantType] = GrantTypes.Implicit,
             [Properties.ResponseType] = ResponseTypes.IdToken,
             [Properties.RedirectUri] = "https://rp.example/cb",
+            [Properties.ResponseMode] = ResponseModes.Fragment,
             [Properties.Scope] = Scopes.OpenId,
             [Properties.GrantProfile] = GrantProfiles.OpenIdConnect,
         }, AuthorizationSignInResponseKind.Callback);
@@ -1643,6 +1663,7 @@ public class AuthorizationSignInServiceShould
                     [Properties.GrantType] = GrantTypes.AuthorizationCode,
                     [Properties.ResponseType] = $"{ResponseTypes.Code} {ResponseTypes.Token}",
                     [Properties.RedirectUri] = "https://rp.example/cb",
+                    [Properties.ResponseMode] = ResponseModes.Fragment,
                     [Properties.Scope] = Scopes.OpenId,
                     [Properties.SessionId] = "sid-hybrid",
                     [Properties.GrantProfile] = GrantProfiles.OpenIdConnect,
@@ -1727,6 +1748,11 @@ public class AuthorizationSignInServiceShould
               .BuildServiceProvider();
     }
 
+    private static IServiceCollection WithRefresh(IServiceCollection services) {
+        return services.AddSingleton(new Mock<TokenEndpoint>().Object)
+                       .AddKeyedSingleton(GrantTypes.RefreshToken, new Mock<IGrantHandler>().Object);
+    }
+
     private static string ComputeSha384Hash(string value) {
         var digest = SHA384.HashData(Encoding.ASCII.GetBytes(value));
         return Microsoft.IdentityModel.Tokens.Base64UrlEncoder.Encode(
@@ -1774,6 +1800,12 @@ public class AuthorizationSignInServiceShould
         var apps = new Mock<IApplicationManager<SchemataApplication>>();
         apps.SetupTypedMetadata();
         application ??= new SchemataApplication { ClientId = "client-1", CanonicalName = "applications/client-1" };
+        if (provider.GetKeyedService<IGrantHandler>(GrantTypes.RefreshToken) is not null) {
+            application.GrantTypes = [GrantTypes.RefreshToken];
+            apps.Setup(value => value.HasPermissionAsync(application, PermissionPrefixes.Endpoint + Endpoints.Token, It.IsAny<CancellationToken>()))
+                .ReturnsAsync(true);
+        }
+
         if (application is not null) {
             apps.Setup(value => value.FindByClientIdAsync(application.ClientId!, It.IsAny<CancellationToken>()))
                 .ReturnsAsync(application);

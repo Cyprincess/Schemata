@@ -39,6 +39,12 @@ public sealed class EncryptedRequestObjectFlowShould
         using var issuerKey = await SeedRegistration(factory, clientKey);
         var assertion = Mint(clientKey, issuerKey);
 
+        using var direct = await client.GetAsync(Endpoints.Authorize
+            + "?client_id=code-client&request=" + Uri.EscapeDataString(assertion));
+        Assert.Equal(HttpStatusCode.Found, direct.StatusCode);
+        Assert.NotNull(direct.Headers.Location);
+        Assert.Equal("https://localhost/interact", direct.Headers.Location.GetLeftPart(UriPartial.Path));
+
         using var form = new FormUrlEncodedContent(new Dictionary<string, string> {
             [Parameters.ClientId] = "code-client",
             [Parameters.ClientSecret] = "code-secret",
@@ -64,12 +70,46 @@ public sealed class EncryptedRequestObjectFlowShould
             discovery.RootElement.GetProperty("request_object_encryption_enc_values_supported")[0].GetString());
     }
 
-    private static async Task<RSA> SeedRegistration(WebAppFactory factory, RSA clientKey) {
+    [Fact]
+    public async Task Par_Requires_An_Inner_Signature_Even_When_The_Authorization_Endpoint_Allows_Unsecured_Oidc() {
+        using var clientKey = RSA.Create(2048);
+        await using var factory = new WebAppFactory().WithEnvironment("Jar").WithServices(services => {
+            services.Configure<JwtSecuredAuthorizationRequestsOptions>(options => {
+                options.SigningAlgorithms.Add(SigningAlgorithms.RsaSha256);
+                options.SigningAlgorithms.Add(SecurityAlgorithms.None);
+                options.EncryptionAlgorithms.Add(EncryptionAlgorithms.RsaOaep);
+                options.ContentEncryptionAlgorithms.Add(ContentEncryptionAlgorithms.Aes256CbcHmacSha512);
+            });
+        });
+        using var client = factory.CreateClient(new() { AllowAutoRedirect = false });
+        using var issuerKey = await SeedRegistration(factory, clientKey, signingAlgorithm: null);
+        var assertion = Mint(null, issuerKey);
+
+        using var direct = await client.GetAsync(Endpoints.Authorize
+            + "?client_id=code-client&scope=openid&response_type=code&request=" + Uri.EscapeDataString(assertion));
+        Assert.Equal(HttpStatusCode.Found, direct.StatusCode);
+        Assert.Equal("https://localhost/interact", direct.Headers.Location?.GetLeftPart(UriPartial.Path));
+
+        using var form = new FormUrlEncodedContent(new Dictionary<string, string> {
+            [Parameters.ClientId] = "code-client",
+            [Parameters.ClientSecret] = "code-secret",
+            [Parameters.Request] = assertion,
+        });
+        using var pushed = await client.PostAsync(Endpoints.Par, form);
+        Assert.Equal(HttpStatusCode.BadRequest, pushed.StatusCode);
+        using var response = await JsonDocument.ParseAsync(await pushed.Content.ReadAsStreamAsync());
+        Assert.Equal(OAuthErrors.InvalidRequestObject, response.RootElement.GetProperty("error").GetString());
+        Assert.False(response.RootElement.TryGetProperty("request_uri", out _));
+    }
+
+    private static async Task<RSA> SeedRegistration(
+        WebAppFactory factory, RSA clientKey, string? signingAlgorithm = SigningAlgorithms.RsaSha256
+    ) {
         await using var scope = factory.Services.CreateAsyncScope();
         var applications = scope.ServiceProvider.GetRequiredService<IApplicationManager<SchemataApplication>>();
         var application = await applications.FindByClientIdAsync("code-client");
         Assert.NotNull(application);
-        application.RequestObjectSigningAlg = SigningAlgorithms.RsaSha256;
+        application.RequestObjectSigningAlg = signingAlgorithm;
         application.RequestObjectEncryptionAlg = EncryptionAlgorithms.RsaOaep;
         application.RequestObjectEncryptionEnc = ContentEncryptionAlgorithms.Aes256CbcHmacSha512;
         await applications.UpdateAsync(application);
@@ -109,8 +149,9 @@ public sealed class EncryptedRequestObjectFlowShould
         return issuerKey;
     }
 
-    private static string Mint(RSA clientKey, RSA issuerKey) {
-        return new JsonWebTokenHandler { SetDefaultTimesOnTokenCreation = false }.CreateToken(new SecurityTokenDescriptor {
+    private static string Mint(RSA? clientKey, RSA issuerKey) {
+        var handler = new JsonWebTokenHandler { SetDefaultTimesOnTokenCreation = false };
+        var inner = handler.CreateToken(new SecurityTokenDescriptor {
             Issuer = "code-client",
             Audience = "https://localhost",
             Claims = new Dictionary<string, object> {
@@ -122,14 +163,13 @@ public sealed class EncryptedRequestObjectFlowShould
                 [Parameters.CodeChallenge] = "E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM",
                 [Parameters.CodeChallengeMethod] = "S256",
             },
-            SigningCredentials = new(
+            SigningCredentials = clientKey is null ? null : new(
                 new RsaSecurityKey(clientKey) { KeyId = "encrypted-jar-client" },
                 SigningAlgorithms.RsaSha256),
-            EncryptingCredentials = new(
-                new RsaSecurityKey(issuerKey),
-                EncryptionAlgorithms.RsaOaep,
-                ContentEncryptionAlgorithms.Aes256CbcHmacSha512),
-            AdditionalHeaderClaims = new Dictionary<string, object> { ["cty"] = "JWT" },
         });
+        return handler.EncryptToken(inner,
+            new EncryptingCredentials(new RsaSecurityKey(issuerKey), EncryptionAlgorithms.RsaOaep,
+                ContentEncryptionAlgorithms.Aes256CbcHmacSha512),
+            new Dictionary<string, object> { ["cty"] = "JWT" });
     }
 }

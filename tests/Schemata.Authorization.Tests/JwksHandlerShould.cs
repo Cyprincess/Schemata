@@ -165,7 +165,7 @@ public class JwksHandlerShould
         retained.RetirementTime = DateTime.UtcNow;
         var expired = TestSecurityKeys.AddSigningRow(store, Issuer);
         expired.Status = SecurityConstants.Statuses.Retired;
-        expired.RetirementTime = DateTime.UtcNow.AddDays(-8);
+        expired.RetirementTime = DateTime.UtcNow.AddDays(-15);
         var revoked = TestSecurityKeys.AddSigningRow(store, Issuer);
         revoked.Status = SecurityConstants.Statuses.Revoked;
 
@@ -215,6 +215,31 @@ public class JwksHandlerShould
         AssertNoPrivateMaterial(sigEntry, RsaPrivateMembers);
         AssertNoPrivateMaterial(encEntry, RsaPrivateMembers);
     }
+
+    [Fact]
+    public async Task Publishes_Encryption_Keys_Only_After_Activation_And_During_Retirement() {
+        var store = new TestSecurityStore();
+        TestSecurityKeys.AddSigningRow(store, Issuer);
+        var next = TestSecurityKeys.AddEncryptionRow(store, Issuer);
+        var previous = TestSecurityKeys.AddEncryptionRow(store, Issuer);
+        next.Status = SecurityConstants.Statuses.Staged;
+
+        using var staged = await GetWireAsync(store);
+        Assert.Equal(previous.Kid, Assert.Single(EncryptionKids(staged)));
+
+        next.Status = SecurityConstants.Statuses.Valid;
+        previous.Status = SecurityConstants.Statuses.Retired;
+        previous.RetirementTime = DateTime.UtcNow;
+        using var activated = await GetWireAsync(store);
+
+        Assert.Equal(2, EncryptionKids(activated).Length);
+        Assert.Contains(previous.Kid, EncryptionKids(activated));
+        Assert.Contains(next.Kid, EncryptionKids(activated));
+    }
+
+    private static string?[] EncryptionKids(JsonDocument set) => set.RootElement.GetProperty("keys").EnumerateArray()
+        .Where(key => key.GetProperty("use").GetString() == "enc")
+        .Select(key => key.GetProperty("kid").GetString()).ToArray();
 
     [Fact]
     public async Task Publishes_Asymmetric_Signing_Keys_When_Encryption_Key_Is_Symmetric() {

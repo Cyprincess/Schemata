@@ -2,6 +2,8 @@ using System;
 using System.Collections.Generic;
 using System.Net;
 using System.Net.Http;
+using System.Net.Http.Json;
+using System.Threading;
 using System.Security.Claims;
 using System.Text.Json;
 using System.Threading.Tasks;
@@ -11,6 +13,7 @@ using Microsoft.AspNetCore.Identity;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Options;
 using Microsoft.Extensions.Time.Testing;
+using Microsoft.IdentityModel.JsonWebTokens;
 using Schemata.Authorization.Foundation.Authentication;
 using Schemata.Authorization.Foundation.Services;
 using Schemata.Authorization.Integration.Tests.Fixtures;
@@ -18,6 +21,8 @@ using Schemata.Authorization.Skeleton.Entities;
 using Schemata.Authorization.Skeleton.Managers;
 using Schemata.Authorization.Skeleton.Services;
 using Schemata.Entity.Repository;
+using Schemata.Scheduling.Skeleton;
+using Schemata.Scheduling.Skeleton.Entities;
 using Schemata.Security.Skeleton.Entities;
 using Schemata.Security.Skeleton.Services;
 using Xunit;
@@ -47,6 +52,7 @@ public class LogoutHttpShould
         var response = await signIn.IssueAsync(principal, new Dictionary<string, string?> {
             [Properties.ResponseType] = responseType,
             [Properties.RedirectUri] = "https://client.example/callback",
+            [Properties.ResponseMode] = ResponseModes.FormPost,
             [Properties.GrantType] = GrantTypes.AuthorizationCode,
             [Properties.Scope] = Scopes.OpenId,
             [Properties.SessionId] = "callback-session",
@@ -62,6 +68,79 @@ public class LogoutHttpShould
         Assert.False(await repository.AnyAsync(q => System.Linq.Queryable.Where(q,
             t => t.Parent == "users/callback-only" && t.SessionId == "callback-session"
               && (t.Type == TokenTypes.AccessToken || t.Type == TokenTypes.AuthorizationCode || t.Type == TokenTypes.RefreshToken))));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Queued_Back_Channel_Delivery_Follows_The_Redirect_And_Reports_The_Rp_Outcome(bool rpFails) {
+        var clock = new FakeTimeProvider(new DateTimeOffset(2026, 10, 1, 12, 0, 0, TimeSpan.Zero));
+        var scheduler = new CapturingScheduler(ExecutionState.Pending);
+        using var rp = new RelyingParty(rpFails ? HttpStatusCode.BadGateway : HttpStatusCode.NoContent);
+        using var factory = Factory(clock).WithServices(services => {
+            services.AddSingleton<IScheduler>(scheduler);
+            services.AddHttpClient(nameof(BackChannelLogoutService))
+                .ConfigurePrimaryHttpMessageHandler(() => rp);
+        });
+        using var client = factory.CreateClient(new() { AllowAutoRedirect = false });
+        var hint = await IssueAsync(factory, clock, backChannel: true);
+        var subject = new JsonWebToken(hint).Subject;
+        Assert.NotEqual("users/alice", subject);
+        await LoginAsync(client, "sid-a");
+        var discovery = await client.GetFromJsonAsync<JsonElement>("/.well-known/openid-configuration");
+        Assert.True(discovery.GetProperty("backchannel_logout_supported").GetBoolean());
+
+        using var response = await client.GetAsync(Request(hint));
+        Assert.Equal(HttpStatusCode.Found, response.StatusCode);
+        Assert.Equal("https://client.example/done?state=state%20%26%20value", response.Headers.Location!.OriginalString);
+        Assert.Null(rp.Body);
+        await AssertTargetsAsync(factory, retired: true);
+
+        var context = Assert.IsType<JobContext>(scheduler.Context);
+        using var scope = factory.Services.CreateScope();
+        var job = scope.ServiceProvider.GetRequiredService<BackChannelLogoutJob<SchemataSecurity>>();
+        if (rpFails) {
+            await Assert.ThrowsAsync<HttpRequestException>(() => job.ExecuteAsync(context, CancellationToken.None));
+            Assert.Null(context.Execution?.Output);
+        } else {
+            await job.ExecuteAsync(context, CancellationToken.None);
+            Assert.Equal("https://client.example/backchannel", context.Execution?.Output);
+        }
+        var signed = HttpUtility.ParseQueryString(rp.Body!)[Parameters.LogoutToken]!;
+        Assert.NotNull(await scope.ServiceProvider.GetRequiredService<TokenService<SchemataSecurity>>().Validate(signed, "logout-client"));
+        var logoutToken = new JsonWebToken(signed);
+        Assert.Equal(subject, logoutToken.Subject);
+        Assert.Equal("logout-client", Assert.Single(logoutToken.Audiences));
+        Assert.Equal("sid-a", logoutToken.GetClaim(Claims.SessionId).Value);
+        Assert.Equal(SigningAlgorithms.RsaSha256, logoutToken.Alg);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Logout_Distinguishes_Absent_Scheduler_From_Rejected_Submission(bool schedulerInstalled) {
+        var clock = new FakeTimeProvider(new DateTimeOffset(2026, 10, 1, 12, 0, 0, TimeSpan.Zero));
+        var scheduler = new CapturingScheduler(ExecutionState.Failed);
+        using var factory = Factory(clock).WithServices(services => {
+            if (schedulerInstalled) services.AddSingleton<IScheduler>(scheduler);
+        });
+        using var client = factory.CreateClient(new() { AllowAutoRedirect = false });
+        var hint = await IssueAsync(factory, clock, backChannel: true);
+        await LoginAsync(client, "sid-a");
+        var discovery = await client.GetFromJsonAsync<JsonElement>("/.well-known/openid-configuration");
+        Assert.Equal(schedulerInstalled, discovery.TryGetProperty("backchannel_logout_supported", out var advertised) && advertised.GetBoolean());
+
+        using var response = await client.GetAsync(Request(hint));
+        Assert.Equal(!schedulerInstalled, response.StatusCode == HttpStatusCode.Found);
+        Assert.Equal(!schedulerInstalled, response.Headers.Location is not null);
+        if (schedulerInstalled) {
+            Assert.NotNull(scheduler.Context);
+            Assert.Equal(HttpStatusCode.InternalServerError, response.StatusCode);
+            var error = await response.Content.ReadFromJsonAsync<JsonElement>();
+            Assert.Equal(OAuthErrors.ServerError, error.GetProperty("error").GetString());
+        } else {
+            await AssertTargetsAsync(factory, retired: true);
+        }
     }
 
     [Theory]
@@ -332,10 +411,13 @@ public class LogoutHttpShould
 
     private static WebAppFactory Factory(FakeTimeProvider clock) => new WebAppFactory().WithEnvironment("Logout").WithServices(services => {
         services.AddSingleton<TimeProvider>(clock);
-        services.PostConfigure<SchemataAuthorizationOptions>(o => o.IdTokenLifetime = TimeSpan.FromHours(1));
+        services.PostConfigure<SchemataAuthorizationOptions>(o => {
+            o.IdTokenLifetime = TimeSpan.FromHours(1);
+            o.PairwiseSalt = "logout-test-pairwise-salt";
+        });
     });
 
-    private static async Task<string> IssueAsync(WebAppFactory factory, FakeTimeProvider clock, bool native = false) {
+    private static async Task<string> IssueAsync(WebAppFactory factory, FakeTimeProvider clock, bool native = false, bool backChannel = false) {
         using var scope = factory.Services.CreateScope();
         var sp = scope.ServiceProvider;
         if (native) sp.GetRequiredService<IOptions<SchemataAuthorizationOptions>>().Value.AccessTokenLifetime = TimeSpan.FromDays(1);
@@ -344,6 +426,8 @@ public class LogoutHttpShould
             PostLogoutRedirectUris = ["https://client.example/done"], GrantTypes = [GrantTypes.AuthorizationCode],
             ResponseTypes = [ResponseTypes.Code], Scope = native ? "openid device_sso" : "openid",
             RedirectUris = ["https://localhost/callback"],
+            SubjectType = backChannel ? SubjectTypes.Pairwise : SubjectTypes.Public,
+            BackChannelLogoutUri = backChannel ? "https://client.example/backchannel" : null,
         });
         var principal = new ClaimsPrincipal(new ClaimsIdentity([new("sub", "users/alice"), new("sid", "sid-a"), new("client_id", "logout-client")], "host"));
         var properties = new Dictionary<string, string?> {
@@ -355,6 +439,7 @@ public class LogoutHttpShould
         if (native) {
             properties[Properties.ResponseType] = ResponseTypes.Code;
             properties[Properties.RedirectUri] = "https://localhost/callback";
+            properties[Properties.ResponseMode] = ResponseModes.Query;
             var callback = await signIn.IssueAsync(principal, properties, AuthorizationSignInResponseKind.Callback);
             var code = (await tokens.FindByReferenceIdAsync(callback.Callback!.Parameters[Parameters.Code]))!;
             var grant = JsonSerializer.Deserialize<AuthorizationGrantContext>(code.GrantContext!, Schemata.Common.SchemataJson.Default)!;
@@ -374,6 +459,36 @@ public class LogoutHttpShould
         await sp.GetRequiredService<IOpSessionService>().EstablishOnlineAsync("users/alice", "sid-a");
         await sp.GetRequiredService<IOpSessionService>().EstablishOnlineAsync("users/alice", "sid-b");
         return issuance.Token.IdToken!;
+    }
+
+    private sealed class CapturingScheduler(ExecutionState state) : IScheduler
+    {
+        public JobContext? Context { get; private set; }
+
+        public Task StartAsync(CancellationToken ct) => Task.CompletedTask;
+        public Task StopAsync(CancellationToken ct) => Task.CompletedTask;
+        public Task UnscheduleAsync(string job, CancellationToken ct) => Task.CompletedTask;
+
+        public Task<SchemataJobExecution> TriggerAsync<TJobType>(JobContext context, CancellationToken ct)
+            where TJobType : class, IScheduledJob {
+            Assert.Equal(typeof(BackChannelLogoutJob<SchemataSecurity>), typeof(TJobType));
+            Context = context;
+            var execution = new SchemataJobExecution { State = state };
+            context.Execution = execution;
+            return Task.FromResult(execution);
+        }
+    }
+
+    private sealed class RelyingParty(HttpStatusCode status) : HttpMessageHandler
+    {
+        public string? Body { get; private set; }
+
+        protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct) {
+            Assert.Equal(HttpMethod.Post, request.Method);
+            Assert.Equal("https://client.example/backchannel", request.RequestUri!.AbsoluteUri);
+            Body = await request.Content!.ReadAsStringAsync(ct);
+            return new(status);
+        }
     }
 
     private static async Task LoginAsync(HttpClient client, string sid, string subject = "users/alice", bool sidless = false) {

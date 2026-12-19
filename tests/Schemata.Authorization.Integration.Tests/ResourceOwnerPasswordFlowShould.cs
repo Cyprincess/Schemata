@@ -11,13 +11,11 @@ using System.Threading.Tasks;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
-using Schemata.Authorization.Foundation.Features;
 using Schemata.Authorization.Foundation.Services;
 using Schemata.Authorization.Integration.Tests.Fixtures;
 using Schemata.Authorization.Skeleton.Entities;
 using Schemata.Authorization.Skeleton.Managers;
 using Schemata.Authorization.Skeleton.Services;
-using Schemata.Core;
 using Schemata.Security.Skeleton;
 using Schemata.Security.Skeleton.Entities;
 using Schemata.Security.Skeleton.Services;
@@ -145,10 +143,7 @@ public class ResourceOwnerPasswordFlowShould
     }
 
     private static WebAppFactory Host(TestValidator? validator, CaptureLoggerProvider? logs = null) {
-        return new WebAppFactory().WithServices(services => {
-            var schemata = new SchemataOptions();
-            var configurators = new Configurators();
-            new ResourceOwnerPasswordFlowFeature<SchemataApplication>().ConfigureServices(services, schemata, configurators);
+        return new WebAppFactory().WithEnvironment("Password").WithServices(services => {
             if (validator is not null) {
                 services.AddSingleton<IResourceOwnerPasswordValidator>(validator);
             }
@@ -172,15 +167,16 @@ public class ResourceOwnerPasswordFlowShould
             Scope = "api",
         };
         await applications.CreateAsync(application);
-        await securities.CreateAsync(new() {
+        var row = new SchemataSecurity {
             Parent = SecurityParents.Application(application),
             Key = ClientId,
             Kind = SecurityConstants.Kinds.Password,
             Usage = SecurityConstants.Usages.Authentication,
             Algorithm = SecurityConstants.Algorithms.Pbkdf2,
-            Value = await verifier.HashAsync(ClientSecret),
             Status = SecurityConstants.Statuses.Valid,
-        });
+        };
+        row.Value = await verifier.HashAsync(row, ClientSecret);
+        await securities.CreateAsync(row);
     }
 
     private static FormUrlEncodedContent TokenRequest(

@@ -289,12 +289,14 @@ public class RequestObjectReaderShould
 
     [Fact]
     public async Task Reject_An_Unsigned_Object_When_Signed_Objects_Are_Required() {
-        var options = Options();
+        var options = Options(allowUnsecured: true);
         options.RequireForAllClients = true;
+        var application = Application();
+        application.RequestObjectSigningAlg = null;
         var assertion = Unsigned(BaseClaims());
 
         var exception = await Assert.ThrowsAsync<OAuthException>(() =>
-            Reader(options).ReadAsync(assertion, Application(), Query(), true, CancellationToken.None));
+            Reader(options).ReadAsync(assertion, application, Query(), true, CancellationToken.None));
 
         Assert.Equal(OAuthErrors.InvalidRequestObject, exception.Status);
     }
@@ -303,9 +305,11 @@ public class RequestObjectReaderShould
     public async Task Reject_An_Oidc_Object_When_The_Query_Scope_Omits_Openid() {
         var target = Query();
         target.Scope = "profile";
+        var application = Application();
+        application.RequestObjectSigningAlg = null;
 
         var exception = await Assert.ThrowsAsync<OAuthException>(() =>
-            Reader().ReadAsync(Mint(BaseClaims()), Application(), target, true, CancellationToken.None));
+            Reader(Options(allowUnsecured: true)).ReadAsync(Unsigned(BaseClaims()), application, target, true, CancellationToken.None));
 
         Assert.Equal(OAuthErrors.InvalidRequest, exception.Status);
     }
@@ -314,9 +318,11 @@ public class RequestObjectReaderShould
     public async Task Reject_An_Oidc_Object_When_The_Query_Response_Type_Differs() {
         var target = Query();
         target.ResponseType = "token";
+        var application = Application();
+        application.RequestObjectSigningAlg = null;
 
         var exception = await Assert.ThrowsAsync<OAuthException>(() =>
-            Reader().ReadAsync(Mint(BaseClaims()), Application(), target, true, CancellationToken.None));
+            Reader(Options(allowUnsecured: true)).ReadAsync(Unsigned(BaseClaims()), application, target, true, CancellationToken.None));
 
         Assert.Equal(OAuthErrors.InvalidRequest, exception.Status);
     }
@@ -352,18 +358,18 @@ apps.SetupTypedMetadata();
     [Fact]
     public async Task Reject_Unsigned_Object_When_Client_Registered_A_Signing_Algorithm() {
         var exception = await Assert.ThrowsAsync<OAuthException>(() =>
-            Reader().ReadAsync(Unsigned(BaseClaims()), Application(), Query(), true, CancellationToken.None));
+            Reader(Options(allowUnsecured: true)).ReadAsync(Unsigned(BaseClaims()), Application(), Query(), true, CancellationToken.None));
 
         Assert.Equal(OAuthErrors.InvalidRequestObject, exception.Status);
     }
 
     [Fact]
-    public async Task Accept_Unsigned_Object_When_No_Signing_Algorithm_Is_Registered() {
+    public async Task Accept_An_Unsecured_Oidc_Object_When_Opted_In_Without_A_Pinned_Signing_Algorithm() {
         var app = Application();
         app.RequestObjectSigningAlg = null;
         var target = Query();
 
-        await Reader().ReadAsync(Unsigned(BaseClaims()), app, target, true, CancellationToken.None);
+        await Reader(Options(allowUnsecured: true)).ReadAsync(Unsigned(BaseClaims()), app, target, true, CancellationToken.None);
 
         Assert.Equal("openid profile", target.Scope);
     }
@@ -384,12 +390,12 @@ apps.SetupTypedMetadata();
         if (!signed) app.RequestObjectSigningAlg = null;
 
         if (accepted) {
-            await Reader().ReadAsync(assertion, app, target, true, CancellationToken.None);
+            await Reader(Options(allowUnsecured: !signed)).ReadAsync(assertion, app, target, true, CancellationToken.None);
 
             Assert.Equal("object-state", target.State);
         } else {
             var exception = await Assert.ThrowsAsync<OAuthException>(() =>
-                Reader().ReadAsync(assertion, app, target, true, CancellationToken.None));
+                Reader(Options(allowUnsecured: !signed)).ReadAsync(assertion, app, target, true, CancellationToken.None));
 
             Assert.Equal(OAuthErrors.InvalidRequestObject, exception.Status);
             Assert.Equal("query-state", target.State);
@@ -421,7 +427,7 @@ apps.SetupTypedMetadata();
         var app = Application();
         if (!signed) app.RequestObjectSigningAlg = null;
 
-        await Reader().ReadAsync(assertion, app, target, true, CancellationToken.None);
+        await Reader(Options(allowUnsecured: !signed)).ReadAsync(assertion, app, target, true, CancellationToken.None);
 
         Assert.Equal("object-state", target.State);
         Assert.Equal("openid profile", target.Scope);
@@ -443,7 +449,7 @@ apps.SetupTypedMetadata();
         if (!signed) app.RequestObjectSigningAlg = null;
 
         var exception = await Assert.ThrowsAsync<OAuthException>(() =>
-            Reader().ReadAsync(assertion, app, target, true, CancellationToken.None));
+            Reader(Options(allowUnsecured: !signed)).ReadAsync(assertion, app, target, true, CancellationToken.None));
 
         Assert.Equal(OAuthErrors.InvalidRequestObject, exception.Status);
         Assert.Equal("query-state", target.State);
@@ -478,7 +484,7 @@ apps.SetupTypedMetadata();
         if (!signed) app.RequestObjectSigningAlg = null;
 
         var exception = await Assert.ThrowsAsync<OAuthException>(() =>
-            Reader().ReadAsync(assertion, app, Query(), true, CancellationToken.None));
+            Reader(Options(allowUnsecured: !signed)).ReadAsync(assertion, app, Query(), true, CancellationToken.None));
 
         Assert.Equal(OAuthErrors.InvalidRequestObject, exception.Status);
     }
@@ -494,7 +500,7 @@ apps.SetupTypedMetadata();
         var assertion = signed ? Mint(claims) : Unsigned(claims);
         var target = Query();
         var clock = new FakeTimeProvider(DateTimeOffset.UnixEpoch);
-        var reader = Reader(time: clock);
+        var reader = Reader(Options(allowUnsecured: !signed), time: clock);
         var app = Application();
         if (!signed) app.RequestObjectSigningAlg = null;
 
@@ -555,9 +561,10 @@ apps.SetupTypedMetadata();
             time ?? new FakeTimeProvider(Now));
     }
 
-    private static JwtSecuredAuthorizationRequestsOptions Options() {
+    private static JwtSecuredAuthorizationRequestsOptions Options(bool allowUnsecured = false) {
         var options = new JwtSecuredAuthorizationRequestsOptions();
         options.SigningAlgorithms.Add(SigningAlgorithms.RsaSha256);
+        if (allowUnsecured) options.SigningAlgorithms.Add(SecurityAlgorithms.None);
         return options;
     }
 

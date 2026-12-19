@@ -1,3 +1,5 @@
+#nullable enable
+
 using System;
 using System.Net.Http;
 using System.Security.Cryptography;
@@ -59,8 +61,10 @@ public sealed class ClientEncryptionKeyResolver<TSecurity>(
         SecurityKey? key = null;
         Exception? keyFailure = null;
         if (material is not null) {
-            foreach (var candidate in SecurityKeyAdapter.ToJsonWebKeySet([material]).Keys) {
-                if (!string.IsNullOrEmpty(candidate.Use) && candidate.Use != "enc"
+            var candidates = SecurityKeyAdapter.ToJsonWebKeySet([material]).Keys;
+            foreach (var candidate in candidates) {
+                if (candidates.Count > 1 && string.IsNullOrWhiteSpace(candidate.Kid)
+                 || !string.IsNullOrEmpty(candidate.Use) && candidate.Use != "enc"
                  || !string.IsNullOrEmpty(candidate.Alg) && candidate.Alg != alg
                  || candidate.KeyOps.Count > 0 && !candidate.KeyOps.Contains("encrypt") && !candidate.KeyOps.Contains("wrapKey")) {
                     continue;

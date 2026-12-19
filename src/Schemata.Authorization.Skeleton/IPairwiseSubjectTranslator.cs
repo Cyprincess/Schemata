@@ -31,20 +31,15 @@ namespace Schemata.Authorization.Skeleton;
 ///         </item>
 ///     </list>
 ///     <para>
-///         When the caller is unknown, the calling client is configured for the
-///         <c>SubjectTypes.Public</c> subject type, or the subject is empty / already in
-///         the requested form, the methods pass through the input value unchanged.
-///         Reverse pairwise lookup resolves through the persisted subject-mapping store;
-///         the hash itself is one-way, so a value absent from the store (never issued
-///         through OIDC on any node sharing the database) yields <see langword="null" />.
+///         Reverse lookup recognizes mappings from any sector previously used by the same
+///         application. An unrecognized value passes through for a public or unknown caller
+///         and yields <see langword="null" /> for a pairwise client.
 ///     </para>
 /// </remarks>
 public interface IPairwiseSubjectTranslator
 {
     /// <summary>
-    ///     Translates a wire-side subject identifier to canonical form. Accepts canonical
-    ///     input unchanged, recognized pairwise hashes via reverse lookup, and unrecognized
-    ///     pairwise hashes by returning <see langword="null" />.
+    ///     Translates a recognized pairwise subject into its canonical form.
     /// </summary>
     /// <param name="subject">The subject value as received from the client.</param>
     /// <param name="caller">
