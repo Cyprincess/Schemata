@@ -107,10 +107,20 @@ public sealed class MixedReflectionShould
             Assert.Equal(new[] { "First", "Second" }, stream.Methods.Select(method => method.Name).OrderBy(name => name));
             var insight = await ReflectionClient.Discover(invoker, "schemata.insight.v1.InsightService");
             var query = insight.Methods.Single(method => method.Name == "Query");
-            var queryBytes = await Unary(invoker, query, new() { ["Sources"] = new object?[] {
-                new Dictionary<string, object?> { ["Alias"] = "v", ["Name"] = "values" },
-            } });
+            Assert.DoesNotContain(query.InputType.Fields.InFieldNumberOrder(),
+                field => field.Name.Equals("principal", StringComparison.OrdinalIgnoreCase));
+            var sources = new object?[] { new Dictionary<string, object?> { ["alias"] = "v", ["name"] = "values" } };
+            var queryBytes = await Unary(invoker, query, new() { ["sources"] = sources });
             Assert.NotEmpty(queryBytes);
+            var joinKind = query.InputType.FindFieldByName("joins").MessageType.FindFieldByName("kind").EnumType;
+            var missingPredicate = await Assert.ThrowsAsync<RpcException>(() => Unary(invoker, query, new() {
+                ["sources"] = new object?[] { sources[0], new Dictionary<string, object?> { ["alias"] = "w", ["name"] = "values" } },
+                ["joins"] = new object?[] { new Dictionary<string, object?> {
+                    ["left"] = "v", ["right"] = "w",
+                    ["kind"] = joinKind.Values.Single(value => value.Name.EndsWith("_Inner", StringComparison.Ordinal)).Number,
+                } },
+            }));
+            Assert.Equal(StatusCode.InvalidArgument, missingPredicate.StatusCode);
             var rowType = query.OutputType.FindFieldByName("Rows").MessageType;
             Assert.True(rowType.FindFieldByName("Fields").IsMap);
             var dynamicType = rowType.FindFieldByName("Fields").MessageType.FindFieldByName("value").MessageType;
@@ -119,9 +129,9 @@ public sealed class MixedReflectionShould
             Assert.True(label.HasPresence);
             Assert.Equal(FieldType.Enum, label.FieldType);
             var dynamicBytes = await Unary(invoker, query, new() {
-                ["Sources"] = new object?[] { new Dictionary<string, object?> { ["Alias"] = "v", ["Name"] = "values" } },
-                ["Selections"] = new object?[] { new Dictionary<string, object?> {
-                    ["Alias"] = "computed", ["Expression"] = new Dictionary<string, object?> { ["Source"] = "1", ["Language"] = "cel" },
+                ["sources"] = sources,
+                ["selections"] = new object?[] { new Dictionary<string, object?> {
+                    ["alias"] = "computed", ["expression"] = new Dictionary<string, object?> { ["source"] = "1", ["language"] = "cel" },
                 } },
             });
             var dynamicResult = ReflectionClient.Decode(query.OutputType, dynamicBytes);
@@ -131,6 +141,18 @@ public sealed class MixedReflectionShould
             Assert.Equal(1L, Assert.Single(dynamicLeaf["IntValue"]));
             Assert.Equal(label.EnumType.Values.Single(value => value.Name.EndsWith("_Int64", StringComparison.Ordinal)).Number,
                 Assert.Single(dynamicLeaf[label.Name]));
+            var groupedBytes = await Unary(invoker, query, new() {
+                ["sources"] = sources,
+                ["transformations"] = new object?[] { new Dictionary<string, object?> {
+                    ["group_by"] = new Dictionary<string, object?> { ["keys"] = new[] { "v.unsigned" } },
+                } },
+            });
+            var grouped = ReflectionClient.Decode(query.OutputType, groupedBytes);
+            var group = (Dictionary<string, List<object>>)Assert.Single(grouped["Rows"]);
+            var entry = (Dictionary<string, List<object>>)Assert.Single(group["Fields"]);
+            Assert.Equal("unsigned", Assert.Single(entry["key"]));
+            var groupedValue = (Dictionary<string, List<object>>)Assert.Single(entry["value"]);
+            Assert.Equal("18446744073709551615", Assert.Single(groupedValue["StringValue"]));
             var push = await ReflectionClient.Discover(invoker, "schemata.push.v1.PushControl");
             var send = push.Methods.Single(method => method.Name == "Send");
             var options = send.InputType.FindFieldByName("Options").MessageType;

@@ -1,3 +1,4 @@
+#nullable enable
 using System;
 using System.Text.Json;
 using System.Threading.Tasks;
@@ -36,10 +37,7 @@ public sealed class InsightController : ControllerBase
         request.Principal = HttpContext.User;
         var dispatcher = _services.GetRequiredService<IRequestDispatcher>();
         var response = await dispatcher.SendAsync<QueryInsightRequest, QueryInsightResponse>(request, HttpContext.RequestAborted);
-        for (var i = 0; i < response.Rows.Count; i++)
-            response.Rows[i] = InsightValueModel.EncodeRow(response.Rows[i], response.Schema);
-
-        return new QueryResult(response, _json, request.PageToken);
+        return new QueryResult(InsightValueModel.EncodeResponse(response), _json, request.PageToken);
     }
 
     private sealed class QueryResult(object value, JsonSerializerOptions json, string? token) : JsonResult(value, json), ILinkRequest

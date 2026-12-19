@@ -3,6 +3,7 @@ using System.Linq;
 using System.Security.Claims;
 using System.Threading;
 using System.Threading.Tasks;
+using Microsoft.AspNetCore.DataProtection;
 using Microsoft.Extensions.DependencyInjection;
 using Moq;
 using Schemata.Abstractions.Advisors;
@@ -28,6 +29,7 @@ namespace Schemata.Insight.Tests;
 ///     firing once per entry, and identical exception shapes when the request is malformed. Neither
 ///     entry stubs the real <c>DefaultQueryInsightHandler</c>.
 /// </summary>
+[Trait("Layer", "Unit")]
 public sealed class InsightEntryEquivalenceShould
 {
     private const string DriverName = "equivalence-probe";
@@ -83,8 +85,68 @@ public sealed class InsightEntryEquivalenceShould
         Assert.Equal(facadeValidation.Metadata, dispatcherValidation.Metadata);
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Query_Rejects_Null_Selection_Before_Opening_A_Source(bool nested) {
+        var driver = CreateDriver(ValueRows(3));
+        await using var services = CreateProvider(driver.Object, advisor: null);
+        var request = Request();
+        request.Selections = nested
+            ? [new() { Field = "source.children", Selections = [null!] }]
+            : [null!];
+
+        var error = await Assert.ThrowsAsync<InsightValidationException>(() =>
+            services.GetRequiredService<IInsightService>().QueryAsync(request, null).AsTask());
+
+        Assert.Equal(InsightReasons.InvalidArgument, error.Reason);
+        driver.Verify(d => d.ExecuteAsync(It.IsAny<SubPlan>(), It.IsAny<QueryInsightRequest>(), It.IsAny<ClaimsPrincipal?>(),
+            It.IsAny<CancellationToken>()), Times.Never);
+    }
+
+    [Fact]
+    public async Task Query_Resizes_Smaller_Then_Default_Without_Repeating_Or_Skipping_Rows() {
+        await using var services = CreateProvider(CreateDriver(ValueRows(5)).Object, advisor: null);
+        var insight = services.GetRequiredService<IInsightService>();
+        var request = Request(2);
+        var first = await insight.QueryAsync(request, null);
+        Assert.Equal(new[] { 0, 1 }, first.Rows.Select(row => System.Convert.ToInt32(row["value"])));
+        Assert.NotNull(first.NextPageToken);
+
+        request.PageSize = 1;
+        request.PageToken = first.NextPageToken;
+        var second = await insight.QueryAsync(request, null);
+        Assert.Equal(2, System.Convert.ToInt32(Assert.Single(second.Rows)["value"]));
+        Assert.NotNull(second.NextPageToken);
+
+        request.PageSize = 0;
+        request.PageToken = second.NextPageToken;
+        var third = await insight.QueryAsync(request, null);
+        Assert.Equal(new[] { 3, 4 }, third.Rows.Select(row => System.Convert.ToInt32(row["value"])));
+        Assert.Null(third.NextPageToken);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Query_Rejects_Invalid_Compute_Before_Opening_A_Source(bool competingOperation) {
+        var driver = new Mock<ISourceDriver>(MockBehavior.Strict);
+        await using var services = CreateProvider(driver.Object, advisor: null);
+        var request = Request();
+        request.Transformations.Add(new() {
+            Compute = competingOperation ? [new() { Alias = "derived" }] : [],
+            OrderBy = competingOperation ? "value" : null,
+        });
+
+        var error = await Assert.ThrowsAsync<InsightValidationException>(() =>
+            services.GetRequiredService<IInsightService>().QueryAsync(request, null).AsTask());
+
+        Assert.Equal(InsightReasons.InvalidArgument, error.Reason);
+        driver.VerifyNoOtherCalls();
+    }
+
     private static QueryInsightRequest Request(int pageSize = 25) {
-        return new() { Sources = [new("source", "orders")], PageSize = pageSize };
+        return new() { Sources = [new() { Alias = "source", Name = "orders" }], PageSize = pageSize };
     }
 
     private static ServiceProvider CreateProvider(ISourceDriver driver, IRequestPipelineAdvisor<QueryInsightRequest, QueryInsightResponse>? advisor) {
@@ -97,6 +159,7 @@ public sealed class InsightEntryEquivalenceShould
         }
 
         services.AddSchemataInsight();
+        services.AddSingleton<IDataProtectionProvider>(new EphemeralDataProtectionProvider());
         return services.BuildServiceProvider(new ServiceProviderOptions { ValidateScopes = true });
     }
 

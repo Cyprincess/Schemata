@@ -30,6 +30,7 @@ builder.UseSchemata(schema => {
         i.AddRepositorySource<Student, StudentQuery>("students", s => new StudentQuery { FullName = s.FullName, Age = s.Age })
          .AddRepositorySource<Customer, CustomerQuery>("customers", c => new CustomerQuery { FullName = c.FullName,
              Orders = c.Orders.Select(o => new OrderQuery { Number = o.Number, Status = o.Status, Amount = o.Amount, Placed = o.Placed }).ToList() })
+         .AddRepositorySource<Order, OrderQuery>("orders", o => new OrderQuery { Number = o.Number, Status = o.Status, Amount = o.Amount, Placed = o.Placed })
          .AddRepositorySource<Buyer, BuyerQuery>("buyers", b => new BuyerQuery { Id = b.Id, FullName = b.FullName })
          .AddRepositorySource<Purchase, PurchaseQuery>("purchases", p => new PurchaseQuery { BuyerId = p.BuyerId, Amount = p.Amount, Status = p.Status })
          .AddSourceDriver<RepositoryDriver>(RepositoryDriver.DriverName);
@@ -44,7 +45,9 @@ builder.UseSchemata(schema => {
             }).ToList(),
         });
     });
-    insight.UseAip().UseCel().UseOrdering();
+    insight.UseAip(entry => entry.Filtering = Schemata.Expressions.Skeleton.FilteringMode.Residual)
+           .UseCel(entry => entry.Filtering = Schemata.Expressions.Skeleton.FilteringMode.Residual)
+           .UseOrdering();
     insight.UseDatabaseCatalog();
     insight.MapHttp();
     schema.UseAuthentication((Microsoft.AspNetCore.Authentication.AuthenticationBuilder _) => { });
@@ -55,6 +58,7 @@ builder.UseSchemata(schema => {
     });
     schema.Services.AddRepository<Student, EfCoreRepository<TestDbContext, Student>>();
     schema.Services.AddRepository<Customer, EfCoreRepository<TestDbContext, Customer>>();
+    schema.Services.AddRepository<Order, EfCoreRepository<TestDbContext, Order>>();
     schema.Services.AddRepository<Buyer, EfCoreRepository<TestDbContext, Buyer>>();
     schema.Services.AddRepository<Purchase, EfCoreRepository<TestDbContext, Purchase>>();
     schema.Services.AddRepository<SchemataInsightSource, EfCoreRepository<TestDbContext, SchemataInsightSource>>();

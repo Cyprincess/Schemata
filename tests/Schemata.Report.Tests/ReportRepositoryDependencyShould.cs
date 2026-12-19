@@ -33,7 +33,7 @@ public class ReportRepositoryDependencyShould
             configure: services => {
                 services.Configure<SchemataReportOptions>(options => options.Definitions.Add(new() {
                     Name  = "daily",
-                    Query = new() { Sources = [new("r", "rows")] },
+                    Query = new() { Sources = [new() { Alias = "r", Name = "rows" }] },
                 }));
                 services.AddSingleton<IReportDefinitionSource, ConfigurationReportDefinitionStore>();
                 services.AddSingleton<IReportDefinitionStore, CompositeReportDefinitionStore>();
@@ -49,7 +49,7 @@ public class ReportRepositoryDependencyShould
     public async Task Resolve_Materializes_Fresh_Query_Per_Dispatch() {
         var driver = ReportTestHost.CreateDriver(ReportTestRows.Create(1));
         var template = new QueryInsightRequest {
-            Sources     = [new("r", "rows")],
+            Sources     = [new() { Alias = "r", Name = "rows" }],
             Selections  = [new() { Field = "r.value" }],
         };
         using var provider = ReportTestHost.Create(
@@ -70,7 +70,7 @@ public class ReportRepositoryDependencyShould
 
         Assert.NotSame(template, first);
         Assert.NotSame(first, second);
-        first.Sources.Add(new("mutated", "rows"));
+        first.Sources.Add(new() { Alias = "mutated", Name = "rows" });
         first.Selections.Clear();
         Assert.Single(template.Sources);
         Assert.Single(template.Selections);

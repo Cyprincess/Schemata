@@ -285,7 +285,7 @@ public class ReportMethodHandlerShould
         return new() {
             Persist = persist,
             Sync    = sync,
-            Query   = new() { Sources = [new("r", "rows")] },
+            Query   = new() { Sources = [new() { Alias = "r", Name = "rows" }] },
         };
     }
 

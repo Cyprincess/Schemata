@@ -76,14 +76,14 @@ public class InsightSourceAliasShould
         string?         orderBy
     ) {
         var request = new QueryInsightRequest {
-            Sources  = [new SourceBinding("s", "people")],
+            Sources  = [new() { Alias = "s", Name = "people" }],
             Language = language,
             Transformations = {
-                new TransformationSpec { Filter = new(new InsightExpression(filter)) },
+                new TransformationSpec { Filter = new() { Source = filter } },
             },
         };
         if (orderBy is not null) {
-            request.Transformations.Add(new TransformationSpec { OrderBy = new(orderBy) });
+            request.Transformations.Add(new TransformationSpec { OrderBy = orderBy });
         }
 
         var response = await insight.QueryAsync(request, null);
@@ -98,6 +98,10 @@ public class InsightSourceAliasShould
         ];
 
         var repository = new Mock<IRepository<Person>>();
+        repository.As<IExpressionPredicateProvider<Person>>()
+                  .Setup(provider => provider.CanPush(It.IsAny<System.Linq.Expressions.Expression<Func<Person, bool>>>(),
+                      It.IsAny<System.Linq.Expressions.Expression<Func<Person, Person>>>()))
+                  .Returns(true);
         repository.Setup(r => r.ListAsync<Person>(
                               It.IsAny<Func<IQueryable<Person>, IQueryable<Person>>>(),
                               It.IsAny<CancellationToken>(), It.IsAny<QueryOptions>()))

@@ -127,7 +127,7 @@ internal static class ReportTestHost
         return new() {
             Persist = persist,
             Query = new() {
-                Sources = [new("r", "rows")],
+                Sources = [new() { Alias = "r", Name = "rows" }],
             },
         };
     }
@@ -155,7 +155,7 @@ internal static class ReportTestHost
                  report is not null && string.Equals(report.Name, name, StringComparison.Ordinal)
                      ? ((SchemataReport Report, QueryInsightRequest Query)?)(
                          report,
-                         new() { Sources = [new("r", "rows")] })
+                         new() { Sources = [new() { Alias = "r", Name = "rows" }] })
                      : null));
         store.Setup(value => value.ListPeriodicAsync(It.IsAny<CancellationToken>()))
              .Returns((CancellationToken _) => ReportTestRows.ToAsync(

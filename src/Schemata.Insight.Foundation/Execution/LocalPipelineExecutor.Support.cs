@@ -114,17 +114,19 @@ public sealed partial class LocalPipelineExecutor
         return TryResolve(row, path, out var value) ? value : null;
     }
 
-    private static bool TryResolve(IReadOnlyDictionary<string, object?> row, string path, out object? value) {
-        var segments = path.Split('.', StringSplitOptions.RemoveEmptyEntries);
+    private static bool TryResolve(IReadOnlyDictionary<string, object?> row, string path, out object? value) =>
+        TryResolve(row, path.Split('.', StringSplitOptions.RemoveEmptyEntries), out value);
+
+    private static bool TryResolve(IReadOnlyDictionary<string, object?> row, IReadOnlyList<string> segments, out object? value) {
         var first = 0;
         value = row;
-        if (segments.Length > 1 && row is IQualifiedExpressionContext context
+        if (segments.Count > 1 && row is IQualifiedExpressionContext context
             && context.TryGetQualifiedMember(segments[0], segments[1], out var qualifiedValue)) {
             if (DynamicValues.IsMissing(qualifiedValue)) return false;
             value = qualifiedValue;
             first = 2;
         }
-        for (var index = first; index < segments.Length; index++) {
+        for (var index = first; index < segments.Count; index++) {
             var segment = segments[index];
             if (value is not IReadOnlyDictionary<string, object?> map || !map.TryGetValue(segment, out value)) {
                 value = null;

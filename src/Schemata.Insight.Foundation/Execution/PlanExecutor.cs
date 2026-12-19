@@ -1,3 +1,4 @@
+#nullable enable
 using System;
 using System.Collections.Generic;
 using System.Collections.Immutable;
@@ -71,7 +72,7 @@ public sealed class PlanExecutor
         AdviceContext       context,
         CancellationToken   ct
     ) {
-        new PublicPlanValidator(_services).Validate(plan);
+        plan = new PublicPlanValidator(_services).Bind(plan);
         int? requestedSkip = null;
         int? requestedTake = null;
         var  root          = plan;
@@ -119,7 +120,7 @@ public sealed class PlanExecutor
         bool                enforceSecurity = true,
         CancellationToken   ct = default
     ) {
-        new PublicPlanValidator(_services).Validate(plan);
+        plan = new PublicPlanValidator(_services).Bind(plan);
         var root = plan is LimitNode limit ? limit.Input : plan;
         if (root.SourceSet.Count > 1) {
             return ValueTask.FromResult(new MaterializedQuery(
@@ -408,29 +409,20 @@ public sealed class PlanExecutor
             }
         }
 
-        return new(alias, alias);
+        return new() { Alias = alias, Name = alias };
     }
 
-    // Built before the lazy per-source drivers open; field descriptors stay generic and follow
-    // the local Select output's names and order.
+    // Local transformations declare output columns before the lazy join drivers open.
     private static ImmutableArray<FieldDescriptor> TerminalSchema(PlanNode root) {
-        if (FindSelection(root) is not { Items.IsDefaultOrEmpty: false } selection) {
-            return [];
+        var stages = new List<PlanNode>();
+        for (var node = root; node.SourceSet.Count > 1 && node is not JoinNode; node = Child(node)) {
+            if (node is ComputeNode or GroupNode or SelectionNode { Items.IsDefaultOrEmpty: false }) {
+                stages.Add(node);
+            }
         }
 
-        return SchemaBuilder.Transform([], [selection]);
-    }
-
-    private static SelectionNode? FindSelection(PlanNode node) {
-        return node switch {
-            SelectionNode selection => selection,
-            FilterNode filter       => FindSelection(filter.Input),
-            OrderNode order         => FindSelection(order.Input),
-            LimitNode limit         => FindSelection(limit.Input),
-            ComputeNode compute     => FindSelection(compute.Input),
-            GroupNode group         => FindSelection(group.Input),
-            var _                   => null,
-        };
+        stages.Reverse();
+        return SchemaBuilder.Transform([], stages);
     }
 
     /// <summary>
@@ -618,7 +610,9 @@ public sealed class PlanExecutor
 
     private static int ClampPageSize(int? requested) {
         return requested switch {
-            null or <= 0 => DefaultPageSize,
+            < 0           => throw new InsightValidationException(InsightReasons.InvalidArgument,
+                                 SchemataResources.INVALID_ARGUMENT, new Dictionary<string, string?> { ["field"] = "page_size" }),
+            null or 0     => DefaultPageSize,
             > MaxPageSize => MaxPageSize,
             var size      => size.Value,
         };

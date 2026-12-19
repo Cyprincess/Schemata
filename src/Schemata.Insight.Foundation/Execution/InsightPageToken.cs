@@ -24,7 +24,6 @@ internal sealed record InsightPageToken(string Binding, ProtectedContinuationCal
             request.Selections,
             request.Language,
             Skip = skip,
-            PageSize = pageSize,
             options.TotalSize,
             options.Expressions,
         }, serializerOptions);

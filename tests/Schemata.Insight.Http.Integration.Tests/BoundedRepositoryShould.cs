@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Linq;
 using System.Net;
 using System.Net.Http.Json;
 using System.Text.Json;
@@ -38,9 +39,9 @@ public sealed class BoundedRepositoryShould : IClassFixture<WebAppFactory>
             selections = new[] { new { field = "c.orders", alias = "orders",
                 transformations = new object[] {
                     new { group_by = new { keys = new[] { "o.status" }, aggregations = new[] { new { field = "o.amount", function = "sum", alias = "amount" } } } },
-                    new { filter = new { predicate = new { source = "o.amount > 0.0", language = "cel" } } },
-                    new { order_by = new { order_by = "o.amount desc" } },
-                    new { compute = new { fields = new[] { new { alias = "doubled", expression = new { source = "o.amount * 2.0", language = "cel" } } } } },
+                    new { filter = new { source = "o.amount > 0.0", language = "cel" } },
+                    new { order_by = "o.amount desc" },
+                    new { compute = new[] { new { alias = "doubled", expression = new { source = "o.amount * 2.0", language = "cel" } } } },
                 }, selections = new object[] { new { field = "o.amount" }, new { field = "doubled" },
                     new { alias = "observed", expression = new { source = "o.amount + 1.0", language = "cel" } } } } },
         });
@@ -69,7 +70,7 @@ public sealed class BoundedRepositoryShould : IClassFixture<WebAppFactory>
         using var response = await client.PostAsJsonAsync("/v1/insight:query", new {
             sources = new[] { new { alias = "s", name = "students" } },
             language = "cel",
-            transformations = new[] { new { filter = new { predicate = new { source = $"full_name.matches('{pattern}')", language = "cel" } } } },
+            transformations = new[] { new { filter = new { source = $"full_name.matches('{pattern}')", language = "cel" } } },
         });
         Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
         var error = await response.Content.ReadFromJsonAsync<JsonElement>();
@@ -88,13 +89,75 @@ public sealed class BoundedRepositoryShould : IClassFixture<WebAppFactory>
         using var response = await client.PostAsJsonAsync("/v1/insight:query", new {
             sources = new[] { new { alias = "s", name = "students" } },
             language = "cel",
-            transformations = new[] { new { filter = new { predicate = new { source = $"full_name.matches('{pattern}')", language = "cel" } } } },
+            transformations = new[] { new { filter = new { source = $"full_name.matches('{pattern}')", language = "cel" } } },
         });
         Assert.Equal(HttpStatusCode.OK, response.StatusCode);
         var body = await response.Content.ReadFromJsonAsync<JsonElement>();
         Assert.Equal(expected, body.GetProperty("total_size").GetInt32());
         if (expected == 0) Assert.Empty(body.GetProperty("rows").EnumerateArray());
         else Assert.Equal("Cleo", Assert.Single(body.GetProperty("rows").EnumerateArray()).GetProperty("full_name").GetString());
+    }
+
+    [Theory]
+    [InlineData("buyer_id desc", new[] { 1, 2, 1 })]
+    [InlineData("buyer_id asc", new[] { 1, 1, 2 })]
+    public async Task Later_Order_Uses_The_Earlier_Order_To_Break_Ties(string first, int[] buyers) {
+        using var client = _factory.CreateClient();
+        using var response = await client.PostAsJsonAsync("/v1/insight:query", new {
+            sources = new[] { new { alias = "buyer_id", name = "purchases" } },
+            transformations = new[] { new { order_by = first }, new { order_by = "buyer_id.status" } },
+            selections = new[] { new { field = "buyer_id.buyer_id" } },
+        });
+
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        var result = await response.Content.ReadFromJsonAsync<JsonElement>();
+        Assert.Equal(buyers, result.GetProperty("rows").EnumerateArray().Select(row => row.GetProperty("buyer_id").GetInt32()));
+    }
+
+    [Fact]
+    public async Task Local_Child_Order_Binds_Bare_And_Qualified_Paths_With_An_Alias_Collision() {
+        using var client = _factory.CreateClient();
+        foreach (var order in new[] { "status desc, number asc", "number.status desc, number.number asc" }) {
+            var ids = new List<int>();
+            foreach (var skip in new[] { 0, 2 }) {
+                using var response = await client.PostAsJsonAsync("/v1/insight:query", new {
+                    sources = new[] { new { alias = "c", name = "customers" } },
+                    selections = new[] { new { field = "c.orders",
+                        transformations = new object[] {
+                            new { order_by = "number.number desc" },
+                            new { order_by = order },
+                            new { skip },
+                            new { top = 2 },
+                        },
+                        selections = new[] { new { field = "number.number" } },
+                    } },
+                });
+                Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+                var result = await response.Content.ReadFromJsonAsync<JsonElement>();
+                var parent = Assert.Single(result.GetProperty("rows").EnumerateArray());
+                ids.AddRange(parent.GetProperty("orders").EnumerateArray().Select(row => row.GetProperty("number").GetInt32()));
+            }
+            var providerIds = new List<int>();
+            string? token = null;
+            for (var page = 0; page < 2; page++) {
+                using var response = await client.PostAsJsonAsync("/v1/insight:query", new {
+                    sources = new[] { new { alias = "number", name = "orders" } },
+                    transformations = new[] { new { order_by = "number.number desc" }, new { order_by = order } },
+                    selections = new[] { new { field = "number.number" } },
+                    page_size = 2,
+                    page_token = token,
+                });
+                Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+                var result = await response.Content.ReadFromJsonAsync<JsonElement>();
+                providerIds.AddRange(result.GetProperty("rows").EnumerateArray().Select(row => row.GetProperty("number").GetInt32()));
+                token = result.TryGetProperty("next_page_token", out var next) ? next.GetString() : null;
+                if (page == 0) Assert.NotNull(token);
+            }
+
+            Assert.Null(token);
+            Assert.Equal(new[] { 1, 3, 4, 2 }, ids);
+            Assert.Equal(ids, providerIds);
+        }
     }
 
     [Fact]
@@ -105,7 +168,7 @@ public sealed class BoundedRepositoryShould : IClassFixture<WebAppFactory>
         do {
             using var response = await client.PostAsJsonAsync("/v1/insight:query", new {
                 sources = new[] { new { alias = "s", name = "students" } },
-                transformations = new[] { new { order_by = new { order_by = "age" } } },
+                transformations = new[] { new { order_by = "age" } },
                 page_size = 1,
                 page_token = token,
             });

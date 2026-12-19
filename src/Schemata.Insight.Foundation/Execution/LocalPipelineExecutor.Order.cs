@@ -3,8 +3,6 @@ using System.Linq;
 using System.Runtime.CompilerServices;
 using System.Threading;
 using System.Threading.Tasks;
-using Microsoft.Extensions.DependencyInjection;
-using Schemata.Expressions.Skeleton;
 using Schemata.Insight.Skeleton.Plan;
 
 namespace Schemata.Insight.Foundation.Execution;
@@ -16,18 +14,18 @@ public sealed partial class LocalPipelineExecutor
         OrderNode                                             order,
         [EnumeratorCancellation] CancellationToken             ct
     ) {
-        var keys = _services.GetRequiredService<IOrderCompiler>().Parse(order.OrderBy);
-
         var buffer = await Buffer(rows, MaxScan(), ct);
 
         IOrderedEnumerable<IReadOnlyDictionary<string, object?>>? sorted = null;
-        foreach (var key in keys) {
-            var path = string.Join('.', key.Path);
+        foreach (var key in order.Keys) {
+            object? SelectKey(IReadOnlyDictionary<string, object?> row) =>
+                TryResolve(row, key.Path, out var value) ? value : null;
+
             sorted = (sorted, key.Descending) switch {
-                (null, false)     => buffer.OrderBy(r => Resolve(r, path), RowComparer.Instance),
-                (null, true)      => buffer.OrderByDescending(r => Resolve(r, path), RowComparer.Instance),
-                ({ } s, false)    => s.ThenBy(r => Resolve(r, path), RowComparer.Instance),
-                ({ } s, true)     => s.ThenByDescending(r => Resolve(r, path), RowComparer.Instance),
+                (null, false)  => buffer.OrderBy(SelectKey, RowComparer.Instance),
+                (null, true)   => buffer.OrderByDescending(SelectKey, RowComparer.Instance),
+                ({ } s, false) => s.ThenBy(SelectKey, RowComparer.Instance),
+                ({ } s, true)  => s.ThenByDescending(SelectKey, RowComparer.Instance),
             };
         }
 

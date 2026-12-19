@@ -43,6 +43,16 @@ public class OrderCompilerShould
         Assert.Equal(2, result[2].Age);
     }
 
+    [Trait("Layer", "Unit")]
+    [Fact]
+    public void CompileOrder_Combines_Qualified_And_Bare_Keys_In_Priority_Order() {
+        var compiler = new OrderCompiler();
+        var order = compiler.CompileOrder<Student>(compiler.Parse("s.grade desc, age"), "s");
+        Student[] rows = [new() { Grade = 1, Age = 9 }, new() { Grade = 2, Age = 5 }, new() { Grade = 2, Age = 3 }];
+
+        Assert.Equal([3, 5, 9], order(rows.AsQueryable()).Select(row => row.Age));
+    }
+
     [Fact]
     public void CompileOrder_ResolvesSnakeCaseField() {
         var compiler = new OrderCompiler();

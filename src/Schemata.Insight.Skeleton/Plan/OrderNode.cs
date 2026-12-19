@@ -1,4 +1,8 @@
+#nullable enable
+using System.Collections.Generic;
+using Schemata.Expressions.Skeleton;
+
 namespace Schemata.Insight.Skeleton.Plan;
 
-/// <summary>Orders its input by the original order_by expression.</summary>
-public sealed record OrderNode(PlanNode Input, string OrderBy) : PlanNode;
+/// <summary>Keys in priority order. Planning binds source fields to alias-qualified paths for both executors.</summary>
+public sealed record OrderNode(PlanNode Input, IReadOnlyList<OrderKey> Keys) : PlanNode;

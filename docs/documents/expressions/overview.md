@@ -17,7 +17,10 @@ Expression languages turn filter text into typed LINQ expressions. Modules selec
 
 `IExpressionPushdownPlanner.Plan(tree, capabilities, elementType)` reports the backend predicate and remaining local predicate. `IExpressionReferenceProvider.Analyze(tree)` reports field accesses and output shape before compilation; Insight uses that information to validate public plan fields. See [Custom language](custom-language.md) for extension requirements.
 
-`IOrderCompiler` is unkeyed. `Parse(string)` returns `OrderKey` values and `CompileOrder<T>(string)` builds an `OrderBy`/`ThenBy` query transform. `UseOrdering()` or `AddOrderExpressions()` registers it independently of the chosen filter language. See [AIP filtering and ordering](aip.md) for the resource wire behavior.
+`IOrderCompiler` is unkeyed. `UseOrdering()` or `AddOrderExpressions()` registers it independently of the chosen filter language. Implement both entry points when supplying a custom order compiler:
+
+- `CompileOrder<T>(string)` parses the [resource ordering expression](aip.md) and builds an `OrderBy`/`ThenBy` query transform.
+- `CompileOrder<T>(IReadOnlyList<OrderKey> keys, string? contextAlias)` consumes the result of `Parse(string)` directly. Insight passes the repository source alias. For `s.address.city` with alias `s`, bind `address.city` on the row. A single field named `s` still binds as a field.
 
 ## Language profiles
 

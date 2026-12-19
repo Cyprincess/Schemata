@@ -13,7 +13,6 @@ using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Options;
 using Moq;
 using Schemata.Common;
-using Schemata.Expressions.Skeleton;
 using Schemata.Insight.Foundation;
 using Schemata.Insight.Foundation.Execution;
 using Schemata.Insight.Foundation.Planning;
@@ -43,7 +42,7 @@ public sealed class BoundedContinuationShould
         using var provider = Services(probe, 4);
         var local = new LocalPipelineExecutor(provider);
         var source = Source();
-        PlanNode plan = stage == "order" ? new OrderNode(source, "value")
+        PlanNode plan = stage == "order" ? new OrderNode(source, [new(["p", "value"], false)])
             : new GroupNode(source, ["p.value"], [new("count", AggregationFunction.Count, "p.value")]);
         var options = new SchemataInsightOptions {
             Expressions = new() { MaxResidualScanRows = 4 },
@@ -66,7 +65,7 @@ public sealed class BoundedContinuationShould
     public async Task Bounds_Local_Materialization_Before_Allocating_The_Complete_Source(string stage) {
         var probe = new ScanProbe();
         using var provider = Services(probe, 4);
-        PlanNode plan = stage == "order" ? new OrderNode(Source(), "value")
+        PlanNode plan = stage == "order" ? new OrderNode(Source(), [new(["value"], false)])
             : new GroupNode(Source(), ["value"], [new("count", AggregationFunction.Count, "value")]);
         var local = new LocalPipelineExecutor(provider);
         var error = await Assert.ThrowsAsync<InsightValidationException>(async () => {
@@ -187,7 +186,6 @@ public sealed class BoundedContinuationShould
     [InlineData("source")]
     [InlineData("selection")]
     [InlineData("language")]
-    [InlineData("page")]
     [InlineData("transformation")]
     [InlineData("skip")]
     [InlineData("subject")]
@@ -206,10 +204,10 @@ public sealed class BoundedContinuationShould
             var first = await executor.ExecuteAsync(new LimitNode(Source(), 0, 2), Request(), Principal("alice"),new AdviceContext(issuer.Services),  CancellationToken.None);
             var token = first.NextPageToken!;
             var request = Request(token);
-            if (change == "source") request.Sources = [new("p", "other")];
+            if (change == "source") request.Sources = [new() { Alias = "p", Name = "other" }];
             if (change == "selection") request.Selections = [new() { Field = "p.value" }];
             if (change == "language") request.Language = "other";
-            if (change == "transformation") request.Transformations = [new() { OrderBy = new("value") }];
+            if (change == "transformation") request.Transformations = [new() { OrderBy = "value" }];
             if (change == "skip") request.Skip = 1;
             if (change == "tamper") request.PageToken = (token[0] == 'A' ? "B" : "A") + token[1..];
             if (change == "truncate") request.PageToken = token[..(token.Length / 2)];
@@ -218,12 +216,31 @@ public sealed class BoundedContinuationShould
                 resumedProbe, 20, change == "keyring" ? other : directory, change == "tenant" ? sibling : issuing);
             var resumed = new PlanExecutor(resumedScope.Services, new(resumedScope.Services), Options.Create(new SchemataInsightOptions()));
             var error = await Assert.ThrowsAsync<InsightValidationException>(async () => await resumed.ExecuteAsync(
-                new LimitNode(Source(), change == "skip" ? 1 : 0, change == "page" ? 3 : 2), request,
-                Principal(change == "subject" ? "bob" : "alice"),new AdviceContext(issuer.Services),  CancellationToken.None));
+                new LimitNode(Source(), change == "skip" ? 1 : 0, 2), request,
+                Principal(change == "subject" ? "bob" : "alice"), new AdviceContext(issuer.Services), CancellationToken.None));
             Assert.Equal("INVALID_ARGUMENT", error.Status);
             Assert.Equal(0, resumedProbe.Read);
             if (change == "tenant") Assert.IsType<System.Security.Cryptography.CryptographicException>(error.InnerException);
         } finally { directory.Delete(true); other.Delete(true); }
+    }
+
+    [Fact]
+    [Trait("Layer", "Integration")]
+    public async Task Resumes_Across_Changed_Page_Size_Without_Duplicates_Or_Skips() {
+        var directory = Directory.CreateTempSubdirectory("schemata-insight-resize-");
+        try {
+            var tenant = Guid.Parse("11111111-1111-1111-1111-111111111111");
+            await using var issuer = await ScopeAsync(new() { Count = 7 }, 20, directory, tenant);
+            var executor = new PlanExecutor(issuer.Services, new(issuer.Services), Options.Create(new SchemataInsightOptions()));
+            var first = await executor.ExecuteAsync(new LimitNode(Source(), 0, 2), Request(), Principal("alice"), new AdviceContext(issuer.Services), CancellationToken.None);
+            var second = await executor.ExecuteAsync(new LimitNode(Source(), 0, 3), Request(first.NextPageToken), Principal("alice"), new AdviceContext(issuer.Services), CancellationToken.None);
+            var third = await executor.ExecuteAsync(new LimitNode(Source(), 0, 4), Request(second.NextPageToken), Principal("alice"), new AdviceContext(issuer.Services), CancellationToken.None);
+
+            Assert.Equal([0, 1], first.Rows.Select(row => (int)row["value"]!));
+            Assert.Equal([2, 3, 4], second.Rows.Select(row => (int)row["value"]!));
+            Assert.Equal([5, 6], third.Rows.Select(row => (int)row["value"]!));
+            Assert.Null(third.NextPageToken);
+        } finally { directory.Delete(true); }
     }
 
     [Theory]
@@ -261,7 +278,7 @@ public sealed class BoundedContinuationShould
         Assert.Equal("INVALID_ARGUMENT", error.Status);
     }
 
-    private static QueryInsightRequest Request(string? token = null) => new() { Sources = [new("p", "values")], PageSize = 2, PageToken = token };
+    private static QueryInsightRequest Request(string? token = null) => new() { Sources = [new() { Alias = "p", Name = "values" }], PageSize = 2, PageToken = token };
     private static ClaimsPrincipal Principal(string subject) => new(new ClaimsIdentity([new Claim(ClaimTypes.NameIdentifier, subject)], "test"));
     private static SourceNode Source() => new("p", new("probe", new Dictionary<string, object?>()));
     private static IReadOnlyDictionary<string, object?> Row(object? first, object? second) => new Dictionary<string, object?> { ["first"] = first, ["second"] = second };
@@ -306,9 +323,6 @@ public sealed class BoundedContinuationShould
         driver.Setup(value => value.ExecuteAsync(It.IsAny<SubPlan>(), It.IsAny<QueryInsightRequest>(), It.IsAny<ClaimsPrincipal?>(), It.IsAny<CancellationToken>()))
             .Returns(ValueTask.FromResult(result.Object));
         services.AddKeyedSingleton<ISourceDriver>("probe", driver.Object);
-        var order = new Mock<IOrderCompiler>();
-        order.Setup(value => value.Parse("value")).Returns([new(["p", "value"], false)]);
-        services.AddSingleton(order.Object);
     }
 
     private sealed class ExecutorScope(ServiceProvider root, MemoryCacheTenantProviderCache? cache = null, AsyncServiceScope? scope = null) : IAsyncDisposable

@@ -186,7 +186,7 @@ public sealed class InsightAdvisorShould
     }
 
     private static QueryInsightRequest Request(int pageSize = 25) {
-        return new() { Sources = [new("source", "orders")], PageSize = pageSize };
+        return new() { Sources = [new() { Alias = "source", Name = "orders" }], PageSize = pageSize };
     }
 
     private static ServiceProvider CreateProvider(

@@ -1,3 +1,4 @@
+#nullable enable
 using System;
 using System.Collections.Generic;
 using System.Linq;
@@ -13,40 +14,69 @@ namespace Schemata.Insight.Foundation.Planning;
 
 internal sealed class PublicPlanValidator(IServiceProvider services)
 {
-    internal void Validate(PlanNode plan) => Visit(plan, null);
+    internal PlanNode Bind(PlanNode plan) {
+        Visit(ref plan, null, out _);
+        return plan;
+    }
 
-    private Dictionary<string, Value> Visit(PlanNode node, Dictionary<string, Value>? nested) {
+    private Dictionary<string, Value> Visit(ref PlanNode node, Dictionary<string, Value>? nested, out string? sourceAlias) {
+        sourceAlias = null;
         switch (node) {
             case SourceNode source:
+                sourceAlias = source.Alias;
                 return nested is not null ? new(nested, StringComparer.Ordinal) : new(StringComparer.Ordinal) {
                     [source.Alias] = source.Config.DriverName == RepositoryDriver.DriverName
                         ? new Typed(RepositoryDriver.Resolve(services, source.Config).PublicType) : new External(),
                 };
-            case LimitNode limit:
-                return Visit(limit.Input, nested);
+            case LimitNode limit: {
+                var input = limit.Input;
+                var shape = Visit(ref input, nested, out sourceAlias);
+                if (!ReferenceEquals(input, limit.Input)) node = limit with { Input = input };
+                return shape;
+            }
             case FilterNode filter: {
-                var shape = Visit(filter.Input, nested);
-                Analyze(filter.Predicate, shape, nested is null && TypedPrefix(filter.Input));
+                var input = filter.Input;
+                var shape = Visit(ref input, nested, out sourceAlias);
+                Analyze(filter.Predicate, shape, nested is null && TypedPrefix(input));
+                if (!ReferenceEquals(input, filter.Input)) node = filter with { Input = input };
                 return shape;
             }
             case OrderNode order: {
-                var shape = Visit(order.Input, nested);
-                foreach (var key in services.GetRequiredService<IOrderCompiler>().Parse(order.OrderBy)) Resolve(shape, new(key.Path));
+                var input = order.Input;
+                var shape = Visit(ref input, nested, out sourceAlias);
+                var keys = BindOrderKeys(order.Keys, shape, nested, sourceAlias);
+                if (!ReferenceEquals(input, order.Input) || !ReferenceEquals(keys, order.Keys)) {
+                    node = order with { Input = input, Keys = keys };
+                }
+
                 return shape;
             }
             case JoinNode join: {
-                var shape = Visit(join.Left, nested);
-                foreach (var pair in Visit(join.Right, nested)) shape.Add(pair.Key, pair.Value);
+                var left = join.Left;
+                var right = join.Right;
+                var shape = Visit(ref left, nested, out _);
+                foreach (var pair in Visit(ref right, nested, out _)) shape.Add(pair.Key, pair.Value);
                 Analyze(join.On, shape);
+                if (!ReferenceEquals(left, join.Left) || !ReferenceEquals(right, join.Right)) {
+                    node = join with { Left = left, Right = right };
+                }
+
                 return shape;
             }
             case ComputeNode compute: {
-                var shape = Visit(compute.Input, nested);
-                foreach (var field in compute.Fields) shape[field.Alias] = Analyze(field.Expression, shape);
+                var input = compute.Input;
+                var shape = Visit(ref input, nested, out sourceAlias);
+                foreach (var field in compute.Fields) {
+                    shape[field.Alias] = Analyze(field.Expression, shape);
+                    if (field.Alias == sourceAlias) sourceAlias = null;
+                }
+
+                if (!ReferenceEquals(input, compute.Input)) node = compute with { Input = input };
                 return shape;
             }
             case GroupNode group: {
-                var input = Visit(group.Input, nested);
+                var child = group.Input;
+                var input = Visit(ref child, nested, out _);
                 var result = new Dictionary<string, Value>(StringComparer.Ordinal);
                 foreach (var key in group.Keys) result[key.Split('.').Last()] = Resolve(input, new(key.Split('.')));
                 foreach (var aggregation in group.Aggregations) {
@@ -54,17 +84,25 @@ internal sealed class PublicPlanValidator(IServiceProvider services)
                     result[aggregation.Alias] = new Scalar();
                 }
                 if (nested is not null) {
-                    var alias = NestedAlias(group.Input);
+                    var alias = NestedAlias(child);
                     result.TryGetValue(alias, out var bare);
                     result[alias] = new Qualified(bare, new Fields(new(result, StringComparer.Ordinal)));
                 }
+
+                if (!ReferenceEquals(child, group.Input)) node = group with { Input = child };
                 return result;
             }
             case SelectionNode selection: {
-                var input = Visit(selection.Input, nested);
-                if (selection.Items.IsDefaultOrEmpty) return input;
+                var child = selection.Input;
+                var input = Visit(ref child, nested, out _);
+                var items = selection.Items;
+                if (items.IsDefaultOrEmpty) {
+                    if (!ReferenceEquals(child, selection.Input)) node = selection with { Input = child };
+                    return input;
+                }
                 var result = new Dictionary<string, Value>(StringComparer.Ordinal);
-                foreach (var item in selection.Items) {
+                for (var i = 0; i < items.Length; i++) {
+                    var item = items[i];
                     if (item.Kind == SelectionKind.Expression) {
                         if (item.Expression is not { } expression) {
                             throw Invalid(item.Alias);
@@ -80,17 +118,48 @@ internal sealed class PublicPlanValidator(IServiceProvider services)
 
                     var value = Resolve(input, new(fieldPath.Split('.')));
                     result[item.Alias] = value;
-                    if (item.Nested is null) continue;
+                    if (item.Nested is not { } nestedPlan) continue;
                     var environment = new Dictionary<string, Value>(input, StringComparer.Ordinal) {
-                        [NestedAlias(item.Nested)] = Step(value, ExpressionPathMarker.Element, false),
+                        [NestedAlias(nestedPlan)] = Step(value, ExpressionPathMarker.Element, false),
                     };
-                    Visit(item.Nested, environment);
+                    Visit(ref nestedPlan, environment, out _);
+                    if (!ReferenceEquals(nestedPlan, item.Nested)) items = items.SetItem(i, item with { Nested = nestedPlan });
+                }
+
+                if (!ReferenceEquals(child, selection.Input) || items != selection.Items) {
+                    node = selection with { Input = child, Items = items };
                 }
                 return result;
             }
             default:
                 throw Invalid("plan node");
         }
+    }
+
+    private static IReadOnlyList<OrderKey> BindOrderKeys(
+        IReadOnlyList<OrderKey> keys,
+        Dictionary<string, Value> shape,
+        Dictionary<string, Value>? nested,
+        string? sourceAlias
+    ) {
+        OrderKey[]? bound = null;
+        for (var i = 0; i < keys.Count; i++) {
+            var key = keys[i];
+            if (sourceAlias is { } alias && key.Path.Count > 0 && key.FieldOffset(alias) == 0) {
+                var root = key.Path[0];
+                var synthetic = root != alias && shape.TryGetValue(root, out var value)
+                    && (nested is null || !nested.TryGetValue(root, out var outer) || !ReferenceEquals(outer, value));
+                if (!synthetic) {
+                    key = key with { Path = [alias, .. key.Path] };
+                    bound ??= keys.ToArray();
+                    bound[i] = key;
+                }
+            }
+
+            Resolve(shape, new(key.Path));
+        }
+
+        return bound ?? keys;
     }
 
     private Value Analyze(ParsedExpression expression, Dictionary<string, Value> shape, bool typed = false) {

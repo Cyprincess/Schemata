@@ -1,3 +1,4 @@
+#nullable enable
 using System;
 using System.Collections;
 using System.Collections.Generic;
@@ -51,6 +52,28 @@ public static class InsightValueModel
     /// <summary>Selects the first exact-name or wildcard entry in schema order.</summary>
     public static FieldDescriptor? FindField(IEnumerable<FieldDescriptor> fields, string name)
         => fields.FirstOrDefault(item => item.Name == name || item.Name == "*");
+
+    /// <summary>Encodes an Insight response for JSON without altering the materialized rows.</summary>
+    /// <param name="response">The materialized response with its completed schema.</param>
+    /// <returns>The original response when all rows are already wire-ready; otherwise a wire copy.</returns>
+    public static QueryInsightResponse EncodeResponse(QueryInsightResponse response) {
+        List<IReadOnlyDictionary<string, object?>>? encoded = null;
+        for (var i = 0; i < response.Rows.Count; i++) {
+            var row = response.Rows[i];
+            var value = EncodeRow(row, response.Schema);
+            if (ReferenceEquals(row, value)) continue;
+            encoded ??= new(response.Rows);
+            encoded[i] = value;
+        }
+
+        return encoded is null ? response : new() {
+            Rows          = encoded,
+            Schema        = response.Schema,
+            NextPageToken = response.NextPageToken,
+            TotalSize     = response.TotalSize,
+            Unreachable   = response.Unreachable,
+        };
+    }
 
     public static IReadOnlyDictionary<string, object?> EncodeRow(IReadOnlyDictionary<string, object?> row,
         IReadOnlyList<FieldDescriptor> schema) {

@@ -48,7 +48,7 @@ public sealed class InsightFoundationShould
 
         await using var provider = services.BuildServiceProvider(new ServiceProviderOptions { ValidateScopes = true });
         var insight = provider.GetRequiredService<IInsightService>();
-        var response = await insight.QueryAsync(new() { Sources = [new("source", "orders")] }, principal);
+        var response = await insight.QueryAsync(new() { Sources = [new() { Alias = "source", Name = "orders" }] }, principal);
 
         Assert.Equal(42, Assert.Single(response.Rows)["value"]);
         Assert.Same(principal, receivedPrincipal);

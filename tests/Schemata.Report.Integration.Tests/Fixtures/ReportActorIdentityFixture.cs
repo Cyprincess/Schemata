@@ -87,7 +87,7 @@ internal sealed class ReportActorIdentityFixture(IHost host, string path) : IAsy
                     Name = name,
                     CanonicalName = $"reports/{name}",
                     Definition = JsonSerializer.Serialize(new QueryInsightRequest {
-                        Sources = [new("row", $"{name}-rows")],
+                        Sources = [new() { Alias = "row", Name = $"{name}-rows" }],
                     }, SchemataJson.Default),
                     Retention = new ReportRetention { MaxCount = 2 },
                 });

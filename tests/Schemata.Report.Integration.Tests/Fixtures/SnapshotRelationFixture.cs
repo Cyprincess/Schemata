@@ -55,9 +55,9 @@ internal sealed class SnapshotRelationFixture : IAsyncDisposable
         var database = scope.ServiceProvider.GetRequiredService<TestDbContext>();
         var mutation = scope.ServiceProvider.GetRequiredService<IResourceMutation<SchemataReport>>();
         var definition = JsonSerializer.Serialize(new QueryInsightRequest {
-            Sources = [new("record", "source-records")],
+            Sources = [new() { Alias = "record", Name = "source-records" }],
             Selections = [new() { Field = "value" }],
-            Transformations = [new() { OrderBy = new("value") }],
+            Transformations = [new() { OrderBy = "value" }],
         }, SchemataJson.Default);
         foreach (var name in new[] { "A", "B" }) {
             await mutation.CreateAsync(new() { Name = name, Definition = definition });

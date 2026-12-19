@@ -97,7 +97,7 @@ public class ReportActorConcurrencyShould
         var request    = new RunReportRequest(
             new() {
                 Persist = false,
-                Query   = new() { Sources = { new("record", "source-records") } },
+                Query   = new() { Sources = { new() { Alias = "record", Name = "source-records" } } },
             },
             null);
 
