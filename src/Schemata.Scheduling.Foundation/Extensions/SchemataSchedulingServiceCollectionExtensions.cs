@@ -4,6 +4,7 @@ using Schemata.Messaging.Skeleton;
 using Schemata.Messaging.Skeleton.Runtime;
 using Schemata.Scheduling.Foundation;
 using Schemata.Scheduling.Foundation.Commands;
+using Schemata.Scheduling.Skeleton.Commands;
 using Schemata.Scheduling.Foundation.Handlers;
 using Schemata.Scheduling.Foundation.Runtime;
 using Schemata.Scheduling.Foundation.Settlement;
@@ -49,7 +50,7 @@ public static class SchemataSchedulingServiceCollectionExtensions
         services.TryAddSingleton<IScheduler<TJob, TExecution>>(provider => provider.GetRequiredService<DefaultScheduler<TJob, TExecution>>());
         services.TryAddSingleton<IScheduler>(provider => provider.GetRequiredService<IScheduler<TJob, TExecution>>());
         services.TryAddSingleton<IOperationService, DefaultOperationService<TJob, TExecution>>();
-        services.TryAddSingleton<IJobExecutionState, JobExecutionState<TExecution>>();
+        services.TryAddSingleton<IJobExecutionState, JobExecutionState<TJob, TExecution>>();
         services.TryAddTransient<SchedulingHandlerSupport<TJob, TExecution>>();
         services.TryAddTransient<DefaultScheduleJobHandler<TJob, TExecution>>();
 

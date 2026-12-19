@@ -273,6 +273,71 @@ public class LinkHeaderShould
     }
 
 
+    [Fact]
+    public async Task Nested_Executions_And_An_Independent_Subject_Are_Reachable_On_Both_Transports() {
+        using var baseline = new Factory();
+        using var factory = baseline.WithWebHostBuilder(builder => builder.UseSetting("NestedExecutions", "true"));
+        var owner = Job();
+        var other = Job();
+        var related = Nested(owner, "related");
+        var subject = Nested(other, "subject");
+        owner.Subject = subject.CanonicalName;
+        using (var scope = factory.Services.CreateScope()) {
+            var database = scope.ServiceProvider.GetRequiredService<NestedSchedulingDbContext>();
+            database.Jobs.AddRange(owner, other);
+            database.Executions.AddRange(related, subject);
+            await database.SaveChangesAsync();
+        }
+
+        using var http = factory.CreateClient();
+        using var jobResponse = await http.GetAsync($"/v1/{owner.CanonicalName}");
+        Assert.Equal(HttpStatusCode.OK, jobResponse.StatusCode);
+        var httpLinks = Links(jobResponse);
+        var nestedPath = $"/v1/{owner.CanonicalName}/executions";
+        var httpList = Assert.Single(httpLinks, link => link.Target.EndsWith(nestedPath, StringComparison.Ordinal));
+        using var executions = await http.GetAsync(httpList.Target);
+        Assert.Equal(HttpStatusCode.OK, executions.StatusCode);
+        using var page = JsonDocument.Parse(await executions.Content.ReadAsStringAsync());
+        var only = Assert.Single(page.RootElement.GetProperty("executions").EnumerateArray());
+        Assert.Equal(related.CanonicalName, only.GetProperty("name").GetString());
+        using var subjectResponse = await http.GetAsync(Assert.Single(httpLinks, link => link.Title == "subject").Target);
+        Assert.Equal(HttpStatusCode.OK, subjectResponse.StatusCode);
+        using var subjectBody = JsonDocument.Parse(await subjectResponse.Content.ReadAsStringAsync());
+        Assert.Equal(subject.CanonicalName, subjectBody.RootElement.GetProperty("name").GetString());
+
+        using var channel = GrpcChannel.ForAddress(http.BaseAddress!, new() { HttpClient = http });
+        var invoker = channel.CreateCallInvoker();
+        var model = RuntimeTypeModel.Create();
+        model.DefaultCompatibilityLevel = CompatibilityLevel.Level300;
+        foreach (var type in new[] { typeof(GetRequest), typeof(ListRequest), typeof(SchemataJob), typeof(Operation), typeof(ListResultBase<NestedExecution, Operation>) })
+            SchemataProtoModelConfigurator.ConfigureType(model, type);
+        var job = new Method<GetRequest, SchemataJob>(MethodType.Unary, GrpcResourceNaming.ServiceFullName(typeof(SchemataJob)),
+            "GetJob", GrpcMarshallers.Create<GetRequest>(model), GrpcMarshallers.Create<SchemataJob>(model));
+        var descriptor = ResourceNameDescriptor.ForType<NestedExecution>();
+        var service = GrpcResourceNaming.ServiceFullName(typeof(NestedExecution));
+        var list = new Method<ListRequest, ListResultBase<NestedExecution, Operation>>(MethodType.Unary, service,
+            GrpcResourceNaming.MethodName(descriptor, Operations.List), GrpcMarshallers.Create<ListRequest>(model),
+            GrpcMarshallers.Create<ListResultBase<NestedExecution, Operation>>(model));
+        var get = new Method<GetRequest, Operation>(MethodType.Unary, service,
+            GrpcResourceNaming.MethodName(descriptor, Operations.Get), GrpcMarshallers.Create<GetRequest>(model), GrpcMarshallers.Create<Operation>(model));
+        using var read = invoker.AsyncUnaryCall(job, null, new(), new GetRequest { CanonicalName = owner.CanonicalName });
+        Assert.Equal(owner.CanonicalName, (await read.ResponseAsync).CanonicalName);
+        var grpcLinks = LinkHeader.Parse(Assert.Single(read.GetTrailers(), entry => entry.Key == "link").Value);
+        var grpcList = Assert.Single(grpcLinks, link => link.Target == list.FullName);
+        Assert.Equal(owner.CanonicalName, grpcList.Extensions?["parent"]);
+        using var readList = invoker.AsyncUnaryCall(list, null, new(), new ListRequest { Parent = grpcList.Extensions?["parent"] });
+        Assert.Equal(related.CanonicalName, Assert.Single((await readList.ResponseAsync).Entities!).CanonicalName);
+        var grpcSubject = Assert.Single(grpcLinks, link => link.Title == "subject");
+        Assert.Equal(get.FullName, grpcSubject.Target);
+        using var readSubject = invoker.AsyncUnaryCall(get, null, new(), new GetRequest { CanonicalName = grpcSubject.Extensions?["name"] });
+        Assert.Equal(subject.CanonicalName, (await readSubject.ResponseAsync).CanonicalName);
+
+        static NestedExecution Nested(SchemataJob job, string name) => new() {
+            Uid = Guid.NewGuid(), Name = name, CanonicalName = $"{job.CanonicalName}/executions/{name}",
+            Job = job.CanonicalName, JobKey = job.JobKey, State = ExecutionState.Succeeded,
+        };
+    }
+
     private static SchemataJob Job() {
         var name = $"link-{Guid.NewGuid():n}";
         return new() {

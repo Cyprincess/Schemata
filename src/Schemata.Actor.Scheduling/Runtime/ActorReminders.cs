@@ -6,6 +6,7 @@ using System.Threading;
 using System.Threading.Tasks;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Options;
+using Schemata.Abstractions.Exceptions;
 using Schemata.Actor.Skeleton;
 using Schemata.Common;
 using Schemata.Entity.Repository;
@@ -60,6 +61,9 @@ public sealed class ActorReminders<TJob, TExecution>(
         };
 
         await scheduler.ScheduleAsync(job, variables, ct);
+        if (job.CanonicalName is null) {
+            throw new FailedPreconditionException("The actor reminder schedule was not persisted.");
+        }
         return new(target, reminderName);
     }
 

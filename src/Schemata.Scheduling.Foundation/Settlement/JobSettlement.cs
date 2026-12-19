@@ -1,5 +1,6 @@
 ﻿using System;
 using System.Linq;
+using System.Runtime.ExceptionServices;
 using System.Threading;
 using System.Threading.Tasks;
 using Microsoft.Extensions.DependencyInjection;
@@ -75,28 +76,37 @@ internal sealed class JobSettlement<TJob, TExecution> : IJobSettlement<TJob, TEx
         }
 
         var support = services.GetRequiredService<SchedulingHandlerSupport<TJob, TExecution>>();
-        var jobs = services.GetService<IRepository<TJob>>();
-        if (jobs is null) {
+        if (execution.OccurrenceTime is null) {
             if (execution.SettlementState is null) {
                 Project(result.Job, result, support.Scheduler.Time.GetUtcNow().UtcDateTime, support, 0);
                 AssignEnvelope(execution, result);
+                if (!await store.TryStageSettlementAsync(execution, ct)) {
+                    return new(new SettlementOutcome(false, false, new AbortedException()), null, 0);
+                }
             }
 
-            var settled = await SettleExecutionAsync(store, execution, result, ct);
+            var settled = await lease.RecoverAsync(
+                (_, current, token) => SettleExecutionAsync(current, execution, result, token), ct);
             return new(new SettlementOutcome(settled, true, null), null, 0);
         }
 
-        var executions = services.GetService<IRepository<TExecution>>();
+        var jobs = services.GetRequiredService<IRepository<TJob>>();
         SettlementState state;
-        if (executions is not null && await TryBeginSharedAsync(jobs, executions) is { } unit) {
-            await using (unit) {
-                state = await SettleAtomicAsync(lease, services, jobs, executions, unit, execution, result, support, ct);
+        await using (var unit = jobs.Begin()) {
+            if (store.TryJoin(unit)) {
+                state = await SettleAtomicAsync(lease, services, jobs, store, unit, execution, result, support, ct);
+                return await NotifyRearmAsync(support, state, ct);
             }
-        } else {
-            // A rejected join completes the job repository; the schedule stage needs a fresh scope.
-            state = await lease.RecoverAsync(
-                (fresh, _, token) => SettleSequentialAsync(lease, fresh, store, execution, result, token), ct);
         }
+
+        state = await lease.RecoverAsync(
+            (fresh, current, token) => SettleSequentialAsync(lease, fresh, current, execution, result, token), ct);
+        return await NotifyRearmAsync(support, state, ct);
+    }
+
+    private static async Task<SettlementState> NotifyRearmAsync(
+        SchedulingHandlerSupport<TJob, TExecution> support, SettlementState state, CancellationToken ct
+    ) {
 
         if (state.Rearmed is { } rearmed) {
             await support.RefreshTimerAsync(rearmed, state.Replayed);
@@ -106,29 +116,36 @@ internal sealed class JobSettlement<TJob, TExecution> : IJobSettlement<TJob, TEx
         return state;
     }
 
-    private static async Task<IUnitOfWork?> TryBeginSharedAsync(
-        IRepository<TJob>       jobs,
-        IRepository<TExecution> executions
-    ) {
-        IUnitOfWork? unit = null;
-        try {
-            unit = jobs.Begin();
-            executions.Join(unit);
-            return unit;
-        } catch (InvalidOperationException) {
-            if (unit is not null) {
-                await unit.DisposeAsync();
-            }
-
-            return null;
+    internal static async Task<bool> CancelAsync(IServiceProvider services, IJobExecutionStore<TJob, TExecution> store,
+        TExecution execution, DateTime now, CancellationToken ct) {
+        if (execution.OccurrenceTime is null) {
+            execution.State = ExecutionState.Cancelled;
+            execution.EndTime = now;
+            execution.RecentError = null;
+            ClearEnvelope(execution);
+            return await store.TrySettleAsync(execution, ct);
         }
+
+        var support = services.GetRequiredService<SchedulingHandlerSupport<TJob, TExecution>>();
+        var jobs = services.GetRequiredService<IRepository<TJob>>();
+        await using var unit = jobs.Begin();
+        if (!store.TryJoin(unit)) {
+            throw new FailedPreconditionException("The execution store cannot join occurrence cancellation.");
+        }
+        var job = await FindJobAsync(jobs, execution, null, ct) ?? new TJob();
+        var state = await SettleAtomicAsync(null, services, jobs, store, unit, execution,
+            new(job, ExecutionState.Cancelled, now, null), support, ct);
+        if (state.Outcome.Failure is { } failure && failure is not AbortedException) {
+            ExceptionDispatchInfo.Capture(failure).Throw();
+        }
+        return (await NotifyRearmAsync(support, state, ct)).Outcome.ExecutionSettled;
     }
 
     private static async Task<SettlementState> SettleAtomicAsync(
-        JobExecutionLease<TJob, TExecution>  lease,
+        JobExecutionLease<TJob, TExecution>? lease,
         IServiceProvider                     services,
         IRepository<TJob>                    jobs,
-        IRepository<TExecution>              executions,
+        IJobExecutionStore<TJob, TExecution> store,
         IUnitOfWork                          unit,
         TExecution                           execution,
         JobExecutionResult<TJob>             result,
@@ -143,44 +160,40 @@ internal sealed class JobSettlement<TJob, TExecution> : IJobSettlement<TJob, TEx
         var original = ReadOriginalProgress(execution);
         var expiry = execution.LeaseExpireTime;
         var timestamp = execution.Timestamp;
-        Exception? failure = null;
+        var recentError = execution.RecentError;
+        var recovered = lease is not null && execution.SettlementState is not null;
+        var projected = false;
 
         try {
-            var persisted = await FindJobAsync(jobs, execution, result.Job, ct);
-            var recovered = execution.SettlementState is not null;
+            var persisted = lease is null
+                ? result.Job.CanonicalName is null ? null : result.Job
+                : await FindJobAsync(jobs, execution, result.Job, ct);
             var owned = OwnsProjection(execution, persisted, result.Job, recovered);
             replayed = recovered ? -1 : owned && persisted is not null ? Replayed(support, persisted) : 0;
             if (!recovered) {
                 original = owned && persisted is not null ? ProgressOf(persisted) : null;
                 AssignOriginalProgress(execution, original);
-                Project(result.Job, result, now, support, replayed);
+                if (owned) {
+                    Project(result.Job, result, now, support, replayed);
+                }
                 AssignEnvelope(execution, result);
+                projected = true;
             }
 
             if (owned && persisted is not null) {
                 CopyResult(result.Job, persisted);
 
                 if (await mutation.UpdateAsync(persisted, unit, ct: ct) != MutationResult.Applied) {
-                    failure = new FailedPreconditionException("Job settlement was not applied.");
-                    await unit.RollbackAsync(ct);
-                    return await RecoverEnvelopeAsync(lease, execution, result, failure, ct);
+                    throw new FailedPreconditionException("Job settlement was not applied.");
                 }
 
                 if (persisted.State == JobState.Active && persisted.NextRunTime is not null) {
-                    try {
-                        await support.ReplacePendingExecutionAsync(persisted, executions, services, unit, ct);
-                    } catch (Exception error) when (error is not OperationCanceledException) {
-                        failure = error;
-                        await unit.RollbackAsync(ct);
-                        return await RecoverEnvelopeAsync(lease, execution, result, failure, ct);
-                    }
+                    await support.ReplacePendingExecutionAsync(persisted, store, ct, execution.Uid);
                 }
             }
 
-            if (!await StageExecutionAsync(services, execution, result, unit, ct)) {
-                await unit.RollbackAsync(ct);
-                return new(new SettlementOutcome(false, false,
-                    new FailedPreconditionException("Execution settlement was not applied.")), null, 0);
+            if (!await SettleExecutionAsync(store, execution, result, ct)) {
+                throw new AbortedException("The terminal execution write was not applied.");
             }
 
             unit.AddRollbackSink(() => rolledBack = true);
@@ -194,21 +207,28 @@ internal sealed class JobSettlement<TJob, TExecution> : IJobSettlement<TJob, TEx
             return new(new SettlementOutcome(true, true, null), rearmed, replayed);
         } catch (Exception error) when (error is not OperationCanceledException) {
             if (commitEntered && !rolledBack) throw;
-            failure ??= error;
             if (!commitEntered) {
                 try {
                     await unit.RollbackAsync(ct);
                 } catch (Exception rollback) {
-                    throw new AggregateException(failure, rollback);
+                    throw new AggregateException(error, rollback);
                 }
             }
 
-            // A rolled-back job update must not cause another body attempt. Persist the envelope
-            // using the original execution stamp; a competing claim or durable settle defeats it.
+            if (lease is null) return new(new SettlementOutcome(false, false, error), null, 0);
+
             execution.LeaseExpireTime = expiry;
             execution.Timestamp = timestamp;
+            execution.RecentError = recentError;
+            if (!recovered && !projected) {
+                original = result.Job.ScheduleVersion == execution.ScheduleVersion
+                    && result.Job.State == JobState.Active && result.Job.NextRunTime == execution.OccurrenceTime
+                    ? ProgressOf(result.Job)
+                    : null;
+                Project(result.Job, result, now, support, Replayed(support, result.Job));
+            }
             AssignOriginalProgress(execution, original);
-            return await RecoverEnvelopeAsync(lease, execution, result, failure, ct);
+            return await RecoverEnvelopeAsync(lease, execution, result, error, ct);
         }
     }
 
@@ -222,7 +242,6 @@ internal sealed class JobSettlement<TJob, TExecution> : IJobSettlement<TJob, TEx
     ) {
         var support = services.GetRequiredService<SchedulingHandlerSupport<TJob, TExecution>>();
         var jobs = services.GetRequiredService<IRepository<TJob>>();
-        var executions = services.GetService<IRepository<TExecution>>();
         var now = support.Scheduler.Time.GetUtcNow().UtcDateTime;
         TJob? rearmed = null;
         var mutation = services.GetRequiredService<IResourceMutation<TJob>>();
@@ -232,12 +251,13 @@ internal sealed class JobSettlement<TJob, TExecution> : IJobSettlement<TJob, TEx
         var replayed = recovered ? -1 : owned && persisted is not null ? Replayed(support, persisted) : 0;
         if (!recovered) {
             AssignOriginalProgress(execution, owned && persisted is not null ? ProgressOf(persisted) : null);
-            Project(result.Job, result, now, support, replayed);
-        }
-
-        AssignEnvelope(execution, result);
-        if (!await store.TryStageSettlementAsync(execution, ct)) {
-            return new(new SettlementOutcome(false, false, new AbortedException()), null, 0);
+            if (owned) {
+                Project(result.Job, result, now, support, replayed);
+            }
+            AssignEnvelope(execution, result);
+            if (!await store.TryStageSettlementAsync(execution, ct)) {
+                return new(new SettlementOutcome(false, false, new AbortedException()), null, 0);
+            }
         }
 
         if (owned && persisted is not null) {
@@ -252,8 +272,10 @@ internal sealed class JobSettlement<TJob, TExecution> : IJobSettlement<TJob, TEx
             }
 
             if (persisted.State == JobState.Active && persisted.NextRunTime is not null) {
-                if (executions is not null && await StagePendingAsync(services, executions, persisted, support, ct) is { } failure) {
-                    return new(new SettlementOutcome(false, false, failure), null, 0);
+                try {
+                    await support.ReplacePendingExecutionAsync(persisted, store, ct, execution.Uid);
+                } catch (Exception error) when (error is not OperationCanceledException) {
+                    return new(new SettlementOutcome(false, false, error), null, 0);
                 }
                 rearmed = persisted;
             }
@@ -262,23 +284,6 @@ internal sealed class JobSettlement<TJob, TExecution> : IJobSettlement<TJob, TEx
         var settled = await lease.RecoverAsync(
             (_, current, token) => SettleExecutionAsync(current, execution, result, token), ct);
         return new(new SettlementOutcome(settled, true, null), rearmed, replayed);
-    }
-
-    private static async Task<Exception?> StagePendingAsync(
-        IServiceProvider                     services,
-        IRepository<TExecution>              executions,
-        TJob                                 job,
-        SchedulingHandlerSupport<TJob, TExecution> support,
-        CancellationToken                    ct
-    ) {
-        await using var unit = executions.Begin();
-        try {
-            await support.ReplacePendingExecutionAsync(job, executions, services, unit, ct);
-        } catch (Exception error) when (error is not OperationCanceledException) {
-            return error;
-        }
-        await unit.CommitAsync(ct);
-        return null;
     }
 
     private static async Task<SettlementState> RecoverEnvelopeAsync(
@@ -301,18 +306,6 @@ internal sealed class JobSettlement<TJob, TExecution> : IJobSettlement<TJob, TEx
         } catch (Exception error) when (error is not OperationCanceledException) {
             return new(new SettlementOutcome(false, false, new AggregateException(failure, error)), null, 0);
         }
-    }
-
-    private static async Task<bool> StageExecutionAsync(
-        IServiceProvider       services,
-        TExecution             execution,
-        JobExecutionResult<TJob> result,
-        IUnitOfWork            unit,
-        CancellationToken      ct
-    ) {
-        AssignResult(execution, result);
-        return await services.GetRequiredService<IResourceMutation<TExecution>>()
-            .UpdateAsync(execution, unit, ct: ct) == MutationResult.Applied;
     }
 
     private static Task<bool> SettleExecutionAsync(
@@ -340,6 +333,10 @@ internal sealed class JobSettlement<TJob, TExecution> : IJobSettlement<TJob, TEx
         execution.EndTime = result.EndTime;
         execution.RecentError = result.Error;
         execution.LeaseExpireTime = null;
+        ClearEnvelope(execution);
+    }
+
+    private static void ClearEnvelope(TExecution execution) {
         execution.SettlementState = null;
         execution.SettlementEndTime = null;
         execution.SettlementError = null;
@@ -351,11 +348,12 @@ internal sealed class JobSettlement<TJob, TExecution> : IJobSettlement<TJob, TEx
     }
 
     private static bool OwnsProjection(TExecution execution, TJob? persisted, TJob projection, bool recovered) {
-        if (persisted is null || persisted.ScheduleVersion != execution.ScheduleVersion) return false;
+        if (persisted is null || persisted.ScheduleVersion != execution.ScheduleVersion
+            || execution.OccurrenceTime is not { } occurrence) return false;
 
         var current = ProgressOf(persisted);
         var projected = ProgressOf(projection);
-        if (!recovered) return current == projected;
+        if (!recovered) return current.State == JobState.Active && current.Next == occurrence && current == projected;
         if (ReadOriginalProgress(execution) is not { } original) return false;
 
         // Sequential settlement can commit the projection before writing the pending occurrence.
@@ -418,10 +416,10 @@ internal sealed class JobSettlement<TJob, TExecution> : IJobSettlement<TJob, TEx
     private static async Task<TJob?> FindJobAsync(
         IRepository<TJob> jobs,
         TExecution        execution,
-        TJob              job,
+        TJob?             job,
         CancellationToken ct
     ) {
-        var identity = job.CanonicalName ?? job.Name ?? execution.Job;
+        var identity = job?.CanonicalName ?? job?.Name ?? execution.Job;
         if (string.IsNullOrWhiteSpace(identity)) {
             return null;
         }

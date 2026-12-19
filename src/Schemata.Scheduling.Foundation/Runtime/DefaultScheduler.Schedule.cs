@@ -5,7 +5,7 @@ using System.Threading.Tasks;
 using Microsoft.Extensions.DependencyInjection;
 using Schemata.Abstractions;
 using Schemata.Messaging.Skeleton;
-using Schemata.Scheduling.Foundation.Commands;
+using Schemata.Scheduling.Skeleton.Commands;
 using Schemata.Scheduling.Skeleton.Entities;
 
 namespace Schemata.Scheduling.Foundation.Runtime;

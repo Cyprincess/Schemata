@@ -337,6 +337,7 @@ public class SchedulePersistenceShould : IAsyncLifetime
                 await executions.AddAsync(new() {
                     State = ExecutionState.Pending, Job = name, JobKey = BlockingJob.Key,
                     StartTime = _fixture.Clock.Now.AddHours(1), ScheduleVersion = version,
+                    OccurrenceTime = _fixture.Clock.Now.AddHours(1),
                 });
             }
             await executions.CommitAsync();

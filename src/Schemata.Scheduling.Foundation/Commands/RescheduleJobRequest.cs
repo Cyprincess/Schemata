@@ -11,8 +11,5 @@ namespace Schemata.Scheduling.Foundation.Commands;
 public sealed record RescheduleJobRequest<TJob>(
     TJob        Job,
     JobContext? PreparedContext
-) : ICommand, IJobScoped
-    where TJob : SchemataJob
-{
-    public string JobCanonicalName => Job.CanonicalName ?? Job.Name ?? string.Empty;
-}
+) : ICommand
+    where TJob : SchemataJob;

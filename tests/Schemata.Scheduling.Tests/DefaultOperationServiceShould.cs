@@ -40,18 +40,17 @@ public class DefaultOperationServiceShould
                 entered.SetResult();
                 return new ValueTask(Task.Delay(Timeout.InfiniteTimeSpan, token));
             });
-        var mutation = new Mock<IResourceMutation<SchemataJobExecution>>();
-        mutation.Setup(m => m.CreateAsync(It.IsAny<SchemataJobExecution>(), It.IsAny<IUnitOfWork?>(), It.IsAny<CancellationToken>()))
-            .Callback<SchemataJobExecution, IUnitOfWork?, CancellationToken>((row, _, _) => {
+        var store = new Mock<IJobExecutionStore<SchemataJob, SchemataJobExecution>>();
+        store.Setup(m => m.CreateAsync(It.IsAny<SchemataJobExecution>(), It.IsAny<CancellationToken>()))
+            .Callback<SchemataJobExecution, CancellationToken>((row, _) => {
                 row.Uid = Guid.NewGuid(); row.Name = "blocked"; row.CanonicalName = "operations/blocked";
             }).ReturnsAsync(MutationResult.Applied);
-        var store = new Mock<IJobExecutionStore<SchemataJob, SchemataJobExecution>>();
         store.Setup(s => s.TryRenewLeaseAsync(It.IsAny<SchemataJobExecution>(), It.IsAny<DateTime>(), It.IsAny<CancellationToken>())).ReturnsAsync(false);
-        await using var services = new ServiceCollection().AddSingleton(mutation.Object).AddSingleton(store.Object)
+        await using var services = new ServiceCollection().AddSingleton(store.Object)
             .AddSingleton(propagator.Object).AddSingleton<IActiveExecutionRegistry>(new ActiveExecutionRegistry())
             .AddSingleton<IMessageExecutionScopeFactory, MessageExecutionScopeFactory>().AddSingleton<IMessageExecutionScopeRunner, MessageExecutionScopeRunner>().BuildServiceProvider();
         var service = new DefaultOperationService<SchemataJob, SchemataJobExecution>(services, Options.Create(new SchemataSchedulingOptions { ExecutionLease = TimeSpan.FromSeconds(10) }),
-            Mock.Of<IScheduler>(), clock.Object);
+            clock.Object);
         var called = false;
         var work = service.ExecuteAsync("blocked", (_, _) => { called = true; return ValueTask.FromResult<string?>(null); }).AsTask();
         await entered.Task.WaitAsync(TimeSpan.FromSeconds(30));
@@ -60,6 +59,39 @@ public class DefaultOperationServiceShould
         await Assert.ThrowsAnyAsync<OperationCanceledException>(() => work.WaitAsync(TimeSpan.FromSeconds(30)));
         Assert.False(called);
         store.Verify(s => s.TrySettleAsync(It.IsAny<SchemataJobExecution>(), It.IsAny<CancellationToken>()), Times.Never);
+    }
+
+    [Fact]
+    [Trait("Layer", "Unit")]
+    public async Task Inline_Operation_Creation_Settlement_And_Polling_Use_The_Selected_Store() {
+        SchemataJobExecution? durable = null;
+        var store = new Mock<IJobExecutionStore<SchemataJob, SchemataJobExecution>>();
+        store.Setup(s => s.CreateAsync(It.IsAny<SchemataJobExecution>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync((SchemataJobExecution row, CancellationToken _) => {
+                row.Uid = Guid.NewGuid();
+                row.Name = "alternate";
+                row.CanonicalName = "operations/alternate";
+                durable = row;
+                return MutationResult.Applied;
+            });
+        store.Setup(s => s.TryRenewLeaseAsync(It.IsAny<SchemataJobExecution>(), It.IsAny<DateTime>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(true);
+        store.Setup(s => s.TrySettleAsync(It.IsAny<SchemataJobExecution>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync((SchemataJobExecution row, CancellationToken _) => ReferenceEquals(durable, row));
+        store.Setup(s => s.FindAsync("operations/alternate", It.IsAny<CancellationToken>()))
+            .Returns(() => ValueTask.FromResult(durable));
+
+        await using var services = new ServiceCollection().AddSingleton(store.Object)
+            .AddSingleton(CreateRepositoryReturning(CreateExecution(ExecutionState.Pending)).Object)
+            .AddSchemataScheduling().BuildServiceProvider();
+        var operations = services.GetRequiredService<IOperationService>();
+
+        await operations.ExecuteAsync("generate", (_, _) => ValueTask.FromResult<string?>("{\"total\":17}"));
+        var polled = await operations.GetAsync("operations/alternate");
+
+        Assert.True(polled.Done);
+        Assert.Equal("operations/alternate", polled.CanonicalName);
+        Assert.Equal("{\"total\":17}", polled.Response?.Output);
     }
 
     [Fact]
@@ -127,26 +159,18 @@ public class DefaultOperationServiceShould
     }
 
     [Fact]
-    public async Task Cancel_Pending_Row_Delegates_The_Transition_To_The_Unschedule_Owner() {
+    public async Task Cancel_Manual_Run_With_Job_Association_Settles_Only_The_Operation() {
         var row = CreateExecution(ExecutionState.Pending);
         row.Job = "jobs/report";
         var executions = CreateRepositoryReturning(row);
-        var scheduler = new Mock<IScheduler>();
-        // The unschedule handler commits the pending rows' Cancelled state in its own transaction.
-        scheduler.Setup(s => s.UnscheduleAsync(row.Job, It.IsAny<CancellationToken>()))
-                 .Callback(() => {
-                      row.State   = ExecutionState.Cancelled;
-                      row.EndTime = DateTime.UtcNow;
-                  })
-                 .Returns(Task.CompletedTask);
-        var service = CreateService(executions, scheduler);
+        executions.Setup(r => r.UpdateAsync(row, It.IsAny<CancellationToken>(), It.IsAny<MutationOptions>()))
+                  .ReturnsAsync(MutationResult.Applied);
 
-        var operation = await service.CancelAsync(row.CanonicalName!, CancellationToken.None);
+        var operation = await CreateService(executions).CancelAsync(row.CanonicalName!);
 
         Assert.True(operation.Done);
-        scheduler.Verify(s => s.UnscheduleAsync(row.Job, It.IsAny<CancellationToken>()), Times.Once);
-        // The service must not write the row a second time with the stamp the unschedule rotated.
-        executions.Verify(r => r.UpdateAsync(It.IsAny<SchemataJobExecution>(), It.IsAny<CancellationToken>(), It.IsAny<MutationOptions>()), Times.Never);
+        Assert.Equal(ExecutionState.Cancelled, row.State);
+        Assert.NotNull(row.EndTime);
     }
 
     [Fact]
@@ -376,7 +400,7 @@ public class DefaultOperationServiceShould
             .AddScoped<IResourceMutation<SchemataJobExecution>>(_ => mutation.Object)
             .AddSchemataSchedulingRepositoryStore()
             .AddSingleton<IMessageExecutionScopeFactory, MessageExecutionScopeFactory>().AddSingleton<IMessageExecutionScopeRunner, MessageExecutionScopeRunner>().BuildServiceProvider();
-        var service = new DefaultOperationService<SchemataJob, SchemataJobExecution>(services, Options.Create(new SchemataSchedulingOptions()), Mock.Of<IScheduler>());
+        var service = new DefaultOperationService<SchemataJob, SchemataJobExecution>(services, Options.Create(new SchemataSchedulingOptions()));
         var entered = false;
         var work = service.ExecuteAsync("teardown", (_, _) => { entered = true; return ValueTask.FromResult<string?>(null); }).AsTask();
         await disposing.Task.WaitAsync(TimeSpan.FromSeconds(30));
@@ -394,26 +418,22 @@ public class DefaultOperationServiceShould
         var first = CreateExecution(ExecutionState.Running);
         var latest = CreateExecution(completed ? ExecutionState.Succeeded : ExecutionState.Running);
         var reads = 0;
-        var repository = CreateRepositoryReturning(first);
-        repository.Setup(r => r.FirstOrDefaultAsync(It.IsAny<Func<IQueryable<SchemataJobExecution>, IQueryable<SchemataJobExecution>>?>(), It.IsAny<CancellationToken>(), It.IsAny<QueryOptions>()))
-            .Returns(() => ValueTask.FromResult<SchemataJobExecution?>(++reads == 1 ? first : latest));
         using var source = new CancellationTokenSource();
         var running = new ActiveExecutionRegistry();
         using var registration = running.Register(first.Uid.ToString("n"), source);
         var settlements = 0;
         var store = new Mock<IJobExecutionStore<SchemataJob, SchemataJobExecution>>();
+        store.Setup(s => s.FindAsync(first.CanonicalName!, It.IsAny<CancellationToken>()))
+            .Returns(() => ValueTask.FromResult<SchemataJobExecution?>(++reads == 1 ? first : latest));
         store.Setup(s => s.TrySettleAsync(It.IsAny<SchemataJobExecution>(), It.IsAny<CancellationToken>()))
-            .Returns((SchemataJobExecution row, CancellationToken _) => {
-                Assert.True(source.IsCancellationRequested);
-                return Task.FromResult(++settlements != 1);
-            });
-        await using var services = new ServiceCollection().AddSingleton(repository.Object).AddSingleton<IActiveExecutionRegistry>(running)
+            .Returns(() => Task.FromResult(++settlements != 1));
+        await using var services = new ServiceCollection().AddSingleton<IActiveExecutionRegistry>(running)
             .AddSingleton(store.Object)
             .AddSingleton<IMessageExecutionScopeFactory, MessageExecutionScopeFactory>().AddSingleton<IMessageExecutionScopeRunner, MessageExecutionScopeRunner>().BuildServiceProvider();
         var service = new DefaultOperationService<SchemataJob, SchemataJobExecution>(services,
-            Options.Create(new SchemataSchedulingOptions()), Mock.Of<IScheduler>());
+            Options.Create(new SchemataSchedulingOptions()));
         var result = await service.CancelAsync(first.CanonicalName!);
-        Assert.True(source.IsCancellationRequested);
+        Assert.Equal(!completed, source.IsCancellationRequested);
         Assert.True(result.Done);
         Assert.Equal(completed ? ExecutionState.Succeeded : ExecutionState.Cancelled, latest.State);
         Assert.Equal(completed ? 1 : 2, settlements);
@@ -524,8 +544,7 @@ public class DefaultOperationServiceShould
             services,
             Options.Create(new SchemataSchedulingOptions {
                 OperationPollInterval = pollInterval ?? TimeSpan.FromMilliseconds(5),
-            }),
-            (scheduler ?? new Mock<IScheduler>()).Object
+            })
         );
     }
 

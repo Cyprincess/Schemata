@@ -2,6 +2,7 @@
 using System.Collections.Generic;
 using System.Threading;
 using System.Threading.Tasks;
+using Schemata.Entity.Repository;
 using Schemata.Scheduling.Skeleton.Entities;
 
 namespace Schemata.Scheduling.Skeleton;
@@ -37,6 +38,25 @@ public interface IJobExecutionStore<TJob, TExecution>
     where TExecution : SchemataJobExecution
 {
     IAsyncEnumerable<TJob> ListActiveJobsAsync(CancellationToken ct);
+
+    /// <summary>
+    ///     Enlists this store in the supplied unit of work. Returns false without enlisting when
+    ///     the execution storage cannot share that transaction. After enlistment, reads and writes
+    ///     use the supplied unit; its owner alone commits or rolls it back.
+    /// </summary>
+    bool TryJoin(IUnitOfWork unitOfWork);
+
+    /// <summary>Persists a new execution, using the current transaction if enlisted.</summary>
+    Task<MutationResult> CreateAsync(TExecution execution, CancellationToken ct);
+
+    /// <summary>Finds the authoritative operation by resource name or canonical name.</summary>
+    ValueTask<TExecution?> FindAsync(string operation, CancellationToken ct);
+
+    /// <summary>Finds an execution by its persistent identifier.</summary>
+    ValueTask<TExecution?> FindAsync(Guid uid, CancellationToken ct);
+
+    /// <summary>Reads pending schedule occurrences; explicit runs are not occurrences.</summary>
+    IAsyncEnumerable<TExecution> ListPendingOccurrencesAsync(string job, Guid? version, CancellationToken ct);
 
     /// <summary>
     ///     Lists the claimable execution rows: due <see cref="ExecutionState.Pending" /> rows and
@@ -101,8 +121,8 @@ public interface IJobExecutionStore<TJob, TExecution>
     /// <param name="execution">The claimed row with its terminal fields assigned, carrying its expected concurrency token.</param>
     /// <param name="ct">Cancellation token.</param>
     /// <returns>
-    ///     <see langword="true" /> when the settlement committed; <see langword="false" /> when the
-    ///     row moved on under another worker, in which case the caller honours that transition.
+    ///     <see langword="true" /> when the settlement was staged in the joined unit or committed
+    ///     independently; <see langword="false" /> when another worker already transitioned the row.
     /// </returns>
     Task<bool> TrySettleAsync(TExecution execution, CancellationToken ct);
 

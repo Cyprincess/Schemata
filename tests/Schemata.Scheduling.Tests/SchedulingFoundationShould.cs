@@ -35,6 +35,7 @@ public class SchedulingFoundationShould
             .AddSingleton(Mock.Of<IRepository<SchemataJob>>())
             .AddSingleton(events.Object)
             .AddSchemataScheduling()
+            .AddSchemataSchedulingRepositoryStore()
             .BuildServiceProvider();
         var scheduler = services.GetRequiredService<IScheduler>();
         await scheduler.StartAsync(CancellationToken.None);

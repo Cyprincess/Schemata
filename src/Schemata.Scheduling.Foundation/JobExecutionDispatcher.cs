@@ -178,9 +178,6 @@ public sealed class JobExecutionDispatcher<TJob, TExecution>(
             await RunPipelineAsync(serviceProvider, execution, policy, lease);
         } catch (OperationCanceledException) when (lease.Token.IsCancellationRequested) {
             return true;
-        } catch (Exception error) {
-            await lease.TransitionAsync(current => MarkFailedAsync(current, execution, error.Message, lease.Token), lease.Token);
-            throw;
         }
         return true;
     }
@@ -299,12 +296,9 @@ public sealed class JobExecutionDispatcher<TJob, TExecution>(
             // Host shutdown mid-setup leaves the claimed row Running for a later pass to reclaim.
             throw;
         } catch (Exception ex) {
-            // Job resolution, advisor, or publication failed after the claim and the body never
-            // ran, so no job-outcome observer fires; settle the row Failed and let the staging
-            // writer advance a recurring schedule.
             job     ??= SynthesizeJob(execution);
             context ??= BuildContext(execution);
-            await FinalizeAsync(serviceProvider, job, execution, ExecutionState.Failed, ex, null, observers, context, lease, ct);
+            await FinalizeAsync(serviceProvider, job, execution, ExecutionState.Failed, ex, ex, observers, context, lease, ct);
             return;
         }
 
@@ -431,9 +425,9 @@ public sealed class JobExecutionDispatcher<TJob, TExecution>(
         TExecution       execution,
         CancellationToken ct
     ) {
-        var jobs      = serviceProvider.GetRequiredService<IRepository<TJob>>();
         var canonical = execution.Job;
         if (!string.IsNullOrWhiteSpace(canonical)) {
+            var jobs = serviceProvider.GetRequiredService<IRepository<TJob>>();
             var existing = await jobs.FirstOrDefaultAsync(
                 q => q.Where(j => j.CanonicalName == canonical), ct);
             if (existing is not null) {

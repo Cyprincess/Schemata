@@ -53,7 +53,7 @@ public class JobExecutionCancellationShould
                                               .AddSchemataSchedulingRepositoryStore()
                                               .BuildServiceProvider();
         var dispatcher = new JobExecutionDispatcher<SchemataJob, SchemataJobExecution>(services);
-        var operation = new DefaultOperationService<SchemataJob, SchemataJobExecution>(services, Options.Create(new SchemataSchedulingOptions()), scheduler.Object);
+        var operation = new DefaultOperationService<SchemataJob, SchemataJobExecution>(services, Options.Create(new SchemataSchedulingOptions()));
 
         var dispatch = dispatcher.DispatchPendingAsync(CancellationToken.None);
         await job.Started.Task.WaitAsync(TimeSpan.FromSeconds(2));

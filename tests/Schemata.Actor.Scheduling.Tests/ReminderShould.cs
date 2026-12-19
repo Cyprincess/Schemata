@@ -10,6 +10,7 @@ using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
 using Microsoft.Extensions.Options;
+using Schemata.Abstractions.Advisors;
 using Schemata.Abstractions.Exceptions;
 using Schemata.Actor.Foundation;
 using Schemata.Actor.Scheduling.Features;
@@ -20,6 +21,7 @@ using Schemata.Abstractions.Resource;
 using Schemata.Common;
 using Schemata.Core.Building;
 using Schemata.Entity.EntityFrameworkCore;
+using Schemata.Entity.Repository;
 using Schemata.Entity.Repository.Advisors;
 using Schemata.Scheduling.Foundation;
 using Schemata.Scheduling.Skeleton;
@@ -194,7 +196,54 @@ public sealed class ReminderShould
         }
     }
 
-    private static async Task<ServiceProvider> BuildHostAsync(SqliteConnection connection, bool nameAdvisors = true) {
+    [Fact]
+    [Trait("Layer", "Integration")]
+    public async Task Rejected_Reminder_Write_Does_Not_Return_A_Handle_Or_Replace_The_Timer() {
+        using var connection = new SqliteConnection("Data Source=:memory:");
+        connection.Open();
+        var veto = new ReminderWriteVeto();
+        await using var root = await BuildHostAsync(connection, veto: veto);
+        var scheduler = root.GetRequiredService<IScheduler<SchemataJob, SchemataJobExecution>>();
+        await scheduler.StartAsync(default);
+        var reminders = root.GetRequiredService<IActorReminders>();
+        var actor = new ActorId("recorder", "veto");
+        try {
+            veto.Enabled = true;
+            await Assert.ThrowsAsync<FailedPreconditionException>(() => reminders.ScheduleAsync(
+                actor, new ReminderPayload("rejected"), TimeSpan.FromHours(1), "welcome"));
+
+            veto.Enabled = false;
+            var original = await reminders.ScheduleAsync(actor, new ReminderPayload("original"), TimeSpan.FromHours(1), "welcome");
+            veto.Enabled = true;
+            await Assert.ThrowsAsync<FailedPreconditionException>(() => reminders.ScheduleAsync(
+                actor, new ReminderPayload("replacement"), TimeSpan.FromHours(2), "welcome"));
+            await Assert.ThrowsAsync<FailedPreconditionException>(() => reminders.CancelAsync(original));
+
+            await using var scope = root.CreateAsyncScope();
+            var database = scope.ServiceProvider.GetRequiredService<TestDbContext>();
+            var job = Assert.Single(await database.Jobs.AsNoTracking().ToListAsync());
+            var execution = Assert.Single(await database.Executions.AsNoTracking().ToListAsync());
+            Assert.Equal(JobState.Active, job.State);
+            Assert.Equal(ExecutionState.Pending, execution.State);
+            Assert.Equal(new ReminderPayload("original"),
+                JsonSerializer.Deserialize<ReminderPayload>(execution.Variables!["payloadJson"]!, SchemataJson.Default));
+        } finally {
+            await scheduler.StopAsync(default);
+        }
+    }
+
+    private sealed class ReminderWriteVeto : IRepositoryAddAdvisor<SchemataJob>, IRepositoryUpdateAdvisor<SchemataJob>
+    {
+        internal bool Enabled { get; set; }
+        public int Order => 50_000_000;
+
+        public Task<AdviseResult> AdviseAsync(AdviceContext context, IRepository<SchemataJob> repository,
+            SchemataJob entity, MutationOptions options, CancellationToken ct) =>
+            Task.FromResult(Enabled ? AdviseResult.Handle : AdviseResult.Continue);
+    }
+
+    private static async Task<ServiceProvider> BuildHostAsync(SqliteConnection connection, bool nameAdvisors = true,
+        ReminderWriteVeto? veto = null) {
         var services = new ServiceCollection();
         services.AddDbContextFactory<TestDbContext>(options => options
                      .UseSqlite(connection)
@@ -209,6 +258,10 @@ public sealed class ReminderShould
         if (nameAdvisors) {
             services.TryAddEnumerable(ServiceDescriptor.Scoped<IRepositoryAddAdvisor<SchemataJob>, SchedulingNameAdvisor<SchemataJob>>());
             services.TryAddEnumerable(ServiceDescriptor.Scoped<IRepositoryAddAdvisor<SchemataJobExecution>, SchedulingNameAdvisor<SchemataJobExecution>>());
+        }
+        if (veto is not null) {
+            services.AddSingleton<IRepositoryAddAdvisor<SchemataJob>>(veto);
+            services.AddSingleton<IRepositoryUpdateAdvisor<SchemataJob>>(veto);
         }
         services.AddSchemataScheduling();
         services.AddSchemataSchedulingRepositoryStore();

@@ -616,6 +616,7 @@ public class JobExecutionDispatcherShould
     public async Task DispatchPendingAsync_MissingJobRepository_Settles_The_Claimed_Execution_Failed() {
         var execution = new SchemataJobExecution {
             Uid       = Guid.NewGuid(),
+            Job       = "jobs/completing",
             JobKey    = "jobs.completing",
             State     = ExecutionState.Pending,
             StartTime = DateTime.UtcNow.AddMinutes(-1),
@@ -671,9 +672,8 @@ public class JobExecutionDispatcherShould
         Assert.Equal(ExecutionState.Failed, execution.State);
         Assert.Contains("gate exploded", execution.RecentError);
         Assert.False(job.Ran);
-        // The body never ran, so the job-outcome observer contract does not fire.
-        observer.Verify(o => o.OnFailedAsync(It.IsAny<SchemataJob>(), It.IsAny<JobContext>(), It.IsAny<Exception>(), It.IsAny<CancellationToken>()),
-                        Times.Never);
+        observer.Verify(o => o.OnFailedAsync(It.IsAny<SchemataJob>(), It.IsAny<JobContext>(),
+            It.Is<Exception>(error => error.Message == "gate exploded"), It.IsAny<CancellationToken>()), Times.Once);
     }
 
     [Fact]
@@ -724,6 +724,7 @@ public class JobExecutionDispatcherShould
             Job             = cron.CanonicalName,
             JobKey          = "jobs.gated",
             ScheduleVersion = cron.ScheduleVersion,
+            OccurrenceTime  = cron.NextRunTime,
             State           = ExecutionState.Pending,
             StartTime       = DateTime.UtcNow.AddMinutes(-1),
         };
@@ -770,6 +771,7 @@ public class JobExecutionDispatcherShould
             Job             = cron.CanonicalName,
             JobKey          = "jobs.completing",
             ScheduleVersion = cron.ScheduleVersion,
+            OccurrenceTime  = cron.NextRunTime,
             State           = ExecutionState.Pending,
             StartTime       = due,
         };
@@ -812,6 +814,7 @@ public class JobExecutionDispatcherShould
             Job             = oneTime.CanonicalName,
             JobKey          = "jobs.completing",
             ScheduleVersion = oneTime.ScheduleVersion,
+            OccurrenceTime  = oneTime.NextRunTime,
             State           = ExecutionState.Pending,
             StartTime       = due,
         };
@@ -854,6 +857,7 @@ public class JobExecutionDispatcherShould
             Job             = oneTime.CanonicalName,
             JobKey          = "jobs.completing",
             ScheduleVersion = oneTime.ScheduleVersion,
+            OccurrenceTime  = oneTime.NextRunTime,
             State           = ExecutionState.Pending,
             StartTime       = due,
         };
@@ -895,6 +899,7 @@ public class JobExecutionDispatcherShould
             Job             = periodic.CanonicalName,
             JobKey          = "jobs.completing",
             ScheduleVersion = periodic.ScheduleVersion,
+            OccurrenceTime  = periodic.NextRunTime,
             State           = ExecutionState.Pending,
             StartTime       = due,
         };

@@ -111,12 +111,12 @@ The MVC route table is the HTTP surface description; there is no separate reflec
 
 ## Extension points
 
-- Register an `[ResourceMethod]`-style advisor against `SchemataJob` or the `Operation` projection
-  to intercept `:run` / `:cancel` / `:wait`.
-- Subclass `RunJobHandler`, `CancelOperationHandler`, or `WaitOperationHandler` and replace the
-  registration before `MapHttp()` to change verb behavior.
-- Add a hand-written controller for `SchemataJob` to bypass synthesized routes; the feature
-  provider skips synthesis when a controller with the matching `Plural` is already present.
+- Register an `IResourceMethodRequestAdvisor<TEntity, TRequest, TResponse>` for the job or
+  execution entity and the matching method DTO to inspect or handle a request.
+- Replace `IScheduler` for `:run` or `IOperationService` for `:cancel` and `:wait` to customize
+  the runtime operation. To replace an action itself, register its closed
+  `IRequestHandler<TRequest, TResponse>` keyed by `(entityType, verb)` before Resource
+  installs its default. These changes apply to the shared dispatch, not just MVC.
 
 ## Caveats
 

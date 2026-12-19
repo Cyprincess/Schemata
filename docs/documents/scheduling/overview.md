@@ -45,7 +45,10 @@ schema.UseScheduling()
       .MapHttp();
 ```
 
-Scheduling methods, including `trigger` and the resource `run` method, carry their verbs in method envelopes. Authentication and coarse authorization wrap the envelope. Resource handler stages apply instance access and entitlement filtering.
+Scheduling management methods carry their own verbs in Resource envelopes. `WithAuthorization()`
+activates coarse and handler-stage policy for the job and execution resources. It applies to standard
+operations and `run`, `cancel`, and `wait`; List can apply entitlement filtering. Authentication
+is a separate selection. Automatic schedule firing does not go through remote management policy.
 
 ## SchedulingBuilder
 

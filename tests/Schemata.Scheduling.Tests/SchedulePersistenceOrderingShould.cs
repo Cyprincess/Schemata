@@ -8,10 +8,11 @@ using Microsoft.Extensions.DependencyInjection.Extensions;
 using Microsoft.Extensions.Options;
 using Moq;
 using Schemata.Abstractions;
+using Schemata.Abstractions.Exceptions;
 using Schemata.Entity.Repository;
 using Schemata.Messaging.Skeleton;
 using Schemata.Scheduling.Foundation;
-using Schemata.Scheduling.Foundation.Commands;
+using Schemata.Scheduling.Skeleton.Commands;
 using Schemata.Scheduling.Foundation.Runtime;
 using Schemata.Scheduling.Skeleton;
 using Schemata.Scheduling.Skeleton.Entities;
@@ -118,7 +119,7 @@ public class SchedulePersistenceOrderingShould
         executionMutation.Setup(m => m.CreateAsync(It.IsAny<SchemataJobExecution>(), It.IsAny<IUnitOfWork?>(), It.IsAny<CancellationToken>())).ReturnsAsync(MutationResult.Applied);
         await using var services = new ServiceCollection().AddSingleton(jobs.Object).AddSingleton(executions.Object)
             .AddSingleton(mutation.Object).AddSingleton(executionMutation.Object)
-            .AddSchemataScheduling().BuildServiceProvider();
+            .AddSchemataScheduling().AddSchemataSchedulingRepositoryStore().BuildServiceProvider();
         var scheduler = services.GetRequiredService<DefaultScheduler<SchemataJob, SchemataJobExecution>>();
         await scheduler.StartAsync(CancellationToken.None);
         using var source = new CancellationTokenSource();
@@ -128,7 +129,7 @@ public class SchedulePersistenceOrderingShould
             : scheduler.ScheduleAsync(new SchemataJob { Name = original.Name, CanonicalName = original.CanonicalName,
                 State = JobState.Active, NextRunTime = DateTime.UtcNow.AddHours(2) }, CancellationToken.None);
         if (noWrite) {
-            await operation;
+            await Assert.ThrowsAsync<FailedPreconditionException>(() => operation);
             unit.Verify(u => u.CommitAsync(It.IsAny<CancellationToken>()), Times.Never);
             executions.Verify(r => r.ListAsync(It.IsAny<Func<IQueryable<SchemataJobExecution>, IQueryable<SchemataJobExecution>>>(), It.IsAny<CancellationToken>(), It.IsAny<QueryOptions>()), Times.Never);
         } else {
@@ -138,6 +139,34 @@ public class SchedulePersistenceOrderingShould
         Assert.False(source.IsCancellationRequested);
         Assert.Equal(JobState.Active, entry.Job.State);
         await scheduler.StopAsync(CancellationToken.None);
+    }
+
+    [Fact]
+    [Trait("Layer", "Unit")]
+    public async Task Schedule_Fails_Before_A_Write_When_The_Selected_Store_Cannot_Enlist() {
+        var unit = new Mock<IUnitOfWork>();
+        var jobs = new Mock<IRepository<SchemataJob>>();
+        jobs.Setup(r => r.Begin(It.IsAny<System.Data.IsolationLevel?>())).Returns(unit.Object);
+        var store = new Mock<IJobExecutionStore<SchemataJob, SchemataJobExecution>>();
+        store.Setup(s => s.TryJoin(unit.Object)).Returns(false);
+        var mutation = new Mock<IResourceMutation<SchemataJob>>();
+        mutation.Setup(m => m.CreateAsync(It.IsAny<SchemataJob>(), It.IsAny<IUnitOfWork?>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(MutationResult.Applied);
+        await using var services = new ServiceCollection().AddSingleton(jobs.Object).AddSingleton(store.Object)
+            .AddSingleton(mutation.Object).AddSingleton(Mock.Of<IRepository<SchemataJobExecution>>())
+            .AddSchemataScheduling().BuildServiceProvider();
+        var scheduler = services.GetRequiredService<DefaultScheduler<SchemataJob, SchemataJobExecution>>();
+        await scheduler.StartAsync(default);
+
+        await Assert.ThrowsAsync<FailedPreconditionException>(() => scheduler.ScheduleAsync(new() {
+            Key = "distinct", State = JobState.Active, ScheduleType = ScheduleType.OneTime,
+            NextRunTime = DateTime.UtcNow.AddHours(1),
+        }, default));
+
+        Assert.Equal(0, scheduler.EntryCount);
+        mutation.Verify(m => m.CreateAsync(It.IsAny<SchemataJob>(), It.IsAny<IUnitOfWork?>(), It.IsAny<CancellationToken>()),
+            Times.Never);
+        await scheduler.StopAsync(default);
     }
 
     [Fact]
@@ -154,11 +183,13 @@ public class SchedulePersistenceOrderingShould
             .ReturnsAsync(MutationResult.NoWrite);
         var observer = new Mock<IJobLifecycleObserver>();
         await using var services = new ServiceCollection().AddSingleton(jobs.Object).AddSingleton(executions.Object)
-            .AddSingleton(mutation.Object).AddSingleton(observer.Object).AddSchemataScheduling().BuildServiceProvider();
+            .AddSingleton(mutation.Object).AddSingleton(observer.Object).AddSchemataScheduling()
+            .AddSchemataSchedulingRepositoryStore().BuildServiceProvider();
         var scheduler = services.GetRequiredService<DefaultScheduler<SchemataJob, SchemataJobExecution>>();
         await scheduler.StartAsync(CancellationToken.None);
-        await scheduler.ScheduleAsync(new() { Name = "new", CanonicalName = "jobs/new", State = JobState.Active,
-            NextRunTime = DateTime.UnixEpoch }, CancellationToken.None);
+        await Assert.ThrowsAsync<FailedPreconditionException>(() => scheduler.ScheduleAsync(new() {
+            Name = "new", CanonicalName = "jobs/new", State = JobState.Active, NextRunTime = DateTime.UnixEpoch,
+        }, CancellationToken.None));
         Assert.Equal(0, scheduler.EntryCount);
         observer.Verify(value => value.OnScheduledAsync(It.IsAny<SchemataJob>(), It.IsAny<CancellationToken>()), Times.Never);
         unit.Verify(u => u.CommitAsync(It.IsAny<CancellationToken>()), Times.Never);
@@ -214,6 +245,7 @@ public class SchedulePersistenceOrderingShould
             .AddSingleton(executions.Object)
             .AddSingleton(observer.Object)
             .AddSchemataScheduling()
+            .AddSchemataSchedulingRepositoryStore()
             .BuildServiceProvider();
         var scheduler = services.GetRequiredService<DefaultScheduler<SchemataJob, SchemataJobExecution>>();
         await scheduler.StartAsync(CancellationToken.None);
@@ -273,7 +305,8 @@ public class SchedulePersistenceOrderingShould
         executionMutation.Setup(m => m.CreateAsync(It.IsAny<SchemataJobExecution>(), It.IsAny<IUnitOfWork?>(), It.IsAny<CancellationToken>())).ReturnsAsync(MutationResult.Applied);
         await using var services = new ServiceCollection().AddSingleton(jobs.Object).AddSingleton(executions.Object)
             .AddSingleton(mutation.Object).AddSingleton(executionMutation.Object)
-            .AddSingleton(clock.Object).AddSchemataScheduling().BuildServiceProvider();
+            .AddSingleton(clock.Object).AddSchemataScheduling()
+            .AddSchemataSchedulingRepositoryStore().BuildServiceProvider();
         scheduler = services.GetRequiredService<DefaultScheduler<SchemataJob, SchemataJobExecution>>();
         await scheduler.StartAsync(CancellationToken.None);
         await scheduler.ScheduleAsync(new() { Name = "race", CanonicalName = "jobs/race", State = JobState.Active,

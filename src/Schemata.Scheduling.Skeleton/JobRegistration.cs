@@ -28,10 +28,10 @@ public sealed class JobRegistration
     public IScheduleDefinition? Schedule { get; }
 
     /// <summary>
-    ///     Maximum number of attempts for one execution, counting the initial claim and every
-    ///     crash-recovery reclaim. A job body that fails with attempts remaining returns to the
-    ///     pending set after <see cref="RetryBackoff" />; the attempt that reaches the ceiling is
-    ///     settled <see cref="Entities.ExecutionState.Failed" />. Defaults to 1 (no retry).
+    ///     Claim count at which a reported body error becomes terminal instead of requeuing after
+    ///     <see cref="RetryBackoff" />. It counts the initial claim and every crash-recovery reclaim.
+    ///     An expired body lease can still be reclaimed at the ceiling because its outcome is unknown.
+    ///     Defaults to 1 (no retry after a reported body error).
     /// </summary>
     public int MaxAttempts { get; set; } = 1;
 

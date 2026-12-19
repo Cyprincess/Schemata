@@ -4,9 +4,11 @@ using System.Threading;
 using System.Threading.Tasks;
 using Microsoft.Extensions.DependencyInjection;
 using Schemata.Abstractions;
+using Schemata.Abstractions.Exceptions;
 using Schemata.Entity.Repository;
 using Schemata.Messaging.Skeleton;
-using Schemata.Scheduling.Foundation.Commands;
+using Schemata.Scheduling.Skeleton.Commands;
+using Schemata.Scheduling.Skeleton;
 using Schemata.Scheduling.Skeleton.Entities;
 using Schemata.Abstractions.Advisors;
 
@@ -35,7 +37,7 @@ internal sealed class DefaultUnscheduleJobHandler<TJob, TExecution>(SchedulingHa
 
         async ValueTask<TJob?> WriteAsync(IServiceProvider provider, CancellationToken token, Action? rolledBack) {
             var jobs = provider.GetRequiredService<IRepository<TJob>>();
-            var executions = provider.GetRequiredService<IRepository<TExecution>>();
+            var store = provider.GetRequiredService<IJobExecutionStore<TJob, TExecution>>();
             IUnitOfWork transaction;
             IUnitOfWork? owned = null;
             if (request.UnitOfWork is not null) {
@@ -47,7 +49,9 @@ internal sealed class DefaultUnscheduleJobHandler<TJob, TExecution>(SchedulingHa
             }
             await using var ownedTransaction = owned;
             if (owned is not null && rolledBack is not null) owned.AddRollbackSink(rolledBack);
-            executions.Join(transaction);
+            if (!store.TryJoin(transaction)) {
+                throw new FailedPreconditionException("The execution store cannot join the unschedule transaction.");
+            }
             var persisted = await jobs.FirstOrDefaultAsync(
                 query => query.Where(job => job.CanonicalName == request.JobCanonicalName
                                           || job.Name == request.JobCanonicalName), token, new(IgnoreCache: true));
@@ -58,12 +62,14 @@ internal sealed class DefaultUnscheduleJobHandler<TJob, TExecution>(SchedulingHa
                 persisted.State = JobState.Paused;
                 persisted.ScheduleVersion = Guid.NewGuid();
                 if (await provider.GetRequiredService<IResourceMutation<TJob>>()
-                    .UpdateAsync(persisted, transaction, ct: token) != MutationResult.Applied) return null;
+                    .UpdateAsync(persisted, transaction, ct: token) != MutationResult.Applied) {
+                    throw new FailedPreconditionException("Required schedule cancellation was not applied.");
+                }
                 paused = persisted;
             }
             // Without a job-row CAS, a concurrent replacement can publish a new generation
             // between the job lookup and the pending execution query.
-            await support.CancelPendingAsync(canonical, paused is null ? scheduleVersion : null, executions, provider, transaction, token);
+            await support.CancelPendingAsync(canonical, paused is null ? scheduleVersion : null, store, token);
             if (ownedTransaction is not null) {
                 await transaction.CommitAsync(token);
             } else if (paused is not null) {

@@ -125,15 +125,19 @@ public class LinqToDbExecutionShould : IAsyncLifetime
     }
 
     private async Task<SchemataJob> SeedAsync(string key, string jobKey, ScheduleType scheduleType) {
+        var due = _fixture.Clock.Now.AddSeconds(-1);
+        var version = Guid.NewGuid();
         SchemataJob job;
         {
             var (jobs, scope) = _fixture.CreateScope<SchemataJob>();
             using (scope) {
                 job = new() {
-                    Key          = key,
-                    JobKey       = jobKey,
-                    ScheduleType = scheduleType,
-                    State        = JobState.Active,
+                    Key             = key,
+                    JobKey          = jobKey,
+                    ScheduleType    = scheduleType,
+                    ScheduleVersion = version,
+                    NextRunTime     = due,
+                    State           = JobState.Active,
                 };
                 await jobs.AddAsync(job);
                 await jobs.CommitAsync();
@@ -144,10 +148,12 @@ public class LinqToDbExecutionShould : IAsyncLifetime
             var (executions, scope) = _fixture.CreateScope<SchemataJobExecution>();
             using (scope) {
                 await executions.AddAsync(new() {
-                    Job       = job.CanonicalName,
-                    JobKey    = jobKey,
-                    State     = ExecutionState.Pending,
-                    StartTime = _fixture.Clock.Now.AddSeconds(-1),
+                    Job             = job.CanonicalName,
+                    JobKey          = jobKey,
+                    ScheduleVersion = version,
+                    OccurrenceTime  = due,
+                    State           = ExecutionState.Pending,
+                    StartTime       = due,
                 });
                 await executions.CommitAsync();
             }

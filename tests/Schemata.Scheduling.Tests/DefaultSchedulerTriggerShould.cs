@@ -204,6 +204,7 @@ public class DefaultSchedulerTriggerShould
                       .AddSingleton<IOptions<SchemataSchedulingOptions>>(
                            Options.Create(new SchemataSchedulingOptions()))
                       .AddSchemataScheduling()
+                      .AddSchemataSchedulingRepositoryStore()
                       .BuildServiceProvider();
 
         harness.Scheduler = services.GetRequiredService<DefaultScheduler<SchemataJob, SchemataJobExecution>>();

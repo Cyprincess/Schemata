@@ -9,14 +9,12 @@ using Schemata.Abstractions.Resource;
 namespace Schemata.Scheduling.Skeleton.Entities;
 
 /// <summary>
-///     Durable execution backing row. Its purpose is framework-internal reliable scheduling and
-///     audit: <see cref="IScheduler.TriggerAsync{TJob}" /> writes the Pending row directly so the
-///     returned execution is immediately addressable, cron and periodic fires upsert through
-///     <see cref="IJobLifecycleObserver" />, and the execution-store provider contract
-///     (<see cref="IJobExecutionStore{TJob,TExecution}" />) carries the lease, retry-ceiling, and crash-recovery
-///     semantics of the dispatch lifecycle. The public wire form is
-///     <see cref="Schemata.Abstractions.Resource.Operation" /> and external callers see
-///     read / list / delete only.
+///     Durable execution row for a scheduled occurrence or an explicit run.
+///     The execution store persists claims, leases, and results. Scheduling settles the execution
+///     and, when it owns a scheduled occurrence, records the job's next state and schedule.
+///     A staged result in <see cref="SettlementState" /> remains separate from the execution's
+///     <see cref="State" /> until settlement commits. <see cref="OperationMapper" /> projects
+///     the execution into the public <see cref="Operation" /> envelope.
 /// </summary>
 [Table("SchemataJobExecutions")]
 [CanonicalName("operations/{operation}")]
@@ -39,6 +37,13 @@ public class SchemataJobExecution : IIdentifier, ICanonicalName, IConcurrency, I
     public virtual string? Subject { get; set; }
 
     public virtual Guid ScheduleVersion { get; set; }
+
+    /// <summary>
+    ///     Original due time of a schedule-owned occurrence, retained through body retry backoff.
+    ///     A manually triggered execution has no occurrence, even when associated with a job.
+    /// </summary>
+    [JsonIgnore]
+    public virtual DateTime? OccurrenceTime { get; set; }
 
     /// <summary>
     ///     The custom method verb that dispatched this execution as a long-running
@@ -73,10 +78,9 @@ public class SchemataJobExecution : IIdentifier, ICanonicalName, IConcurrency, I
     public virtual string? RecentError { get; set; }
 
     /// <summary>
-    ///     Serialized result document produced by the job body (the AIP-151
-    ///     <c>response</c> payload). Jobs assign it through
-    ///     <see cref="JobContext.Execution" /> before completing; the audit
-    ///     observer persists it alongside the terminal state.
+    ///     Serialized result document. A scheduled job can assign it through
+    ///     <see cref="JobContext.Execution" />; an inline operation supplies it as its callback result.
+    ///     Settlement persists the output, and the operation envelope exposes it for successful executions.
     /// </summary>
     public virtual string? Output { get; set; }
 
@@ -94,7 +98,7 @@ public class SchemataJobExecution : IIdentifier, ICanonicalName, IConcurrency, I
     /// </summary>
     public virtual DateTime? LeaseExpireTime { get; set; }
 
-    /// <summary>Terminal execution and job projection awaiting durable settlement.</summary>
+    /// <summary>The staged terminal state used to resume settlement without rerunning the job body.</summary>
     public virtual ExecutionState? SettlementState { get; set; }
 
     public virtual DateTime? SettlementEndTime { get; set; }

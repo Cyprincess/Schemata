@@ -26,59 +26,44 @@ internal sealed class SchedulingHandlerSupport<TJob, TExecution>(DefaultSchedule
     internal DefaultScheduler<TJob, TExecution> Scheduler => scheduler;
 
     internal async Task ReplacePendingExecutionAsync(
-        TJob                               job,
-        IRepository<TExecution>            executions,
-        IServiceProvider                   services,
-        IUnitOfWork                        transaction,
-        CancellationToken                  ct
+        TJob job, IJobExecutionStore<TJob, TExecution> store, CancellationToken ct, Guid? settling = null
     ) {
-        var pending = await executions.ListAsync(query => query.Where(execution => execution.Job == job.CanonicalName
-            && execution.State == ExecutionState.Pending), ct, new(IgnoreCache: true)).ToListAsync(ct);
+        var canonical = job.CanonicalName
+                     ?? throw new InvalidOperationException("The schedule has no canonical job identity.");
+        var pending = new List<TExecution>();
+        await foreach (var row in store.ListPendingOccurrencesAsync(canonical, null, ct)) {
+            if (row.Uid != settling) pending.Add(row);
+        }
         if (pending.Count == 1 && pending[0].ScheduleVersion == job.ScheduleVersion
-            && pending[0].StartTime == job.NextRunTime) return;
-        var mutation = services.GetRequiredService<IResourceMutation<TExecution>>();
+            && pending[0].OccurrenceTime == job.NextRunTime) return;
         foreach (var execution in pending) {
             execution.State = ExecutionState.Cancelled;
             execution.EndTime = scheduler.Time.GetUtcNow().UtcDateTime;
-            if (await mutation.UpdateAsync(execution, transaction, ct: ct) != MutationResult.Applied)
+            if (!await store.TrySettleAsync(execution, ct))
                 throw new FailedPreconditionException("Pending execution replacement was not applied.");
         }
         if (job.NextRunTime is { } due) {
-            if (await mutation.CreateAsync(new TExecution {
+            if (await store.CreateAsync(new TExecution {
                 Job = job.CanonicalName, JobKey = job.JobKey, ArgsJson = job.ArgsJson,
                 Subject = job.Subject,
                 MessageContext = job.MessageContext is null ? null : new(job.MessageContext),
                 ScheduleVersion = job.ScheduleVersion,
                 Variables = job.Variables is null ? null : new Dictionary<string, string?>(job.Variables),
-                State = ExecutionState.Pending, StartTime = due,
-            }, transaction, ct) != MutationResult.Applied)
+                State = ExecutionState.Pending, StartTime = due, OccurrenceTime = due,
+            }, ct) != MutationResult.Applied)
                 throw new FailedPreconditionException("Pending execution creation was not applied.");
         }
     }
 
     internal async Task CancelPendingAsync(
-        string                  jobCanonical,
-        Guid?                   scheduleVersion,
-        IRepository<TExecution> executions,
-        IServiceProvider        services,
-        IUnitOfWork             transaction,
-        CancellationToken       ct
+        string jobCanonical, Guid? scheduleVersion, IJobExecutionStore<TJob, TExecution> store, CancellationToken ct
     ) {
-
-        var now    = scheduler.Time.GetUtcNow().UtcDateTime;
-        var future = new List<TExecution>();
-        await foreach (var row in executions.ListAsync(
-                           query => query.Where(execution => execution.Job == jobCanonical
-                                                          && (scheduleVersion == null || execution.ScheduleVersion == scheduleVersion)
-                                                          && execution.State == ExecutionState.Pending), ct, new(IgnoreCache: true))) {
-            future.Add(row);
-        }
-
-        var mutation = services.GetRequiredService<IResourceMutation<TExecution>>();
+        var now = scheduler.Time.GetUtcNow().UtcDateTime;
+        var future = await store.ListPendingOccurrencesAsync(jobCanonical, scheduleVersion, ct).ToListAsync(ct);
         foreach (var row in future) {
             row.State   = ExecutionState.Cancelled;
             row.EndTime = now;
-            if (await mutation.UpdateAsync(row, transaction, ct: ct) != MutationResult.Applied)
+            if (!await store.TrySettleAsync(row, ct))
                 throw new FailedPreconditionException("Pending execution cancellation was not applied.");
         }
 
@@ -92,7 +77,9 @@ internal sealed class SchedulingHandlerSupport<TJob, TExecution>(DefaultSchedule
 
         foreach (var observer in observers) {
             try {
-                await observer.OnScheduledAsync(job, ct);
+                await observer.OnScheduledAsync(job, token);
+            } catch (OperationCanceledException) when (token.IsCancellationRequested) {
+                throw;
             } catch (Exception ex) {
                 scheduler.Logger?.LogWarning(
                     ex, "IJobLifecycleObserver.OnScheduledAsync threw for job '{JobName}'.", job.Name);
@@ -110,7 +97,9 @@ internal sealed class SchedulingHandlerSupport<TJob, TExecution>(DefaultSchedule
 
         foreach (var observer in observers) {
             try {
-                await observer.OnUnscheduledAsync(job, ct);
+                await observer.OnUnscheduledAsync(job, token);
+            } catch (OperationCanceledException) when (token.IsCancellationRequested) {
+                throw;
             } catch (Exception ex) {
                 scheduler.Logger?.LogWarning(
                     ex, "IJobLifecycleObserver.OnUnscheduledAsync threw for job '{JobName}'.", job.Name);
@@ -129,8 +118,8 @@ internal sealed class SchedulingHandlerSupport<TJob, TExecution>(DefaultSchedule
         var context = new MessageContext(execution.MessageContext ?? new());
         var runner = scheduler.Services.GetRequiredService<IMessageExecutionScopeRunner>();
         await runner.RunAsync(context, async (provider, token) => {
-            var mutation = provider.GetRequiredService<IResourceMutation<TExecution>>();
-            if (await mutation.CreateAsync(execution, null, ct) != MutationResult.Applied) {
+            var store = provider.GetRequiredService<IJobExecutionStore<TJob, TExecution>>();
+            if (await store.CreateAsync(execution, token) != MutationResult.Applied) {
                 throw SchemataResourceErrors.PreconditionFailed<TExecution>(execution.CanonicalName,
                     description: "A blocked execution creation vetoes the trigger.");
             }

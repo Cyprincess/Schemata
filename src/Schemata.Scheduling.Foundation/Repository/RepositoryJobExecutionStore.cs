@@ -35,11 +35,41 @@ public sealed class RepositoryJobExecutionStore<TJob, TExecution>(
 {
     private readonly TimeProvider _time = time ?? TimeProvider.System;
     private static readonly QueryOptions Uncached = new(IgnoreCache: true);
+    private IUnitOfWork? _unitOfWork;
 
     #region IJobExecutionStore Members
     public IAsyncEnumerable<TJob> ListActiveJobsAsync(CancellationToken ct) =>
         services.GetRequiredService<IRepository<TJob>>().ListAsync(query => query.Where(job => job.State == JobState.Active), ct);
 
+
+    /// <inheritdoc />
+    public bool TryJoin(IUnitOfWork unitOfWork) {
+        try {
+            executions.Join(unitOfWork);
+            _unitOfWork = unitOfWork;
+            return true;
+        } catch (InvalidOperationException) {
+            return false;
+        }
+    }
+
+    /// <inheritdoc />
+    public Task<MutationResult> CreateAsync(TExecution execution, CancellationToken ct) =>
+        services.GetRequiredService<IResourceMutation<TExecution>>().CreateAsync(execution, _unitOfWork, ct);
+
+    /// <inheritdoc />
+    public ValueTask<TExecution?> FindAsync(string operation, CancellationToken ct) =>
+        executions.FirstOrDefaultAsync(
+            query => query.Where(row => row.CanonicalName == operation || row.Name == operation), ct, Uncached);
+
+    /// <inheritdoc />
+    public ValueTask<TExecution?> FindAsync(Guid uid, CancellationToken ct) =>
+        executions.FirstOrDefaultAsync(query => query.Where(row => row.Uid == uid), ct, Uncached);
+
+    /// <inheritdoc />
+    public IAsyncEnumerable<TExecution> ListPendingOccurrencesAsync(string job, Guid? version, CancellationToken ct) =>
+        executions.ListAsync(query => query.Where(row => row.Job == job && row.OccurrenceTime != null
+            && row.State == ExecutionState.Pending && (version == null || row.ScheduleVersion == version)), ct, Uncached);
 
     public async IAsyncEnumerable<TExecution> ListDueAsync(
         DateTime                                     asOfUtc,
@@ -206,6 +236,13 @@ public sealed class RepositoryJobExecutionStore<TJob, TExecution>(
     }
 
     private async Task<bool> CommitAsync(TExecution execution, CancellationToken ct) {
+        if (_unitOfWork is { } unitOfWork) {
+            if (await services.GetRequiredService<IResourceMutation<TExecution>>()
+                .UpdateAsync(execution, unitOfWork, ct: ct) != MutationResult.Applied) {
+                throw new FailedPreconditionException("Required execution transition was not applied.");
+            }
+            return true;
+        }
         try {
             if (await executions.UpdateAsync(execution, ct) != MutationResult.Applied)
                 throw new FailedPreconditionException("Required execution transition was not applied.");

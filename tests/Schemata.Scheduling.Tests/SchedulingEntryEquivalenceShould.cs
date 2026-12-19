@@ -39,10 +39,11 @@ public sealed class SchedulingEntryEquivalenceShould
         var dispatcherHarness = await CreateStartedHarnessAsync(dispatcherSpy);
         var dispatcher         = dispatcherHarness.Services.GetRequiredService<IRequestDispatcher>();
         var dispatcherExecution = await dispatcher.SendAsync<TriggerJobRequest<SchemataJobExecution>, SchemataJobExecution>(
-            new("sample", typeof(SampleJob), new() { Job = "sample" }), CancellationToken.None);
+            new(typeof(SampleJob), new() { Job = "sample" }), CancellationToken.None);
 
         Assert.Equal(facadeExecution.JobKey, dispatcherExecution.JobKey);
-        Assert.Equal(facadeExecution.Job, dispatcherExecution.Job);
+        Assert.Equal("sample", facadeExecution.Job);
+        Assert.Equal("sample", dispatcherExecution.Job);
         Assert.Equal(facadeExecution.State, dispatcherExecution.State);
         Assert.Equal(facadeExecution.Method, dispatcherExecution.Method);
         Assert.Equal(facadeExecution.ArgsJson, dispatcherExecution.ArgsJson);
@@ -60,7 +61,7 @@ public sealed class SchedulingEntryEquivalenceShould
         var dispatcherHarness = CreateHarness(null);
         var dispatcher         = dispatcherHarness.Services.GetRequiredService<IRequestDispatcher>();
         await Assert.ThrowsAsync<InvalidOperationException>(() => dispatcher.SendAsync<TriggerJobRequest<SchemataJobExecution>, SchemataJobExecution>(
-            new("sample", typeof(SampleJob), new() { Job = "sample" }), CancellationToken.None));
+            new(typeof(SampleJob), new() { Job = "sample" }), CancellationToken.None));
     }
 
     private static async Task<Harness> CreateStartedHarnessAsync(IRequestPipelineAdvisor<TriggerJobRequest<SchemataJobExecution>, SchemataJobExecution>? advisor) {
@@ -103,6 +104,7 @@ public sealed class SchedulingEntryEquivalenceShould
         }
 
         collection.AddSchemataScheduling();
+        collection.AddSchemataSchedulingRepositoryStore();
         var services = collection.BuildServiceProvider();
 
         harness.Services  = services;

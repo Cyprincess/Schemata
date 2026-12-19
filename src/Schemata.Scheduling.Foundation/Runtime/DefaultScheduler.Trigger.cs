@@ -20,7 +20,7 @@ public sealed partial class DefaultScheduler<TJob, TExecution>
         return await runner.RunAsync(message, async (services, token) => {
             var dispatcher = services.GetRequiredService<IRequestDispatcher>();
             return await dispatcher.SendAsync<TriggerJobRequest<TExecution>, TExecution>(
-                new(context.Job ?? string.Empty, typeof(TJobType), context), token);
+                new(typeof(TJobType), context), token);
         }, ct);
     }
 

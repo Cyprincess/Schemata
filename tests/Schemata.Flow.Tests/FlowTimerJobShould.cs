@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.Collections.Generic;
 using System.Linq;
 using System.Text.Json;
@@ -14,7 +14,7 @@ using Schemata.Flow.Foundation.Commands;
 using Schemata.Flow.Scheduling.Handlers;
 using Schemata.Flow.Skeleton.Observers;
 using Schemata.Flow.Skeleton;
-using Schemata.Scheduling.Foundation.Commands;
+using Schemata.Scheduling.Skeleton.Commands;
 using Schemata.Scheduling.Foundation.Runtime;
 using Schemata.Flow.Scheduling.Runtime;
 using Schemata.Flow.Skeleton.Entities;

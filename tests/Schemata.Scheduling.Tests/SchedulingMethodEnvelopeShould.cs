@@ -158,6 +158,7 @@ public sealed class SchedulingMethodEnvelopeShould
                         .AddTransient<IRequestHandler<ResourceMethodRequest<SchemataJob, RunJobRequest, Operation>, Operation>, ResourceMethodForwardHandler<SchemataJob, RunJobRequest, Operation>>();
         advisors?.Invoke(collection);
         collection.AddSchemataScheduling();
+        collection.AddSchemataSchedulingRepositoryStore();
         harness.Services = collection.BuildServiceProvider();
         harness.Scheduler = harness.Services.GetRequiredService<DefaultScheduler<SchemataJob, SchemataJobExecution>>();
 

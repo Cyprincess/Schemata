@@ -19,6 +19,15 @@ public sealed class MyJob : SchemataJob;
 [CanonicalName("operations/{operation}")]
 public sealed class MyExecution : SchemataJobExecution;
 
+[CanonicalName("jobs/{job}/executions/{execution}")]
+public sealed class NestedExecution : SchemataJobExecution;
+
+public sealed class NestedSchedulingDbContext(DbContextOptions<NestedSchedulingDbContext> options) : DbContext(options)
+{
+    public DbSet<SchemataJob> Jobs { get; set; } = null!;
+    public DbSet<NestedExecution> Executions { get; set; } = null!;
+}
+
 [ScheduledJob(JobKey)]
 public sealed class CustomProbeJob : IScheduledJob
 {

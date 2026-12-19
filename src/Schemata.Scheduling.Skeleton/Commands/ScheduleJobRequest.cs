@@ -3,7 +3,7 @@ using Schemata.Entity.Repository;
 using Schemata.Messaging.Skeleton;
 using Schemata.Scheduling.Skeleton.Entities;
 
-namespace Schemata.Scheduling.Foundation.Commands;
+namespace Schemata.Scheduling.Skeleton.Commands;
 
 /// <summary>Requests scheduling of a job and its next pending execution.</summary>
 /// <typeparam name="TJob">The persisted job entity type registered by the host.</typeparam>
@@ -17,5 +17,6 @@ public sealed record ScheduleJobRequest<TJob>(
 ) : ICommand
     where TJob : SchemataJob
 {
+    /// <summary>Participating transaction; schedule and occurrence writes must enlist or fail.</summary>
     public IUnitOfWork? UnitOfWork { get; init; }
 }

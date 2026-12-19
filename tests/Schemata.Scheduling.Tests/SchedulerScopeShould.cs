@@ -9,6 +9,7 @@ using Schemata.Abstractions;
 using Schemata.Messaging.Skeleton;
 using Schemata.Messaging.Skeleton.Runtime;
 using Schemata.Scheduling.Foundation.Commands;
+using Schemata.Scheduling.Skeleton.Commands;
 using Schemata.Scheduling.Foundation.Runtime;
 using Schemata.Scheduling.Skeleton;
 using Schemata.Scheduling.Skeleton.Entities;

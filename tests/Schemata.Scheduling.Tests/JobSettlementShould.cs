@@ -74,6 +74,7 @@ public sealed class JobSettlementShould
         Assert.Equal(ExecutionState.Failed, harness.Execution.State);
         Assert.Equal(end, harness.Execution.EndTime);
         Assert.Null(harness.Execution.LeaseExpireTime);
+        harness.Store.Verify(store => store.TrySettleAsync(harness.Execution, It.IsAny<CancellationToken>()), Times.Once);
 
         Assert.True(harness.Scheduler.Entries.TryGetValue(job.CanonicalName!, out var entry));
         Assert.Equal(Start.AddHours(1), entry.Job.NextRunTime);
@@ -153,7 +154,7 @@ public sealed class JobSettlementShould
     }
 
     [Fact]
-    public async Task Settle_Unsupported_Cross_Store_Transaction_Stages_Envelope_Before_Schedule_And_Terminal_Write() {
+    public async Task Selected_Store_Rejects_Join_Even_When_The_Execution_Repository_Could_Join() {
         var job = new SchemataJob {
             CanonicalName   = "jobs/fallback",
             ScheduleType    = ScheduleType.Periodic,
@@ -385,18 +386,14 @@ public sealed class JobSettlementShould
             }
             executions.Setup(r => r.UpdateAsync(It.IsAny<SchemataJobExecution>(), It.IsAny<CancellationToken>(), It.IsAny<MutationOptions>()))
                       .ReturnsAsync(MutationResult.Applied);
-            var ownUnit = CommittingUnit();
-            executions.Setup(r => r.Begin()).Returns(ownUnit);
-            if (rejectJoin) {
-                executions.Setup(r => r.Join(It.IsAny<IUnitOfWork>()))
-                          .Callback<IUnitOfWork>(unit => {
-                              if (!ReferenceEquals(unit, ownUnit)) {
-                                  throw new InvalidOperationException("Cannot join a unit of work bound to a different source.");
-                              }
-                          });
-            }
+            executions.Setup(r => r.Begin()).Returns(CommittingUnit());
 
             var store = new Mock<IJobExecutionStore<SchemataJob, SchemataJobExecution>>();
+            store.Setup(s => s.TryJoin(It.IsAny<IUnitOfWork>())).Returns(!rejectJoin);
+            store.Setup(s => s.ListPendingOccurrencesAsync(It.IsAny<string>(), It.IsAny<Guid?>(), It.IsAny<CancellationToken>()))
+                .Returns(() => ToAsync(pending));
+            store.Setup(s => s.CreateAsync(It.IsAny<SchemataJobExecution>(), It.IsAny<CancellationToken>()))
+                .Returns((SchemataJobExecution entity, CancellationToken ct) => executions.Object.AddAsync(entity, ct));
             store.Setup(s => s.TryStageSettlementAsync(It.IsAny<SchemataJobExecution>(), It.IsAny<CancellationToken>()))
                  .ReturnsAsync(() => {
                      writes?.Add("stage");
@@ -415,6 +412,7 @@ public sealed class JobSettlementShould
                 ScheduleVersion = executionScheduleVersion ?? job?.ScheduleVersion ?? Guid.Empty,
                 State           = ExecutionState.Running,
                 StartTime       = Start,
+                OccurrenceTime  = job?.NextRunTime,
                 LeaseExpireTime = Start.AddMinutes(5),
                 Timestamp       = Guid.NewGuid(),
             };

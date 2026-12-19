@@ -248,6 +248,15 @@ public class SchedulingInitializerShould
     private sealed class RecordingStore : IJobExecutionStore<SchemataJob, SchemataJobExecution>
     {
         public int FailOrphanedCalls { get; private set; }
+        public bool TryJoin(IUnitOfWork unitOfWork) => false;
+        public Task<MutationResult> CreateAsync(SchemataJobExecution execution, CancellationToken ct) =>
+            throw new NotSupportedException();
+        public ValueTask<SchemataJobExecution?> FindAsync(string operation, CancellationToken ct) =>
+            throw new NotSupportedException();
+        public ValueTask<SchemataJobExecution?> FindAsync(Guid uid, CancellationToken ct) =>
+            throw new NotSupportedException();
+        public IAsyncEnumerable<SchemataJobExecution> ListPendingOccurrencesAsync(string job, Guid? version, CancellationToken ct) =>
+            throw new NotSupportedException();
         public IAsyncEnumerable<SchemataJob> ListActiveJobsAsync(CancellationToken ct) => ToAsyncJobs([]);
 
 

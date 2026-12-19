@@ -6,10 +6,12 @@ using System.Threading;
 using System.Threading.Tasks;
 using Microsoft.Extensions.DependencyInjection;
 using Schemata.Abstractions;
+using Schemata.Abstractions.Exceptions;
 using Schemata.Entity.Repository;
 using Schemata.Messaging.Skeleton;
-using Schemata.Scheduling.Foundation.Commands;
+using Schemata.Scheduling.Skeleton.Commands;
 using Schemata.Scheduling.Foundation.Settlement;
+using Schemata.Scheduling.Skeleton;
 using Schemata.Scheduling.Skeleton.Entities;
 using Schemata.Abstractions.Advisors;
 
@@ -53,7 +55,7 @@ internal sealed class DefaultScheduleJobHandler<TJob, TExecution>(SchedulingHand
         async ValueTask<bool> WriteAsync(IServiceProvider provider, CancellationToken token, Action? rolledBack) {
             job.NextRunTime = requestedDue;
             var jobs = provider.GetRequiredService<IRepository<TJob>>();
-            var executions = provider.GetRequiredService<IRepository<TExecution>>();
+            var store = provider.GetRequiredService<IJobExecutionStore<TJob, TExecution>>();
             var name = job.CanonicalName ?? job.Name;
             IUnitOfWork transaction;
             IUnitOfWork? owned = null;
@@ -68,7 +70,6 @@ internal sealed class DefaultScheduleJobHandler<TJob, TExecution>(SchedulingHand
             }
             await using var ownedTransaction = owned;
             if (owned is not null && rolledBack is not null) owned.AddRollbackSink(rolledBack);
-            executions.Join(transaction);
             var persisted = job.Key is { } slot
                 ? await jobs.FirstOrDefaultAsync(query => query.Where(row => row.Key == slot), token, new(IgnoreCache: true))
                 : string.IsNullOrWhiteSpace(name)
@@ -85,6 +86,7 @@ internal sealed class DefaultScheduleJobHandler<TJob, TExecution>(SchedulingHand
             await scheduler.Gate.WaitAsync(token);
             try {
                 if (scheduler.IsStopped) {
+                    if (outer is not null) throw new FailedPreconditionException("Scheduling is stopped.");
                     return false;
                 }
 
@@ -95,6 +97,10 @@ internal sealed class DefaultScheduleJobHandler<TJob, TExecution>(SchedulingHand
                 scheduler.Gate.Release();
             }
 
+            if (!store.TryJoin(transaction)) {
+                throw new FailedPreconditionException("The execution store cannot join the schedule transaction.");
+            }
+
             if (job.NextRunTime is { } next) {
                 var options = scheduler.Options.Value;
                 job.NextRunTime = MissedFireWindow.Resolve(
@@ -102,7 +108,9 @@ internal sealed class DefaultScheduleJobHandler<TJob, TExecution>(SchedulingHand
             }
             var mutation = provider.GetRequiredService<IResourceMutation<TJob>>();
             if (persisted is null) {
-                if (await mutation.CreateAsync(job, transaction, token) != MutationResult.Applied) return false;
+                if (await mutation.CreateAsync(job, transaction, token) != MutationResult.Applied) {
+                    throw new FailedPreconditionException("Required schedule creation was not applied.");
+                }
             } else {
                 persisted.ScheduleVersion = job.ScheduleVersion;
                 // Execution result fields belong to the settlement owner.
@@ -119,7 +127,9 @@ internal sealed class DefaultScheduleJobHandler<TJob, TExecution>(SchedulingHand
                 persisted.MessageContext = job.MessageContext;
                 persisted.Replay         = job.Replay;
                 persisted.State          = job.State;
-                if (await mutation.UpdateAsync(persisted, transaction, ct: token) != MutationResult.Applied) return false;
+                if (await mutation.UpdateAsync(persisted, transaction, ct: token) != MutationResult.Applied) {
+                    throw new FailedPreconditionException("Required schedule update was not applied.");
+                }
                 job.Uid           = persisted.Uid;
                 job.Name          = persisted.Name;
                 job.CanonicalName = persisted.CanonicalName;
@@ -131,7 +141,7 @@ internal sealed class DefaultScheduleJobHandler<TJob, TExecution>(SchedulingHand
                 transaction.AddRollbackSink(() => job.Timestamp = staged);
             }
 
-            await support.ReplacePendingExecutionAsync(job, executions, provider, transaction, token);
+            await support.ReplacePendingExecutionAsync(job, store, token);
             if (ownedTransaction is not null) {
                 await transaction.CommitAsync(token);
             } else {

@@ -42,6 +42,7 @@ public class DefaultSchedulerUnscheduleShould
                       .AddSingleton<IOptions<SchemataSchedulingOptions>>(
                            Options.Create(new SchemataSchedulingOptions()))
                       .AddSchemataScheduling()
+                      .AddSchemataSchedulingRepositoryStore()
                       .BuildServiceProvider();
         var scheduler = services.GetRequiredService<DefaultScheduler<SchemataJob, SchemataJobExecution>>();
         await scheduler.StartAsync(CancellationToken.None);

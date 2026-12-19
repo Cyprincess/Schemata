@@ -55,6 +55,27 @@ public class ExecutionStoreContractShould : IAsyncLifetime
     }
 
     [Fact]
+    public async Task Crash_Reclaim_At_The_Error_Retry_Ceiling_Runs_Once_Without_Requeueing() {
+        var failing = _fixture.Services.GetRequiredService<FailingJob>();
+        await SeedExecutionAsync(new() {
+            JobKey = FailingJob.Key,
+            State = ExecutionState.Running,
+            Attempt = 2,
+            LeaseExpireTime = _fixture.Clock.Now.AddSeconds(-1),
+            StartTime = _fixture.Clock.Now.AddMinutes(-5),
+        });
+
+        await DispatchAsync();
+
+        var execution = await _fixture.ExecutionAsync(FailingJob.Key);
+        Assert.NotNull(execution);
+        Assert.Equal(3, execution.Attempt);
+        Assert.Equal(ExecutionState.Failed, execution.State);
+        Assert.Equal("body exploded", execution.RecentError);
+        Assert.Equal(1, failing.Attempts);
+    }
+
+    [Fact]
     public async Task Leave_A_Running_Execution_With_A_Live_Lease_To_Its_Claimant() {
         var job = await SeedJobAsync("app:owned", SuccessJob.Key);
         await SeedExecutionAsync(

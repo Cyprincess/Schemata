@@ -60,7 +60,7 @@ public class ReportScheduleLifecycleIntegrationShould
         public int Order => 0;
         public async Task<Unit> AdviseAsync(AdviceContext context, RescheduleJobRequest<SchemataJob> request,
             RequestHandlerContinuation<Unit> next, CancellationToken ct) {
-            if (Target is not null && request.JobCanonicalName == Target) {
+            if (Target is not null && request.Job.CanonicalName == Target) {
                 captured.TrySetResult();
                 await release.Task.WaitAsync(ct);
             }

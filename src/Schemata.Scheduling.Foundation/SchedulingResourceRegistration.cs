@@ -22,7 +22,7 @@ internal static class SchedulingResourceRegistration<TJob, TExecution>
 {
     /// <summary>
     ///     Options-bag key carrying the authentication scheme set through
-    ///     <c>SchedulingBuilder.WithAuthorization</c>, read by the transport packages when they
+    ///     <c>WithAuthentication</c>, read by the transport packages when they
     ///     register the Scheduling resources.
     /// </summary>
     internal const string AuthenticationSchemeKey = "Scheduling:AuthenticationScheme";
