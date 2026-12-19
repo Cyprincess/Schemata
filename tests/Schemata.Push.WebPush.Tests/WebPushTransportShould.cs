@@ -2,20 +2,31 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
+using System.Net;
+using System.Net.Http;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
 using Microsoft.AspNetCore.Builder;
+using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Options;
 using Microsoft.IdentityModel.Tokens;
 using Moq;
 using Schemata.Core;
+using Schemata.Messaging.Skeleton;
+using Schemata.Push.Foundation.Commands;
+using Schemata.Push.Scheduling;
+using Schemata.Push.Scheduling.Features;
+using Schemata.Push.Scheduling.Runtime;
 using Schemata.Push.Foundation.Builders;
 using Schemata.Push.WebPush;
 using Schemata.Push.Skeleton;
 using Schemata.Push.Skeleton.Entities;
+using Schemata.Scheduling.Skeleton;
+using Schemata.Scheduling.Skeleton.Entities;
 using Xunit;
 
 namespace Schemata.Push.WebPush.Tests;
@@ -26,7 +37,7 @@ public class WebPushTransportShould
     private const string Subject = "mailto:ops@example.com";
 
     [Fact]
-    public async Task Deliver_Encrypted_And_Vapid_Signed_Message_To_The_Push_Service() {
+    public async Task Repeated_And_Rotated_Vapid_Keys_Sign_Encrypted_Messages_Across_Scopes() {
         using var vapid = ECDsa.Create(ECCurve.NamedCurves.nistP256);
         var vapidParameters = vapid.ExportParameters(true);
         var vapidPublic = UncompressedPoint(vapidParameters.Q);
@@ -41,32 +52,165 @@ public class WebPushTransportShould
             VapidOptions(vapidPublic, vapidParameters.D!, allowHttpEndpoints: true),
             Subscriptions(Subscription(server.Endpoint, Base64UrlEncoder.Encode(subscriberPublic), Base64UrlEncoder.Encode(authSecret))),
             out _);
-        using var scope = provider.CreateScope();
+        await SendAndVerifyAsync("first", vapidPublic);
+        await SendAndVerifyAsync("second", vapidPublic);
 
-        var transports = scope.ServiceProvider.GetServices<IPushTransport>().ToArray();
-        Assert.Equal(2, transports.Length);
-        var transport = Assert.IsType<WebPushTransport>(Assert.Single(transports, value => value.Name == WebPushConstants.Provider));
+        using var rotated = ECDsa.Create(ECCurve.NamedCurves.nistP256);
+        var rotatedParameters = rotated.ExportParameters(true);
+        var rotatedPublic = UncompressedPoint(rotatedParameters.Q);
+        VapidOptions(rotatedPublic, rotatedParameters.D!, allowHttpEndpoints: true)(
+            provider.GetRequiredService<IOptions<WebPushOptions>>().Value);
+        await SendAndVerifyAsync("after rotation", rotatedPublic);
 
-        var before = DateTimeOffset.UtcNow;
-        var result = await transport.TrySendAsync(new("hello web push", new RecipientTarget("users/one")) {
-            Options = new() { Priority = PushPriority.High, TimeToLive = TimeSpan.FromSeconds(300), CollapseKey = "sync-1" },
-        });
+        async Task SendAndVerifyAsync(string message, byte[] expectedKey) {
+            using var scope = provider.CreateScope();
+            var transport = scope.ServiceProvider.GetServices<IPushTransport>().Single(value => value.Name == WebPushConstants.Provider);
+            var before = DateTimeOffset.UtcNow;
+            var result = await transport.TrySendAsync(new(message, new RecipientTarget("users/one")) {
+                Options = new() { Priority = PushPriority.High, TimeToLive = TimeSpan.FromSeconds(300), CollapseKey = "sync-1" },
+            });
 
-        Assert.Equal(WebPushConstants.Provider, result.Transport);
-        Assert.Equal(TransportStatus.Sent, result.Status);
-        Assert.Equal("/messages/1", result.Provider);
+            Assert.Equal(TransportStatus.Sent, result.Status);
+            Assert.Equal("/messages/1", result.Provider);
 
-        var request = await server.NextRequestAsync();
-        Assert.Equal("300", request.Headers["TTL"]);
-        Assert.Equal("high", request.Headers["Urgency"]);
-        Assert.Equal("sync-1", request.Headers["Topic"]);
-        Assert.Equal("aes128gcm", request.ContentEncoding.ToString());
-        Assert.Equal("application/octet-stream", request.ContentType.ToString());
+            var request = await server.NextRequestAsync();
+            Assert.Equal("300", request.Headers["TTL"]);
+            Assert.Equal("high", request.Headers["Urgency"]);
+            Assert.Equal("sync-1", request.Headers["Topic"]);
+            Assert.Equal("aes128gcm", request.ContentEncoding.ToString());
+            Assert.Equal("application/octet-stream", request.ContentType.ToString());
 
-        VerifyVapidJwt(request.Headers["Authorization"], vapidPublic, server.Origin, before);
+            VerifyVapidJwt(request.Headers["Authorization"], expectedKey, server.Origin, before);
+            var plaintext = Decrypt(request.Body, subscriberParameters.D!, subscriberPublic, authSecret);
+            Assert.Equal(message, Encoding.UTF8.GetString(plaintext));
+        }
+    }
 
-        var plaintext = Decrypt(request.Body, subscriberParameters.D!, subscriberPublic, authSecret);
-        Assert.Equal("hello web push", Encoding.UTF8.GetString(plaintext));
+    [Theory]
+    [InlineData("text")]
+    [InlineData("binary")]
+    [InlineData("json")]
+    public async Task Immediate_And_Scheduled_Messages_Decrypt_To_The_Same_Bytes(string kind) {
+        using var vapid = ECDsa.Create(ECCurve.NamedCurves.nistP256);
+        using var subscriber = ECDiffieHellman.Create(ECCurve.NamedCurves.nistP256);
+        using var json = JsonDocument.Parse("""{ "label" : "caf\u00e9" }""");
+        var vapidKey = vapid.ExportParameters(true);
+        var subscriberKey = subscriber.ExportParameters(true);
+        var subscriberPublic = UncompressedPoint(subscriberKey.Q);
+        var authSecret = RandomNumberGenerator.GetBytes(16);
+        (object message, byte[] expected) = kind switch {
+            "text" => ((object)"plain é", "plain é"u8.ToArray()),
+            "binary" => (new byte[] { 0, 255, 1 }, new byte[] { 0, 255, 1 }),
+            _ => (json.RootElement, """{ "label" : "caf\u00e9" }"""u8.ToArray()),
+        };
+        await using var server = await LoopbackPushService.StartAsync();
+        var registrations = new ServiceCollection();
+        registrations.AddLogging();
+        registrations.AddSingleton(Subscriptions(Subscription(server.Endpoint,
+            Base64UrlEncoder.Encode(subscriberPublic), Base64UrlEncoder.Encode(authSecret))).Object);
+        registrations.AddSchemataPush();
+        new SchemataPushBuilder(new SchemataOptions(), registrations)
+            .AddWebPush(VapidOptions(UncompressedPoint(vapidKey.Q), vapidKey.D!, allowHttpEndpoints: true));
+        new SchemataPushSchedulingFeature().ConfigureServices(
+            registrations, new(), new(), new ConfigurationBuilder().Build(), null!);
+        var scheduler = new Mock<IScheduler>();
+        JobContext? pending = null;
+        scheduler.Setup(value => value.TriggerAsync<PushDispatchJob>(It.IsAny<JobContext>(), It.IsAny<CancellationToken>()))
+                 .Callback<JobContext, CancellationToken>((job, _) => pending = job)
+                 .ReturnsAsync(new SchemataJobExecution {
+                     CanonicalName = "operations/push", State = ExecutionState.Pending,
+                 });
+        registrations.AddSingleton(scheduler.Object);
+        await using var root = registrations.BuildServiceProvider();
+        await using var scope = root.CreateAsyncScope();
+        var context = new PushContext(message, new RecipientTarget("users/one"));
+
+        var dispatcher = scope.ServiceProvider.GetRequiredService<IRequestDispatcher>();
+        var immediate = await dispatcher.SendAsync<SendPushRequest, System.Collections.Immutable.ImmutableArray<TransportResult>>(new(context));
+        Assert.Equal(TransportStatus.Sent, Assert.Single(immediate).Status);
+        var first = await server.NextRequestAsync();
+        Assert.Equal(expected, Decrypt(first.Body, subscriberKey.D!, subscriberPublic, authSecret));
+
+        var schedule = scope.ServiceProvider.GetRequiredService<IScheduledPushService>();
+        var submission = await schedule.ScheduleSendAsync(context, DateTimeOffset.UtcNow.AddHours(1));
+        Assert.NotNull(submission.Operation);
+        Assert.Empty(submission.Results);
+        Assert.Equal(1, server.Count);
+        Assert.NotNull(pending);
+        pending.Execution = new SchemataJobExecution();
+        await new PushDispatchJob(scope.ServiceProvider).ExecuteAsync(pending, CancellationToken.None);
+
+        var later = await server.NextRequestAsync();
+        Assert.Equal(expected, Decrypt(later.Body, subscriberKey.D!, subscriberPublic, authSecret));
+        Assert.NotNull(pending.Execution.Output);
+        var outcomes = JsonSerializer.Deserialize<TransportResult[]>(pending.Execution.Output, Schemata.Common.SchemataJson.Default);
+        Assert.Equal(TransportStatus.Sent, Assert.Single(outcomes!).Status);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Endpoint_Timeout_Is_Local_And_Caller_Cancellation_Preserves_Known_Outcomes(bool cancelDispatch) {
+        using var vapid = ECDsa.Create(ECCurve.NamedCurves.nistP256);
+        using var subscriber = ECDiffieHellman.Create(ECCurve.NamedCurves.nistP256);
+        using var cancellation = new CancellationTokenSource();
+        var vapidKey = vapid.ExportParameters(true);
+        var publicKey = Base64UrlEncoder.Encode(UncompressedPoint(subscriber.ExportParameters(false).Q));
+        var authSecret = Base64UrlEncoder.Encode(RandomNumberGenerator.GetBytes(16));
+        var rows = new[] { "accepted", "timeout", "rejected", "expired" }.Select(key =>
+            Subscription(new Uri("https://push.example/" + key), publicKey, authSecret)).ToArray();
+        foreach (var row in rows) row.CanonicalName = "pushSubscriptions/" + new Uri(row.ProviderKey!).AbsolutePath[1..];
+        var subscriptions = Subscriptions(rows);
+        var calls = new List<string>();
+        using var client = new HttpClient(new EndpointHandler((request, token) => {
+            var path = request.RequestUri!.AbsolutePath;
+            calls.Add(path);
+            switch (path) {
+                case "/accepted":
+                    return new(HttpStatusCode.Created) { Headers = { Location = new Uri("/messages/receipt", UriKind.Relative) } };
+                case "/timeout":
+                    if (cancelDispatch) {
+                        cancellation.Cancel();
+                        token.ThrowIfCancellationRequested();
+                    }
+                    throw new TaskCanceledException("endpoint deadline");
+                case "/rejected":
+                    return new(HttpStatusCode.BadRequest);
+                default:
+                    return new(HttpStatusCode.Gone);
+            }
+        }));
+        var clients = Mock.Of<IHttpClientFactory>(value => value.CreateClient(WebPushConstants.HttpClientName) == client);
+        var options = new WebPushOptions();
+        VapidOptions(UncompressedPoint(vapidKey.Q), vapidKey.D!)(options);
+        var transport = new WebPushTransport(subscriptions.Object, clients, Options.Create(options));
+        var sending = transport.TrySendAsync(new("notice", new RecipientTarget("users/one")), cancellation.Token).AsTask();
+
+        if (cancelDispatch) {
+            var cancelled = await Assert.ThrowsAsync<PushDeliveryCanceledException>(() => sending);
+            Assert.Equal(cancellation.Token, cancelled.CancellationToken);
+            var accepted = Assert.Single(Assert.Single(cancelled.Results).Endpoints);
+            Assert.Equal((TransportStatus.Sent, "/messages/receipt", (int?)201), (accepted.Status, accepted.Provider, accepted.StatusCode));
+            Assert.Equal(new[] { "/accepted", "/timeout" }, calls);
+            return;
+        }
+
+        var result = await sending;
+        Assert.Equal(TransportStatus.Failed, result.Status);
+        Assert.Collection(result.Endpoints,
+            value => Assert.Equal(("pushSubscriptions/accepted", TransportStatus.Sent, (int?)201, "/messages/receipt"),
+                (value.Subscription, value.Status, value.StatusCode, value.Provider)),
+            value => Assert.Equal(("pushSubscriptions/timeout", TransportStatus.Failed, (int?)null),
+                (value.Subscription, value.Status, value.StatusCode)),
+            value => Assert.Equal(("pushSubscriptions/rejected", TransportStatus.Failed, (int?)400), (value.Subscription, value.Status, value.StatusCode)),
+            value => Assert.Equal(("pushSubscriptions/expired", TransportStatus.Expired, (int?)410), (value.Subscription, value.Status, value.StatusCode)));
+        Assert.Equal(new[] { "/accepted", "/timeout", "/rejected", "/expired" }, calls);
+    }
+
+    private sealed class EndpointHandler(Func<HttpRequestMessage, CancellationToken, HttpResponseMessage> send) : HttpMessageHandler
+    {
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct) =>
+            Task.FromResult(send(request, ct));
     }
 
     [Fact]
@@ -370,7 +514,8 @@ public class WebPushTransportShould
 
     private sealed class LoopbackPushService : IAsyncDisposable
     {
-        private readonly TaskCompletionSource<CapturedRequest> _captured = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        private readonly System.Threading.Channels.Channel<CapturedRequest> _captured =
+            System.Threading.Channels.Channel.CreateUnbounded<CapturedRequest>();
         private WebApplication _app = null!;
         private int _count;
 
@@ -395,7 +540,7 @@ public class WebPushTransportShould
                 using var memory = new MemoryStream();
                 await context.Request.Body.CopyToAsync(memory);
                 Interlocked.Increment(ref service._count);
-                service._captured.TrySetResult(new(
+                service._captured.Writer.TryWrite(new(
                     context.Request.Headers.ToDictionary(pair => pair.Key, pair => pair.Value.ToString(), StringComparer.OrdinalIgnoreCase),
                     memory.ToArray()));
                 context.Response.StatusCode = status;
@@ -410,7 +555,7 @@ public class WebPushTransportShould
 
         public async Task<CapturedRequest> NextRequestAsync() {
             using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(10));
-            return await _captured.Task.WaitAsync(cts.Token);
+            return await _captured.Reader.ReadAsync(cts.Token);
         }
 
         public async ValueTask DisposeAsync() {

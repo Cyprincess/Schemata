@@ -9,8 +9,8 @@ public static class PushSchedulingBuilderExtensions
 {
     /// <summary>
     ///     Registers <see cref="Schemata.Push.Scheduling.Features.SchemataPushSchedulingFeature" /> so
-    ///     <c>IScheduledPushService.ScheduleSendAsync</c> defers delivery to a durable long-running
-    ///     operation.
+    ///     <c>IScheduledPushService.ScheduleSendAsync</c> can defer delivery to a durable operation
+    ///     when a scheduler is registered.
     /// </summary>
     /// <param name="builder">The push builder.</param>
     /// <returns>The push builder for chaining.</returns>

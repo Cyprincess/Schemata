@@ -11,8 +11,8 @@ namespace Microsoft.Extensions.DependencyInjection;
 public static class PushGrpcServiceCollectionExtensions
 {
     /// <summary>
-    ///     Registers the Push control-plane gRPC service and the shared exception-mapping
-    ///     interceptor. Methods require authentication and additionally the conventional policies
+    ///     Registers the Push control-plane gRPC service, model, and method provider. Methods
+    ///     require authentication and additionally the conventional policies
     ///     <c>push.subscriptions.create</c>, <c>push.subscriptions.get</c>,
     ///     <c>push.subscriptions.delete</c>, and the operator-only <c>push.send</c>. Hosts
     ///     configure these policies through the standard authorization builder.

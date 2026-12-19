@@ -1,8 +1,6 @@
-using System;
 using System.IO;
+using System.Net;
 using System.Net.Http;
-using System.Linq;
-using Schemata.Push.Skeleton;
 using System.Text;
 using System.Text.Json;
 using System.Threading.Tasks;
@@ -11,7 +9,6 @@ using Microsoft.AspNetCore.Mvc.Testing;
 using Schemata.Push.Skeleton.Entities;
 using Schemata.Entity.Repository;
 using Microsoft.Extensions.DependencyInjection;
-using Schemata.Push.Http.Integration.Tests.Fixtures;
 using Xunit;
 
 namespace Schemata.Push.Http.Integration.Tests;
@@ -27,32 +24,42 @@ public sealed class PushSmokeShould
     }
 
     [Fact]
-    public async Task Exercise_Owner_Lifecycle_And_Partial_Send_Over_Real_Pipeline() {
+    public async Task List_And_Delete_The_Persisted_Owner_Subscription_Without_Exposing_Its_Key() {
         using var factory = new SmokeFactory();
-        var alice = Client(factory, "users/alice", "push.subscriptions.create", "push.subscriptions.get", "push.subscriptions.delete");
-        var created = await alice.PostAsync("/v1/push/subscriptions", Json("""{"provider":"fcm","provider_key":"smoke-device-token"}"""));
+        using var alice = Client(factory, "users/alice", "push.subscriptions.create", "push.subscriptions.get", "push.subscriptions.delete");
+        using var created = await alice.PostAsync("/v1/push/subscriptions", Json("""{"provider":"fcm","provider_key":"smoke-device-token"}"""));
+        Assert.Equal(HttpStatusCode.Created, created.StatusCode);
         var createdBody = await created.Content.ReadAsStringAsync();
-        Assert.Equal(System.Net.HttpStatusCode.Created, created.StatusCode);
-        var listed = await alice.GetAsync("/v1/push/subscriptions");
-        var listBody = await listed.Content.ReadAsStringAsync();
-        listed.EnsureSuccessStatusCode();
-        var sent = await Client(factory, "users/operator", "push.send").PostAsync("/v1/push/subscriptions:send",
-            Json("""{"message":{"title":"smoke"},"target":{"kind":"broadcast"},"metadata":{}}"""));
-        sent.EnsureSuccessStatusCode();
-        var sendBody = await sent.Content.ReadAsStringAsync();
-        using var scope = factory.Services.CreateScope();
-        var rows = 0;
-        await foreach (var _ in scope.ServiceProvider.GetRequiredService<IRepository<SchemataPushSubscription>>().ListAsync<SchemataPushSubscription>(null!)) rows++;
-        Console.WriteLine($"PUSH_SMOKE create={(int)created.StatusCode}; secrets_echoed={createdBody.Contains("smoke-device-token")}; list_rows_listed={listBody.Contains("fcm")}; send_partial={sendBody.Contains("backend unavailable") && sendBody.Contains("\"transport\":\"ok\"")}; persisted_rows={rows}");
         Assert.DoesNotContain("smoke-device-token", createdBody);
-        Assert.Equal(1, rows);
-        using var response = JsonDocument.Parse(sendBody);
-        Assert.Contains(response.RootElement.GetProperty("results").EnumerateArray(), r => r.GetProperty("transport").GetString() == "later" && r.GetProperty("status").GetString() == "failed");
-        var receiver = factory.Services.GetServices<IPushTransport>().OfType<RecordingTransport>().Single(t => t.Name == "ok");
-        var input = Assert.Single(receiver.Deliveries);
-        Assert.Equal("smoke", Assert.IsType<JsonElement>(input.Message).GetProperty("title").GetString());
-        Assert.IsType<BroadcastTarget>(input.Target);
-        Assert.Equal(PushPriority.Normal, input.Options.Priority);
+        using var createdJson = JsonDocument.Parse(createdBody);
+        var id = createdJson.RootElement.GetProperty("uid").GetGuid();
+
+        using var listed = await alice.GetAsync("/v1/push/subscriptions");
+        Assert.Equal(HttpStatusCode.OK, listed.StatusCode);
+        var listBody = await listed.Content.ReadAsStringAsync();
+        Assert.DoesNotContain("smoke-device-token", listBody);
+        using var listJson = JsonDocument.Parse(listBody);
+        var entry = Assert.Single(listJson.RootElement.GetProperty("subscriptions").EnumerateArray());
+        Assert.Equal(id, entry.GetProperty("uid").GetGuid());
+        Assert.Equal("fcm", entry.GetProperty("provider").GetString());
+
+        using (var scope = factory.Services.CreateScope()) {
+            var row = await scope.ServiceProvider.GetRequiredService<IRepository<SchemataPushSubscription>>()
+                .SingleOrDefaultAsync(query => query);
+            Assert.NotNull(row);
+            Assert.Equal(id, row.Uid);
+            Assert.Equal("users/alice", row.Owner);
+            Assert.Equal("smoke-device-token", row.ProviderKey);
+        }
+
+        using var deletion = new HttpRequestMessage(HttpMethod.Delete, "/v1/push/subscriptions") {
+            Content = Json("""{"provider":"fcm","provider_key":"smoke-device-token"}"""),
+        };
+        using var deleted = await alice.SendAsync(deletion);
+        Assert.Equal(HttpStatusCode.NoContent, deleted.StatusCode);
+        using var verification = factory.Services.CreateScope();
+        Assert.Equal(0, await verification.ServiceProvider.GetRequiredService<IRepository<SchemataPushSubscription>>()
+            .CountAsync(query => query));
     }
 
     private static HttpClient Client(WebApplicationFactory<Program> factory, string owner, params string[] permissions) {

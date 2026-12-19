@@ -6,7 +6,7 @@ public enum TransportStatus
     /// <summary>No outcome recorded.</summary>
     Unspecified,
 
-    /// <summary>The transport accepted and delivered the message.</summary>
+    /// <summary>The transport or upstream provider accepted the message for delivery.</summary>
     Sent,
 
     /// <summary>The transport does not handle this target and took no action.</summary>

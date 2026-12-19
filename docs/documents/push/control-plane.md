@@ -20,7 +20,7 @@ On the Push builder, activate `MapHttp()` or `UseGrpc()` from the corresponding 
 | Delete | `DELETE /v1/push/subscriptions` | `Delete` | `push.subscriptions.delete` |
 | Send | `POST /v1/push/subscriptions:send` | `Send` | `push.send` |
 
-In a host that maps services directly, register MVC, Schemata JSON (`AddSchemataJsonSerializer` and `AddSchemataJsonTraits`), and `AddSchemataPushHttp()` to add the controller application part; map controllers and install `UseSchemataExceptionHandler()` for structured HTTP exceptions. For gRPC, register `AddSchemataGrpcTransport()` and `AddSchemataPushGrpc()`, then call `MapSchemataPushGrpc()`. Install the Push runtime and secure these mappings separately.
+In a host that maps services directly, `AddSchemataPushHttp()` adds the controller application part and link route provider; install `AddControllers()`, `AddSchemataJsonSerializer()`, and `AddSchemataJsonTraits()` for MVC routing and the Schemata JSON wire shape, map controllers, and install `UseSchemataExceptionHandler()` for structured HTTP exceptions. `AddSchemataPushGrpc()` registers the Push gRPC service, model, and method provider; install `AddSchemataGrpcTransport()` for gRPC server registration, shared interceptors, and reflection, and call `MapSchemataPushGrpc()` to map the service. Install the Push runtime and secure these mappings separately.
 
 ## Trust boundary
 

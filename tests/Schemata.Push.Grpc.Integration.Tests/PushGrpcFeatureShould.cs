@@ -43,6 +43,11 @@ public sealed class PushGrpcFeatureShould
         Assert.True(builder.HasFeature<SchemataTransportGrpcFeature>());
         Assert.True(builder.HasFeature<SchemataPushFeature<CustomSubscription>>());
         Assert.True(builder.HasFeature<SchemataPushFeature>());
+
+        var standalone = new ServiceCollection();
+        standalone.AddSchemataPushGrpc();
+        using var provider = standalone.BuildServiceProvider();
+        Assert.Null(provider.GetService<Schemata.Transport.Grpc.Interceptors.ExceptionMappingInterceptor>());
     }
 
     [Fact]

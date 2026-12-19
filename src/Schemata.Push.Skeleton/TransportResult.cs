@@ -1,3 +1,5 @@
+using System.Collections.Immutable;
+
 namespace Schemata.Push.Skeleton;
 
 /// <summary>Outcome reported by a single <see cref="IPushTransport" /> for one dispatch.</summary>
@@ -14,6 +16,9 @@ public sealed record TransportResult(
     string?         Error    = null
 )
 {
+    /// <summary>Gets the known subscription-level outcomes when the transport reports them.</summary>
+    public ImmutableArray<PushEndpointResult> Endpoints { get; init; } = [];
+
     /// <summary>Creates a <see cref="TransportStatus.Sent" /> result.</summary>
     public static TransportResult Sent(string transport, string? address = null, string? provider = null) {
         return new(transport, TransportStatus.Sent, address, provider);

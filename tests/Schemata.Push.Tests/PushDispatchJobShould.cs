@@ -40,7 +40,7 @@ public class PushDispatchJobShould
         await new PushDispatchJob(provider).ExecuteAsync(context, CancellationToken.None);
 
         Assert.NotNull(sent);
-        Assert.Equal("hello", Assert.IsType<JsonElement>(sent.Message).GetString());
+        Assert.Equal("hello", Assert.IsType<string>(sent.Message));
         Assert.Equal("user-1", Assert.IsType<RecipientTarget>(sent.Target).Subject);
         Assert.Equal(PushPriority.High, sent.Options.Priority);
         Assert.Equal("collapse", sent.Options.CollapseKey);

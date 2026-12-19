@@ -69,7 +69,7 @@ public sealed class PushListeningShould
         } else {
             builder.Services.AddSchemataPush();
             builder.Services.AddControllers();
-            builder.Services.AddSchemataJsonSerializer(_ => { });
+            builder.Services.AddSchemataJsonSerializer();
             builder.Services.AddSchemataJsonTraits();
             builder.Services.AddSchemataGrpcTransport();
             builder.Services.AddSchemataPushHttp();

@@ -14,6 +14,7 @@
     <ProjectReference Include="..\..\src\Schemata.Entity.EntityFrameworkCore\Schemata.Entity.EntityFrameworkCore.csproj" />
     <ProjectReference Include="..\..\src\Schemata.Push.Foundation\Schemata.Push.Foundation.csproj" />
     <ProjectReference Include="..\..\src\Schemata.Push.Http\Schemata.Push.Http.csproj" />
+    <ProjectReference Include="..\..\src\Schemata.Quota.Http\Schemata.Quota.Http.csproj" />
     <ProjectReference Include="..\..\src\Schemata.Security.Foundation\Schemata.Security.Foundation.csproj" />
   </ItemGroup>
 

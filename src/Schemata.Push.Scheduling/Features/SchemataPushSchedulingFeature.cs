@@ -2,7 +2,6 @@ using Microsoft.AspNetCore.Hosting;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
-using Schemata.Abstractions.Resource;
 using Schemata.Core;
 using Schemata.Core.Features;
 using Schemata.Messaging.Skeleton;
@@ -40,10 +39,10 @@ public sealed class SchemataPushSchedulingFeature : FeatureBase
     ) {
         services.AddScheduledJob<PushDispatchJob>();
 
-        services.TryAddKeyedScoped<IRequestHandler<SchedulePushRequest, Operation>, SchedulePushHandler>(
+        services.TryAddKeyedScoped<IRequestHandler<SchedulePushRequest, PushSubmissionResult>, SchedulePushHandler>(
             PushConstants.Handlers.Default);
-        services.TryAddScoped<IRequestHandler<SchedulePushRequest, Operation>>(provider =>
-            provider.GetRequiredKeyedService<IRequestHandler<SchedulePushRequest, Operation>>(
+        services.TryAddScoped<IRequestHandler<SchedulePushRequest, PushSubmissionResult>>(provider =>
+            provider.GetRequiredKeyedService<IRequestHandler<SchedulePushRequest, PushSubmissionResult>>(
                 PushConstants.Handlers.Default));
 
         services.TryAddScoped<IScheduledPushService, ScheduledPushService>();

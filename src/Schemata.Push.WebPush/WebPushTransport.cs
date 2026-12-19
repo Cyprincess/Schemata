@@ -1,12 +1,11 @@
 using System;
 using System.Collections.Generic;
+using System.Collections.Immutable;
 using System.Globalization;
 using System.Net;
 using System.Net.Http;
 using System.Net.Http.Headers;
 using System.Security.Cryptography;
-using System.Text;
-using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
 using Microsoft.Extensions.Options;
@@ -41,12 +40,14 @@ public sealed class WebPushTransport(
 ) : IPushTransport
 {
     private static readonly JsonWebTokenHandler Tokens = new();
+    private static readonly CryptoProviderFactory SigningProviders = new() { CacheSignatureProviders = false };
 
     private readonly TimeProvider _time = time ?? TimeProvider.System;
 
     public string Name => WebPushConstants.Provider;
 
     public async ValueTask<TransportResult> TrySendAsync(PushContext context, CancellationToken ct = default) {
+        ct.ThrowIfCancellationRequested();
         if (context.Target is not RecipientTarget recipient) {
             return TransportResult.Skipped(Name);
         }
@@ -84,68 +85,71 @@ public sealed class WebPushTransport(
                     "PushOptions.CollapseKey maps to the RFC 8030 section 5.4 Topic header: at most 32 characters from the URL-safe Base64 alphabet");
             }
 
-            var payload = Serialize(context.Message);
-
-            var sent      = 0;
-            var expired   = 0;
-            var failed    = 0;
-            var error     = string.Empty;
-            var address   = default(string);
-            var reference = default(string);
-            await foreach (var subscription in subscriptions.GetForOwnerAsync(recipient.Subject, Name, ct)) {
-                if (!Uri.TryCreate(subscription.ProviderKey, UriKind.Absolute, out var endpoint)) {
-                    failed++;
-                    error = "the subscription provider key is not an absolute push resource URL";
-                    continue;
+            var payload = context.GetPayloadBytes();
+            var endpoints = ImmutableArray.CreateBuilder<PushEndpointResult>();
+            try {
+                await foreach (var subscription in subscriptions.GetForOwnerAsync(recipient.Subject, Name, ct)) {
+                    ct.ThrowIfCancellationRequested();
+                    var outcome = await SendToEndpointAsync(subscription, payload, context.Options, ttl, signing, configuration, ct);
+                    endpoints.Add(outcome);
                 }
-
-                address = endpoint.GetLeftPart(UriPartial.Authority);
-                if (string.Equals(endpoint.Scheme, Uri.UriSchemeHttp, StringComparison.OrdinalIgnoreCase)) {
-                    if (!configuration.AllowHttpEndpoints) {
-                        failed++;
-                        error = "Web Push endpoints require HTTPS unless WebPushOptions.AllowHttpEndpoints is enabled (RFC 8030 section 5)";
-                        continue;
-                    }
-                } else if (!string.Equals(endpoint.Scheme, Uri.UriSchemeHttps, StringComparison.OrdinalIgnoreCase)) {
-                    failed++;
-                    error = $"the subscription provider key scheme '{endpoint.Scheme}' is not a supported push endpoint scheme";
-                    continue;
-                }
-
-                try {
-                    var outcome = await DeliverAsync(endpoint, subscription, payload, context.Options, ttl, signing, configuration, ct);
-                    switch (outcome.Status) {
-                        case TransportStatus.Sent:
-                            sent++;
-                            reference = outcome.Reference;
-                            break;
-                        case TransportStatus.Expired:
-                            expired++;
-                            error = outcome.Error ?? error;
-                            break;
-                        default:
-                            failed++;
-                            error = outcome.Error ?? error;
-                            break;
-                    }
-                } catch (Exception exception) when (exception is not OperationCanceledException) {
-                    failed++;
-                    error = exception.Message;
-                }
+                ct.ThrowIfCancellationRequested();
+            } catch (OperationCanceledException error) when (ct.IsCancellationRequested && endpoints.Count != 0) {
+                throw new PushDeliveryCanceledException([Summarize(endpoints.ToImmutable())], ct, error);
             }
 
-            return (sent, expired, failed) switch {
-                (0, 0, 0)      => TransportResult.Skipped(Name),
-                (_, 0, 0)      => TransportResult.Sent(Name, sent == 1 ? address : null, sent == 1 ? reference : null),
-                (0, _, 0)      => TransportResult.Expired(Name, error, expired == 1 ? address : null),
-                (0, 0, _)      => TransportResult.Failed(Name, error, address),
-                _ when sent > 0 => TransportResult.Failed(Name, $"delivered to {sent} endpoint(s); {failed + expired} unsuccessful, last error: {error}", address),
-                _              => TransportResult.Failed(Name, $"{expired} expired, {failed} failed, last error: {error}", address),
-            };
+            return Summarize(endpoints.ToImmutable());
         }
     }
 
-    private readonly record struct DeliveryOutcome(TransportStatus Status, string? Reference = null, string? Error = null);
+    private TransportResult Summarize(ImmutableArray<PushEndpointResult> endpoints) {
+        if (endpoints.IsEmpty) return TransportResult.Skipped(Name);
+        if (endpoints.Length == 1) {
+            var endpoint = endpoints[0];
+            return new(Name, endpoint.Status, endpoint.Address, endpoint.Provider, endpoint.Error) { Endpoints = endpoints };
+        }
+
+        var accepted = 0;
+        var expired = 0;
+        string? lastError = null;
+        foreach (var endpoint in endpoints) {
+            if (endpoint.Status == TransportStatus.Sent) accepted++;
+            if (endpoint.Status == TransportStatus.Expired) expired++;
+            lastError = endpoint.Error ?? lastError;
+        }
+
+        var result = accepted == endpoints.Length ? TransportResult.Sent(Name)
+            : expired == endpoints.Length ? TransportResult.Expired(Name, lastError ?? string.Empty)
+            : TransportResult.Failed(Name, $"{accepted} accepted, {expired} expired, {endpoints.Length - accepted - expired} failed; last error: {lastError}");
+        return result with { Endpoints = endpoints };
+    }
+
+    private async Task<PushEndpointResult> SendToEndpointAsync(SchemataPushSubscription subscription, byte[] payload,
+        PushOptions delivery, TimeSpan ttl, ECDsa signing, WebPushOptions configuration, CancellationToken ct) {
+        var id = subscription.CanonicalName;
+        if (!Uri.TryCreate(subscription.ProviderKey, UriKind.Absolute, out var endpoint)) {
+            return new(id, TransportStatus.Failed, null, null, "the subscription provider key is not an absolute push resource URL", null);
+        }
+
+        var address = endpoint.GetLeftPart(UriPartial.Authority);
+        if (string.Equals(endpoint.Scheme, Uri.UriSchemeHttp, StringComparison.OrdinalIgnoreCase)) {
+            if (!configuration.AllowHttpEndpoints) {
+                return new(id, TransportStatus.Failed, address, null, "Web Push endpoints require HTTPS unless WebPushOptions.AllowHttpEndpoints is enabled (RFC 8030 section 5)", null);
+            }
+        } else if (!string.Equals(endpoint.Scheme, Uri.UriSchemeHttps, StringComparison.OrdinalIgnoreCase)) {
+            return new(id, TransportStatus.Failed, address, null, $"the subscription provider key scheme '{endpoint.Scheme}' is not a supported push endpoint scheme", null);
+        }
+
+        try {
+            var result = await DeliverAsync(endpoint, subscription, payload, delivery, ttl, signing, configuration, ct);
+            return new(id, result.Status, address, result.Reference, result.Error, (int?)result.StatusCode);
+        } catch (Exception error) when (error is not OperationCanceledException || !ct.IsCancellationRequested) {
+            return new(id, TransportStatus.Failed, address, null, error.Message, null);
+        }
+    }
+
+    private readonly record struct DeliveryOutcome(TransportStatus Status, string? Reference = null, string? Error = null,
+        HttpStatusCode? StatusCode = null);
 
     private async Task<DeliveryOutcome> DeliverAsync(
         Uri                      endpoint,
@@ -182,13 +186,14 @@ public sealed class WebPushTransport(
 
         using var response = await clients.CreateClient(WebPushConstants.HttpClientName).SendAsync(request, ct);
         if (response.IsSuccessStatusCode) {
-            return new(TransportStatus.Sent, response.Headers.Location?.ToString());
+            return new(TransportStatus.Sent, response.Headers.Location?.ToString(), StatusCode: response.StatusCode);
         }
 
         if (response.StatusCode is HttpStatusCode.NotFound or HttpStatusCode.Gone) {
             return new(
                 TransportStatus.Expired,
-                Error: "the push service reports the subscription is expired or gone (RFC 8030 section 7.3)");
+                Error: "the push service reports the subscription is expired or gone (RFC 8030 section 7.3)",
+                StatusCode: response.StatusCode);
         }
 
         var message = response.StatusCode switch {
@@ -197,14 +202,16 @@ public sealed class WebPushTransport(
             HttpStatusCode.BadRequest            => "the push service rejected the request as malformed",
             var status                           => $"the push service returned {(int)status} ({response.ReasonPhrase})",
         };
-        return new(TransportStatus.Failed, Error: message);
+        return new(TransportStatus.Failed, Error: message, StatusCode: response.StatusCode);
     }
 
     private string CreateAuthorization(Uri endpoint, ECDsa signing, WebPushOptions configuration) {
         var descriptor = new SecurityTokenDescriptor {
             Audience           = endpoint.GetLeftPart(UriPartial.Authority),
             Expires            = (_time.GetUtcNow() + configuration.TokenLifetime).UtcDateTime,
-            SigningCredentials = new(new ECDsaSecurityKey(signing), SecurityAlgorithms.EcdsaSha256),
+            SigningCredentials = new(new ECDsaSecurityKey(signing), SecurityAlgorithms.EcdsaSha256) {
+                CryptoProviderFactory = SigningProviders,
+            },
         };
         if (!string.IsNullOrWhiteSpace(configuration.Subject)) {
             descriptor.Claims = new Dictionary<string, object> { ["sub"] = configuration.Subject };
@@ -231,15 +238,6 @@ public sealed class WebPushTransport(
                 Y = publicKey[33..],
             },
         });
-    }
-
-    private static byte[] Serialize(object message) {
-        return message switch {
-            byte[] bytes       => bytes,
-            string text        => Encoding.UTF8.GetBytes(text),
-            JsonElement element => Encoding.UTF8.GetBytes(element.GetRawText()),
-            _                  => JsonSerializer.SerializeToUtf8Bytes(message),
-        };
     }
 
     private static string UrgencyOf(PushPriority priority) {

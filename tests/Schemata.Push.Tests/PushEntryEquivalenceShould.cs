@@ -50,6 +50,35 @@ public class PushEntryEquivalenceShould
 
 
     [Fact]
+    [Trait("Layer", "Integration")]
+    public async Task Caller_Cancellation_Propagates_And_Preserves_Completed_Transport_Results() {
+        using var cancellation = new CancellationTokenSource();
+        var sent = TransportResult.Sent("accepted", provider: "message/one");
+        var accepted = new Mock<IPushTransport>();
+        accepted.Setup(value => value.TrySendAsync(It.IsAny<PushContext>(), cancellation.Token))
+                .Returns(new ValueTask<TransportResult>(sent));
+        var blocked = new Mock<IPushTransport>();
+        blocked.Setup(value => value.TrySendAsync(It.IsAny<PushContext>(), cancellation.Token))
+               .Returns(() => {
+                   cancellation.Cancel();
+                   return ValueTask.FromCanceled<TransportResult>(cancellation.Token);
+               });
+        var services = new ServiceCollection();
+        services.AddSingleton(accepted.Object);
+        services.AddSingleton(blocked.Object);
+        services.AddSchemataPush();
+        await using var root = services.BuildServiceProvider();
+        await using var scope = root.CreateAsyncScope();
+        var push = scope.ServiceProvider.GetRequiredService<IPushService>();
+
+        var error = await Assert.ThrowsAsync<PushDeliveryCanceledException>(() =>
+            CollectAsync(push.SendAsync(new("notice", new BroadcastTarget()), cancellation.Token)));
+
+        Assert.Equal(cancellation.Token, error.CancellationToken);
+        Assert.Same(sent, Assert.Single(error.Results));
+    }
+
+    [Fact]
     public async Task GetForOwner_Facade_Materializes_Repository_Before_First_Yield() {
         var stream = new TrackingAsyncEnumerable([
             Subscription("one"),
@@ -74,17 +103,26 @@ public class PushEntryEquivalenceShould
     }
 
 
-    [Fact]
-    public void Send_And_Schedule_Contracts_Round_Trip_Through_Json() {
-        var send = RoundTrip(new SendPushRequest(
-            new("send-message", new BroadcastTarget())));
-        Assert.Equal("send-message", Assert.IsType<JsonElement>(send.Context.Message).GetString());
+    [Theory]
+    [InlineData("text")]
+    [InlineData("bytes")]
+    [InlineData("json")]
+    [Trait("Layer", "Integration")]
+    public void Send_And_Schedule_Contracts_Preserve_Payload_Bytes(string kind) {
+        using var json = JsonDocument.Parse("""{ "message" : "hello\u0021" }""");
+        (object payload, byte[] expected) = kind switch {
+            "text" => ((object)"\"hello\"", "\"hello\""u8.ToArray()),
+            "bytes" => (new byte[] { 0, 255, 1 }, new byte[] { 0, 255, 1 }),
+            _ => (json.RootElement, """{ "message" : "hello\u0021" }"""u8.ToArray()),
+        };
+        var send = RoundTrip(new SendPushRequest(new(payload, new BroadcastTarget())));
+        Assert.Equal(expected, send.Context.GetPayloadBytes());
         Assert.IsType<BroadcastTarget>(send.Context.Target);
 
         var at = new DateTimeOffset(2025, 1, 2, 3, 4, 5, TimeSpan.Zero);
         var schedule = RoundTrip(new SchedulePushRequest(
-            new("scheduled-message", new TopicTarget("alerts")), at));
-        Assert.Equal("scheduled-message", Assert.IsType<JsonElement>(schedule.Context.Message).GetString());
+            new(payload, new TopicTarget("alerts")), at));
+        Assert.Equal(expected, schedule.Context.GetPayloadBytes());
         Assert.Equal("alerts", Assert.IsType<TopicTarget>(schedule.Context.Target).Topic);
         Assert.Equal(at, schedule.At);
     }

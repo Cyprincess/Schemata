@@ -200,12 +200,55 @@ public sealed class TransportOutcome
     [ProtoMember(5)]
     public string? Error { get; set; }
 
+    /// <summary>The known subscription-level outcomes for this transport.</summary>
+    [ProtoMember(6)]
+    public List<PushEndpointOutcome> Endpoints { get; set; } = [];
+
     internal static TransportOutcome From(Skeleton.TransportResult result) => new() {
         Transport = result.Transport,
         Status    = result.Status,
         Address   = result.Address,
         Provider  = result.Provider,
         Error     = result.Error,
+        Endpoints = result.Endpoints.Select(PushEndpointOutcome.From).ToList(),
+    };
+}
+
+/// <summary>Observed result for one push subscription.</summary>
+[ProtoContract]
+public sealed class PushEndpointOutcome
+{
+    /// <summary>The canonical subscription name, when available.</summary>
+    [ProtoMember(1)]
+    public string? Subscription { get; set; }
+
+    /// <summary>The observed outcome, which does not confirm delivery to the device.</summary>
+    [ProtoMember(2)]
+    public TransportStatus Status { get; set; }
+
+    /// <summary>The obfuscated address, when available.</summary>
+    [ProtoMember(3)]
+    public string? Address { get; set; }
+
+    /// <summary>The external message reference, when returned by the provider.</summary>
+    [ProtoMember(4)]
+    public string? Provider { get; set; }
+
+    /// <summary>A rejection, expiration, or request failure reason.</summary>
+    [ProtoMember(5)]
+    public string? Error { get; set; }
+
+    /// <summary>The provider's HTTP status, when received.</summary>
+    [ProtoMember(6)]
+    public int? StatusCode { get; set; }
+
+    internal static PushEndpointOutcome From(PushEndpointResult result) => new() {
+        Subscription = result.Subscription,
+        Status       = result.Status,
+        Address      = result.Address,
+        Provider     = result.Provider,
+        Error        = result.Error,
+        StatusCode   = result.StatusCode,
     };
 }
 

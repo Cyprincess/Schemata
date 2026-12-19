@@ -1,4 +1,5 @@
 using System.IO;
+using System.Linq;
 using System.Net;
 using System.Net.Http;
 using System.Text;
@@ -10,6 +11,8 @@ using Microsoft.AspNetCore.Mvc.Testing;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
 using Schemata.Abstractions.Advisors;
+using Schemata.Push.Http.Integration.Tests.Fixtures;
+using Schemata.Push.Skeleton;
 using Schemata.Push.Skeleton.Entities;
 using Schemata.Entity.Repository;
 using Schemata.Entity.Repository.Advisors;
@@ -150,19 +153,26 @@ public sealed class PushControlShould
     }
 
     [Fact]
-    public async Task Report_Each_Transport_Outcome_Separately_On_Send() {
-
-
+    public async Task Send_Delivers_The_Payload_And_Reports_Each_Transport_Outcome() {
         using var factory = new Factory();
-        var operatorClient = Client(factory, "users/operator", "push.send");
-        var response = await operatorClient.PostAsync("/v1/push/subscriptions:send",
-            Json("""{"message":{"title":"hi"},"target":{"kind":"broadcast"},"metadata":{}}"""));
-        response.EnsureSuccessStatusCode();
+        using var operatorClient = Client(factory, "users/operator", "push.send");
+        using var response = await operatorClient.PostAsync("/v1/push/subscriptions:send",
+            Json("""{"message":{"title":"notice"},"target":{"kind":"broadcast"},"metadata":{}}"""));
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+
         using var body = JsonDocument.Parse(await response.Content.ReadAsStringAsync());
-        var results = body.RootElement.GetProperty("results");
-        Assert.Equal(2, results.GetArrayLength());
-        Assert.Contains(results.EnumerateArray(), result => result.GetProperty("transport").GetString() == "ok" && result.GetProperty("status").GetString() == "sent");
-        Assert.Contains(results.EnumerateArray(), result => result.GetProperty("transport").GetString() == "later" && result.GetProperty("error").GetString() == "backend unavailable");
+        var results = body.RootElement.GetProperty("results").EnumerateArray()
+            .ToDictionary(result => result.GetProperty("transport").GetString()!);
+        Assert.Equal(2, results.Count);
+        Assert.Equal("sent", results["ok"].GetProperty("status").GetString());
+        Assert.Equal("failed", results["later"].GetProperty("status").GetString());
+        Assert.Equal("backend unavailable", results["later"].GetProperty("error").GetString());
+
+        var receiver = factory.Services.GetServices<IPushTransport>().OfType<RecordingTransport>().Single(transport => transport.Name == "ok");
+        var input = Assert.Single(receiver.Deliveries);
+        Assert.Equal("notice", Assert.IsType<JsonElement>(input.Message).GetProperty("title").GetString());
+        Assert.IsType<BroadcastTarget>(input.Target);
+        Assert.Equal(PushPriority.Normal, input.Options.Priority);
     }
 
     private sealed class BlockCreate : IRepositoryAddAdvisor<SchemataPushSubscription>

@@ -20,16 +20,26 @@ public sealed class SendPushHandler(IServiceProvider services)
         AdviceContext     context,
         CancellationToken ct = default
     ) {
+        ct.ThrowIfCancellationRequested();
         var pending = services.GetServices<IPushTransport>()
                               .Select(transport => InvokeAsync(transport, request.Context, ct))
                               .ToList();
         var results = ImmutableArray.CreateBuilder<TransportResult>(pending.Count);
+        OperationCanceledException? cancellation = null;
         while (pending.Count > 0) {
             var finished = await Task.WhenAny(pending);
             pending.Remove(finished);
-            results.Add(await finished);
+            try {
+                results.Add(await finished);
+            } catch (PushDeliveryCanceledException error) when (ct.IsCancellationRequested) {
+                results.AddRange(error.Results);
+                cancellation ??= error;
+            } catch (OperationCanceledException error) when (ct.IsCancellationRequested) {
+                cancellation ??= error;
+            }
         }
 
+        if (ct.IsCancellationRequested) throw new PushDeliveryCanceledException(results.ToImmutable(), ct, cancellation);
         return results.MoveToImmutable();
     }
 
@@ -40,7 +50,7 @@ public sealed class SendPushHandler(IServiceProvider services)
     ) {
         try {
             return await transport.TrySendAsync(context, ct);
-        } catch (Exception exception) {
+        } catch (Exception exception) when (exception is not OperationCanceledException || !ct.IsCancellationRequested) {
             return TransportResult.Failed(transport.Name, exception.Message);
         }
     }

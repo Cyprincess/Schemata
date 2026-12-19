@@ -1,5 +1,7 @@
 using System;
 using System.Linq;
+using System.Net;
+using System.Net.Http.Json;
 using System.Threading;
 using System.Threading.Tasks;
 using Grpc.Core;
@@ -7,6 +9,7 @@ using Grpc.Net.Client;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Mvc.Testing;
+using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
 using Schemata.Abstractions.Advisors;
@@ -27,8 +30,10 @@ public sealed class PushControlGrpcShould
         protected override void ConfigureWebHost(IWebHostBuilder builder) {
             builder.UseEnvironment("Testing");
             builder.UseContentRoot(AppContext.BaseDirectory);
-            builder.ConfigureServices(services => services.TryAddEnumerable(
-                ServiceDescriptor.Scoped<IRepositoryAddAdvisor<SchemataPushSubscription>, BlockCreate>()));
+            builder.ConfigureServices(services => {
+                services.TryAddEnumerable(ServiceDescriptor.Scoped<IRepositoryAddAdvisor<SchemataPushSubscription>, BlockCreate>());
+                services.TryAddEnumerable(ServiceDescriptor.Scoped<IRepositoryUpdateAdvisor<SchemataPushSubscription>, VetoRestore>());
+            });
         }
     }
 
@@ -74,6 +79,59 @@ public sealed class PushControlGrpcShould
         Assert.Equal(string.Empty, created.Provider);
         Assert.Null(created.CreateTime);
         Assert.Null(created.UpdateTime);
+    }
+
+    [Theory]
+    [InlineData("blocked", false)]
+    [InlineData("handled", false)]
+    [InlineData("restore-blocked", true)]
+    [InlineData("restore-handled", true)]
+    public async Task Both_Transports_Keep_Create_And_Restore_No_Write_Outcomes(string provider, bool restore) {
+        using var factory = new Factory();
+        using var rpc = Client(factory, "users/alice", "push.subscriptions.create", "push.subscriptions.delete");
+        using var http = factory.CreateClient();
+        http.DefaultRequestHeaders.Add("X-Owner", "users/alice");
+        http.DefaultRequestHeaders.Add("X-Permissions", "push.subscriptions.create");
+        const string key = "no-write-key";
+
+        string? uid = null;
+        DateTime? deleteTime = null;
+        if (restore) {
+            var created = await rpc.CreateAsync(new() { Provider = provider, ProviderKey = key, Metadata = { ["state"] = "original" } });
+            Assert.NotEmpty(created.Uid);
+            uid = created.Uid;
+            await rpc.DeleteAsync(new() { Provider = provider, ProviderKey = key });
+            var retained = Assert.Single(await ReadRows());
+            deleteTime = retained.DeleteTime;
+            Assert.NotNull(deleteTime);
+        }
+
+        using var rejected = await http.PostAsJsonAsync(PushConstants.Routes.SubscriptionsPath,
+            new { provider, provider_key = key, metadata = new { state = "replacement" } });
+        Assert.Equal(HttpStatusCode.NoContent, rejected.StatusCode);
+        Assert.Equal(string.Empty, await rejected.Content.ReadAsStringAsync());
+
+        var rpcView = await rpc.CreateAsync(new() { Provider = provider, ProviderKey = key, Metadata = { ["state"] = "replacement" } });
+        Assert.Equal(string.Empty, rpcView.Uid);
+        Assert.Equal(string.Empty, rpcView.CanonicalName);
+        Assert.Equal(string.Empty, rpcView.Provider);
+        Assert.Null(rpcView.CreateTime);
+
+        var rows = await ReadRows();
+        if (restore) {
+            var row = Assert.Single(rows);
+            Assert.Equal(Guid.Parse(uid!), row.Uid);
+            Assert.Equal(deleteTime, row.DeleteTime);
+            Assert.Equal("original", row.Metadata?["state"]);
+        } else {
+            Assert.Empty(rows);
+        }
+
+        async Task<SchemataPushSubscription[]> ReadRows() {
+            using var scope = factory.Services.CreateScope();
+            await using var db = await scope.ServiceProvider.GetRequiredService<IDbContextFactory<PushGrpcDbContext>>().CreateDbContextAsync();
+            return await db.Subscriptions.AsNoTracking().ToArrayAsync();
+        }
     }
 
     [Fact]
@@ -160,8 +218,26 @@ public sealed class PushControlGrpcShould
             MutationOptions                       options,
             CancellationToken                     ct
         ) {
-            return Task.FromResult(entity.Provider == "blocked" ? AdviseResult.Block : AdviseResult.Continue);
+            return Task.FromResult(entity.Provider switch {
+                "blocked" => AdviseResult.Block,
+                "handled" => AdviseResult.Handle,
+                _ => AdviseResult.Continue,
+            });
         }
+    }
+
+    private sealed class VetoRestore : IRepositoryUpdateAdvisor<SchemataPushSubscription>
+    {
+        public int Order => int.MaxValue;
+
+        public Task<AdviseResult> AdviseAsync(
+            AdviceContext context, IRepository<SchemataPushSubscription> repository,
+            SchemataPushSubscription entity, MutationOptions options, CancellationToken ct
+        ) => Task.FromResult(entity.DeleteTime is not null ? AdviseResult.Continue : entity.Provider switch {
+            "restore-blocked" => AdviseResult.Block,
+            "restore-handled" => AdviseResult.Handle,
+            _ => AdviseResult.Continue,
+        });
     }
 
     private static PushRpc Client(WebApplicationFactory<Program> factory, string? owner, params string[] permissions) {

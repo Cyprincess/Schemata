@@ -14,6 +14,7 @@
 
   <ItemGroup>
     <ProjectReference Include="..\..\src\Schemata.Push.Foundation\Schemata.Push.Foundation.csproj" />
+    <ProjectReference Include="..\..\src\Schemata.Push.Scheduling\Schemata.Push.Scheduling.csproj" />
     <ProjectReference Include="..\..\src\Schemata.Push.WebPush\Schemata.Push.WebPush.csproj" />
   </ItemGroup>
 
