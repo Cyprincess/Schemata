@@ -18,10 +18,10 @@ public class ExpressionLanguageBuilderExtensionsShould
         builder.Object.UseAip();
 
         var entry = Assert.Single(languages.Languages);
-        Assert.Equal(AipLanguage.Name, entry.Language);
+        Assert.Equal(ExpressionLanguages.Aip, entry.Language);
 
         var provider = services.BuildServiceProvider();
-        Assert.NotNull(provider.GetKeyedService<IExpressionCompiler>(AipLanguage.Name));
+        Assert.NotNull(provider.GetKeyedService<IExpressionCompiler>(ExpressionLanguages.Aip));
     }
 
     [Fact]
@@ -51,7 +51,7 @@ public class ExpressionLanguageBuilderExtensionsShould
 
         builder.Object.UseAip();
 
-        var descriptor = services.BuildServiceProvider().GetKeyedService<ExpressionLanguageDescriptor>(AipLanguage.Name);
+        var descriptor = services.BuildServiceProvider().GetKeyedService<ExpressionLanguageDescriptor>(ExpressionLanguages.Aip);
         Assert.NotNull(descriptor);
         Assert.Equal(FilteringMode.Residual, descriptor.Filtering);
         Assert.Equal(5_000, descriptor.MaxResidualScanRows);

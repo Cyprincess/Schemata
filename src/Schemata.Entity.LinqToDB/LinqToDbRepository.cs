@@ -2,8 +2,9 @@ using System;
 using System.Collections.Generic;
 using System.ComponentModel.DataAnnotations.Schema;
 using System.Data;
-using System.Linq;
 using System.Globalization;
+using System.Linq;
+using System.Linq.Expressions;
 using System.Reflection;
 using System.Runtime.CompilerServices;
 using System.Threading;
@@ -13,6 +14,7 @@ using LinqToDB;
 using LinqToDB.Async;
 using LinqToDB.Concurrency;
 using LinqToDB.Data;
+using LinqToDB.Linq;
 using Microsoft.Extensions.DependencyInjection;
 using Schemata.Abstractions.Advisors;
 using Schemata.Abstractions.Entities;
@@ -22,6 +24,7 @@ using Schemata.Common.Errors;
 using Schemata.Entity.Repository;
 using Schemata.Entity.Repository.Advisors;
 using Schemata.Entity.Repository.Estimation;
+using Schemata.Expressions.Skeleton;
 
 namespace Schemata.Entity.LinqToDB;
 
@@ -37,7 +40,8 @@ namespace Schemata.Entity.LinqToDB;
 /// </remarks>
 /// <typeparam name="TContext">The <see cref="DataConnection" /> type.</typeparam>
 /// <typeparam name="TEntity">The entity type managed by this repository.</typeparam>
-public class LinqToDbRepository<TContext, TEntity> : RepositoryBase<TEntity>, IQueryCacheKeyProvider, IRepositorySource
+public class LinqToDbRepository<TContext, TEntity> : RepositoryBase<TEntity>, IQueryCacheKeyProvider, IRepositorySource,
+    IExpressionPredicateProvider<TEntity>
     where TContext : DataConnection
     where TEntity : class
 {
@@ -83,6 +87,26 @@ public class LinqToDbRepository<TContext, TEntity> : RepositoryBase<TEntity>, IQ
     public virtual string TableName { get; }
 
     protected override IQueryable<TEntity> AsQueryable() { return Context.GetTable<TEntity>().TableName(TableName).AsQueryable(); }
+
+    bool IExpressionPredicateProvider<TEntity>.CanPush<T>(
+        Expression<Func<T, bool>> predicate, Expression<Func<TEntity, T>>? projection
+    ) {
+        if (!RelationalPredicate.IsSafe(predicate, projection, IsMapped)) return false;
+
+        var source = AsQueryable();
+        var query = (projection is null ? (IQueryable<T>)source : source.Select(projection)).Where(predicate);
+        try {
+            _ = query.ToSqlQuery(new() { InlineParameters = false });
+            return true;
+        } catch (LinqToDBException) {
+            return false;
+        }
+
+        bool IsMapped(MemberInfo member) {
+            var mapping = Context.MappingSchema.GetEntityDescriptor(typeof(TEntity), Context.Options.ConnectionOptions.OnEntityDescriptorCreated);
+            return mapping.Columns.Any(column => column.MemberInfo == member && column.ValueConverter is null);
+        }
+    }
 
     public override async Task<MutationResult> AddAsync(TEntity entity, CancellationToken ct = default, MutationOptions options = default) {
         ct.ThrowIfCancellationRequested();

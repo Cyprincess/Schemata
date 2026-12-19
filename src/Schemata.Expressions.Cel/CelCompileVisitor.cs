@@ -2,6 +2,7 @@ using System;
 using System.Collections;
 using System.Collections.Frozen;
 using System.Collections.Generic;
+using System.Collections.Immutable;
 using System.Diagnostics.CodeAnalysis;
 using System.Linq;
 using System.Linq.Expressions;
@@ -24,8 +25,14 @@ internal sealed class CelCompileVisitor
         ?? throw new InvalidOperationException("Missing string.Concat(string, string).");
 
     private static readonly MethodInfo CompareMethod =
-        typeof(string).GetMethod(nameof(string.Compare), [typeof(string), typeof(string)])
-        ?? throw new InvalidOperationException("Missing string.Compare(string, string).");
+        typeof(CelValues).GetMethod(nameof(CelValues.CompareStrings), BindingFlags.Static | BindingFlags.NonPublic,
+            [typeof(string), typeof(string)])
+        ?? throw new InvalidOperationException("Missing CEL code-point comparison helper.");
+
+    private static readonly MethodInfo NormalizeMethod =
+        typeof(CelValues).GetMethod(nameof(CelValues.Normalize), BindingFlags.Static | BindingFlags.NonPublic,
+            [typeof(object)])
+        ?? throw new InvalidOperationException("Missing CEL value normalization helper.");
 
     private static readonly MethodInfo ContainsMethod =
         typeof(string).GetMethod(nameof(string.Contains), [typeof(string)])
@@ -67,19 +74,22 @@ internal sealed class CelCompileVisitor
                          .ToFrozenDictionary(static method => (method.Name, method.GetParameters().Length));
 
     private readonly Stack<Dictionary<string, ParameterExpression>> _scopes = new();
-    private readonly CompileMode                                    _mode;
+    private readonly bool                                           _typedBindings;
     private readonly ExpressionCompileOptions?                      _options;
 
     /// <summary>
     ///     Creates a visitor for expressions evaluated against the supplied context type.
     /// </summary>
-    public CelCompileVisitor(Type contextType, ExpressionCompileOptions? options) {
-        _mode     = UsesValueSemantics(contextType) ? CompileMode.Value : CompileMode.Typed;
+    public CelCompileVisitor(Type contextType, ExpressionCompileOptions? options, bool preserveErrors = false) {
+        _typedBindings = !UsesValueSemantics(contextType);
+        ValueMode = !_typedBindings || preserveErrors;
         _options  = options;
         Parameter = Expression.Parameter(contextType, LowerFirst(contextType.Name));
     }
 
-    public bool ValueMode => _mode == CompileMode.Value;
+    public bool ValueMode { get; }
+
+    public bool RequiresValueSemantics { get; private set; }
 
     /// <summary>
     ///     Gets the root parameter used by generated expressions.
@@ -90,7 +100,13 @@ internal sealed class CelCompileVisitor
     ///     Visits a CEL AST node.
     /// </summary>
     public Expression Visit(CelNode node) {
+        if (ValueMode && _typedBindings && TryBindTypedPath(node) is { } bound) {
+            return ReferenceEquals(bound, Parameter) ? bound : Expression.Call(NormalizeMethod, ToObject(bound));
+        }
+
         return node switch {
+            CelConstant { ParsedBytes.IsDefault: false } constant =>
+                CompileBytes(constant.ParsedBytes, ValueMode),
             CelConstant constant       => ValueMode ? ValueConstant(constant) : Expression.Constant(constant.Value),
             CelIdentifier identifier   => Visit(identifier),
             CelMember member           => ValueMode ? BuildValueMember(member) : Access(Visit(member.Target), member.Member),
@@ -155,9 +171,13 @@ internal sealed class CelCompileVisitor
 
         var operand = Visit(node.Operand);
         try {
+            if (node.Operator == "-") {
+                RequiresValueSemantics = true;
+                return IsIntegral(operand.Type) ? Expression.NegateChecked(operand) : Expression.Negate(operand);
+            }
+
             return node.Operator switch {
                 "!"   => Expression.Not(ToBoolean(operand)),
-                "-"   => Expression.Negate(operand),
                 var _ => throw new ParseException($"Unsupported CEL unary operator '{node.Operator}'.", default),
             };
         } catch (Exception e) when (e is InvalidOperationException or ArgumentException) {
@@ -207,6 +227,11 @@ internal sealed class CelCompileVisitor
         }
 
         try {
+            if (node.Operator is "<" or "<=" or ">" or ">="
+                && (Nullable.GetUnderlyingType(left.Type) is not null || Nullable.GetUnderlyingType(right.Type) is not null)) {
+                RequiresValueSemantics = true;
+            }
+
             return node.Operator switch {
                 "&&" => Expression.AndAlso(ToBoolean(left), ToBoolean(right)),
                 "||" => Expression.OrElse(ToBoolean(left), ToBoolean(right)),
@@ -228,9 +253,10 @@ internal sealed class CelCompileVisitor
         }
     }
 
-    private static Expression BuildArithmetic(string op, Expression left, Expression right) {
+    private Expression BuildArithmetic(string op, Expression left, Expression right) {
         right = ConvertIfNeeded(right, left.Type);
         var integral = IsIntegral(left.Type);
+        RequiresValueSemantics |= integral;
         return op switch {
             "+" when integral => Expression.AddChecked(left, right),
             "+"               => Expression.Add(left, right),
@@ -254,7 +280,8 @@ internal sealed class CelCompileVisitor
         return op == "!=" ? Expression.NotEqual(left, right) : Expression.Equal(left, right);
     }
 
-    private static Expression BuildStringRelation(string op, Expression left, Expression right) {
+    private Expression BuildStringRelation(string op, Expression left, Expression right) {
+        RequiresValueSemantics = true;
         var comparison = Expression.Call(CompareMethod, left, right);
         var zero = Expression.Constant(0);
         return op switch {
@@ -704,10 +731,16 @@ internal sealed class CelCompileVisitor
         return name is "int" or "uint" or "double" or "string" or "bytes" or "bool" or "timestamp" or "duration" or "dyn" or "type";
     }
 
+    private static Expression CompileBytes(ImmutableArray<byte> bytes, bool valueMode) {
+        var copy = Expression.Call(typeof(CelCompileVisitor), nameof(CopyBytes), null, Expression.Constant(bytes));
+        return valueMode ? Expression.Convert(copy, typeof(object)) : copy;
+    }
+
+    private static byte[] CopyBytes(ImmutableArray<byte> bytes) => bytes.AsSpan().ToArray();
+
     private static Expression ValueConstant(CelConstant value) {
         var constant = value.Value switch {
             int i        => (long)i,
-            byte[] bytes => bytes,
             var other    => other,
         };
 
@@ -716,6 +749,18 @@ internal sealed class CelCompileVisitor
 
     private static Expression ValueMember(Expression container, string name) {
         return Expression.Call(ValueMethod(nameof(CelValues.Member), 2), ToObject(container), Expression.Constant(name));
+    }
+
+    private Expression? TryBindTypedPath(CelNode node) {
+        switch (node) {
+            case CelIdentifier identifier when !_scopes.Any(scope => scope.ContainsKey(identifier.Name)):
+                if (identifier.Name == Parameter.Name || IsContextAlias(identifier.Name)) return Parameter;
+                return TryAccess(Parameter, identifier.Name, out var access) ? access : null;
+            case CelMember member when TryBindTypedPath(member.Target) is { } receiver:
+                return TryAccess(receiver, member.Member, out var property) ? property : null;
+            default:
+                return null;
+        }
     }
 
     private Expression BuildValueMember(CelMember member) {
@@ -921,9 +966,4 @@ internal sealed class CelCompileVisitor
         return name.Length == 0 ? name : char.ToLowerInvariant(name[0]) + name[1..];
     }
 
-    private enum CompileMode
-    {
-        Typed,
-        Value,
-    }
 }

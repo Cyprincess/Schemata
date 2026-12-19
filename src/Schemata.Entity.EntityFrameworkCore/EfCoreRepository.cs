@@ -3,16 +3,19 @@ using System.Data;
 using System.Linq;
 using System.Linq.Expressions;
 using System.Data.Common;
+using System.Reflection;
 using System.Runtime.CompilerServices;
 using System.Threading;
 using System.Threading.Tasks;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Query;
 using Microsoft.Extensions.DependencyInjection;
 using Schemata.Abstractions.Advisors;
 using Schemata.Abstractions.Entities;
 using Schemata.Advice;
 using Schemata.Entity.Repository;
 using Schemata.Entity.Repository.Advisors;
+using Schemata.Expressions.Skeleton;
 
 namespace Schemata.Entity.EntityFrameworkCore;
 
@@ -23,7 +26,7 @@ namespace Schemata.Entity.EntityFrameworkCore;
 /// <typeparam name="TEntity">The entity type managed by this repository.</typeparam>
 public class EfCoreRepository<TContext, TEntity>
     : RepositoryBase<TEntity>, IQueryCacheKeyProvider, IRepositorySource,
-      IEfCoreOriginalStateRepository<TEntity>, IOriginalStateSource<TEntity>
+      IEfCoreOriginalStateRepository<TEntity>, IOriginalStateSource<TEntity>, IExpressionPredicateProvider<TEntity>
     where TContext : DbContext
     where TEntity : class
 {
@@ -81,6 +84,26 @@ public class EfCoreRepository<TContext, TEntity>
     }
 
     protected override IQueryable<TEntity> AsQueryable() { return DbSet.AsQueryable(); }
+
+    bool IExpressionPredicateProvider<TEntity>.CanPush<T>(
+        Expression<Func<T, bool>> predicate, Expression<Func<TEntity, T>>? projection
+    ) {
+        if (!RelationalPredicate.IsSafe(predicate, projection, IsMapped)) return false;
+
+        var source = AsQueryable();
+        var query = (projection is null ? (IQueryable<T>)source : source.Select(projection)).Where(predicate);
+        try {
+            using var command = query.CreateDbCommand();
+            return true;
+        } catch (InvalidOperationException ex) when (ex.TargetSite?.DeclaringType == typeof(QueryableMethodTranslatingExpressionVisitor)) {
+            return false;
+        }
+
+        bool IsMapped(MemberInfo member) =>
+            Context.Model.FindEntityType(typeof(TEntity))?.FindProperty(member.Name) is { } property
+            && (property.PropertyInfo == member || property.FieldInfo == member)
+            && property.GetTypeMapping().Converter is null;
+    }
 
     /// <inheritdoc />
     protected override IQueryable<TResult> PrepareCacheFill<TResult>(IQueryable<TResult> query) {

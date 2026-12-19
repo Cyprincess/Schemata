@@ -13,7 +13,7 @@ public static class ServiceCollectionExtensions
 {
     /// <summary>
     ///     Registers the CEL filter compiler, the pushdown planner, and the language's global
-    ///     defaults under <see cref="CelLanguage.Name" />. A call without
+    ///     defaults under <see cref="ExpressionLanguages.Cel" />. A call without
     ///     <paramref name="configure" /> keeps already-registered defaults, so module enablement
     ///     never resets host configuration; a call with <paramref name="configure" /> updates them.
     /// </summary>
@@ -23,18 +23,18 @@ public static class ServiceCollectionExtensions
         this IServiceCollection            services,
         Action<ExpressionLanguageOptions>? configure = null
     ) {
-        services.TryAddKeyedSingleton<IExpressionCompiler, CelCompiler>(CelLanguage.Name);
-        services.TryAddKeyedSingleton<IExpressionPushdownPlanner, CelPushdownPlanner>(CelLanguage.Name);
-        services.TryAddKeyedSingleton<IExpressionReferenceProvider, CelReferenceProvider>(CelLanguage.Name);
+        services.TryAddKeyedSingleton<IExpressionCompiler, CelCompiler>(ExpressionLanguages.Cel);
+        services.TryAddKeyedSingleton<IExpressionPushdownPlanner, CelPushdownPlanner>(ExpressionLanguages.Cel);
+        services.TryAddKeyedSingleton<IExpressionReferenceProvider, CelReferenceProvider>(ExpressionLanguages.Cel);
 
-        var options = services.AddOptions<ExpressionLanguageOptions>(CelLanguage.Name);
+        var options = services.AddOptions<ExpressionLanguageOptions>(ExpressionLanguages.Cel);
         if (configure is not null) {
             options.Configure(configure);
         }
 
-        services.TryAddKeyedSingleton<ExpressionLanguageDescriptor>(CelLanguage.Name, static (sp, _) => {
-            var settings = sp.GetRequiredService<IOptionsMonitor<ExpressionLanguageOptions>>().Get(CelLanguage.Name);
-            return new(CelLanguage.Name, settings.Filtering, settings.MaxResidualScanRows, true);
+        services.TryAddKeyedSingleton<ExpressionLanguageDescriptor>(ExpressionLanguages.Cel, static (sp, _) => {
+            var settings = sp.GetRequiredService<IOptionsMonitor<ExpressionLanguageOptions>>().Get(ExpressionLanguages.Cel);
+            return new(ExpressionLanguages.Cel, settings.Filtering, settings.MaxResidualScanRows, true);
         });
 
         return services;

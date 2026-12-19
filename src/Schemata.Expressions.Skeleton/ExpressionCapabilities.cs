@@ -1,3 +1,6 @@
+#nullable enable
+using System;
+
 namespace Schemata.Expressions.Skeleton;
 
 /// <summary>
@@ -8,12 +11,13 @@ namespace Schemata.Expressions.Skeleton;
 public sealed class ExpressionCapabilities
 {
     /// <summary>
-    ///     A conservative set covering constructs every relational backend translates: comparison,
-    ///     boolean composition, presence, wildcard text match, arithmetic, membership, and the
-    ///     common string-match functions. Language-specific extras (regex, macros, custom functions)
-    ///     are excluded and therefore run locally.
+    ///     The syntactic capabilities common to relational query languages. A concrete backend
+    ///     supplies <see cref="AcceptPredicate" /> when deciding which predicates to execute.
     /// </summary>
     public static ExpressionCapabilities Relational { get; } = new();
+
+    /// <summary>Checks the backend's concrete translation of a syntactically eligible clause.</summary>
+    public Func<IExpressionTree, bool>? AcceptPredicate { get; init; }
 
     /// <summary>
     ///     Gets whether comparison operators are translatable.

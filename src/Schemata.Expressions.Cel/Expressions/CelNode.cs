@@ -15,7 +15,7 @@ public abstract class CelNode : IExpressionTree
 
     #region IExpressionTree Members
 
-    public string Language => CelLanguage.Name;
+    public string Language => ExpressionLanguages.Cel;
 
     #endregion
 }

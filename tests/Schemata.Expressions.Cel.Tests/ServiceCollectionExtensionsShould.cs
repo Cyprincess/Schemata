@@ -13,10 +13,10 @@ public class ServiceCollectionExtensionsShould
         services.AddCelExpressions(o => o.Filtering = FilteringMode.Residual);
         var provider = services.BuildServiceProvider();
 
-        var descriptor = provider.GetKeyedService<ExpressionLanguageDescriptor>(CelLanguage.Name);
+        var descriptor = provider.GetKeyedService<ExpressionLanguageDescriptor>(ExpressionLanguages.Cel);
 
         Assert.NotNull(descriptor);
-        Assert.Equal(CelLanguage.Name, descriptor.Language);
+        Assert.Equal(ExpressionLanguages.Cel, descriptor.Language);
         Assert.Equal(FilteringMode.Residual, descriptor.Filtering);
         Assert.True(descriptor.SupportsValues);
     }
@@ -27,7 +27,7 @@ public class ServiceCollectionExtensionsShould
         services.AddCelExpressions();
         var provider = services.BuildServiceProvider();
 
-        var descriptor = provider.GetKeyedService<ExpressionLanguageDescriptor>(CelLanguage.Name);
+        var descriptor = provider.GetKeyedService<ExpressionLanguageDescriptor>(ExpressionLanguages.Cel);
 
         Assert.NotNull(descriptor);
         Assert.Equal(FilteringMode.Default, descriptor.Filtering);
@@ -42,7 +42,7 @@ public class ServiceCollectionExtensionsShould
         });
         services.AddCelExpressions();
 
-        var descriptor = services.BuildServiceProvider().GetKeyedService<ExpressionLanguageDescriptor>(CelLanguage.Name);
+        var descriptor = services.BuildServiceProvider().GetKeyedService<ExpressionLanguageDescriptor>(ExpressionLanguages.Cel);
 
         Assert.NotNull(descriptor);
         Assert.Equal(FilteringMode.Residual, descriptor.Filtering);
@@ -55,7 +55,7 @@ public class ServiceCollectionExtensionsShould
         services.AddCelExpressions(o => o.Filtering = FilteringMode.Residual);
         services.AddCelExpressions(o => o.Filtering = FilteringMode.Strict);
 
-        var descriptor = services.BuildServiceProvider().GetKeyedService<ExpressionLanguageDescriptor>(CelLanguage.Name);
+        var descriptor = services.BuildServiceProvider().GetKeyedService<ExpressionLanguageDescriptor>(ExpressionLanguages.Cel);
 
         Assert.NotNull(descriptor);
         Assert.Equal(FilteringMode.Strict, descriptor.Filtering);
@@ -68,9 +68,9 @@ public class ServiceCollectionExtensionsShould
         services.AddCelExpressions();
         services.AddCelExpressions();
 
-        Assert.Single(services, d => d.ServiceType == typeof(IExpressionCompiler) && Equals(d.ServiceKey, CelLanguage.Name));
-        Assert.Single(services, d => d.ServiceType == typeof(IExpressionPushdownPlanner) && Equals(d.ServiceKey, CelLanguage.Name));
-        Assert.Single(services, d => d.ServiceType == typeof(IExpressionReferenceProvider) && Equals(d.ServiceKey, CelLanguage.Name));
-        Assert.Single(services, d => d.ServiceType == typeof(ExpressionLanguageDescriptor) && Equals(d.ServiceKey, CelLanguage.Name));
+        Assert.Single(services, d => d.ServiceType == typeof(IExpressionCompiler) && Equals(d.ServiceKey, ExpressionLanguages.Cel));
+        Assert.Single(services, d => d.ServiceType == typeof(IExpressionPushdownPlanner) && Equals(d.ServiceKey, ExpressionLanguages.Cel));
+        Assert.Single(services, d => d.ServiceType == typeof(IExpressionReferenceProvider) && Equals(d.ServiceKey, ExpressionLanguages.Cel));
+        Assert.Single(services, d => d.ServiceType == typeof(ExpressionLanguageDescriptor) && Equals(d.ServiceKey, ExpressionLanguages.Cel));
     }
 }

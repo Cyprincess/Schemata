@@ -11,6 +11,7 @@ using Schemata.Entity.Repository;
 using Schemata.Expressions.Aip;
 using Schemata.Expressions.Cel;
 using Schemata.Expressions.Order;
+using Schemata.Expressions.Skeleton;
 using Schemata.Insight.Foundation;
 using Schemata.Insight.Foundation.Drivers;
 using Schemata.Insight.Foundation.Planning;
@@ -39,8 +40,8 @@ public class InsightSourceAliasShould
         await using var services = CreateServices();
         var             insight  = services.GetRequiredService<IInsightService>();
 
-        var qualified = await QueryAsync(insight, AipLanguage.Name, "s.age >= 20", "s.age desc");
-        var bare      = await QueryAsync(insight, AipLanguage.Name, "age >= 20", "age desc");
+        var qualified = await QueryAsync(insight, ExpressionLanguages.Aip, "s.age >= 20", "s.age desc");
+        var bare      = await QueryAsync(insight, ExpressionLanguages.Aip, "age >= 20", "age desc");
 
         Assert.Equal(["senior", "mature"], qualified.Select(row => row["name"]));
         Assert.Equal(qualified.Select(row => row["age"]), bare.Select(row => row["age"]));
@@ -52,8 +53,8 @@ public class InsightSourceAliasShould
         await using var services = CreateServices();
         var             insight  = services.GetRequiredService<IInsightService>();
 
-        var qualified = await QueryAsync(insight, CelLanguage.Name, "s.age >= 20", "s.age desc");
-        var bare      = await QueryAsync(insight, CelLanguage.Name, "age >= 20", "age desc");
+        var qualified = await QueryAsync(insight, ExpressionLanguages.Cel, "s.age >= 20", "s.age desc");
+        var bare      = await QueryAsync(insight, ExpressionLanguages.Cel, "age >= 20", "age desc");
 
         Assert.Equal(["senior", "mature"], qualified.Select(row => row["name"]));
         Assert.Equal(qualified.Select(row => row["age"]), bare.Select(row => row["age"]));
@@ -65,7 +66,7 @@ public class InsightSourceAliasShould
         await using var services = CreateServices();
         var             insight  = services.GetRequiredService<IInsightService>();
 
-        await Assert.ThrowsAsync<InsightValidationException>(() => QueryAsync(insight, AipLanguage.Name, "q.age >= 20", null));
+        await Assert.ThrowsAsync<InsightValidationException>(() => QueryAsync(insight, ExpressionLanguages.Aip, "q.age >= 20", null));
     }
 
     private static async Task<IReadOnlyList<IReadOnlyDictionary<string, object?>>> QueryAsync(

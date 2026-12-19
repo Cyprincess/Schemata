@@ -18,11 +18,11 @@ public class ExpressionLanguageBuilderExtensionsShould
         builder.Object.UseCel(e => e.Filtering = FilteringMode.Residual);
 
         var entry = Assert.Single(languages.Languages);
-        Assert.Equal(CelLanguage.Name, entry.Language);
+        Assert.Equal(ExpressionLanguages.Cel, entry.Language);
         Assert.Equal(FilteringMode.Residual, entry.Filtering);
 
         var provider = services.BuildServiceProvider();
-        Assert.NotNull(provider.GetKeyedService<IExpressionCompiler>(CelLanguage.Name));
+        Assert.NotNull(provider.GetKeyedService<IExpressionCompiler>(ExpressionLanguages.Cel));
     }
 
     [Fact]
@@ -39,7 +39,7 @@ public class ExpressionLanguageBuilderExtensionsShould
 
         builder.Object.UseCel();
 
-        var descriptor = services.BuildServiceProvider().GetKeyedService<ExpressionLanguageDescriptor>(CelLanguage.Name);
+        var descriptor = services.BuildServiceProvider().GetKeyedService<ExpressionLanguageDescriptor>(ExpressionLanguages.Cel);
         Assert.NotNull(descriptor);
         Assert.Equal(FilteringMode.Residual, descriptor.Filtering);
         Assert.Equal(5_000, descriptor.MaxResidualScanRows);

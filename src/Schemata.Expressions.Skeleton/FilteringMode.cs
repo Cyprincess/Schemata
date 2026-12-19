@@ -12,8 +12,7 @@ public enum FilteringMode
     Default,
 
     /// <summary>
-    ///     Compile and push the whole filter to the backend; an untranslatable filter fails at the
-    ///     backend rather than running locally.
+    ///     Require native execution of the entire filter, rejecting unsupported predicates at admission.
     /// </summary>
     Strict,
 

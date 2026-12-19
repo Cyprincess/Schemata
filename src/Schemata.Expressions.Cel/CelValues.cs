@@ -1,8 +1,10 @@
 using System;
 using System.Collections;
+using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.Globalization;
 using System.Linq;
+using System.Reflection;
 using System.Text;
 using System.Text.RegularExpressions;
 using Schemata.Expressions.Skeleton;
@@ -12,6 +14,8 @@ namespace Schemata.Expressions.Cel;
 public static class CelValues
 {
     public static readonly IEqualityComparer<object> KeyComparer = new CelKeyComparer();
+
+    private static readonly ConcurrentDictionary<Type, Func<object, IEnumerable<KeyValuePair<object, object?>>?>> MapAdapters = new();
 
     public static object? Member(object? container, string name) {
         if (container is CelError error) {
@@ -444,7 +448,7 @@ public static class CelValues
 
     public static object? UnknownFunction(string name) { return Error("unbound function"); }
 
-    private static object? Normalize(object? value) {
+    internal static object? Normalize(object? value) {
         return value switch {
             int i => (long)i,
             short i => (long)i,
@@ -867,9 +871,18 @@ public static class CelValues
             return true;
         }
 
-        if ((left is IDictionary or IReadOnlyDictionary<object, object?>)
-         || (right is IDictionary or IReadOnlyDictionary<object, object?>)) {
-            return false;
+        var leftEntries = MapEntries(left);
+        var rightEntries = MapEntries(right);
+        if (leftEntries is not null || rightEntries is not null) {
+            if (leftEntries is null || rightEntries is null) return false;
+            var lookup = rightEntries as IReadOnlyDictionary<object, object?>
+                      ?? rightEntries.ToDictionary(pair => pair.Key, pair => pair.Value, KeyComparer);
+            var remaining = lookup.Count;
+            foreach (var (key, entry) in leftEntries) {
+                if (--remaining < 0 || !lookup.TryGetValue(key, out var value) || !EqualValue(entry, value, mapKey)) return false;
+            }
+
+            return remaining == 0;
         }
 
         if (left is byte[] || right is byte[]) {
@@ -907,6 +920,36 @@ public static class CelValues
         }
 
         return left.GetType() == right.GetType() && left.Equals(right);
+    }
+
+    private static IEnumerable<KeyValuePair<object, object?>>? MapEntries(object value) {
+        return value switch {
+            IReadOnlyDictionary<object, object?> map => map,
+            IDictionary map => ReadDictionary(map),
+            IEnumerable when value is not string and not Array => MapAdapters.GetOrAdd(value.GetType(), static type => {
+                var contract = type.GetInterfaces().FirstOrDefault(candidate =>
+                    candidate.IsGenericType && candidate.GetGenericTypeDefinition() == typeof(IReadOnlyDictionary<,>));
+                if (contract is null) return static _ => null;
+
+                var adapter = typeof(CelValues).GetMethod(nameof(ReadMap), BindingFlags.Static | BindingFlags.NonPublic)
+                           ?? throw new InvalidOperationException("Missing CEL map adapter.");
+                return adapter.MakeGenericMethod(contract.GetGenericArguments())
+                    .CreateDelegate<Func<object, IEnumerable<KeyValuePair<object, object?>>?>>();
+            })(value),
+            _ => null,
+        };
+    }
+
+    private static IEnumerable<KeyValuePair<object, object?>> ReadDictionary(IDictionary map) {
+        foreach (DictionaryEntry entry in map) {
+            yield return new(entry.Key, entry.Value);
+        }
+    }
+
+    private static IEnumerable<KeyValuePair<object, object?>> ReadMap<TKey, TValue>(object value) where TKey : notnull {
+        foreach (var (key, entry) in (IReadOnlyDictionary<TKey, TValue>)value) {
+            yield return new(key, entry);
+        }
     }
 
     private static bool TryCompareNumbers(object? left, object? right, out int comparison, bool mapKey = false) {

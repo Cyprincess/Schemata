@@ -1,3 +1,4 @@
+#nullable enable
 using System;
 using System.Collections;
 using System.Collections.Generic;
@@ -21,6 +22,7 @@ internal sealed class AipCompileVisitor
 {
     private static readonly MethodInfo MemberMethod         = Method(nameof(DynamicValues.Member), typeof(object), typeof(string));
     private static readonly MethodInfo TruthyMethod         = Method(nameof(DynamicValues.Truthy), typeof(object));
+    private static readonly MethodInfo IsPresentMethod      = Method(nameof(DynamicValues.IsPresent), typeof(object));
     private static readonly MethodInfo EqualMethod          = Method(nameof(DynamicValues.Equal), typeof(object), typeof(object));
     private static readonly MethodInfo NotEqualMethod       = Method(nameof(DynamicValues.NotEqual), typeof(object), typeof(object));
     private static readonly MethodInfo LessMethod           = Method(nameof(DynamicValues.Less), typeof(object), typeof(object));
@@ -55,6 +57,7 @@ internal sealed class AipCompileVisitor
     private readonly bool _dynamic;
 
     private Expression? _guard;
+    private List<ParameterExpression>? _locals;
 
     /// <summary>
     ///     Creates a visitor for expressions evaluated against the supplied context type.
@@ -117,20 +120,21 @@ internal sealed class AipCompileVisitor
         }
 
         var outerGuard = _guard;
+        var outerLocals = _locals;
         _guard = null;
+        _locals = null;
 
         Expression result;
         if (node is { Comparator: Has, Arg: not null } && TryBuildRepeatedHas(node.Comparable, node.Arg, out var has)) {
             result = has;
         } else {
             var left = Visit(node.Comparable);
-            if (node.Comparator is null || node.Arg is null) {
-                // A bare term must name a field. An unresolved identifier surfaces here as a string
-                // constant, which would otherwise compile to a vacuous `!= null` matching every row.
-                if (left is ConstantExpression { Value: string token }) {
-                    throw new ParseException($"Unknown field '{token}'.", node.Position);
-                }
+            if (left is ConstantExpression { Value: string token }
+                && (node.Comparator is null || node.Comparable is Member { Fields.Count: 0, Value: Text { IsQuoted: false } })) {
+                throw new ParseException($"Unknown field '{token}'.", node.Position);
+            }
 
+            if (node.Comparator is null || node.Arg is null) {
                 result = ToBoolean(left);
             } else {
                 var right = Visit(node.Arg);
@@ -141,11 +145,9 @@ internal sealed class AipCompileVisitor
         // AIP-160 skip-as-nonmatch: a comparison against a value reached through a null
         // chain (e.g. advisor.age == 0 when advisor is null) must evaluate to false even
         // when the leaf's default value would coincidentally match the literal.
-        if (_guard is not null) {
-            result = Expression.AndAlso(_guard, result);
-        }
-
+        result = CompleteRestriction(result);
         _guard = outerGuard;
+        _locals = outerLocals;
         return result;
     }
 
@@ -241,23 +243,17 @@ internal sealed class AipCompileVisitor
             var keyExpression = ConvertIfNeeded(Expression.Constant(key), keyType, field.Position);
             var tryGetMethod = dictInterface.GetMethod("TryGetValue", [keyType, valueType.MakeByRefType()])
                             ?? throw new InvalidOperationException($"Missing TryGetValue method on '{dictInterface}'.");
-            var valueVar = Expression.Variable(valueType, "value");
-            var lookup = Expression.Block(
-                [valueVar],
-                Expression.Condition(
-                    Expression.Call(source, tryGetMethod, keyExpression, valueVar),
-                    valueVar,
-                    Expression.Default(valueType)));
-            return GuardAccess(source, lookup);
+            var value = Expression.Variable(valueType, "value");
+            (_locals ??= []).Add(value);
+            AddGuard(NonNullAnd(source, Expression.Call(source, tryGetMethod, keyExpression, value)));
+            return value;
         }
 
         if (typeof(IDictionary).IsAssignableFrom(source.Type)) {
             var keyExpression = Expression.Constant(key, typeof(object));
-            var lookup = Expression.Condition(
-                Expression.Call(source, DictionaryContainsMethod, keyExpression),
-                Expression.Property(source, "Item", keyExpression),
-                Expression.Default(typeof(object)));
-            return GuardAccess(source, lookup);
+            var dictionary = Expression.Convert(source, typeof(IDictionary));
+            AddGuard(NonNullAnd(dictionary, Expression.Call(dictionary, DictionaryContainsMethod, keyExpression)));
+            return Expression.Property(dictionary, "Item", keyExpression);
         }
 
         if (source.Type != typeof(string) && typeof(IEnumerable).IsAssignableFrom(source.Type)) {
@@ -332,7 +328,9 @@ internal sealed class AipCompileVisitor
         }
 
         var source = VisitValue(member.Value, true);
-        if (source.Type == typeof(string) || !typeof(IEnumerable).IsAssignableFrom(source.Type)) {
+        if (source.Type == typeof(string) || !typeof(IEnumerable).IsAssignableFrom(source.Type)
+         || typeof(IDictionary).IsAssignableFrom(source.Type)
+         || TryGetDictionaryContract(source.Type, out _, out _, out _)) {
             expression = null;
             return false;
         }
@@ -344,21 +342,19 @@ internal sealed class AipCompileVisitor
         // parameter that lives only inside the inner Any(...) lambda, so they wrap
         // the lambda body and stay out of the outer comparison guard.
         var outerGuard = _guard;
+        var outerLocals = _locals;
         _guard = null;
+        _locals = null;
 
         Expression left = item;
         foreach (var field in member.Fields) {
             left = Access(left, field);
         }
 
-        var right     = Visit(arg);
-        var body      = BuildEqual(left, right);
-        var innerGuard = _guard;
-        if (innerGuard is not null) {
-            body = Expression.AndAlso(innerGuard, body);
-        }
-
+        var right = Visit(arg);
+        var body = CompleteRestriction(BuildEqual(left, right));
         _guard = outerGuard;
+        _locals = outerLocals;
 
         var method = AnyPredicateMethod.MakeGenericMethod(elementType);
         expression = GuardAccess(source, Expression.Call(method, source, Expression.Lambda(body, item)));
@@ -402,7 +398,7 @@ internal sealed class AipCompileVisitor
             or ExpressionType.GreaterThan or ExpressionType.GreaterThanOrEqual) {
             var comparison = Expression.Call(typeof(string), nameof(string.Compare), null, left, right,
                                              Expression.Constant(StringComparison.Ordinal));
-            return Expression.MakeBinary(type, comparison, Expression.Constant(0));
+            return NonNullAnd(left, NonNullAnd(right, Expression.MakeBinary(type, comparison, Expression.Constant(0))));
         }
 
         EnsureBinary(type, left, right, op.Position);
@@ -485,10 +481,19 @@ internal sealed class AipCompileVisitor
                 : Expression.NotEqual(left, Expression.Constant(null, left.Type));
         }
 
+        if (TryGetDictionaryContract(left.Type, out var contract, out var keyType, out _)) {
+            var contains = contract.GetMethod("ContainsKey", [keyType])
+                        ?? throw new InvalidOperationException($"Missing ContainsKey method on '{contract}'.");
+            if (right is ConstantExpression { Value: null }) {
+                throw new ParseException("AIP dictionary membership requires a non-null key.", default);
+            }
+
+            var key = ConvertIfNeeded(right, keyType);
+            return NonNullAnd(left, NonNullAnd(key, Expression.Call(left, contains, key)));
+        }
+
         if (typeof(IDictionary).IsAssignableFrom(left.Type)) {
-            var method = left.Type.GetMethod("ContainsKey") ?? DictionaryContainsMethod;
-            var parameterType = method.GetParameters()[0].ParameterType;
-            return NonNullAnd(left, Expression.Call(left, method, ConvertIfNeeded(right, parameterType)));
+            return NonNullAnd(left, Expression.Call(left, DictionaryContainsMethod, ConvertIfNeeded(right, typeof(object))));
         }
 
         if (left.Type != typeof(string) && typeof(IEnumerable).IsAssignableFrom(left.Type)) {
@@ -507,9 +512,9 @@ internal sealed class AipCompileVisitor
     // AIP-160 skip-as-nonmatch: a wildcard, substring, or membership test against a null operand
     // matches nothing instead of dereferencing it.
     private static Expression NonNullAnd(Expression operand, Expression match) {
-        return Expression.AndAlso(
-            Expression.NotEqual(operand, Expression.Constant(null, operand.Type)),
-            match);
+        return operand.Type.IsValueType && Nullable.GetUnderlyingType(operand.Type) is null
+            ? match
+            : Expression.AndAlso(Expression.NotEqual(operand, Expression.Constant(null, operand.Type)), match);
     }
 
     // Resolves the element type from the IEnumerable<T> contract itself, including inherited
@@ -549,8 +554,8 @@ internal sealed class AipCompileVisitor
             return Expression.Convert(expression, type);
         }
 
+        var target = Nullable.GetUnderlyingType(type) ?? type;
         if (expression is ConstantExpression { Value: string text }) {
-            var target = Nullable.GetUnderlyingType(type) ?? type;
             if (target == typeof(DateTimeOffset)
              && DateTimeOffset.TryParse(text, CultureInfo.InvariantCulture, DateTimeStyles.AssumeUniversal, out var offset)) {
                 return Expression.Constant(offset, type);
@@ -579,6 +584,21 @@ internal sealed class AipCompileVisitor
             }
 
             return Expression.Constant(value, type);
+        }
+
+        if (expression is ConstantExpression { Value: long or decimal } literal && (IsNumeric(target) || target.IsEnum)) {
+            var numeric = target.IsEnum ? Enum.GetUnderlyingType(target) : target;
+            if (literal.Value is decimal number && decimal.Truncate(number) != number
+             && numeric != typeof(decimal) && numeric != typeof(double) && numeric != typeof(float)) {
+                throw new ParseException($"AIP fractional value cannot be converted to '{type}'.", position);
+            }
+
+            try {
+                var value = Convert.ChangeType(literal.Value, numeric, CultureInfo.InvariantCulture);
+                return Expression.Constant(target.IsEnum ? Enum.ToObject(target, value) : value, type);
+            } catch (Exception ex) when (ex is InvalidCastException or OverflowException) {
+                throw new ParseException($"AIP value cannot be converted to '{type}'.", position);
+            }
         }
 
         if (!CanConvert(expression.Type, type)) {
@@ -678,8 +698,14 @@ internal sealed class AipCompileVisitor
             return false;
         }
 
-        duration = TimeSpan.FromSeconds(seconds);
-        return true;
+        if (!double.IsFinite(seconds)) return false;
+
+        try {
+            duration = TimeSpan.FromSeconds(seconds);
+            return true;
+        } catch (OverflowException) {
+            return false;
+        }
     }
 
     private Expression GuardAccess(Expression source, Expression access) {
@@ -688,9 +714,21 @@ internal sealed class AipCompileVisitor
         }
 
         var notNull = Expression.NotEqual(source, Expression.Constant(null, source.Type));
-        _guard = _guard is null ? notNull : Expression.AndAlso(_guard, notNull);
+        AddGuard(notNull);
 
         return Expression.Condition(notNull, access, Expression.Default(access.Type));
+    }
+
+    private void AddGuard(Expression condition) {
+        _guard = _guard is null ? condition : Expression.AndAlso(_guard, condition);
+    }
+
+    private Expression CompleteRestriction(Expression result) {
+        if (_guard is not null) {
+            result = Expression.AndAlso(_guard, result);
+        }
+
+        return _locals is { } locals ? Expression.Block(locals, result) : result;
     }
 
     private static Expression ToBoolean(Expression expression) {
@@ -765,6 +803,10 @@ internal sealed class AipCompileVisitor
         }
 
         if (node.Comparator is Has) {
+            if (node.Arg is Member { Value: Text { Value: "*", IsQuoted: false }, Fields.Count: 0 }) {
+                return Expression.Call(IsPresentMethod, ToObject(left));
+            }
+
             throw new ParseException("AIP membership is not supported in dynamic evaluation.", node.Position);
         }
 

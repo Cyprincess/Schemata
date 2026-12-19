@@ -19,7 +19,7 @@ public sealed class CelCompiler : IExpressionCompiler, IEquiJoinKeyProvider
 
     #region IExpressionCompiler Members
 
-    public string Language => CelLanguage.Name;
+    public string Language => ExpressionLanguages.Cel;
 
     public IExpressionTree Parse(string source) {
         if (source is null) {
@@ -55,8 +55,13 @@ public sealed class CelCompiler : IExpressionCompiler, IEquiJoinKeyProvider
             Expression<Func<TContext, TResult>> CompileTree() {
                 var visitor = new CelCompileVisitor(typeof(TContext), options);
                 var body    = visitor.Visit(node);
+                if (visitor.RequiresValueSemantics && (typeof(TResult) == typeof(bool) || typeof(TResult) == typeof(object))) {
+                    visitor = new CelCompileVisitor(typeof(TContext), options, preserveErrors: true);
+                    body = visitor.Visit(node);
+                }
+
                 if (visitor.ValueMode && typeof(TResult) == typeof(bool)) {
-                    body = Expression.Call(IsTrueMethod, body);
+                    body = Expression.Call(IsTrueMethod, body.Type == typeof(object) ? body : Expression.Convert(body, typeof(object)));
                 } else if (body.Type != typeof(TResult)) {
                     body = Expression.Convert(body, typeof(TResult));
                 }

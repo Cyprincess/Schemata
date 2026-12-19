@@ -1,6 +1,7 @@
 using System;
 using System.Collections;
 using System.Collections.Generic;
+using System.Globalization;
 using System.Linq;
 using System.Linq.Expressions;
 using System.Reflection;
@@ -9,6 +10,7 @@ using Xunit;
 
 namespace Schemata.Expressions.Cel.Tests;
 
+[Trait("Layer", "Unit")]
 public class CelCompileVisitorShould
 {
     private static readonly MethodInfo ShoutMethod = typeof(CelCompileVisitorShould)
@@ -142,23 +144,12 @@ public class CelCompileVisitorShould
     }
 
     [Theory]
-    [InlineData("full_name < 'Bob'", ExpressionType.LessThan, true, false)]
-    [InlineData("full_name <= 'Alice'", ExpressionType.LessThanOrEqual, true, false)]
-    [InlineData("full_name > 'Aaron'", ExpressionType.GreaterThan, true, true)]
-    [InlineData("full_name >= 'Bob'", ExpressionType.GreaterThanOrEqual, false, true)]
-    public void Compile_TypedStringRelation_Emits_SqlTranslatable_StringCompare(
-        string         source,
-        ExpressionType expectedOp,
-        bool           aliceExpected,
-        bool           bobExpected
-    ) {
-        var expr   = _compiler.Compile<Profile, bool>(_compiler.Parse(source));
-        var binary = Assert.IsAssignableFrom<BinaryExpression>(expr.Body);
-        Assert.Equal(expectedOp, binary.NodeType);
-        var call   = Assert.IsAssignableFrom<MethodCallExpression>(binary.Left);
-        Assert.Equal(typeof(string).GetMethod(nameof(string.Compare), [typeof(string), typeof(string)]), call.Method);
-
-        var func = expr.Compile();
+    [InlineData("full_name < 'Bob'", true, false)]
+    [InlineData("full_name <= 'Alice'", true, false)]
+    [InlineData("full_name > 'Aaron'", true, true)]
+    [InlineData("full_name >= 'Bob'", false, true)]
+    public void Compile_TypedStringRelation_ComparesCodePoints(string source, bool aliceExpected, bool bobExpected) {
+        var func = _compiler.Compile<Profile, bool>(_compiler.Parse(source)).Compile();
         Assert.Equal(aliceExpected, func(new() { FullName = "Alice" }));
         Assert.Equal(bobExpected, func(new() { FullName = "Bob" }));
     }
@@ -242,24 +233,69 @@ public class CelCompileVisitorShould
         Assert.Throws<OverflowException>(() => func(new() { Total = value }));
     }
 
-    [Fact]
-    public void Compile_StringSize_CountsUnicodeCodePoints() {
-        var func = _compiler.Compile<Profile, bool>(_compiler.Parse("size(full_name) == 1")).Compile();
+    [Theory]
+    [InlineData("size(full_name)")]
+    [InlineData("full_name.size()")]
+    public void Size_Counts_Combining_And_Supplementary_Code_Points(string source) {
+        var tree = _compiler.Parse(source);
+        const string text = "\U0001F600e\u0301";
+        Assert.Equal(3, _compiler.Compile<Profile, int>(tree).Compile()(new() { FullName = text }));
+        Assert.Equal(3L, _compiler.Compile<IReadOnlyDictionary<string, object?>, object>(tree).Compile()(
+            new Dictionary<string, object?> { ["full_name"] = text }));
+    }
 
-        Assert.True(func(new() { FullName = "\U0001F600" }));
+    [Theory]
+    [InlineData("en-US")]
+    [InlineData("sv-SE")]
+    public void Ordering_Uses_CodePoints_In_Typed_And_Dictionary_Contexts(string culture) {
+        var tree = _compiler.Parse("first < second");
+        var typed = _compiler.Compile<TextRow, bool>(tree).Compile();
+        var valued = _compiler.Compile<IReadOnlyDictionary<string, object?>, bool>(tree).Compile();
+        var previous = CultureInfo.CurrentCulture;
+        try {
+            CultureInfo.CurrentCulture = CultureInfo.GetCultureInfo(culture);
+            Assert.True(typed(new() { First = "\uE000", Second = "\U00010000" }));
+            Assert.False(typed(new() { First = "\U00010000", Second = "\uE000" }));
+            Assert.True(valued(new Dictionary<string, object?> { ["first"] = "\uE000", ["second"] = "\U00010000" }));
+            Assert.False(valued(new Dictionary<string, object?> { ["first"] = "\U00010000", ["second"] = "\uE000" }));
+        } finally {
+            CultureInfo.CurrentCulture = previous;
+        }
+    }
+
+    [Theory]
+    [InlineData("-big_amount", long.MinValue)]
+    [InlineData("big_amount + 1", long.MaxValue)]
+    [InlineData("big_amount / -1", long.MinValue)]
+    public void Arithmetic_Reports_Overflow_In_Typed_And_Dictionary_Contexts(string source, long value) {
+        var tree = _compiler.Parse(source);
+        var row = new NumbersRow { BigAmount = value };
+        var dictionary = new Dictionary<string, object?> { ["big_amount"] = value };
+        Assert.Equal(new CelError("overflow"), _compiler.Compile<NumbersRow, object>(tree).Compile()(row));
+        Assert.Equal(new CelError("overflow"),
+            _compiler.Compile<IReadOnlyDictionary<string, object?>, object>(tree).Compile()(dictionary));
     }
 
     [Fact]
-    public void Compile_StringOrdering_ValueModeUsesCodePointsAndTypedModeUsesStringCompare() {
-        var typed = _compiler.Compile<TextRow, bool>(_compiler.Parse("first < second")).Compile();
-        var valued = _compiler
-                    .Compile<IReadOnlyDictionary<string, object?>, bool>(_compiler.Parse("first < second"))
-                    .Compile();
-        var row = new Dictionary<string, object?> { ["first"] = "\uE000", ["second"] = "\U00010000" };
+    public void Arithmetic_Reports_Unsigned_Overflow_In_Typed_And_Dictionary_Contexts() {
+        var tree = _compiler.Parse("total + 1u");
+        Assert.Equal(new CelError("overflow"),
+            _compiler.Compile<NumbersRow, object>(tree).Compile()(new() { Total = ulong.MaxValue }));
+        Assert.Equal(new CelError("overflow"),
+            _compiler.Compile<IReadOnlyDictionary<string, object?>, object>(tree).Compile()(
+                new Dictionary<string, object?> { ["total"] = ulong.MaxValue }));
+    }
 
-        Assert.True(typed(new() { First = "alpha", Second = "beta" }));
-        Assert.False(typed(new() { First = "beta", Second = "alpha" }));
-        Assert.True(valued(row));
+    [Theory]
+    [InlineData("-(big_amount) < 0", false)]
+    [InlineData("big_amount / 0 > 0", false)]
+    [InlineData("big_amount / 0 > 0 || true", true)]
+    [InlineData("!(big_amount / 0 > 0)", false)]
+    public void Arithmetic_Errors_Respect_Cel_Predicate_Logic(string source, bool expected) {
+        var tree = _compiler.Parse(source);
+        Assert.Equal(expected, _compiler.Compile<NumbersRow, bool>(tree).Compile()(new() { BigAmount = long.MinValue }));
+        Assert.Equal(expected, _compiler.Compile<IReadOnlyDictionary<string, object?>, bool>(tree).Compile()(
+            new Dictionary<string, object?> { ["big_amount"] = long.MinValue }));
     }
 
     [Fact]
@@ -293,6 +329,36 @@ public class CelCompileVisitorShould
         row.RightLabels["second"] = "3";
         Assert.False(equal(row));
         Assert.True(notEqual(row));
+    }
+
+    [Fact]
+    public void Equality_ReadOnly_Maps_Ignore_Entry_Order_But_Compare_Nested_List_Order() {
+        var tree = _compiler.Parse("left_labels == right_labels");
+        var typed = _compiler.Compile<ReadOnlyMapRow, bool>(tree).Compile();
+        var dynamic = _compiler.Compile<IReadOnlyDictionary<string, object?>, bool>(tree).Compile();
+        var left = new ReadOnlyMap<long[]>(new() { ["a"] = [1L, 2L], ["b"] = [3L] });
+        var equal = new ReadOnlyMap<long[]>(new() { ["b"] = [3L], ["a"] = [1L, 2L] });
+        var different = new ReadOnlyMap<long[]>(new() { ["b"] = [3L], ["a"] = [2L, 1L] });
+
+        Assert.True(typed(new(left, equal)));
+        Assert.False(typed(new(left, different)));
+        Assert.True(dynamic(new Dictionary<string, object?> { ["left_labels"] = left, ["right_labels"] = equal }));
+        Assert.False(dynamic(new Dictionary<string, object?> { ["left_labels"] = left, ["right_labels"] = different }));
+    }
+
+    private sealed record ReadOnlyMapRow(IReadOnlyDictionary<string, long[]> LeftLabels, IReadOnlyDictionary<string, long[]> RightLabels);
+
+    private sealed class ReadOnlyMap<T>(Dictionary<string, T> entries) : IReadOnlyDictionary<string, T>
+    {
+        public int Count => entries.Count;
+        public IEnumerable<string> Keys => entries.Keys;
+        public IEnumerable<T> Values => entries.Values;
+        public T this[string key] => entries[key];
+        public bool ContainsKey(string key) => entries.ContainsKey(key);
+        public bool TryGetValue(string key, [System.Diagnostics.CodeAnalysis.MaybeNullWhen(false)] out T value) =>
+            entries.TryGetValue(key, out value);
+        public IEnumerator<KeyValuePair<string, T>> GetEnumerator() => entries.GetEnumerator();
+        IEnumerator IEnumerable.GetEnumerator() => GetEnumerator();
     }
 
     [Theory]

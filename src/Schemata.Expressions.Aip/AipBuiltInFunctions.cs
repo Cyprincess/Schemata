@@ -36,11 +36,20 @@ public static class AipBuiltInFunctions
 
     private static Expression BuildTimestamp(IReadOnlyList<Expression> args) {
         var value = GetStringArg("timestamp", args);
-        return Expression.Constant(DateTime.Parse(value, CultureInfo.InvariantCulture, DateTimeStyles.RoundtripKind));
+        if (!DateTime.TryParse(value, CultureInfo.InvariantCulture, DateTimeStyles.RoundtripKind, out var timestamp)) {
+            throw new ParseException($"Invalid AIP timestamp '{value}'.", default);
+        }
+
+        return Expression.Constant(timestamp);
     }
 
     private static Expression BuildDuration(IReadOnlyList<Expression> args) {
-        return Expression.Constant(ParseDuration(GetStringArg("duration", args)));
+        var value = GetStringArg("duration", args);
+        try {
+            return Expression.Constant(ParseDuration(value));
+        } catch (Exception ex) when (ex is FormatException or OverflowException) {
+            throw new ParseException($"Invalid AIP duration '{value}'.", default);
+        }
     }
 
     private static string GetStringArg(string name, IReadOnlyList<Expression> args) {
@@ -52,10 +61,12 @@ public static class AipBuiltInFunctions
     }
 
     private static TimeSpan ParseDuration(string source) {
+        if (source.Length == 0) throw new ParseException("AIP duration cannot be empty.", default);
+
         var total = TimeSpan.Zero;
         for (var i = 0; i < source.Length;) {
             var start = i;
-            while (i < source.Length && char.IsDigit(source[i])) {
+            while (i < source.Length && char.IsAsciiDigit(source[i])) {
                 i++;
             }
 

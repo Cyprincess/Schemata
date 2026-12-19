@@ -13,10 +13,10 @@ public class ServiceCollectionExtensionsShould
         services.AddAipExpressions(o => o.Filtering = FilteringMode.Residual);
         var provider = services.BuildServiceProvider();
 
-        var descriptor = provider.GetKeyedService<ExpressionLanguageDescriptor>(AipLanguage.Name);
+        var descriptor = provider.GetKeyedService<ExpressionLanguageDescriptor>(ExpressionLanguages.Aip);
 
         Assert.NotNull(descriptor);
-        Assert.Equal(AipLanguage.Name, descriptor.Language);
+        Assert.Equal(ExpressionLanguages.Aip, descriptor.Language);
         Assert.Equal(FilteringMode.Residual, descriptor.Filtering);
         Assert.False(descriptor.SupportsValues);
     }
@@ -27,7 +27,7 @@ public class ServiceCollectionExtensionsShould
         services.AddAipExpressions();
         var provider = services.BuildServiceProvider();
 
-        var descriptor = provider.GetKeyedService<ExpressionLanguageDescriptor>(AipLanguage.Name);
+        var descriptor = provider.GetKeyedService<ExpressionLanguageDescriptor>(ExpressionLanguages.Aip);
 
         Assert.NotNull(descriptor);
         Assert.Equal(FilteringMode.Default, descriptor.Filtering);
@@ -42,7 +42,7 @@ public class ServiceCollectionExtensionsShould
         });
         services.AddAipExpressions();
 
-        var descriptor = services.BuildServiceProvider().GetKeyedService<ExpressionLanguageDescriptor>(AipLanguage.Name);
+        var descriptor = services.BuildServiceProvider().GetKeyedService<ExpressionLanguageDescriptor>(ExpressionLanguages.Aip);
 
         Assert.NotNull(descriptor);
         Assert.Equal(FilteringMode.Residual, descriptor.Filtering);
@@ -55,7 +55,7 @@ public class ServiceCollectionExtensionsShould
         services.AddAipExpressions(o => o.Filtering = FilteringMode.Residual);
         services.AddAipExpressions(o => o.Filtering = FilteringMode.Strict);
 
-        var descriptor = services.BuildServiceProvider().GetKeyedService<ExpressionLanguageDescriptor>(AipLanguage.Name);
+        var descriptor = services.BuildServiceProvider().GetKeyedService<ExpressionLanguageDescriptor>(ExpressionLanguages.Aip);
 
         Assert.NotNull(descriptor);
         Assert.Equal(FilteringMode.Strict, descriptor.Filtering);
@@ -68,9 +68,9 @@ public class ServiceCollectionExtensionsShould
         services.AddAipExpressions();
         services.AddAipExpressions();
 
-        Assert.Single(services, d => d.ServiceType == typeof(IExpressionCompiler) && Equals(d.ServiceKey, AipLanguage.Name));
-        Assert.Single(services, d => d.ServiceType == typeof(IExpressionPushdownPlanner) && Equals(d.ServiceKey, AipLanguage.Name));
-        Assert.Single(services, d => d.ServiceType == typeof(IExpressionReferenceProvider) && Equals(d.ServiceKey, AipLanguage.Name));
-        Assert.Single(services, d => d.ServiceType == typeof(ExpressionLanguageDescriptor) && Equals(d.ServiceKey, AipLanguage.Name));
+        Assert.Single(services, d => d.ServiceType == typeof(IExpressionCompiler) && Equals(d.ServiceKey, ExpressionLanguages.Aip));
+        Assert.Single(services, d => d.ServiceType == typeof(IExpressionPushdownPlanner) && Equals(d.ServiceKey, ExpressionLanguages.Aip));
+        Assert.Single(services, d => d.ServiceType == typeof(IExpressionReferenceProvider) && Equals(d.ServiceKey, ExpressionLanguages.Aip));
+        Assert.Single(services, d => d.ServiceType == typeof(ExpressionLanguageDescriptor) && Equals(d.ServiceKey, ExpressionLanguages.Aip));
     }
 }

@@ -1,3 +1,7 @@
+#nullable enable
+using System.Collections.Immutable;
+using System.Runtime.InteropServices;
+
 namespace Schemata.Expressions.Cel.Expressions;
 
 /// <summary>
@@ -5,13 +9,21 @@ namespace Schemata.Expressions.Cel.Expressions;
 /// </summary>
 public sealed class CelConstant : CelNode
 {
-    /// <summary>
-    ///     Creates a literal value node.
-    /// </summary>
-    public CelConstant(object? value) { Value = value; }
+    private readonly object? _value;
 
     /// <summary>
-    ///     Gets the literal CLR value.
+    ///     Creates a literal value node. Explicitly supplied reference values keep their identity.
     /// </summary>
-    public object? Value { get; }
+    public CelConstant(object? value) { _value = value; }
+
+    private CelConstant(ImmutableArray<byte> bytes) { ParsedBytes = bytes; }
+
+    internal ImmutableArray<byte> ParsedBytes { get; }
+
+    internal static CelConstant FromBytes(byte[] ownedBytes) => new(ImmutableCollectionsMarshal.AsImmutableArray(ownedBytes));
+
+    /// <summary>
+    ///     Gets the literal CLR value. Parsed bytes are returned as an independent array.
+    /// </summary>
+    public object? Value => ParsedBytes.IsDefault ? _value : ParsedBytes.AsSpan().ToArray();
 }

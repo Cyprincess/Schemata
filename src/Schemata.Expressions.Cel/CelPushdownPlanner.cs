@@ -22,7 +22,7 @@ public sealed class CelPushdownPlanner : IExpressionPushdownPlanner
 {
     #region IExpressionPushdownPlanner Members
 
-    public string Language => CelLanguage.Name;
+    public string Language => ExpressionLanguages.Cel;
 
     public ExpressionPushdownPlan Plan(IExpressionTree tree, ExpressionCapabilities capabilities, Type elementType) {
         if (tree is not CelNode node) {
@@ -30,7 +30,7 @@ public sealed class CelPushdownPlanner : IExpressionPushdownPlanner
         }
 
         if (!capabilities.Logical) {
-            return IsPushable(node, capabilities) && !RequiresLocal(node, elementType)
+            return CanPush(node)
                 ? new(node, null)
                 : new ExpressionPushdownPlan(null, node);
         }
@@ -41,7 +41,7 @@ public sealed class CelPushdownPlanner : IExpressionPushdownPlanner
         var pushed   = new List<CelNode>();
         var residual = new List<CelNode>();
         foreach (var conjunct in conjuncts) {
-            (IsPushable(conjunct, capabilities) && !RequiresLocal(conjunct, elementType) ? pushed : residual).Add(conjunct);
+            (CanPush(conjunct) ? pushed : residual).Add(conjunct);
         }
 
         if (residual.Count == 0) {
@@ -53,6 +53,10 @@ public sealed class CelPushdownPlanner : IExpressionPushdownPlanner
         }
 
         return new(Rebuild(node, pushed, "\u0001P"), Rebuild(node, residual, "\u0001R"));
+
+        bool CanPush(CelNode candidate) => IsPushable(candidate, capabilities)
+            && !RequiresLocal(candidate, elementType)
+            && (capabilities.AcceptPredicate?.Invoke(candidate) ?? true);
     }
 
     #endregion

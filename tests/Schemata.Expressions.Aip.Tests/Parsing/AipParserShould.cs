@@ -1,3 +1,4 @@
+using Schemata.Expressions.Skeleton;
 using Xunit;
 
 namespace Schemata.Expressions.Aip.Tests.Parsing;
@@ -58,6 +59,10 @@ public class AipParserShould
     [InlineData("(a OR b) AND c", """[AND [OR "a" "b"] "c"]""", true)]
     [InlineData("a = 42", """[= "a" 42]""", false)]
     [InlineData("a = 3.14", """[= "a" 3.14]""", false)]
+    [InlineData(" (a = 42) \t\r\n", """[= "a" 42]""", false)]
+    [InlineData("a = 2.5e2", """[= "a" 250]""", false)]
+    [InlineData("a = 3E+2", """[= "a" 300]""", false)]
+    [InlineData("a = -25e-1", """[= "a" -2.5]""", false)]
     [InlineData("a = -0.5", """[= "a" -0.5]""", false)]
     [InlineData("a = 'foo'", """[= "a" "foo"]""", false)]
     [InlineData("a = foo", """[= "a" "foo"]""", false)]
@@ -92,5 +97,16 @@ public class AipParserShould
         Assert.NotNull(result);
         Assert.Equal(expectedToString, result.ToString());
         Assert.Equal(expectedConstant, result.IsConstant);
+    }
+
+    [Theory]
+    [InlineData("a = 1 ; ignored")]
+    [InlineData("a = 1 AND")]
+    [InlineData("a = 1 (b = 2")]
+    [InlineData("a = 1e")]
+    [InlineData("a = 1e+")]
+    public void Reject_Filter_With_Unconsumed_Input(string source) {
+        Assert.Null(AipParser.Filter.Parse(source));
+        Assert.Throws<ExpressionException>(() => new AipCompiler().Parse(source));
     }
 }

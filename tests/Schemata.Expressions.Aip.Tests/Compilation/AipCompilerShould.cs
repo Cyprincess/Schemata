@@ -10,6 +10,7 @@ using Xunit;
 
 namespace Schemata.Expressions.Aip.Tests.Compilation;
 
+[Trait("Layer", "Unit")]
 public class AipCompilerShould
 {
     private readonly AipCompiler _compiler = new();
@@ -121,6 +122,40 @@ public class AipCompilerShould
     public void Compile_NullDictionary_HasIsNonMatch() {
         var func = _compiler.Compile<Student, bool>(_compiler.Parse("metadata : 'owner'")).Compile();
         Assert.False(func(new() { Metadata = null }));
+    }
+
+    [Theory]
+    [InlineData("counts : 'owner'")]
+    [InlineData("counts.owner = 0")]
+    [InlineData("counts.owner : 0")]
+    public void Map_Presence_Distinguishes_Missing_Key_From_Present_Default(string source) {
+        var predicate = _compiler.Compile<FilterRow, bool>(_compiler.Parse(source)).Compile();
+
+        Assert.False(predicate(new()));
+        Assert.False(predicate(new() { Counts = new Dictionary<string, int>() }));
+        Assert.False(predicate(new() { Counts = new Dictionary<string, int> { ["viewer"] = 0 } }));
+        Assert.True(predicate(new() { Counts = new Dictionary<string, int> { ["owner"] = 0 } }));
+    }
+
+    [Theory]
+    [InlineData("counts.owner = 2147483648")]
+    [InlineData("counts.owner = 0.5")]
+    [InlineData("counts : null")]
+    [InlineData("unknown = 'unknown'")]
+    [InlineData("elapsed > '1e100s'")]
+    [InlineData("elapsed < 'NaNs'")]
+    [InlineData("elapsed < duration('999999999999999999999h')")]
+    [InlineData("at > timestamp('not a timestamp')")]
+    public void Comparison_Rejects_Invalid_Typed_Input_Before_Evaluation(string source) {
+        var error = Assert.Throws<ExpressionException>(() => _compiler.Compile<FilterRow, bool>(_compiler.Parse(source)));
+        Assert.IsType<ParseException>(error.InnerException);
+    }
+
+    private sealed class FilterRow
+    {
+        public IReadOnlyDictionary<string, int>? Counts { get; init; }
+        public TimeSpan Elapsed { get; init; }
+        public DateTime At { get; init; }
     }
 
     [Fact]
@@ -414,18 +449,20 @@ public class AipCompilerShould
 
     [Fact]
     public void Compile_MissingMapKey_And_OutOfRangeListIndex_Return_False_Without_Throwing() {
-        var mapMatch  = _compiler.Compile<Student, bool>(_compiler.Parse("metadata.missing = 'v'")).Compile();
-        var mapNull   = _compiler.Compile<Student, bool>(_compiler.Parse("metadata.missing = null")).Compile();
-        var listMatch = _compiler.Compile<Student, bool>(_compiler.Parse("tags.99 = 'a'")).Compile();
-        var listNull  = _compiler.Compile<Student, bool>(_compiler.Parse("tags.99 = null")).Compile();
+        var mapMatch   = _compiler.Compile<Student, bool>(_compiler.Parse("metadata.missing = 'v'")).Compile();
+        var mapNull    = _compiler.Compile<Student, bool>(_compiler.Parse("metadata.missing = null")).Compile();
+        var mapPresent = _compiler.Compile<Student, bool>(_compiler.Parse("metadata.empty = null")).Compile();
+        var listMatch  = _compiler.Compile<Student, bool>(_compiler.Parse("tags.99 = 'a'")).Compile();
+        var listNull   = _compiler.Compile<Student, bool>(_compiler.Parse("tags.99 = null")).Compile();
 
         var student = new Student {
-            Metadata = new() { ["present"] = "v" },
+            Metadata = new() { ["present"] = "v", ["empty"] = null! },
             Tags     = ["only"],
         };
 
         Assert.False(mapMatch(student));
-        Assert.True(mapNull(student));
+        Assert.False(mapNull(student));
+        Assert.True(mapPresent(student));
         Assert.False(listMatch(student));
         Assert.True(listNull(student));
     }

@@ -11,7 +11,7 @@ namespace Schemata.Expressions.Aip;
 ///     fingerprint walks every node kind and semantic field — comparators, member paths, sequence,
 ///     factor, and term ordering, function names and arguments, and literals with their quoted
 ///     flags — so two trees share a cache entry only when they are structurally identical,
-///     independent of the mutable <see cref="Filter.Source" /> annotation.
+///     independent of source positions and the init-only original text in <see cref="Filter.Source" />.
 /// </summary>
 internal static class AipTreeFingerprint
 {
