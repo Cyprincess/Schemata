@@ -93,7 +93,9 @@ curl http://localhost:5000/v1/students
 The first request returns HTTP 422 with `error.status` set to `INVALID_ARGUMENT`. Look for
 `ErrorInfo` with reason `VALIDATION_FAILED` and domain `schemata.validation`, and `BadRequest`
 with `field_violations` for `full_name` (`NOT_EMPTY`) and `age` (`INCLUSIVE_BETWEEN`). The second
-request returns HTTP 204. The list does not contain a row created by that dry run.
+request returns HTTP 200 with the preview detail and no `Location` header. The list does not contain
+a row created by that dry run. Omit `validate_only` to create the student and receive HTTP 201 with
+the resource's `Location`.
 
 For an existing row, repeat the update example from [Object mapping](object-mapping.md#verify).
 An `age`-only mask leaves `full_name` untouched; a mask that selects `full_name` rejects a null

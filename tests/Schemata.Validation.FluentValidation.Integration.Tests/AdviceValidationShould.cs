@@ -11,9 +11,8 @@ using Schemata.Validation.Skeleton.Advisors;
 using Xunit;
 using static Schemata.Abstractions.SchemataConstants;
 
-namespace Schemata.Resource.Tests;
+namespace Schemata.Validation.FluentValidation.Integration.Tests;
 
-[Trait("Category", "Integration")]
 public class AdviceValidationShould
 {
     [Fact]

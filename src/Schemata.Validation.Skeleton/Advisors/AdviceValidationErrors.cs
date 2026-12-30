@@ -21,7 +21,7 @@ public static class AdviceValidationErrors
 }
 
 /// <summary>
-///     Terminal validation advisor that blocks the pipeline when validation errors have been accumulated.
+///     Optional ordered checkpoint that blocks further advisors once validation errors have been accumulated.
 /// </summary>
 /// <typeparam name="T">The type being validated.</typeparam>
 /// <remarks>

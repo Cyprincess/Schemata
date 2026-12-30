@@ -23,24 +23,27 @@ requires the implementation to implement it. Both extensions are on `IServiceCol
 
 Different implementations may coexist for one request type. `TryAddEnumerable` deduplicates a
 service/implementation pair, so repeating the same registration does not change its lifetime.
-The helper also registers two scoped open-generic `IValidationAdvisor<>` implementations:
-`AdviceValidation<>` from the FluentValidation integration and `AdviceValidationErrors<>` from
-the skeleton. Registering those advisors makes them available to validation entry points; it
-does not select arbitrary requests for validation. The [guide](../guides/validation.md#register-the-validator)
-shows the service registration on a resource host.
+The helper also registers the scoped open-generic `IValidationAdvisor<>` collector
+`AdviceValidation<>` from the FluentValidation integration. Registering this advisor makes it
+available to validation entry points; it does not select arbitrary requests for validation. The
+[guide](../guides/validation.md#register-the-validator) shows the service registration on a
+resource host.
 
 ## Advisor behavior
 
 `IValidationAdvisor<T>` receives the operation, the request and a mutable list of
 `ErrorFieldViolation`. `ValidationHelper.ValidateAsync` creates a fresh list and runs the advisors
-in ascending `Order`. A `Block` becomes `ValidationException`; `Handle` stops the chain without
-throwing and the caller can continue.
+in ascending `Order`. A `Block` or a nonempty list on ordinary completion becomes
+`ValidationException`. `Handle` takes ownership of the result and ends validation without an
+automatic exception. Standalone `IValidationAdvisor<T>` collectors can reject the selected
+request even when FluentValidation or the terminal advisor is not registered.
 
 1. `AdviceValidation<T>` (100,000,000) resolves all `IValidator<T>` instances. It invokes each
    with a `ValidationContext<T>` containing the operation under `nameof(Operations)` in
    `RootContextData`, and appends the resulting failures.
-2. `AdviceValidationErrors<T>` (110,000,000) blocks when the list has entries, giving consumers
-   a single exception with `BadRequest` details.
+2. `AdviceValidationErrors<T>` (110,000,000) is an optional early-stop checkpoint that blocks
+   the advisor chain once violations exist. Even without it, `ValidationHelper` rejects a
+   non-empty violation list unless an advisor explicitly returns `Handle`.
 
 FluentValidation's property name becomes `Field` after applying `Underscore()`. Its error code
 becomes `Reason` after removing a trailing `Validator` suffix and applying `Underscore()` and
@@ -54,9 +57,8 @@ not check the length, allowed characters or semantic stability of application-su
 closed request, command or query. `AddStreamValidation<TRequest, TItem>(Operations operation)`
 selects validation before a stream handler starts, in each enumeration's execution scope.
 These methods come from `Schemata.Validation.Skeleton` and register a keyed advisor at
-`RequestPipelineStages.Validation` and the terminal field-violation advisor. Both pass the
-supplied operation to the advisor chain. A validation failure during stream admission disposes
-the execution scope before propagating.
+`RequestPipelineStages.Validation`. Both pass the supplied operation to the advisor chain. A
+validation failure during stream admission disposes the execution scope before propagating.
 
 Resource Create and Update install separate, unkeyed advisors that validate their inner request
 DTOs. Adding keyed validation to a resource **envelope** adds another stage; it does not replace
@@ -78,23 +80,21 @@ stages, before idempotency and entity mapping. `WithoutCreateValidation()` and
 `WithoutUpdateValidation()` omit the respective request stage at registration time. The
 repository's add or update advisors can still validate the mapped entity separately, including
 on direct repository calls. `MutationOptions.IgnoreValidation` applies to a repository call,
-not to resource request validation.
+not to resource request validation. Both request DTO and repository entity validation use
+`ValidationHelper`; their advisors run against their own type and operation.
 
-When a resource DTO implements `IValidation` with `ValidateOnly = true`, the default handler
-runs the applicable live target, permission, freshness and mask checks and invokes the sorted
-repository add or update advisors without staging a mutation. The create branch includes
-canonical-name derivation and uniqueness checks. Update with `AllowMissing` uses the create
-path when the target is absent. Successful validation marks an identified dispatch as not
-written and returns before mutation staging, transaction creation, commit or commit callbacks.
+When the write DTO implements `IValidation`, `validate_only: true` selects the default handler's
+preview path. The request traverses the applicable authorization, request validation, target,
+freshness and mask checks. The selected `IResourceMutation<TEntity>.ValidateAsync` checks the
+mapped candidate using Create or Update intent; an authorized `allow_missing` create uses Create
+intent. The default mutation owner runs the installed repository add or update advisors, including
+entity validation when registered. Owners that replace it should share their read-only rejection
+checks with the live path. Write-time constraints, commit races and write-only callbacks remain
+live-path concerns.
 
-[AIP-163](https://google.aip.dev/163) treats dry runs as an optional method capability, requires
-live permission and validation checks, and calls for the live response where feasible.
-
-| Requirement | HTTP | gRPC |
-| --- | --- | --- |
-| Advertise `validate_only` on mutating requests that support dry runs | **Application responsibility**: the application opts in through the request DTO. | **Application responsibility**: the mapped request DTO supplies the field. |
-| Run live permission and validation checks without committing | **Partial**: runs the installed access, payload, entity and repository-advisor checks; cannot observe failures specific to a write or commit. | **Partial**: shares the same dispatch and mutation boundary. |
-| Preserve the live response on success | **Partial**: returns HTTP 204 without the live mutation's resource body. | **Partial**: returns a default detail message rather than the persisted projection. |
+See the [AIP-163 comparison](resource/aip-interactions.md#create-update-and-delete) and the
+[Create](resource/create-pipeline.md) and [Update](resource/update-pipeline.md) pipelines for
+preview detail and no-detail outcomes.
 
 Validation rejection appears as HTTP 422 / `INVALID_ARGUMENT`, or as gRPC `INVALID_ARGUMENT`
 with `google.rpc.BadRequest` in the rich status. See [Error model](core/error-model.md) for wire
@@ -103,7 +103,7 @@ shape, localization and AIP-193 differences.
 ## Extension points
 
 - Register `IValidationAdvisor<T>` independently of FluentValidation. Use `TryAddEnumerable`
-  and choose an `Order` below 110,000,000 to add violations before the default blocker.
+  and choose an `Order` (below 110,000,000 if registering `AdviceValidationErrors<T>` as an early blocker).
 - Register additional `IValidator<T>` implementations when they contribute independent rules.
   The collector runs each implementation once per validation pass.
 
@@ -111,8 +111,9 @@ shape, localization and AIP-193 differences.
 
 - Validation only runs at selected entry points. A deferred job, direct handler call or custom
   transport must reach a validation entry point before its registered validators can run.
-- A dry run skips database mutation, not custom advisor code. Keep validation advisors free of
-  externally visible side effects, and treat database write-time checks as potentially decisive.
+- The default preview path performs no writes or commit callbacks. Keep custom validation advisors
+  and owner validation free of external side effects. A replacement handler or advisor that
+  handles a request before the default preview branch owns its outcome.
 
 ## See also
 

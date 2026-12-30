@@ -80,4 +80,4 @@ commit advisors. See [Repository caching](../repository/caching.md) for the evic
 
 - [Advice runtime](../advice/runtime.md) describes the generated entry points and runner family.
 - [Advice generator](../advice/generator.md) describes generated overloads and arities.
-- [Validation](../validation.md) shows a collector followed by an advisor that blocks on violations.
+- [Validation](../validation.md) shows collector advisors whose accumulated field violations cause `ValidationHelper` to reject unless handled.

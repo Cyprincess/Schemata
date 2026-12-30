@@ -190,5 +190,7 @@
     <Project Path="tests/Schemata.Transport.Http.Integration.Tests/Schemata.Transport.Http.Integration.Tests.csproj" />
     <Project Path="tests/Schemata.Transport.Http.Tests/Schemata.Transport.Http.Tests.csproj" />
     <Project Path="tests/Schemata.Transport.RabbitMq.Tests/Schemata.Transport.RabbitMq.Tests.csproj" />
+    <Project Path="tests/Schemata.Validation.FluentValidation.Integration.Tests/Schemata.Validation.FluentValidation.Integration.Tests.csproj" />
+    <Project Path="tests/Schemata.Validation.Skeleton.Integration.Tests/Schemata.Validation.Skeleton.Integration.Tests.csproj" />
   </Folder>
 </Solution>

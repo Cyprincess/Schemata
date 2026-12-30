@@ -1,0 +1,7 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <ItemGroup>
+    <PackageReference Include="Microsoft.Extensions.DependencyInjection" />
+    <PackageReference Include="Moq" />
+    <ProjectReference Include="..\..\src\Schemata.Validation.Skeleton\Schemata.Validation.Skeleton.csproj" />
+  </ItemGroup>
+</Project>

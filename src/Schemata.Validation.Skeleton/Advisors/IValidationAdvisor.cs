@@ -12,7 +12,8 @@ namespace Schemata.Validation.Skeleton.Advisors;
 /// <remarks>
 ///     Implementations receive the CRUD <see cref="Operations" /> kind, the entity being validated,
 ///     and a mutable list of <see cref="ErrorFieldViolation" /> to populate with validation errors.
-///     Multiple advisors run in <see cref="Schemata.Abstractions.IFeature.Order" /> sequence. The final advisor
-///     (typically <see cref="AdviceValidationErrors{T}" />) blocks the pipeline if errors were accumulated.
+///     Advisors run in order. Return <see cref="AdviseResult.Continue" /> to let later advisors collect
+///     violations. The validation boundary rejects accumulated violations unless an advisor explicitly
+///     ends validation with <see cref="AdviseResult.Handle" />.
 /// </remarks>
 public interface IValidationAdvisor<in T> : IAdvisor<Operations, T, IList<ErrorFieldViolation>>;
