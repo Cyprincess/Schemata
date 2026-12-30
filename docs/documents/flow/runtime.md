@@ -96,8 +96,9 @@ their commands directly in a fresh scope, without creating a framework principal
 | ------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `StartAsync`       | Adds a `SchemataProcess` through the repository before binding sources or calling `engine.StartAsync`, runs advisors, persists the snapshot, and returns the process row. |
 | `CompleteAsync`    | Loads tokens, calls `engine.AdvanceAsync`, runs advisors, persists, and returns the snapshot.                                                                                           |
-| `CorrelateAsync`   | Resolves the `Message` definition by name, picks the target token (the supplied `token` argument, or `engine.FindTriggerTargetsAsync` when omitted), calls `engine.TriggerAsync` for that token, runs advisors, persists, and returns the snapshot.     |
-| `ThrowSignalAsync` | Snapshots every persisted process that has a waiting token and declares the signal, then delivers to each in its own scope and unit of work, bounded by `SchemataFlowOptions.SignalBroadcastConcurrency`. Returns one `SignalDeliveryResult` per candidate, ordered by canonical name; a failing target rolls back only itself and the broadcast continues. |
+| `CorrelateAsync`   | Finds live catches for the message name on the supplied token or across the process if omitted. Requires one match, passes it to the engine, runs advisors, persists, and returns the snapshot. |
+| `RunEventAsync` | Fires the selected catch on one live token. An addressed signal can fire multiple matching branches of the same BPMN parallel event-based gateway in one turn. |
+| `ThrowSignalAsync` | Finds candidate processes with waiting tokens or active hosts, including inline catches, boundaries and event-subprocess starts. The engine checks live catch eligibility in each candidate's own scope and unit of work, bounded by `SchemataFlowOptions.SignalBroadcastConcurrency`. Returns one `SignalDeliveryResult` per candidate, ordered by canonical name; a failing target rolls back only itself and the broadcast continues. |
 | `TerminateAsync`   | Marks every live token `Cancelled`, sets the process state to `Terminated`, runs advisors, persists, and notifies observers.                                                            |
 | `CancelTokenAsync` | Cancels one token, sets the process state to `Cancelled` only when every token is terminal, runs advisors, and persists.                                                                |
 
@@ -133,8 +134,24 @@ Every state-changing method follows the same pattern:
    All five repositories are joined to one unit of work inside `ProcessPersistence.ExecuteAsync`, so
    the writes commit or roll back together.
 
+For local, RabbitMQ, and matched subscription delivery, the receiver selects a live catch in the
+process's pinned definition before binding the payload. The selected message or signal declaration
+supplies its `PayloadType`, including when it is inline or nested. The same event name can use
+different payload types across versions or catches. Raw JSON and literal strings retain their
+distinct meanings. A literal string or typed object must be compatible with the selected declaration.
+
+A signal broadcast resolves each candidate against that candidate's definition. For broadcast and
+matched subscription delivery, Flow binds the payload for all selected catches of a process before
+executing any of them. If one token advances, the same delivery can reach only originally selected
+catches that are still live; catches exposed by that advancement wait for a later delivery.
+The ordered broadcast reply records a separate status and definition identity for each process.
+A failed target retains the projected public domain error when available; unexpected failures
+expose a generic error. A failure does not replace the results of other processes.
+
 After persistence commits, `ProcessLifecycleNotifier` publishes the lifecycle notifications
-described below. A failing engine call publishes `NotifyFailedAsync` and rethrows.
+described below. An addressed operation reports refusal of its own catch through
+`FlowTriggerConditionNotMetException`, including on a RabbitMQ reply. A refusal propagated by a
+nested operation is an execution failure of the enclosing operation and notifies its failure observers.
 
 `UpdatedBy` is resolved from the `ClaimsPrincipal`: the subject claim becomes `users/{sub}`, falling
 back to `Identity.Name`.
@@ -150,7 +167,7 @@ using Schemata.Abstractions.Resource;
 [Table("SchemataProcesses")]
 [CanonicalName("processes/{process}")]
 [PrimaryKey(nameof(Uid))]
-[Index(nameof(DefinitionName), nameof(IdempotencyKey), IsUnique = true)]
+[Index(nameof(DefinitionName), nameof(IdempotencyKey))]
 public class SchemataProcess : IIdentifier, ICanonicalName, IConcurrency, IDescriptive,
                                 ISoftDelete, ITimestamp, IStateful, IAnnotatable
 {
@@ -168,9 +185,9 @@ It implements `ISoftDelete`, so the default query filter hides tombstoned instan
 `QueryOptions(IgnoreSoftDelete: true)` on the query. `IConcurrency` carries the optimistic
 `Timestamp`. The aggregate state on `SchemataProcess.State` is computed by
 `TokenAggregator.ApplyAndAggregate`; per-token state lives on `SchemataProcessToken.StateName`,
-`SchemataProcessToken.WaitingAtName`, and `SchemataProcessToken.State`. Start idempotency is enforced
-by the unique `(DefinitionName, IdempotencyKey)` index: a duplicate live key surfaces as
-`AlreadyExistsException`, and when the process reaches a terminal state the key moves into
+`SchemataProcessToken.WaitingAtName`, and `SchemataProcessToken.State`. The start transaction
+looks up live keys through the ordinary `(DefinitionName, IdempotencyKey)` index. A matching live
+key returns `AlreadyExistsException`. When the process reaches a terminal state the key moves into
 `Annotations["schemata/flow/idempotency-key"]` so the same key can start again.
 
 ## SchemataProcessToken entity
@@ -228,20 +245,25 @@ or cancel continuation after the compensation outcome is known.
 using System.ComponentModel.DataAnnotations.Schema;
 using Schemata.Abstractions.Entities;
 using Schemata.Abstractions.Resource;
+using Schemata.Flow.Skeleton.Entities;
 using Schemata.Flow.Skeleton.Models;
 
 [Table("SchemataProcessTransitions")]
 [CanonicalName("processes/{process}/transitions/{transition}")]
 [PrimaryKey(nameof(Uid))]
-public class SchemataProcessTransition : IIdentifier, ICanonicalName, IConcurrency,
-                                          ITransition, ITimestamp
+public class SchemataProcessTransition : IIdentifier, ICanonicalName, IConcurrency, ITimestamp
 {
-    public virtual string? Process   { get; set; }  // owning process leaf id
-    public virtual string? Token     { get; set; }  // token canonical name (one row per state change)
+    [ResourceReference(typeof(SchemataProcess))]
+    public virtual string? Process   { get; set; }  // owning process canonical name
+
+    [ResourceReference(typeof(SchemataProcessToken))]
+    public virtual string? Token     { get; set; }  // token canonical name
     public virtual TransitionKind Kind { get; set; }  // Move / Cancel / Fail / Fork / Join / Spawn / Compensate
     public virtual string? Previous  { get; set; }  // state before
     public virtual string? Posterior { get; set; }  // state after
-    // ITransition: Event (trigger name), Note, UpdatedBy
+    public virtual string Event      { get; set; }  // trigger name
+    public virtual string? Note      { get; set; }
+    public virtual string? UpdatedBy { get; set; }
 }
 ```
 
@@ -309,21 +331,58 @@ Implementation: `src/Schemata.Flow.Foundation/FlowPersistenceScope.cs`,
 `ProcessSnapshot.CompensationBindings` carries scope owner, activity, and registration order.
 Persistence reconciles that multiset within the process: unchanged rows retain `Uid`, `Name`, and
 canonical name without writes; additions use consumer naming advisors and removals are deleted.
-Terminal processes and empty snapshots clear bindings in the same joined transaction. No new
-logical-key uniqueness constraint or migration path is introduced. Reload supplies the durable
+Terminal processes and empty snapshots clear bindings in the same joined transaction.
+Reload supplies the durable
 bindings through `FlowExecutionContext.LoadedCompensationBindings`; missing handlers fail explicitly.
+
+### External effect recording and unknown-outcome boundaries
+
+`FlowTaskInvocation` derives a deterministic `RequestId` from the token canonical name and persisted
+`Bookkeeping` sequence counter and forwards it on `FlowTaskContext.RequestId` whether or not an
+`IFlowEffectRecorder` is installed. When `RepositoryFlowEffectRecorder<TEffectIntent>` is registered,
+its repository must allow independent writes while the outer Flow unit of work is open. The recorder
+uses a separate repository scope and independently committed transactions, not savepoints of the
+Flow transaction. On SQLite, put the effect ledger in a separate database file if Flow and the
+ledger must write concurrently; another connection to the same file still shares its single-writer
+limit.
+
+- **Pre-execution claim (`Recorded`):** `RecordIntentAsync` commits a unique durable claim in an
+  independent serializable transaction before the task body runs. A previously `Completed` claim
+  skips the body; a previously `Recorded` or `OutcomeUnknown` claim throws
+  `FlowEffectOutcomeUnknownException` without invoking the body again.
+- **Required completion (`Completed`):** After the task body returns normally, `RecordCompletionAsync`
+  writes `Completed` independently before the outer Flow transition commits.
+- **Post-disposal unknown settlement (`OutcomeUnknown`):** When the task body throws
+  `FlowEffectOutcomeUnknownException`, `FlowTaskInvocation` records the `RequestId` in
+  `FlowPersistenceScope.EffectWrites` (`FlowEffectWriteSet`, shared with called subprocesses running
+  in the same unit of work) and rethrows unchanged. `ProcessPersistence.ExecuteAsync` rolls back
+  explicitly only for join or work failures prior to `CommitAsync`, never after `CommitAsync` has
+  been entered, disposes the unit of work, and then settles each recorded `OutcomeUnknown` request
+  identifier in occurrence order using a cleanup token unaffected by cancellation of the original
+  request. A single error retains its original type and stack trace; multiple primary, rollback,
+  disposal, and settlement errors surface together in occurrence order via `AggregateException`.
+  Failure notifications in `FlowHandlerSupport` do not mask those errors. Direct engine invocations
+  without an enclosing persistence scope settle `OutcomeUnknown` immediately in the current call.
+
+Effect recording provides durable pre-execution claiming, replay fencing, and explicit unknown-outcome
+visibility; it does not scan and resend effects and does not promise externally observable
+exactly-once execution when a remote receiver or crash leaves an outcome indeterminate.
 
 ## Source advisors
 
 `SchemataProcessSource` rows bind a process, or an individual token, to an application source
 entity. A row with `Token = null` is a process-level binding; a row naming a token scopes the
-binding to that branch. The `(Process, Token, Name)` index is unique, so a binding name identifies
-one declaration within its scope. `UseFlow()` registers the default source advisor
+binding to that branch. Flow matches each binding by `(Process, Token, Name)` within its unit of
+work. `UseFlow()` registers the default source advisor
 `AdviceSourceProjection<TSource>` as a scoped `IFlowSourceAdvisor<TSource>` through
 `TryAddEnumerable` in `SchemataFlowFeature`; it runs with `Order = 0`, and additional
 `IFlowSourceAdvisor<TSource>` implementations stack alongside it. `FlowRunner` drives the pipeline
 once per distinct token per snapshot: projection is a function of state, not of individual
 transition events.
+
+`FlowTaskContext.SourceAsync` checks the current token, then its ancestors, then the process.
+It resolves ancestors through `FlowExecutionContext.FindTokenAsync` and stops at a different
+process. Following a spawner without that lookup fails with `FAILED_PRECONDITION`.
 
 ### Declaring source bindings
 
@@ -429,11 +488,20 @@ Applied binding refreshes retain their exact process/token/name/Uid authority in
 scope, allowing successive signal targets to observe the operation's own rotated stamp. Initial external
 binding validation and native source compare-and-swap remain active.
 
-`FlowEventCatchHandler` resolves its subscription read repository and mutation from the active
-`FlowExecutionContext.Services` for each arm operation, joining that operation's explicit unit of work.
-One scoped public runner can therefore arm subscriptions across sequential completed operations.
-Flow.Event lifecycle publication requires the installed Event producer; an in-process host selects
-`schema.UseEvent().UseProducer(producer => producer.UseInProcess())` alongside its consumer.
+`FlowEventCatchHandler` resolves its subscription source, read repository, and mutation from the
+active `FlowExecutionContext.Services` only when a transition enters or leaves a message or signal
+catch, joining that operation's explicit unit of work. One scoped public runner can therefore arm
+subscriptions across sequential completed operations. Flow.Event lifecycle publication requires the
+installed Event producer; an in-process host selects
+`schema.UseEvent().UseProducer(producer => producer.UseInProcess())` and opts its consumer scope
+into `MatchDynamic(FlowConstants.EventSubscriptions.Kind)`. See [Flow event integration](event.md) for
+subscription veto and wait outcomes. Trigger probes locate live catches without running guards. Both
+engines evaluate the selected catch and its immediate exclusive decisions with the bound payload
+before running tasks. Direct signal broadcast and matched event delivery report `ConditionNotMet`
+when those guards refuse and no token advances. The same wait and subscriptions remain active, and
+other recipients can still advance. A stale subscription reports `NoLongerWaiting`; invalid payloads
+and execution errors report `Failed` and preserve failure handling. A timer occurrence whose guard
+refuses settles without recording a Flow transition or rearming the wait.
 
 The final stamp exists at the provider's write boundary: LinqToDB refreshes it when the statement
 executes, and EF Core rotates it at unit-of-work commit. Save preparations project that final stamp
@@ -613,8 +681,8 @@ before calling in.
 
 - `ProcessRegistry` is materialized synchronously during singleton construction, which runs each
   `ProcessDefinition` constructor. Keep those constructors cheap.
-- `ThrowSignalAsync` enumerates persisted instances with `WaitingAtName != null` to find signal
-  matches. For large deployments, index `WaitingAtName`.
+- `ThrowSignalAsync` scans persisted tokens with `WaitingAtName != null` or state `Active` to find
+  signal candidates. For large deployments, index the token fields used by that scan.
 - A broadcast has no cross-target atomicity and no built-in retry: each target commits on its own, so
   a partially delivered broadcast is a normal outcome. Read the returned results and decide there
   whether to redeliver. On a single-writer store such as SQLite, set `SignalBroadcastConcurrency` to

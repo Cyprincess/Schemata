@@ -4,11 +4,11 @@ using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
 using Schemata.Core;
 using Schemata.Core.Features;
+using Schemata.Flow.Foundation;
 using Schemata.Flow.Foundation.Features;
 using Schemata.Flow.Scheduling.Handlers;
 using Schemata.Flow.Scheduling.Runtime;
 using Schemata.Flow.Skeleton.Runtime;
-using Schemata.Scheduling.Foundation.Features;
 using Schemata.Scheduling.Skeleton.Entities;
 
 namespace Schemata.Flow.Scheduling.Features;
@@ -17,7 +17,6 @@ namespace Schemata.Flow.Scheduling.Features;
 /// <typeparam name="TJob">The persisted job entity type registered by the host.</typeparam>
 /// <typeparam name="TExecution">The persisted execution entity type registered by the host.</typeparam>
 [DependsOn<SchemataFlowFeature>]
-[DependsOn<SchemataSchedulingFeature>]
 public sealed class SchemataFlowSchedulingFeature<TJob, TExecution> : FeatureBase
     where TJob : SchemataJob, new()
     where TExecution : SchemataJobExecution, new()
@@ -36,6 +35,7 @@ public sealed class SchemataFlowSchedulingFeature<TJob, TExecution> : FeatureBas
     ) {
         FlowSchedulingLocalization.EnsureRegistered();
         services.TryAddEnumerable(ServiceDescriptor.Scoped<IFlowCatchHandler, FlowTimerCatchHandler<TJob, TExecution>>());
+        services.TryAddScoped<IFlowRunTimerValidator, FlowTimerRegistration<TJob>>();
         services.AddScheduledJob<FlowTimerJob<TJob>>();
     }
 }

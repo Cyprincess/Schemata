@@ -1,0 +1,40 @@
+<Project Sdk="Microsoft.NET.Sdk.Web">
+  <PropertyGroup>
+    <GenerateProgramFile>false</GenerateProgramFile>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Microsoft.AspNetCore.Mvc.Testing" />
+    <PackageReference Include="Microsoft.EntityFrameworkCore.Sqlite" />
+    <PackageReference Include="Moq" />
+    <PackageReference Include="SQLitePCLRaw.bundle_e_sqlite3" />
+    <PackageReference Include="Grpc.Net.Client" />
+    <PackageReference Include="protobuf-net.Grpc" />
+    <Compile Include="..\Shared\FlowTransport\Program.cs;
+                      ..\Shared\FlowTransport\FlowWebAppFactory.cs;
+                      ..\Shared\FlowTransport\ParticipantWebAppFactory.cs;
+                      ..\Shared\FlowTransport\ParticipantAuthentication.cs;
+                      ..\Shared\FlowTransport\FlowLinkSeed.cs;
+                      ..\Shared\FlowTransport\PackagedFlowEntities.cs;
+                      ..\Shared\FlowTransport\FlowTransportDefinitions.cs;
+                      ..\Shared\FlowTransport\GlobalUsings.cs;
+                      ..\Shared\FlowTransport\TestDbContext.cs;
+                      ..\Shared\FlowVersionDefinitions.cs;
+                      ..\Shared\BrokerWebAppFactory.cs;
+                      ..\Schemata.Dispatch.RabbitMq.Integration.Tests\Fixtures\BrokerPair.cs;
+                      ..\Shared\FlowTestCreation.cs;
+                      ..\Schemata.Resource.Grpc.Integration.Tests\Fixtures\ResourceTestClients.cs"
+             Link="Fixtures\%(Filename)%(Extension)" />
+    <ProjectReference Include="..\..\src\Schemata.Caching.Memory\Schemata.Caching.Memory.csproj" />
+    <ProjectReference Include="..\..\src\Schemata.Dispatch.RabbitMq\Schemata.Dispatch.RabbitMq.csproj" />
+    <ProjectReference Include="..\..\src\Schemata.Entity.EntityFrameworkCore\Schemata.Entity.EntityFrameworkCore.csproj" />
+    <ProjectReference Include="..\..\src\Schemata.Expressions.Aip\Schemata.Expressions.Aip.csproj" />
+    <ProjectReference Include="..\..\src\Schemata.Expressions.Order\Schemata.Expressions.Order.csproj" />
+    <ProjectReference Include="..\..\src\Schemata.Flow.Bpmn\Schemata.Flow.Bpmn.csproj" />
+    <ProjectReference Include="..\..\src\Schemata.Flow.StateMachine\Schemata.Flow.StateMachine.csproj" />
+    <ProjectReference Include="..\..\src\Schemata.Mapping.Mapster\Schemata.Mapping.Mapster.csproj" />
+    <ProjectReference Include="..\..\src\Schemata.Security.Foundation\Schemata.Security.Foundation.csproj" />
+    <ProjectReference Include="..\..\src\Schemata.Flow.Grpc\Schemata.Flow.Grpc.csproj" />
+    <ProjectReference Include="..\..\src\Schemata.Transport.Http\Schemata.Transport.Http.csproj" />
+  </ItemGroup>
+</Project>

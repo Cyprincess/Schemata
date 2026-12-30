@@ -1,0 +1,14 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <ItemGroup>
+    <PackageReference Include="Microsoft.Extensions.DependencyInjection" />
+    <PackageReference Include="Moq" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <Compile Include="..\Shared\FlowTestCreation.cs" Link="FlowTestCreation.cs" />
+    <Compile Include="..\Schemata.Flow.Skeleton.Tests\TriggerDefinitionFixtures.cs" Link="TriggerDefinitionFixtures.cs" />
+    <ProjectReference Include="..\..\src\Schemata.Flow.StateMachine\Schemata.Flow.StateMachine.csproj" />
+  </ItemGroup>
+
+</Project>

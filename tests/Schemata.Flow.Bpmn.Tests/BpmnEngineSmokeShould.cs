@@ -60,10 +60,8 @@ public class BpmnEngineSmokeShould
         Assert.Equal(FlowResources.BPMN_CALL_ACTIVITY_REQUIRES_SERVICES, ex.Details?.OfType<ErrorInfoDetail>().FirstOrDefault()?.Reason);
     }
 
-    // Contract pinned here: BpmnValidator owns syntactic well-formedness and accepts this fork shape, while the
-    // engine owns runtime semantics and rejects execution-unsupported shapes. Moving checks between them must update this test on purpose.
     [Fact]
-    public void BpmnValidator_AllowsParallelGateway_DeferringExecutionRejectionToEngine() {
+    public async Task Single_Outgoing_Parallel_Gateway_Validates_And_Reaches_End() {
         var start    = new FlowEvent { Name = "start", Position = EventPosition.Start };
         var gateway  = new ParallelGateway { Name = "fork" };
         var endEvent = new FlowEvent { Name = "end", Position = EventPosition.End };
@@ -77,8 +75,12 @@ public class BpmnEngineSmokeShould
             },
         };
 
-        var ex = Record.Exception(() => BpmnValidator.Validate(definition));
-        Assert.Null(ex);
+        BpmnValidator.Validate(definition);
+        var result = await new BpmnEngine().StartAsync(definition, NewProcess(definition.Name));
+
+        Assert.Equal("Completed", result.Process.State);
+        Assert.Equal("end", Assert.Single(result.Tokens).StateName);
+        Assert.Equal("fork", Assert.Single(result.Transitions, row => row.Kind == TransitionKind.Fork).Posterior);
     }
 
     private static ProcessDefinition LinearDefinition() {
@@ -99,7 +101,7 @@ public class BpmnEngineSmokeShould
     private static ProcessDefinition WithCallActivity() {
         var start    = new FlowEvent { Name = "start", Position = EventPosition.Start };
         var task     = new NoneTask { Name = "task" };
-        var call     = new CallActivity { Name = "call" };
+        var call     = new CallActivity { Name = "call", CalledElement = "called" };
         var endEvent = new FlowEvent { Name = "end", Position = EventPosition.End };
 
         return new() {

@@ -73,8 +73,10 @@ public sealed class BpmnEngine<TProcess, TToken, TTransition> : IFlowRuntime<TPr
         return await CompleteScopesAsync(definition, await StartCoreAsync(definition, process, context, ct), context, ct);
     }
 
-    public async ValueTask<ProcessSnapshot> TriggerAsync(ProcessDefinition definition, TProcess process, IReadOnlyList<TToken> tokens, FlowExecutionContext context, IEventDefinition trigger, object? payload, string? tokenName = null, CancellationToken ct = default) {
-        return await CompleteScopesAsync(definition, await TriggerCoreAsync(definition, process, tokens.ToList<SchemataProcessToken>(), context, trigger, payload, tokenName, ct), context, ct);
+    public async ValueTask<ProcessSnapshot> TriggerAsync(ProcessDefinition definition, TProcess process, IReadOnlyList<TToken> tokens,
+        FlowExecutionContext context, IEventDefinition trigger, IReadOnlyList<(FlowTriggerTarget Target, object? Payload)> deliveries, CancellationToken ct = default) {
+        var snapshot = await TriggerCoreAsync(definition, process, tokens.ToList<SchemataProcessToken>(), context, trigger, deliveries, ct);
+        return await CompleteScopesAsync(definition, snapshot, context, ct);
     }
 
     public async ValueTask<ProcessSnapshot> AdvanceAsync(ProcessDefinition definition, TProcess process, IReadOnlyList<TToken> tokens, FlowExecutionContext context, string? tokenName = null, CancellationToken ct = default) {
@@ -158,162 +160,102 @@ public sealed class BpmnEngine<TProcess, TToken, TTransition> : IFlowRuntime<TPr
     }
 
     private async ValueTask<ProcessSnapshot> TriggerCoreAsync(
-        ProcessDefinition                   definition,
-        SchemataProcess                     process,
-        List<SchemataProcessToken> tokens,
-        FlowExecutionContext                context,
-        IEventDefinition                    trigger,
-        object?                             payload,
-        string?                             tokenName = null,
-        CancellationToken                   ct        = default
+        ProcessDefinition                 definition,
+        SchemataProcess                   process,
+        List<SchemataProcessToken>        working,
+        FlowExecutionContext              context,
+        IEventDefinition                  trigger,
+        IReadOnlyList<(FlowTriggerTarget Target, object? Payload)> deliveries,
+        CancellationToken                ct
     ) {
-        ArgumentNullException.ThrowIfNull(trigger);
+        ct.ThrowIfCancellationRequested();
+        if (deliveries.Count == 0) {
+            throw InvalidTrigger(trigger.Name, process.State);
+        }
 
-        LoadCompensationBindings(context);
-
-        var token   = ResolveAddressedToken(process, tokens, tokenName);
-        var working = tokens;
-
-        if (string.IsNullOrEmpty(token.WaitingAtName)) {
-            var current = definition.FindElementByName(token.StateName);
-            if (current is Activity hostActivity) {
-                var boundary = FindMatchingBoundary(definition, hostActivity, trigger);
-                if (boundary is not null) {
-                    return await FireBoundaryAsync(definition, process, token, working, hostActivity, boundary, trigger, payload, context, ct);
+        var (selected, payload) = deliveries[0];
+        var token = ResolveAddressedToken(process, working, selected.TokenName);
+        var elements = definition.ByName;
+        var waiting = token.WaitingAtName is { } wait ? elements.GetValueOrDefault(wait) : null;
+        var caught = GetSelectedCatch(selected);
+        if (waiting is EventBasedGateway { Parallel: true } parallel && caught.Position == EventPosition.IntermediateCatch) {
+            var catches = new FlowEvent[deliveries.Count];
+            var eligible = new HashSet<FlowEvent>(ReferenceEqualityComparer.Instance);
+            foreach (var flow in definition.Outgoing(parallel)) {
+                if (flow.Target is FlowEvent { Position: EventPosition.IntermediateCatch } candidate) {
+                    eligible.Add(candidate);
                 }
             }
 
-            var eventSubProcess = await FireEventSubProcessAsync(definition, process, token, working, trigger, payload, context, ct);
-            if (eventSubProcess is not null) {
-                return eventSubProcess;
+            for (var i = 0; i < catches.Length; i++) {
+                var target = deliveries[i].Target;
+                var candidate = i == 0 ? caught : GetSelectedCatch(target);
+                if (target.TokenName != selected.TokenName || !eligible.Remove(candidate)) {
+                    throw InvalidTrigger(trigger.Name, token.WaitingAtName);
+                }
+
+                catches[i] = candidate;
             }
 
-            throw new InvalidArgumentException(
-                FlowResources.BPMN_INVALID_TRIGGER,
-                new Dictionary<string, string?> {
-                    ["trigger"] = trigger.Name,
-                    ["state"]   = token.State,
-                });
+            return await SpawnFromEventBasedAsync(definition, process, token, working, parallel, catches, trigger, deliveries, context, ct);
         }
 
-        var waitingAt = definition.FindElementByName(token.WaitingAtName);
-        if (waitingAt is EventBasedGateway eb) {
-            if (definition.Outgoing(eb).Any(f => f.Target is FlowEvent { Position: EventPosition.IntermediateCatch } ev
-                                              && FlowEventMatcher.Matches(ev.Definition, trigger))) {
-                return await EventBasedGatewayHandler<TProcess, TToken, TTransition>.TriggerAsync(this, definition, process, token, working, eb, trigger, payload, context, ct);
-            }
-
-            var eventSubProcess = await FireEventSubProcessAsync(definition, process, token, working, trigger, payload, context, ct);
-            if (eventSubProcess is not null) {
-                return eventSubProcess;
-            }
-
-            return await EventBasedGatewayHandler<TProcess, TToken, TTransition>.TriggerAsync(this, definition, process, token, working, eb, trigger, payload, context, ct);
+        if (deliveries.Count != 1) {
+            throw InvalidTrigger(trigger.Name, token.WaitingAtName);
         }
 
-        if (waitingAt is FlowEvent { Position: EventPosition.IntermediateCatch } catchEvent) {
-            if (FlowEventMatcher.Matches(catchEvent.Definition, trigger)) {
-                return await TriggerIntermediateCatchAsync(definition, process, token, working, catchEvent, trigger, payload, context, ct);
+        if (caught.Position == EventPosition.Start) {
+            var scopes = ProcessScopeMap.Build(definition, process);
+            foreach (var (subProcess, start, parentScope) in EventSubProcessExecutor<TProcess, TToken, TTransition>
+                .FindMatches(process, token, scopes, start => ReferenceEquals(caught, start))) {
+                return await EventSubProcessExecutor<TProcess, TToken, TTransition>.FireAsync(
+                    this, definition, process, token, working, subProcess, start, parentScope, trigger, payload, scopes, context, ct);
+            }
+        } else if (FlowResolver.ExternalCatches(definition, token).Contains(caught)) {
+            if (caught.Position == EventPosition.Boundary) {
+                return await FireBoundaryAsync(definition, process, token, working, caught, trigger, payload, context, ct);
             }
 
-            var eventSubProcess = await FireEventSubProcessAsync(definition, process, token, working, trigger, payload, context, ct);
-            if (eventSubProcess is not null) {
-                return eventSubProcess;
-            }
-
-            return await TriggerIntermediateCatchAsync(definition, process, token, working, catchEvent, trigger, payload, context, ct);
+            var previous = waiting is EventBasedGateway gateway ? gateway.Name : caught.Name;
+            return await TriggerIntermediateCatchAsync(definition, process, token, working, previous, caught, trigger, payload, context, ct);
         }
 
-        var waitingEventSubProcess = await FireEventSubProcessAsync(definition, process, token, working, trigger, payload, context, ct);
-        if (waitingEventSubProcess is not null) {
-            return waitingEventSubProcess;
-        }
+        throw InvalidTrigger(trigger.Name, token.WaitingAtName ?? token.State);
 
-        throw new InvalidArgumentException(
-            FlowResources.BPMN_INVALID_TRIGGER,
-            new Dictionary<string, string?> {
-                ["trigger"] = trigger.Name,
-                ["state"]   = token.WaitingAtName,
-            });
+        FlowEvent GetSelectedCatch(FlowTriggerTarget target) =>
+            !string.IsNullOrEmpty(target.ElementName)
+         && elements.GetValueOrDefault(target.ElementName) is FlowEvent candidate
+         && ReferenceEquals(candidate.Definition, target.Definition)
+         && FlowEventMatcher.Matches(target.Definition, trigger)
+                ? candidate
+                : throw InvalidTrigger(trigger.Name, token.WaitingAtName ?? token.State);
     }
 
-    private static FlowEvent? FindMatchingBoundary(
-        ProcessDefinition definition,
-        Activity          hostActivity,
-        IEventDefinition  trigger
-    ) {
-        return definition.AllElements
-              .OfType<FlowEvent>()
-              .FirstOrDefault(e => e.Position == EventPosition.Boundary
-                                && e.AttachedTo == hostActivity
-                                && FlowEventMatcher.Matches(e.Definition, trigger));
-    }
-
-    private static bool CanConsumeTrigger(ProcessDefinition definition, SchemataProcess process, SchemataProcessToken token, IEventDefinition trigger, ProcessScopeMap scopes) {
-        if (string.IsNullOrEmpty(token.WaitingAtName)) {
-            var current = definition.FindElementByName(token.StateName);
-            if (current is Activity hostActivity && FindMatchingBoundary(definition, hostActivity, trigger) is not null) {
-                return true;
-            }
-
-            return EventSubProcessExecutor<TProcess, TToken, TTransition>.FindMatch(definition, process, token, trigger, scopes) is not null;
-        }
-
-        var waitingAt = definition.FindElementByName(token.WaitingAtName);
-        if (waitingAt is EventBasedGateway gateway) {
-            if (definition.Outgoing(gateway).Any(f => f.Target is FlowEvent { Position: EventPosition.IntermediateCatch } ev
-                                                  && FlowEventMatcher.Matches(ev.Definition, trigger))) {
-                return true;
-            }
-        }
-
-        return (waitingAt is FlowEvent { Position: EventPosition.IntermediateCatch } catchEvent
-             && FlowEventMatcher.Matches(catchEvent.Definition, trigger))
-            || EventSubProcessExecutor<TProcess, TToken, TTransition>.FindMatch(definition, process, token, trigger, scopes) is not null;
-    }
-
-    private async ValueTask<ProcessSnapshot?> FireEventSubProcessAsync(
-        ProcessDefinition          definition,
-        SchemataProcess            process,
-        SchemataProcessToken       token,
-        List<SchemataProcessToken> working,
-        IEventDefinition           trigger,
-        object?                    payload,
-        FlowExecutionContext       execution,
-        CancellationToken          ct
-    ) {
-        var executor = new EventSubProcessExecutor<TProcess, TToken, TTransition>();
-        return await executor.TryFireAsync(this, definition, process, token, working, trigger, payload, execution, ct);
-    }
+    private static InvalidArgumentException InvalidTrigger(string? trigger, string? state) => new(
+        FlowResources.BPMN_INVALID_TRIGGER,
+        new Dictionary<string, string?> { ["trigger"] = trigger, ["state"] = state });
 
     private async ValueTask<ProcessSnapshot> FireBoundaryAsync(
         ProcessDefinition          definition,
         SchemataProcess            process,
         SchemataProcessToken       hostToken,
         List<SchemataProcessToken> working,
-        Activity                   hostActivity,
         FlowEvent                  boundary,
         IEventDefinition           trigger,
         object?                    payload,
         FlowExecutionContext       execution,
         CancellationToken          ct
     ) {
-            var boundaryOutgoing = definition.FirstOutgoing(boundary);
-        if (boundaryOutgoing is null) {
-            throw new FailedPreconditionException(
-                FlowResources.STATE_MACHINE_EXCLUSIVE_GATEWAY_NO_OUTGOING,
-                new Dictionary<string, string?> { ["name"] = boundary.Name });
-        }
-
+        var variables = new Dictionary<string, int>();
+        var route = await ResolveCatchRouteAsync(definition, boundary, hostToken, variables, execution, process, trigger, payload);
         var captured = boundary.Interrupting
             ? working.Where(candidate => candidate.State is { } state && TokenStates.Live.Contains(state)
                 && (ReferenceEquals(candidate, hostToken) || ProcessScopeMap.IsDescendant(candidate, hostToken, working))).ToList()
             : [];
-        var variables = new Dictionary<string, int>();
-        var routed = NewChildToken(process, new(boundaryOutgoing.Target.Name, null, false), hostToken);
+        var routed = NewChildToken(process, new(route.Target.Name, null, false), hostToken);
         await execution.CreateTokenAsync(routed, ct);
         working.Add(routed);
-        var resolved = await ResolveTargetAsync(definition, boundaryOutgoing.Target, variables, TokenView(routed), execution, working, process, routed, payload, ct: ct);
+        var resolved = await ResolveCatchDownstreamAsync(definition, route, routed, variables, execution, working, process, payload, ct);
         ApplyResolvedToToken(routed, resolved);
 
         var transitions = new List<SchemataProcessTransition>();
@@ -511,6 +453,7 @@ public sealed class BpmnEngine<TProcess, TToken, TTransition> : IFlowRuntime<TPr
             }
 
             if (inCount > 1) {
+                ParallelGatewayHandler<TProcess, TToken, TTransition>.RecordArrival(definition, pg, outFlow, token);
                 return await ParallelGatewayHandler<TProcess, TToken, TTransition>.ArriveAtJoinAsync(this, definition, process, token, working, pg, current.Name, context, ct);
             }
 
@@ -593,7 +536,7 @@ public sealed class BpmnEngine<TProcess, TToken, TTransition> : IFlowRuntime<TPr
         return Snapshot(process, working, transitions, context);
     }
 
-    public ValueTask<IReadOnlyList<string>> FindTriggerTargetsAsync(
+    public ValueTask<IReadOnlyList<FlowTriggerTarget>> FindTriggerTargetsAsync(
         ProcessDefinition    definition,
         TProcess             process,
         IReadOnlyList<TToken> tokens,
@@ -601,19 +544,35 @@ public sealed class BpmnEngine<TProcess, TToken, TTransition> : IFlowRuntime<TPr
         IEventDefinition     trigger,
         CancellationToken    ct = default
     ) {
-        var matched = new List<string>();
-        var scopes = ProcessScopeMap.Build(definition, process);
+        ct.ThrowIfCancellationRequested();
+        List<FlowTriggerTarget>? matched = null;
+        ProcessScopeMap? scopes = null;
         foreach (var token in tokens) {
-            if (string.IsNullOrEmpty(token.CanonicalName) || TokenStates.IsTerminal(token.State)) {
+            ct.ThrowIfCancellationRequested();
+            if (token.CanonicalName is not { Length: > 0 } name || TokenStates.IsTerminal(token.State)) {
                 continue;
             }
 
-            if (CanConsumeTrigger(definition, process, token, trigger, scopes)) {
-                matched.Add(token.CanonicalName);
+            var direct = false;
+            foreach (var caught in FlowResolver.ExternalCatches(definition, token)) {
+                if (caught.Definition is { } declared && FlowEventMatcher.Matches(declared, trigger)) {
+                    (matched ??= []).Add(new(name, caught.Name, declared));
+                    direct = true;
+                }
+            }
+
+            if (!direct) {
+                scopes ??= ProcessScopeMap.Build(definition, process);
+                foreach (var (_, start, _) in EventSubProcessExecutor<TProcess, TToken, TTransition>
+                    .FindMatches(process, token, scopes, start => FlowEventMatcher.Matches(start.Definition, trigger))) {
+                    if (start.Definition is { } declared) {
+                        (matched ??= []).Add(new(name, start.Name, declared));
+                    }
+                }
             }
         }
 
-        return ValueTask.FromResult<IReadOnlyList<string>>(matched);
+        return new(matched is null ? [] : matched);
     }
 
     #endregion
@@ -871,7 +830,9 @@ public sealed class BpmnEngine<TProcess, TToken, TTransition> : IFlowRuntime<TPr
                 transitions.Add(NewTransition(snapshot.Process, parent.CanonicalName, parent.StateName, parent.StateName, TransitionKind.Fail, "SubProcessFailed"));
                 continue;
             }
-            var activity = (SubProcess)definition.FindElementByName(parent.StateName)!;
+            if (definition.FindElementByName(parent.StateName) is not SubProcess activity) {
+                throw new InvalidOperationException($"Missing SubProcess definition '{parent.StateName}'.");
+            }
             RemoveCompensationScope(parent.CanonicalName, execution);
             parent.WaitingAtName = null;
             parent.State = "Active";
@@ -1411,52 +1372,24 @@ public sealed class BpmnEngine<TProcess, TToken, TTransition> : IFlowRuntime<TPr
         return Snapshot(process, working, [arrivalTransition, joinTransition], execution);
     }
 
-    internal async ValueTask<ProcessSnapshot> RouteSingleEventBasedAsync(
-        ProcessDefinition          definition,
-        SchemataProcess            process,
-        SchemataProcessToken       token,
-        List<SchemataProcessToken> working,
-        EventBasedGateway          gateway,
-        SequenceFlow               matchedFlow,
-        IEventDefinition           trigger,
-        object?                    payload,
-        FlowExecutionContext       execution,
-        CancellationToken          ct = default
-    ) {
-        if (matchedFlow.Target is not FlowEvent catchEvent) {
-            throw new FailedPreconditionException(
-                FlowResources.STATE_MACHINE_UNKNOWN_TARGET,
-                new Dictionary<string, string?> { ["name"] = matchedFlow.Target.Name });
-        }
-        var variables  = new Dictionary<string, int>();
-        var resolved = await ResolveCatchDownstreamAsync(definition, catchEvent, TokenView(token), variables, execution, working, process, token, payload, ct: ct);
-
-        ApplyResolvedToToken(token, resolved);
-        ApplyAggregateState(process, working);
-
-        var transition = NewTransition(
-            process,
-            token.CanonicalName,
-            gateway.Name,
-            resolved.StateName,
-            TransitionKind.Move,
-            trigger.Name);
-
-        return Snapshot(process, working, [transition], execution);
-    }
-
-    internal async ValueTask<ProcessSnapshot> SpawnFromEventBasedAsync(
+    private async ValueTask<ProcessSnapshot> SpawnFromEventBasedAsync(
         ProcessDefinition           definition,
         SchemataProcess             process,
         SchemataProcessToken        token,
         List<SchemataProcessToken>  working,
         EventBasedGateway           gateway,
-        IReadOnlyList<SequenceFlow> matched,
+        IReadOnlyList<FlowEvent>    matched,
         IEventDefinition            trigger,
-        object?                     payload,
+        IReadOnlyList<(FlowTriggerTarget Target, object? Payload)> deliveries,
         FlowExecutionContext        execution,
-        CancellationToken           ct = default
+        CancellationToken           ct
     ) {
+        var variables = new Dictionary<string, int>();
+        var routes = new CatchRoute[matched.Count];
+        for (var i = 0; i < routes.Length; i++) {
+            routes[i] = await ResolveCatchRouteAsync(definition, matched[i], token, variables, execution, process, trigger, deliveries[i].Payload);
+        }
+
         token.State       = "Completed";
         token.StateName     = gateway.Name;
         token.WaitingAtName = null;
@@ -1469,17 +1402,12 @@ public sealed class BpmnEngine<TProcess, TToken, TTransition> : IFlowRuntime<TPr
             TransitionKind.Fork,
             trigger.Name);
 
-        var transitions = new List<SchemataProcessTransition> { forkTransition };
-        var variables   = new Dictionary<string, int>();
-
-        foreach (var flow in matched) {
-            if (flow.Target is not FlowEvent catchEvent) {
-                continue;
-            }
-            var child = NewChildToken(process, new(catchEvent.Name, null, false), token);
+        var transitions = new List<SchemataProcessTransition>(routes.Length + 1) { forkTransition };
+        for (var i = 0; i < routes.Length; i++) {
+            var child = NewChildToken(process, new(matched[i].Name, null, false), token);
             await execution.CreateTokenAsync(child, ct);
             working.Add(child);
-            var resolved = await ResolveCatchDownstreamAsync(definition, catchEvent, TokenView(child), variables, execution, working, process, child, payload, ct: ct);
+            var resolved = await ResolveCatchDownstreamAsync(definition, routes[i], child, variables, execution, working, process, deliveries[i].Payload, ct);
             ApplyResolvedToToken(child, resolved);
 
             transitions.Add(NewTransition(
@@ -1502,23 +1430,16 @@ public sealed class BpmnEngine<TProcess, TToken, TTransition> : IFlowRuntime<TPr
         SchemataProcess            process,
         SchemataProcessToken       token,
         List<SchemataProcessToken> working,
+        string                     previous,
         FlowEvent                  catchEvent,
         IEventDefinition           trigger,
         object?                    payload,
         FlowExecutionContext       execution,
         CancellationToken          ct
     ) {
-        if (!FlowEventMatcher.Matches(catchEvent.Definition, trigger)) {
-            throw new InvalidArgumentException(
-                FlowResources.BPMN_INVALID_TRIGGER,
-                new Dictionary<string, string?> {
-                    ["trigger"] = trigger.Name,
-                    ["state"]   = catchEvent.Name,
-                });
-        }
-
         var variables = new Dictionary<string, int>();
-        var resolved = await ResolveCatchDownstreamAsync(definition, catchEvent, TokenView(token), variables, execution, working, process, token, payload, ct: ct);
+        var route = await ResolveCatchRouteAsync(definition, catchEvent, token, variables, execution, process, trigger, payload);
+        var resolved = await ResolveCatchDownstreamAsync(definition, route, token, variables, execution, working, process, payload, ct);
 
         ApplyResolvedToToken(token, resolved);
         ApplyAggregateState(process, working);
@@ -1526,7 +1447,7 @@ public sealed class BpmnEngine<TProcess, TToken, TTransition> : IFlowRuntime<TPr
         var transition = NewTransition(
             process,
             token.CanonicalName,
-            catchEvent.Name,
+            previous,
             resolved.StateName,
             TransitionKind.Move,
             trigger.Name);
@@ -1534,25 +1455,48 @@ public sealed class BpmnEngine<TProcess, TToken, TTransition> : IFlowRuntime<TPr
         return Snapshot(process, working, [transition], execution);
     }
 
-    private async ValueTask<TargetState> ResolveCatchDownstreamAsync(
-        ProcessDefinition           definition,
-        FlowEvent                   catchEvent,
-        TokenSnapshot               token,
-        Dictionary<string, int>     variables,
-        FlowExecutionContext        execution,
-        List<SchemataProcessToken> working,
-        SchemataProcess             process,
-        SchemataProcessToken?       tokenEntity = null,
-        object?                     payload     = null,
-        CancellationToken           ct          = default
+    internal readonly record struct CatchRoute(FlowElement Target, string Previous, HashSet<FlowElement>? Visited);
+
+    internal async ValueTask<CatchRoute> ResolveCatchRouteAsync(
+        ProcessDefinition definition, FlowEvent caught, SchemataProcessToken token, Dictionary<string, int> variables,
+        FlowExecutionContext execution, SchemataProcess process, IEventDefinition trigger, object? payload
     ) {
-        var outgoing = await ResolveOutgoingAsync(definition, catchEvent, token, variables, execution, process, tokenEntity, payload);
-        if (outgoing is not null && tokenEntity is not null) {
-            tokenEntity.StateName = catchEvent.Name;
+        var view = TokenView(token);
+        FlowElement source = caught;
+        HashSet<FlowElement>? visited = null;
+        while (true) {
+            var flows = definition.Outgoing(source);
+            if (flows.Count == 0) {
+                throw new FailedPreconditionException(FlowResources.STATE_MACHINE_EXCLUSIVE_GATEWAY_NO_OUTGOING,
+                    new Dictionary<string, string?> { ["name"] = source.Name });
+            }
+
+            var outgoing = await SelectOutgoingAsync(definition, source, flows, view, variables, execution, process, token, payload);
+            if (outgoing is null) {
+                throw execution.RefuseTrigger(trigger.Name, token.WaitingAtName ?? token.StateName);
+            }
+
+            if (outgoing.Target is not ExclusiveGateway gateway) {
+                return new(outgoing.Target, source.Name, visited);
+            }
+
+            if (!(visited ??= []).Add(gateway)) {
+                throw new FailedPreconditionException(FlowResources.STATE_MACHINE_CYCLIC_AUTO_FLOW,
+                    new Dictionary<string, string?> { ["name"] = gateway.Name });
+            }
+
+            source = gateway;
         }
-        return outgoing is null
-            ? new(token.StateName, token.WaitingAtName, false)
-            : await ResolveTargetAsync(definition, outgoing.Target, variables, token, execution, working, process, tokenEntity, payload, ct: ct);
+    }
+
+    internal ValueTask<TargetState> ResolveCatchDownstreamAsync(
+        ProcessDefinition definition, CatchRoute route, SchemataProcessToken token, Dictionary<string, int> variables,
+        FlowExecutionContext execution, List<SchemataProcessToken> working, SchemataProcess process, object? payload, CancellationToken ct
+    ) {
+        LoadCompensationBindings(execution);
+        var view = TokenView(token);
+        token.StateName = route.Previous;
+        return ResolveTargetAsync(definition, route.Target, variables, view, execution, working, process, token, payload, route.Visited, ct);
     }
 
     internal ProcessSnapshot ParkAtGateway(
@@ -1669,7 +1613,7 @@ public sealed class BpmnEngine<TProcess, TToken, TTransition> : IFlowRuntime<TPr
         return Snapshot(process, working, transitions, execution);
     }
 
-    internal async ValueTask<SequenceFlow?> ResolveOutgoingAsync(
+    internal ValueTask<SequenceFlow?> ResolveOutgoingAsync(
         ProcessDefinition           definition,
         FlowElement                 source,
         TokenSnapshot               token,
@@ -1679,22 +1623,29 @@ public sealed class BpmnEngine<TProcess, TToken, TTransition> : IFlowRuntime<TPr
         SchemataProcessToken?       tokenEntity = null,
         object?                     payload     = null
     ) {
-        var outgoing = definition.Outgoing(source).ToList();
+        var outgoing = definition.Outgoing(source);
+        return outgoing.Count == 0
+            ? new((SequenceFlow?)null)
+            : SelectOutgoingAsync(definition, source, outgoing, token, variables, execution, process, tokenEntity, payload);
+    }
 
-        if (outgoing.Count == 0) {
-            return null;
-        }
-
+    private ValueTask<SequenceFlow?> SelectOutgoingAsync(
+        ProcessDefinition           definition,
+        FlowElement                 source,
+        IReadOnlyList<SequenceFlow> outgoing,
+        TokenSnapshot               token,
+        Dictionary<string, int>     variables,
+        FlowExecutionContext        execution,
+        SchemataProcess             process,
+        SchemataProcessToken?       tokenEntity,
+        object?                     payload
+    ) {
         if (outgoing.Count == 1 && (outgoing[0].Condition is null || outgoing[0].IsDefault)) {
-            return outgoing[0];
+            return new(outgoing[0]);
         }
 
-        if (source is ExclusiveGateway xg) {
-            return await ResolveExclusiveAsync(definition, xg, outgoing, token, variables, execution, process, tokenEntity, payload);
-        }
-
-        if (source is Activity or FlowEvent) {
-            return await ResolveExclusiveAsync(definition, source, outgoing, token, variables, execution, process, tokenEntity, payload);
+        if (source is ExclusiveGateway or Activity or FlowEvent) {
+            return ResolveExclusiveAsync(definition, source, outgoing, token, variables, execution, process, tokenEntity, payload);
         }
 
         throw new FailedPreconditionException(
@@ -1798,7 +1749,8 @@ public sealed class BpmnEngine<TProcess, TToken, TTransition> : IFlowRuntime<TPr
         }
 
         if (target is FlowEvent { Position: EventPosition.End } end && process is not null && tokenEntity is not null) {
-            var previous = definition.FindElementByName(tokenEntity.StateName)!;
+            var previous = definition.FindElementByName(tokenEntity.StateName)
+                        ?? throw new InvalidOperationException($"Missing FlowElement definition '{tokenEntity.StateName}'.");
             ProcessSnapshot? outcome = null;
             if (end.IsTerminate) {
                 outcome = await TerminateScopeAsync(definition, process, tokenEntity, working, previous, end, execution, ct);

@@ -1,6 +1,7 @@
 using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
+using Schemata.Abstractions.Errors;
 using Schemata.Abstractions.Exceptions;
 using Schemata.Flow.Skeleton.Entities;
 using Schemata.Flow.Skeleton.Models;
@@ -128,13 +129,19 @@ public class BpmnEngineInclusiveShould
         var start    = new FlowEvent { Name = "start", Position = EventPosition.Start };
         var gateway  = new InclusiveGateway { Name = "split" };
         var endEvent = new FlowEvent { Name = "end", Position = EventPosition.End };
+        var route = new NoneTask { Name = "route" };
         var definition = new ProcessDefinition {
             Name     = "broken-inclusive",
-            Elements = { start, gateway, endEvent },
-            Flows    = { new() { Source = start, Target = gateway } },
+            Elements = { start, route, gateway, endEvent },
+            Flows = {
+                new() { Source = start, Target = route },
+                new() { Source = route, Target = endEvent },
+                new() { Source = route, Target = gateway },
+            },
         };
 
-        Assert.Throws<FailedPreconditionException>(() => BpmnValidator.Validate(definition));
+        var error = Assert.Throws<FailedPreconditionException>(() => BpmnValidator.Validate(definition));
+        Assert.Equal("STATE_MACHINE_EXCLUSIVE_GATEWAY_NO_OUTGOING", Assert.Single(error.Details!.OfType<ErrorInfoDetail>()).Reason);
     }
 
     private static ProcessDefinition InclusiveBranchDefinition(bool condA, bool condB, bool condC) {

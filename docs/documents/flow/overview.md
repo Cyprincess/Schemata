@@ -183,31 +183,47 @@ persisted process row + token rows + transition row + source-binding rows
   which load instances, invoke the engine, arm catches, persist the result, and notify observers.
 - **`FlowRunner.RunEventAsync`** is a public bridge entry point that addresses a persisted token with
   an infrastructure trigger without an HTTP or gRPC request.
-- **`IFlowRuntime`** is the engine contract. `StateMachineEngine` is stateless: every call
-  receives the current `SchemataProcess` plus token set and returns a `ProcessSnapshot` whose
-  mutated entities the handler persists under its own unit of work.
+- **`IFlowRuntime`** is the engine contract. It reports the live catches in the process's fixed
+  definition version. A trigger uses those matches to advance the selected token through its exact
+  catch. The handler persists the resulting `ProcessSnapshot` under its own unit of work. See
+  [engine matching](engine.md#findtriggertargetsasync) for custom runtime implementations.
 - **`IProcessLifecycleObserver`** reacts to runtime events after persistence:
   `OnStartedAsync` / `OnTransitionedAsync` / `OnTerminatedAsync` / `OnFailedAsync`. Use transition
   advisors for token-level policy and catch handlers for delivery infrastructure.
 
 ## Internal command dispatch
 
-Every Flow entry point — `IFlowRunner`'s own methods, the HTTP/gRPC transports, the resource-method
-adapters (`CompleteActivityHandler` and friends), and the event/timer bridges — constructs a
-request record (`StartProcessRequest`, `CompleteActivityRequest`, `CorrelateMessageRequest`,
-`RunEventRequest`, `ThrowSignalRequest`, `TerminateProcessRequest`, `CancelTokenRequest`,
-`DeliverSignalRequest`, all `ICommand<TResult>`) and dispatches it through
-`IRequestDispatcher.SendAsync`. `RunEventRequest` is the one entry with no HTTP/gRPC equivalent: it
-is dispatched by the public bridge facade `FlowRunner.RunEventAsync` and, directly (not through the
-facade), by `Flow.Scheduling`'s `FlowTimerJob` on a timer catch's fire. `Flow.Event`'s
-`FlowEventHandler` dispatches the other two bridge-relevant requests instead — `CorrelateMessageRequest`
-for a matched subscription row carrying a `CorrelationKey` and `DeliverSignalRequest` for a signal
-target — working from the subscription rows the bus already matched on event type plus correlation
-filter (one signal delivery per target process), not `RunEventRequest`.
+`IFlowRunner` sends `ResourceMethodRequest<TProcess, TCommand, TResult>` envelopes (`TToken` on
+`CancelTokenRequest`) through `IRequestDispatcher.SendAsync` using Flow's command records
+(`StartProcessRequest`, `CompleteActivityRequest`, `CorrelateMessageRequest`, `RunEventRequest`,
+`ThrowSignalRequest`, `TerminateProcessRequest`, `CancelTokenRequest`, all `ICommand<TResult>`).
+The HTTP/gRPC custom-method adapters (`CompleteActivityHandler` and friends) forward mounted
+resource-method requests via `IRequestExecutor.ExecuteAsync` into the same inner command handlers.
+`RunEventRequest` is exposed through `IFlowRunner.RunEventAsync` and dispatched via
+`FlowConstants.Contracts.RunEvent` without a Resource HTTP/gRPC custom-method route.
 
-`FlowRunner` is a thin request constructor. `CompleteAsync(process, token, principal, ct)` resolves `IRequestDispatcher` and sends `CompleteActivityRequest`. The registered Flow handlers load a process, resolve an engine, run a transition, arm catch handlers, and persist the snapshot.
+Infrastructure bridges use the local `IRequestExecutor` (and `DeliverSignalRequest` for fanned-out
+signals) for internal commands:
 
-Because every entry dispatches the same request type, registered `IRequestPipelineAdvisor<TRequest,TResponse>` wraps run before and after the Flow handler regardless of whether the caller is the facade, a transport, or raw `IRequestDispatcher`. The definition listing sends `ListProcessDefinitionsQuery` through the same dispatcher pattern.
+- `Flow.Scheduling`'s `FlowTimerJob` calls `ExecuteAsync` with Scheduling's parent `AdviceContext`.
+  `RunTimerRequest` validates the registration version, occurrence identity, and current timer
+  catch inside the Flow transaction.
+- `Flow.Event`'s `FlowEventHandler` groups matched dynamic projections (`Kind == "flow"`) by
+  `(Target, Token, EventType)` and calls `StartAsync` in the restored message scope.
+  `DeliverMatchedCatchRequest` validates the deduplicated set of active catch elements inside the
+  Flow transaction before advancing.
+- `DefaultThrowSignalHandler` fans out `DeliverSignalRequest` per matching process through
+  `IRequestExecutor.StartAsync`, giving each target its own transaction and actor mailbox route.
+
+When `Schemata.Flow.Actor` is enabled, `RunTimerRequest`, `DeliverMatchedCatchRequest`, and
+`DeliverSignalRequest` route to the same per-process mailbox (`ActorId("flow", processCanonicalName)`)
+alongside per-instance write commands. Without `Flow.Actor`, the local executor runs their keyed
+handlers directly.
+
+Because `FlowRunner` and callers invoking `IRequestDispatcher` or `IRequestExecutor` converge on
+these command contracts, registered `IRequestPipelineAdvisor<TRequest, TResponse>` implementations run
+around the corresponding command or `ResourceMethodRequest` pipeline stage. The Flow HTTP/gRPC
+definition-listing endpoints dispatch `ListProcessDefinitionsQuery` through `IRequestDispatcher.SendAsync`.
 
 ## Extension points
 

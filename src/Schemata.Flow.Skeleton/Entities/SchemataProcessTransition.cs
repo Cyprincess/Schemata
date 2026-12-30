@@ -1,6 +1,7 @@
 using System;
 using System.ComponentModel.DataAnnotations;
 using System.ComponentModel.DataAnnotations.Schema;
+using System.Text.Json.Serialization;
 using Schemata.Abstractions.Entities;
 using Schemata.Abstractions.Resource;
 using Schemata.Flow.Skeleton.Models;
@@ -45,6 +46,14 @@ public class SchemataProcessTransition : IIdentifier, ICanonicalName, IConcurren
     ///     activation counters are separate state.
     /// </summary>
     public virtual string? Activation { get; set; }
+
+    /// <summary>
+    ///     Execution UID of the scheduled Flow timer occurrence that produced this transition.
+    ///     Used strictly for durable deduplication within the process transaction and excluded
+    ///     from public HTTP and gRPC representations.
+    /// </summary>
+    [JsonIgnore]
+    public virtual Guid? TimerExecutionUid { get; set; }
 
     #region ICanonicalName Members
 

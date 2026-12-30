@@ -43,20 +43,24 @@ public sealed class FlowParticipantManager<TProcess, TToken, TParticipant>(
         await using var uow = processes.Begin();
         participants.Join(uow);
         tokens.Join(uow);
-        var process = await processes.FirstOrDefaultAsync(q => q.Where(p => p.CanonicalName == processName), ct)
-            ?? throw new NotFoundException(FlowResources.FLOW_PROCESS_NOT_FOUND, new Dictionary<string, string?> { ["name"] = processName });
+        var process = await processes.FirstOrDefaultAsync(q => q.Where(p => p.CanonicalName == processName), ct);
+        if (process is not { CanonicalName: { } processCanonical }) {
+            throw new NotFoundException(FlowResources.FLOW_PROCESS_NOT_FOUND, new Dictionary<string, string?> { ["name"] = processName });
+        }
         string? activity = null;
         if (kind == ProcessParticipationKind.Eligibility && tokenName is not null) {
-            var token = await tokens.FirstOrDefaultAsync(q => q.Where(t => t.CanonicalName == tokenName && t.Process == process.CanonicalName), ct);
-            if (token is null || !TokenStates.Live.Contains(token.State!)) throw new FailedPreconditionException(FlowResources.FLOW_TOKEN_ASSIGNMENT_INELIGIBLE,
+            var token = await tokens.FirstOrDefaultAsync(q => q.Where(t => t.CanonicalName == tokenName && t.Process == processCanonical), ct);
+            if (token is not { State: { } state } || !TokenStates.Live.Contains(state)) throw new FailedPreconditionException(FlowResources.FLOW_TOKEN_ASSIGNMENT_INELIGIBLE,
                 new Dictionary<string, string?> { ["token"] = tokenName });
             activity = token.WaitingAtName ?? token.StateName;
         }
         var row = new TParticipant {
-            Process = process.CanonicalName!, Subject = subject, Kind = kind,
+            Process = processCanonical, Subject = subject, Kind = kind,
             Token = tokenName, Activity = activity, ExpiresAt = expiresAt?.UtcDateTime,
         };
-        await services.GetRequiredService<IResourceMutation<TParticipant>>().CreateAsync(row, uow, ct);
+        if (await services.GetRequiredService<IResourceMutation<TParticipant>>().CreateAsync(row, uow, ct) != MutationResult.Applied) {
+            throw new FailedPreconditionException(FlowResources.FLOW_PARTICIPANT_INVALID);
+        }
         await uow.CommitAsync(ct);
         return row;
     }
@@ -67,6 +71,8 @@ public sealed class FlowParticipantManager<TProcess, TToken, TParticipant>(
         var row = await participants.FirstOrDefaultAsync(q => q.Where(p => p.Uid == uid), ct)
             ?? throw new NotFoundException(FlowResources.FLOW_PARTICIPANT_NOT_FOUND, new Dictionary<string, string?> { ["uid"] = uid.ToString("D") });
         row.RevokedAt = clock.GetUtcNow().UtcDateTime;
-        await services.GetRequiredService<IResourceMutation<TParticipant>>().UpdateAsync(row, null, ct: ct);
+        if (await services.GetRequiredService<IResourceMutation<TParticipant>>().UpdateAsync(row, null, ct: ct) != MutationResult.Applied) {
+            throw new FailedPreconditionException(FlowResources.FLOW_PARTICIPANT_NOT_FOUND, new Dictionary<string, string?> { ["uid"] = uid.ToString("D") });
+        }
     }
 }

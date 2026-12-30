@@ -12,9 +12,8 @@
   </ItemGroup>
 
   <ItemGroup>
-    <Compile Include="..\Schemata.Flow.Tests\FlowTestCreation.cs" Link="FlowTestCreation.cs" />
+    <Compile Include="..\Shared\FlowTestCreation.cs" Link="FlowTestCreation.cs" />
     <ProjectReference Include="..\..\src\Schemata.Flow.Bpmn\Schemata.Flow.Bpmn.csproj" />
-    <ProjectReference Include="..\..\src\Schemata.Expressions.Cel\Schemata.Expressions.Cel.csproj" />
   </ItemGroup>
 
 </Project>

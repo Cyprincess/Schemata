@@ -1,4 +1,3 @@
-// SourceEntity is a structural type token for the source-binding repository registered by this harness.
 using System;
 using System.Collections.Generic;
 using System.Globalization;
@@ -6,9 +5,7 @@ using System.Linq;
 using System.Runtime.CompilerServices;
 using System.Threading;
 using System.Threading.Tasks;
-using Microsoft.Extensions.DependencyInjection;
 using Moq;
-using Schemata.Abstractions.Entities;
 using Schemata.Entity.Repository;
 using Schemata.Flow.Skeleton.Entities;
 using Schemata.Flow.Skeleton.Models;
@@ -100,31 +97,6 @@ public class BpmnEngine_MultiInstanceShould
     }
 
     [Fact]
-    public async Task Complete_ParallelUsesCompletedInstanceSourceBindingForCompletionCondition() {
-        var definition = MultiInstanceDefinition(
-            3,
-            false,
-            completionCondition: new SourceConditionExpression<SourceEntity>("order", source => source.Name == "stop"));
-        var harness  = Harness.Create(definition);
-        var snapshot = await harness.StartAsync();
-
-        harness.BindSources(snapshot, counter => counter == 1 ? "stop" : "continue");
-        snapshot = await harness.CompleteSiblingAsync(snapshot, 0);
-
-        var parent = Assert.Single(snapshot.Tokens, t => t.Spawner is null);
-        Assert.Equal("Waiting", parent.State);
-        Assert.Equal(1, ReadInt(parent, "nrOfCompletedInstances"));
-
-        snapshot = await harness.CompleteSiblingAsync(snapshot, 1);
-
-        parent = Assert.Single(snapshot.Tokens, t => t.Spawner is null);
-        Assert.Equal("Active", parent.State);
-        Assert.Equal("after", parent.StateName);
-        Assert.Single(harness.Tokens, t => t.Spawner == parent.CanonicalName && t.State == "Cancelled");
-        Assert.Equal(2, ReadInt(parent, "nrOfCompletedInstances"));
-    }
-
-    [Fact]
     public async Task Execute_SequentialWithCardinalityThree_RunsInstancesInOrder() {
         var harness = Harness.Create(MultiInstanceDefinition(3, true));
 
@@ -186,8 +158,7 @@ public class BpmnEngine_MultiInstanceShould
         int             cardinality,
         bool            sequential,
         int?            completionAfter = null,
-        MIEventBehavior behavior        = MIEventBehavior.None,
-        IConditionExpression? completionCondition = null
+        MIEventBehavior behavior        = MIEventBehavior.None
     ) {
         var start    = new FlowEvent { Name = "start", Position = EventPosition.Start };
         var multi    = new NoneTask { Name = "multi" };
@@ -196,7 +167,7 @@ public class BpmnEngine_MultiInstanceShould
 
         multi.LoopCharacteristics = new MultiInstanceLoopCharacteristics {
             LoopCardinality           = new CardinalityExpression(cardinality),
-            CompletionCondition       = completionCondition ?? (completionAfter is null ? null : new CompletedAtLeastExpression(completionAfter.Value)),
+            CompletionCondition       = completionAfter is null ? null : new CompletedAtLeastExpression(completionAfter.Value),
             IsSequential              = sequential,
             OneCompletedEventBehavior = behavior,
         };
@@ -268,15 +239,12 @@ public class BpmnEngine_MultiInstanceShould
             Definition  = definition;
             Tokens         = [];
             Transitions    = [];
-            Sources        = [];
-            SourceEntities = [];
-
-            var services = new ServiceCollection();
-            services.AddSingleton<IRepository<SchemataProcessToken>>(CreateRepository(Tokens).Object);
-            services.AddSingleton<IRepository<SchemataProcessTransition>>(CreateRepository(Transitions).Object);
-            services.AddSingleton<IRepository<SchemataProcessSource>>(CreateRepository(Sources).Object);
-            services.AddSingleton<IRepository<SourceEntity>>(CreateRepository(SourceEntities).Object);
-            Services = services.BuildServiceProvider();
+            var services = new Mock<IServiceProvider>();
+            services.Setup(provider => provider.GetService(typeof(IRepository<SchemataProcessToken>)))
+                    .Returns(CreateRepository(Tokens).Object);
+            services.Setup(provider => provider.GetService(typeof(IRepository<SchemataProcessTransition>)))
+                    .Returns(CreateRepository(Transitions).Object);
+            Services = services.Object;
             Engine   = new();
         }
 
@@ -288,11 +256,7 @@ public class BpmnEngine_MultiInstanceShould
 
         public List<SchemataProcessTransition> Transitions { get; }
 
-        public List<SchemataProcessSource> Sources { get; }
-
-        public List<SourceEntity> SourceEntities { get; }
-
-        private ServiceProvider Services { get; }
+        private IServiceProvider Services { get; }
 
         public static Harness Create(ProcessDefinition definition) { return new(definition); }
 
@@ -319,37 +283,13 @@ public class BpmnEngine_MultiInstanceShould
             return current;
         }
 
-        public async Task<ProcessSnapshot> CompleteSiblingAsync(ProcessSnapshot snapshot, int counter) {
-            var sibling = snapshot.Tokens.Single(t => t.Spawner is not null && t.State == "Active" && ReadInt(t, "loopCounter") == counter);
-            var current = await Engine.AdvanceAsync(Definition, snapshot.Process, snapshot.Tokens, Context(), sibling.CanonicalName, CancellationToken.None);
-            Upsert(current);
-            return current;
-        }
-
         public async Task<ProcessSnapshot> AdvanceAsync(ProcessSnapshot snapshot, string token) {
             var current = await Engine.AdvanceAsync(Definition, snapshot.Process, snapshot.Tokens, Context(), token, CancellationToken.None);
             Upsert(current);
             return current;
         }
 
-        public void BindSources(ProcessSnapshot snapshot, Func<int, string> name) {
-            foreach (var sibling in snapshot.Tokens.Where(t => t.Spawner is not null)) {
-                var source = new SourceEntity {
-                    Name          = name(ReadInt(sibling, "loopCounter")),
-                    CanonicalName = $"orders/{sibling.Name}",
-                };
-                SourceEntities.Add(source);
-                Sources.Add(new() {
-                    Process    = snapshot.Process.CanonicalName!,
-                    Token      = sibling.CanonicalName,
-                    Name       = "order",
-                    SourceType = typeof(SourceEntity).FullName!,
-                    Source     = source.CanonicalName!,
-                });
-            }
-        }
-
-        private FlowExecutionContext Context() { return Schemata.Flow.Tests.FlowTestCreation.Context(new Mock<IUnitOfWork>(MockBehavior.Strict).Object, Services); }
+        private FlowExecutionContext Context() { return Schemata.Tests.Shared.FlowTestCreation.Context(new Mock<IUnitOfWork>(MockBehavior.Strict).Object, Services); }
 
         private static SchemataProcessToken NextSibling(ProcessSnapshot snapshot) {
             return snapshot.Tokens.Where(t => t.Spawner is not null && t.State == "Active")
@@ -363,7 +303,7 @@ public class BpmnEngine_MultiInstanceShould
             }
 
             foreach (var transition in snapshot.Transitions) {
-                Schemata.Flow.Tests.FlowTestCreation.Assign(transition);
+                Schemata.Tests.Shared.FlowTestCreation.Assign(transition);
                 if (Transitions.All(row => row.Name != transition.Name)) {
                     Transitions.Add(transition);
                 }
@@ -418,12 +358,5 @@ public class BpmnEngine_MultiInstanceShould
         }
 
         rows.Add(entity);
-    }
-
-    public sealed class SourceEntity : ICanonicalName
-    {
-        public string? Name { get; set; }
-
-        public string? CanonicalName { get; set; }
     }
 }

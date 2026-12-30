@@ -16,6 +16,7 @@ using Schemata.Advice;
 using Schemata.Common;
 using Schemata.Entity.Repository;
 using Schemata.Common.Errors;
+using Schemata.Flow.Foundation.Commands;
 using Schemata.Flow.Skeleton;
 using Schemata.Flow.Skeleton.Entities;
 using Schemata.Flow.Skeleton.Models;
@@ -111,20 +112,41 @@ internal sealed class FlowHandlerSupport<TProcess, TToken, TTransition, TCompens
         return engine;
     }
 
-    internal async ValueTask ExecuteWithNotificationAsync(
+    internal ValueTask ExecuteWithNotificationAsync(
         SchemataProcess                                                                                 process,
         Func<FlowPersistenceScope<TProcess, TToken, TTransition, TCompensation, TSource>, CancellationToken, Task> action,
-        CancellationToken                                                                              ct
+        CancellationToken                                                                              ct,
+        Func<FlowTriggerConditionNotMetException, bool>?                                                isCurrentRefusal = null
+    ) => ExecuteWithNotificationAsync(() => process, action, ct, isCurrentRefusal);
+
+    internal async ValueTask ExecuteWithNotificationAsync(
+        Func<SchemataProcess?>                                                                          getProcess,
+        Func<FlowPersistenceScope<TProcess, TToken, TTransition, TCompensation, TSource>, CancellationToken, Task> action,
+        CancellationToken                                                                              ct,
+        Func<FlowTriggerConditionNotMetException, bool>?                                                isCurrentRefusal = null
     ) {
         try {
             await persistence.ExecuteAsync(services, action, ct);
+        } catch (FlowTriggerConditionNotMetException ex) when (isCurrentRefusal?.Invoke(ex) == true) {
+            throw;
         } catch (Exception ex) {
-            await notifier.NotifyFailedAsync(process, ex, ct);
+            if (getProcess() is { } process) {
+                try {
+                    await notifier.NotifyFailedAsync(process, ex, ct);
+                } catch {
+                    // Failure notifications must never mask the primary persistence or settlement error.
+                }
+            }
+
+            if (ex is FlowTriggerConditionNotMetException) {
+                throw new InvalidOperationException("A nested Flow trigger was refused during execution.", ex);
+            }
+
             throw;
         }
     }
 
-    internal async ValueTask<ProcessSnapshot> TriggerAddressedAsync(
+    internal ValueTask<ProcessSnapshot> TriggerAddressedAsync(
         TProcess                                            process,
         ProcessRegistration                                 registration,
         IFlowRuntime<TProcess, TToken, TTransition>         engine,
@@ -135,16 +157,105 @@ internal sealed class FlowHandlerSupport<TProcess, TToken, TTransition, TCompens
         ClaimsPrincipal?                                    principal,
         AdviceContext                                       advice,
         CancellationToken                                   ct
+    ) => TriggerAddressedCoreAsync(
+        process,
+        registration,
+        engine,
+        process.CanonicalName ?? throw new InvalidOperationException("Process canonical name is required."),
+        trigger,
+        payload,
+        token,
+        resolveTarget,
+        principal,
+        advice,
+        ct);
+
+    internal ValueTask<ProcessSnapshot> TriggerTimerAsync(
+        RunTimerRequest   timerRequest,
+        AdviceContext     advice,
+        CancellationToken ct
+    ) => TriggerAddressedCoreAsync(
+        initialProcess: null,
+        initialRegistration: null,
+        initialEngine: null,
+        timerRequest.ProcessCanonicalName,
+        timerRequest.Trigger,
+        payload: null,
+        timerRequest.Token,
+        resolveTarget: false,
+        principal: null,
+        advice,
+        ct,
+        timerRequest);
+
+    private async ValueTask<ProcessSnapshot> TriggerAddressedCoreAsync(
+        TProcess?                                           initialProcess,
+        ProcessRegistration?                                initialRegistration,
+        IFlowRuntime<TProcess, TToken, TTransition>?        initialEngine,
+        string                                              processName,
+        IEventDefinition                                    trigger,
+        object?                                             payload,
+        string?                                             token,
+        bool                                                resolveTarget,
+        ClaimsPrincipal?                                    principal,
+        AdviceContext                                       advice,
+        CancellationToken                                   ct,
+        RunTimerRequest?                                    timerRequest = null
     ) {
         ProcessSnapshot? snapshot = null;
+        FlowTriggerConditionNotMetException? refusal = null;
+        SchemataProcess? notifyProcess = initialProcess;
+        var advanced = true;
 
-        await ExecuteWithNotificationAsync(process, async (scope, current) => {
-            var tokens    = await LoadTokensAsync(scope, process.CanonicalName ?? throw new InvalidOperationException("Process canonical name is required."), current);
-            var context   = await CreateExecutionContextAsync(scope, process, principal, advice, current);
-            var tokenName = resolveTarget
-                ? await ResolveTargetAsync(
-                    engine, registration.Definition, process, tokens, context, trigger, token, current)
-                : token;
+        try {
+            await ExecuteWithNotificationAsync(() => notifyProcess, ExecuteAsync, ct, ex => ReferenceEquals(refusal, ex));
+        } catch (FlowTriggerConditionNotMetException) when (timerRequest is not null) {
+            ct.ThrowIfCancellationRequested();
+        }
+
+        if (snapshot is null) {
+            throw new InvalidOperationException("The trigger did not produce a process snapshot.");
+        }
+
+        if (advanced) {
+            await NotifyTransitionResultAsync(snapshot, ct);
+        }
+
+        return snapshot;
+
+        async Task ExecuteAsync(FlowPersistenceScope<TProcess, TToken, TTransition, TCompensation, TSource> scope, CancellationToken current) {
+            TProcess activeProcess;
+            ProcessRegistration registration;
+            IFlowRuntime<TProcess, TToken, TTransition> engine;
+            if (timerRequest is not null) {
+                var reloaded = await scope.Processes.FirstOrDefaultAsync(
+                    q => q.Where(p => p.CanonicalName == processName),
+                    current,
+                    new QueryOptions(IgnoreOwner: true, IgnoreCache: true));
+                if (reloaded is null || ProcessStates.IsTerminal(reloaded.State)) {
+                    throw StaleTimer(timerRequest);
+                }
+
+                activeProcess = reloaded;
+                notifyProcess = reloaded;
+                registration = ResolveRegistration(reloaded);
+                engine = ResolveEngine(registration);
+            } else {
+                if (initialProcess is null || initialRegistration is null || initialEngine is null) {
+                    throw new InvalidOperationException("Flow trigger execution requires an active process and registration.");
+                }
+
+                activeProcess = initialProcess;
+                registration = initialRegistration;
+                engine = initialEngine;
+            }
+
+            var tokens    = await LoadTokensAsync(scope, processName, current, ignoreCache: timerRequest is not null);
+            var context   = await CreateExecutionContextAsync(scope, activeProcess, principal, advice, current);
+            var matches = await engine.FindTriggerTargetsAsync(
+                registration.Definition, activeProcess, tokens, context, trigger, current);
+            var selected = SelectTargets(matches, token, timerRequest?.Element, allowFanOut: trigger is Signal);
+            var tokenName = selected.Count == 0 ? token : selected[0].TokenName;
             if (Access is { } access && principal is not null) {
                 // Participant eligibility judges callers only; caller-free continuations are
                 // admitted by the engine's live-token and generation checks below.
@@ -153,21 +264,168 @@ internal sealed class FlowHandlerSupport<TProcess, TToken, TTransition, TCompens
                     if (live.Length == 1) tokenName = live[0].CanonicalName;
                 }
                 var targets = tokens.Where(candidate => candidate.CanonicalName == tokenName).ToArray();
-                await access.RequireEligibilityAsync(resolveTarget ? FlowOperations.Correlate : FlowOperations.RunEvent,
-                    process, targets, principal, scope.UnitOfWork, current);
+                await access.RequireEligibilityAsync(resolveTarget ? FlowConstants.Operations.Correlate : FlowConstants.Operations.RunEvent,
+                    activeProcess, targets, principal, scope.UnitOfWork, current);
             }
+            if (timerRequest is not null) {
+                if (selected.Count != 1 || selected[0].Definition is not TimerDefinition expected
+                 || !FlowEventMatcher.Matches(expected, timerRequest.Trigger)
+                 || !tokens.Any(candidate => candidate.CanonicalName == selected[0].TokenName
+                                         && candidate.Process == timerRequest.ProcessCanonicalName
+                                         && candidate.State is "Active" or "Waiting")) {
+                    throw StaleTimer(timerRequest);
+                }
+
+                await services.GetRequiredService<IFlowRunTimerValidator>()
+                    .ValidateAsync(timerRequest, scope.UnitOfWork, current);
+
+                var recorded = await scope.Transitions.ListAsync<TTransition>(
+                    q => q.Where(t => t.Process == processName && t.TimerExecutionUid == timerRequest.ExecutionUid),
+                    current,
+                    new QueryOptions(IgnoreOwner: true, IgnoreCache: true)).ToListAsync(current);
+                if (recorded.Any(t => t.Token == timerRequest.Token
+                                   || tokens.Any(tok => tok.CanonicalName == t.Token && tok.Spawner == timerRequest.Token))) {
+                    KeepWaiting();
+                    return;
+                }
+            }
+
+            if (selected.Count == 0) {
+                throw new FailedPreconditionException(
+                    FlowResources.PROCESS_TOKEN_NOT_READY,
+                    new Dictionary<string, string?> { ["name"] = token });
+            }
+
+            var deliveries = BindPayloads(selected, trigger, payload, rawString: resolveTarget);
             var before = WaitingMap(tokens);
-            snapshot = await engine.TriggerAsync(
-                registration.Definition, process, tokens, context, trigger, payload, tokenName, current);
+            try {
+                snapshot = await engine.TriggerAsync(
+                    registration.Definition, activeProcess, tokens, context, trigger, deliveries, current);
+            } catch (FlowTriggerConditionNotMetException ex) when (context.TakeTriggerRefusal(ex)) {
+                refusal = ex;
+                if (timerRequest is not null) {
+                    KeepWaiting();
+                }
+
+                throw;
+            }
+            if (timerRequest is not null) {
+                if (snapshot.Transitions.Count == 0) {
+                    advanced = false;
+                    return;
+                }
+
+                var marked = snapshot.Transitions.FirstOrDefault(t =>
+                    t.Process == processName
+                    && (t.Token == timerRequest.Token
+                     || snapshot.Tokens.Any(tok => tok.CanonicalName == t.Token && tok.Spawner == timerRequest.Token)));
+                if (marked is null) {
+                    throw StaleTimer(timerRequest);
+                }
+
+                marked.TimerExecutionUid = timerRequest.ExecutionUid;
+            }
+
             EnsureCatchesHaveHandlers(registration.Definition, snapshot);
             await RunAdvisorsAsync(registration, scope, context, snapshot, before, advice, current);
             await persistence.PersistSnapshotAsync(scope, snapshot, current);
-            if (Access is { } history) await history.RecordParticipationAsync(process, principal, scope.UnitOfWork, current);
-        }, ct);
+            if (Access is { } history) await history.RecordParticipationAsync(activeProcess, principal, scope.UnitOfWork, current);
 
-        await NotifyTransitionResultAsync(snapshot!, ct);
-        return snapshot!;
+            void KeepWaiting() {
+                snapshot = new ProcessSnapshot { Process = activeProcess, Tokens = tokens, Transitions = [] };
+                advanced = false;
+            }
+        }
     }
+
+    internal async ValueTask<SignalDeliveryStatus> DeliverCohortsAsync(
+        FlowPersistenceScope<TProcess, TToken, TTransition, TCompensation, TSource> scope,
+        ProcessRegistration                                                        registration,
+        IFlowRuntime<TProcess, TToken, TTransition>                                 engine,
+        TProcess                                                                   process,
+        IReadOnlyList<TToken>                                                      tokens,
+        FlowExecutionContext                                                       context,
+        IEventDefinition                                                           trigger,
+        IReadOnlyList<FlowTriggerTarget>                                            targets,
+        object?                                                                    payload,
+        ClaimsPrincipal?                                                           principal,
+        AdviceContext                                                              advice,
+        List<ProcessSnapshot>                                                      committed,
+        CancellationToken                                                          ct
+    ) {
+        var cohorts = targets.GroupBy(target => target.TokenName)
+                             .Select(group => BindPayloads(group.ToArray(), trigger, payload, rawString: true))
+                             .ToArray();
+        var noDeliveryStatus = SignalDeliveryStatus.NoLongerWaiting;
+        HashSet<FlowTriggerTarget>? live = null;
+        var refresh = false;
+        foreach (var cohort in cohorts) {
+            if (refresh) {
+                live = (await engine.FindTriggerTargetsAsync(registration.Definition, process, tokens, context, trigger, ct)).ToHashSet();
+                refresh = false;
+            }
+
+            var candidates = cohort;
+            if (live is { } eligible && !Array.TrueForAll(cohort, delivery => eligible.Contains(delivery.Target))) {
+                candidates = Array.FindAll(cohort, delivery => eligible.Contains(delivery.Target));
+                if (candidates.Length == 0) continue;
+            }
+
+            var snapshot = await TryTriggerAndPersistInScopeAsync(
+                scope, registration, engine, process, tokens, context, trigger, candidates, principal, advice, ct);
+            if (snapshot is null) {
+                noDeliveryStatus = SignalDeliveryStatus.ConditionNotMet;
+                continue;
+            }
+
+            committed.Add(snapshot);
+            tokens = snapshot.Tokens as IReadOnlyList<TToken> ?? snapshot.Tokens.OfType<TToken>().ToList();
+            refresh = true;
+        }
+
+        return noDeliveryStatus;
+    }
+
+    private async ValueTask<ProcessSnapshot?> TryTriggerAndPersistInScopeAsync(
+        FlowPersistenceScope<TProcess, TToken, TTransition, TCompensation, TSource> scope,
+        ProcessRegistration                                                         registration,
+        IFlowRuntime<TProcess, TToken, TTransition>                                 engine,
+        TProcess                                                                    process,
+        IReadOnlyList<TToken>                                                       tokens,
+        FlowExecutionContext                                                        context,
+        IEventDefinition                                                            trigger,
+        IReadOnlyList<(FlowTriggerTarget Target, object? Payload)>                  deliveries,
+        ClaimsPrincipal?                                                            principal,
+        AdviceContext                                                               advice,
+        CancellationToken                                                           ct
+    ) {
+        var before = WaitingMap(tokens);
+        ProcessSnapshot snapshot;
+        try {
+            snapshot = await engine.TriggerAsync(
+                registration.Definition, process, tokens, context, trigger, deliveries, ct);
+        } catch (FlowTriggerConditionNotMetException ex) when (context.TakeTriggerRefusal(ex)) {
+            ct.ThrowIfCancellationRequested();
+            return null;
+        }
+
+        EnsureCatchesHaveHandlers(registration.Definition, snapshot);
+        await RunAdvisorsAsync(registration, scope, context, snapshot, before, advice, ct);
+        await persistence.PersistSnapshotAsync(scope, snapshot, ct);
+        if (Access is { } history) {
+            await history.RecordParticipationAsync(process, principal, scope.UnitOfWork, ct);
+        }
+
+        return snapshot;
+    }
+
+    private (FlowTriggerTarget Target, object? Payload)[] BindPayloads(
+        IReadOnlyList<FlowTriggerTarget> targets, IEventDefinition trigger, object? payload, bool rawString
+    ) => FlowPayload.Bind(targets, trigger, payload, services.GetRequiredService<IOptions<JsonSerializerOptions>>().Value, rawString);
+
+    internal static FailedPreconditionException StaleTimer(RunTimerRequest request) => new(
+        FlowResources.FLOW_TIMER_STALE_FIRING,
+        new Dictionary<string, string?> { ["name"] = request.ProcessCanonicalName, ["element"] = request.Element });
 
     internal async Task RunAdvisorsAsync(
         ProcessRegistration                                                 registration,
@@ -206,8 +464,8 @@ internal sealed class FlowHandlerSupport<TProcess, TToken, TTransition, TCompens
     ) {
         var tokens = snapshot.Transitions
                              .Select(transition => transition.Token)
-                             .Where(token => !string.IsNullOrEmpty(token))
-                             .Select(token => token!)
+                             .OfType<string>()
+                             .Where(token => token.Length > 0)
                              .Distinct(StringComparer.Ordinal);
         foreach (var tokenCanonical in tokens) {
             var token = snapshot.Tokens.FirstOrDefault(current => current.CanonicalName == tokenCanonical);
@@ -232,8 +490,11 @@ internal sealed class FlowHandlerSupport<TProcess, TToken, TTransition, TCompens
         }
 
         var handlers = services.GetServices<IFlowCatchHandler>().ToList();
+        var arms = new Dictionary<string, FlowTransitionContext>(StringComparer.Ordinal);
         foreach (var transition in snapshot.Transitions) {
-            var token = snapshot.Tokens.FirstOrDefault(current => current.CanonicalName == transition.Token);
+            if (transition.Token is not { Length: > 0 } tokenName) continue;
+
+            var token = snapshot.Tokens.FirstOrDefault(current => current.CanonicalName == tokenName);
             if (token is null) {
                 continue;
             }
@@ -243,15 +504,16 @@ internal sealed class FlowHandlerSupport<TProcess, TToken, TTransition, TCompens
                 Definition            = registration.Definition,
                 Snapshot              = snapshot,
                 Token                 = TokenSnapshotFactory.From(token),
-                PreviousWaitingAtName = transition.Token is not null
-                                     && before.TryGetValue(transition.Token, out var waiting)
-                    ? waiting
-                    : null,
+                PreviousWaitingAtName = before.TryGetValue(tokenName, out var waiting) ? waiting : null,
                 UnitOfWork = scope.UnitOfWork,
                 Principal  = execution.Principal,
             };
 
             await Advisor.For<IFlowTransitionAdvisor>().RunAsync(advice, context, ct);
+            arms[tokenName] = context;
+        }
+
+        foreach (var context in arms.Values) {
             foreach (var handler in handlers) {
                 await handler.ArmAsync(context, ct);
             }
@@ -262,8 +524,8 @@ internal sealed class FlowHandlerSupport<TProcess, TToken, TTransition, TCompens
         var handlers = services.GetServices<IFlowCatchHandler>().ToList();
         var changed = snapshot.Transitions
                               .Select(transition => transition.Token)
-                              .Where(token => !string.IsNullOrEmpty(token))
-                              .Select(token => token!)
+                              .OfType<string>()
+                              .Where(token => token.Length > 0)
                               .Distinct(StringComparer.Ordinal);
 
         foreach (var tokenName in changed) {
@@ -272,7 +534,7 @@ internal sealed class FlowHandlerSupport<TProcess, TToken, TTransition, TCompens
                 continue;
             }
 
-            foreach (var catchEvent in ResolveExternalCatches(definition, token)) {
+            foreach (var catchEvent in FlowResolver.ExternalCatches(definition, token)) {
                 FlowCatchKind? kind = catchEvent.Definition switch {
                     Message         => FlowCatchKind.Message,
                     Signal          => FlowCatchKind.Signal,
@@ -309,16 +571,19 @@ internal sealed class FlowHandlerSupport<TProcess, TToken, TTransition, TCompens
 
         var (name, type, canonical, stamp) = StartSource(registration, source, sourceType, sourceName);
         var binding = new TSource {
-            Process = process.CanonicalName!, Token = null, Name = name,
+            Process = process.CanonicalName ?? throw new InvalidOperationException("Process canonical name is required."),
+            Token = null, Name = name,
             SourceType = type, Source = canonical, SourceTimestamp = stamp,
         };
         if (stamp is not null) {
-            var worker = SourceWorkers.GetOrAdd(registration.SourceTypes[name].SourceType, CreateSourceWorker)!;
+            var worker = SourceWorkers.GetOrAdd(registration.SourceTypes[name].SourceType, CreateSourceWorker)
+                ?? throw new InvalidOperationException($"Source binding '{name}' requires a canonical-name entity type.");
             await worker.ValidateStartAsync(services, scope.UnitOfWork, binding, ct);
         }
-        if (await scope.Mutation<TSource>().CreateAsync(binding, scope.UnitOfWork, ct) == MutationResult.Applied) {
-            scope.TrackSourceBinding(binding);
+        if (await scope.Mutation<TSource>().CreateAsync(binding, scope.UnitOfWork, ct) != MutationResult.Applied) {
+            throw new FailedPreconditionException("Flow source binding was not applied.");
         }
+        scope.TrackSourceBinding(binding);
     }
 
     internal static (string Name, string Type, string Canonical, Guid? Stamp) StartSource(
@@ -388,9 +653,12 @@ internal sealed class FlowHandlerSupport<TProcess, TToken, TTransition, TCompens
     }
 
     internal static Dictionary<string, string?> WaitingMap(IEnumerable<SchemataProcessToken> tokens) {
-        return tokens.Where(token => !string.IsNullOrEmpty(token.CanonicalName))
-                     .ToDictionary(
-                          token => token.CanonicalName!, token => token.WaitingAtName, StringComparer.Ordinal);
+        var waiting = new Dictionary<string, string?>(StringComparer.Ordinal);
+        foreach (var token in tokens) {
+            if (token.CanonicalName is { Length: > 0 } name) waiting.Add(name, token.WaitingAtName);
+        }
+
+        return waiting;
     }
 
     internal static TTransition CancelTransition(
@@ -415,23 +683,16 @@ internal sealed class FlowHandlerSupport<TProcess, TToken, TTransition, TCompens
         };
     }
 
-    internal static IReadOnlyList<string> FilterTargets(IReadOnlyList<string> targets, string? requested) {
-        if (string.IsNullOrEmpty(requested)) {
-            return targets;
-        }
-
-        return targets.Contains(requested, StringComparer.Ordinal) ? [requested] : [];
-    }
-
     internal static async ValueTask<IReadOnlyList<TToken>> LoadTokensAsync(
         FlowPersistenceScope<TProcess, TToken, TTransition, TCompensation, TSource> scope,
         string                                                                      processName,
-        CancellationToken                                                           ct
+        CancellationToken                                                           ct,
+        bool                                                                        ignoreCache = false
     ) {
         var list = new List<TToken>();
         await foreach (var token in scope.Tokens.ListAsync<TToken>(
                            query => query.Where(current => current.Process == processName), ct,
-                           new QueryOptions(IgnoreOwner: true))) {
+                           new QueryOptions(IgnoreOwner: true, IgnoreCache: ignoreCache))) {
             list.Add(token);
         }
         scope.IndexTokens(processName, list);
@@ -465,6 +726,7 @@ internal sealed class FlowHandlerSupport<TProcess, TToken, TTransition, TCompens
         FlowExecutionContext? context = null;
         context = new(scope.UnitOfWork, services) {
             LoadedCompensationBindings = bindings,
+            EffectWrites               = scope.EffectWrites,
             Principal                  = principal,
             FindTokenAsync = async (processName, tokenName, token) => {
                 var index = await scope.GetTokenIndexAsync(processName, token);
@@ -505,7 +767,8 @@ internal sealed class FlowHandlerSupport<TProcess, TToken, TTransition, TCompens
             },
             CreateProcessAsync = (entity, token) => scope.CreateProcessAsync((TProcess)entity, token),
             CreateTokenAsync   = (entity, token) => scope.CreateTokenAsync((TToken)entity, token),
-            PersistSnapshotAsync = (snapshot, token) => RouteCalledSnapshotAsync(scope, context!, snapshot, advice, token),
+            PersistSnapshotAsync = (snapshot, token) => RouteCalledSnapshotAsync(scope,
+                context ?? throw new InvalidOperationException("Flow execution has not started."), snapshot, advice, token),
         };
 
         return context;
@@ -556,40 +819,6 @@ internal sealed class FlowHandlerSupport<TProcess, TToken, TTransition, TCompens
         return principal.Identity?.Name;
     }
 
-
-    private static IEnumerable<FlowEvent> ResolveExternalCatches(
-        ProcessDefinition    definition,
-        SchemataProcessToken token
-    ) {
-        if (!string.IsNullOrEmpty(token.WaitingAtName)) {
-            var waiting = definition.AllElements.FirstOrDefault(element => element.Name == token.WaitingAtName);
-            if (waiting is FlowEvent { Position: EventPosition.IntermediateCatch } catchEvent) {
-                yield return catchEvent;
-                yield break;
-            }
-
-            if (waiting is EventBasedGateway gateway) {
-                foreach (var flow in definition.AllFlows.Where(flow => flow.Source == gateway)) {
-                    if (flow.Target is FlowEvent { Position: EventPosition.IntermediateCatch } outgoingCatch) {
-                        yield return outgoingCatch;
-                    }
-                }
-            }
-
-            yield break;
-        }
-
-        if (!string.Equals(token.State, "Active", StringComparison.Ordinal)
-         || definition.AllElements.FirstOrDefault(element => element.Name == token.StateName) is not Activity host) {
-            yield break;
-        }
-
-        foreach (var catchEvent in definition.AllElements.OfType<FlowEvent>()) {
-            if (catchEvent.Position == EventPosition.Boundary && ReferenceEquals(catchEvent.AttachedTo, host)) {
-                yield return catchEvent;
-            }
-        }
-    }
 
     private async Task FlushTouchedSourcesAsync(
         FlowPersistenceScope<TProcess, TToken, TTransition, TCompensation, TSource> scope,
@@ -648,32 +877,27 @@ internal sealed class FlowHandlerSupport<TProcess, TToken, TTransition, TCompens
         }
     }
 
-    private static async ValueTask<string?> ResolveTargetAsync(
-        IFlowRuntime<TProcess, TToken, TTransition> engine,
-        ProcessDefinition                           definition,
-        TProcess                                    process,
-        IReadOnlyList<TToken>                       tokens,
-        FlowExecutionContext                        context,
-        IEventDefinition                            trigger,
-        string?                                     requested,
-        CancellationToken                           ct
+    private static IReadOnlyList<FlowTriggerTarget> SelectTargets(
+        IReadOnlyList<FlowTriggerTarget> matches, string? token, string? element, bool allowFanOut
     ) {
-        var targets = await engine.FindTriggerTargetsAsync(definition, process, tokens, context, trigger, ct);
-        if (!string.IsNullOrEmpty(requested)) {
-            if (!targets.Contains(requested, StringComparer.Ordinal)) {
-                throw new FailedPreconditionException(
-                    FlowResources.PROCESS_TOKEN_NOT_READY,
-                    new Dictionary<string, string?> { ["name"] = requested });
+        FlowTriggerTarget? first = null;
+        List<FlowTriggerTarget>? group = null;
+        foreach (var match in matches) {
+            if ((!string.IsNullOrEmpty(token) && match.TokenName != token)
+             || (element is not null && match.ElementName != element)) {
+                continue;
             }
 
-            return requested;
+            if (first is null) {
+                first = match;
+            } else {
+                if (!allowFanOut || match.TokenName != first.TokenName) return [];
+
+                (group ??= [first]).Add(match);
+            }
         }
 
-        if (targets.Count != 1) {
-            throw new FailedPreconditionException(FlowResources.PROCESS_TOKEN_NOT_READY);
-        }
-
-        return targets[0];
+        return group is not null ? group : first is not null ? [first] : [];
     }
 
     private static void RequireSourceStamp(SchemataProcessSource binding, Guid initial, string canonical) {
@@ -690,7 +914,8 @@ internal sealed class FlowHandlerSupport<TProcess, TToken, TTransition, TCompens
         }
 
         var create = typeof(FlowHandlerSupport<TProcess, TToken, TTransition, TCompensation, TParticipant, TSource>)
-            .GetMethod(nameof(CreateSourceWorkerCore), System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Static)!;
+            .GetMethod(nameof(CreateSourceWorkerCore), System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Static)
+            ?? throw new MissingMethodException(nameof(CreateSourceWorkerCore));
         return (ISourceWorker?)create.MakeGenericMethod(type).Invoke(null, null);
     }
 
@@ -776,7 +1001,9 @@ internal sealed class FlowHandlerSupport<TProcess, TToken, TTransition, TCompens
             }
 
             if (entity is IConcurrency concurrency) {
-                await execution.TrackSourceStampAsync(context.Snapshot.Process.CanonicalName!, typeof(TSourceEntity), source, concurrency.Timestamp, ct);
+                var processName = context.Snapshot.Process.CanonicalName
+                    ?? throw new InvalidOperationException("Process canonical name is required.");
+                await execution.TrackSourceStampAsync(processName, typeof(TSourceEntity), source, concurrency.Timestamp, ct);
             }
 
             await Advisor.For<IFlowSourceAdvisor<TSourceEntity>>().RunAsync(advice, context, entity, ct);

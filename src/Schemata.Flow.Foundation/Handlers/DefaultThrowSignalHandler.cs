@@ -7,6 +7,7 @@ using Microsoft.Extensions.DependencyInjection;
 using Schemata.Abstractions.Exceptions;
 using Schemata.Entity.Repository;
 using Activity = Schemata.Flow.Skeleton.Models.Activity;
+using EventSubProcess = Schemata.Flow.Skeleton.Models.EventSubProcess;
 using EventPosition = Schemata.Flow.Skeleton.Models.EventPosition;
 using FlowEvent = Schemata.Flow.Skeleton.Models.FlowEvent;
 using Signal = Schemata.Flow.Skeleton.Models.Signal;
@@ -53,14 +54,14 @@ internal sealed class DefaultThrowSignalHandler<TProcess, TToken, TTransition, T
         try {
             for (var index = 0; index < candidates.Count; index++) {
                 if (ct.IsCancellationRequested) {
-                    results[index] = new(candidates[index], SignalDeliveryStatus.Canceled);
+                    results[index] = candidates[index].Result(SignalDeliveryStatus.Canceled);
                     continue;
                 }
 
                 try {
                     await gate.WaitAsync(ct);
                 } catch (OperationCanceledException) when (ct.IsCancellationRequested) {
-                    results[index] = new(candidates[index], SignalDeliveryStatus.Canceled);
+                    results[index] = candidates[index].Result(SignalDeliveryStatus.Canceled);
                     continue;
                 }
 
@@ -78,14 +79,14 @@ internal sealed class DefaultThrowSignalHandler<TProcess, TToken, TTransition, T
         return results.OfType<SignalDeliveryResult>().ToList();
     }
 
-    private async ValueTask<IReadOnlyList<string>> SnapshotSignalCandidatesAsync(
+    private async ValueTask<IReadOnlyList<SignalCandidate>> SnapshotSignalCandidatesAsync(
         IMessageExecutionScopeRunner runner,
         MessageContext               messageContext,
         string                       signalName,
         CancellationToken            ct
     ) {
         var candidates = await runner.RunAsync(messageContext, async (services, token) => {
-            var found     = new HashSet<string>(StringComparer.Ordinal);
+            var found     = new List<SignalCandidate>();
             var tokens    = services.GetRequiredService<IRepository<TToken>>();
             var processes = services.GetRequiredService<IRepository<TProcess>>();
 
@@ -109,7 +110,7 @@ internal sealed class DefaultThrowSignalHandler<TProcess, TToken, TTransition, T
                                    q => q.Where(p => p.CanonicalName != null && names.Contains(p.CanonicalName)), token)) {
                     if (process.CanonicalName is { } name && matches.TryGetValue(name, out var flags)
                         && IsSignalCandidate(process, signalName, flags.Waiting, flags.ActiveHost)) {
-                        found.Add(name);
+                        found.Add(new(name, process.DefinitionName, process.DefinitionVersion));
                     }
                 }
             }
@@ -117,7 +118,8 @@ internal sealed class DefaultThrowSignalHandler<TProcess, TToken, TTransition, T
             return found;
         }, ct);
 
-        return candidates.Order(StringComparer.Ordinal).ToList();
+        candidates.Sort(static (x, y) => string.CompareOrdinal(x.Name, y.Name));
+        return candidates;
     }
 
     private bool IsSignalCandidate(SchemataProcess process, string signalName, bool waiting, bool activeHost) {
@@ -132,14 +134,18 @@ internal sealed class DefaultThrowSignalHandler<TProcess, TToken, TTransition, T
             return true;
         }
 
-        return activeHost && registration.Definition.AllElements.OfType<FlowEvent>().Any(
-            evt => evt is { Position: EventPosition.Boundary, AttachedTo: Activity, Definition: Signal signal }
-                && signal.Name == signalName);
+        return registration.Definition.AllElements.OfType<FlowEvent>().Any(evt =>
+            evt.Definition is Signal signal && signal.Name == signalName
+            && ((waiting && evt.Position == EventPosition.IntermediateCatch)
+             || (activeHost && evt is { Position: EventPosition.Boundary, AttachedTo: Activity })))
+            || registration.Definition.AllElements.OfType<EventSubProcess>().Any(subProcess =>
+                subProcess.Children.OfType<FlowEvent>().Any(evt =>
+                    evt is { Position: EventPosition.Start, Definition: Signal signal } && signal.Name == signalName));
     }
 
     private async Task<(int Index, SignalDeliveryResult Result)> DeliverInOwnScopeAsync(
         int                          index,
-        string                       processCanonicalName,
+        SignalCandidate              candidate,
         ThrowSignalRequest           request,
         IMessageExecutionScopeRunner runner,
         MessageContext               messageContext,
@@ -150,22 +156,31 @@ internal sealed class DefaultThrowSignalHandler<TProcess, TToken, TTransition, T
             var result = await runner.RunAsync(messageContext, async (services, token) => {
                 var executor = services.GetRequiredService<IRequestExecutor>();
                 var inner = new DeliverSignalRequest(
-                    processCanonicalName,
+                    candidate.Name,
                     request.SignalName,
                     request.Payload,
                     request.Token,
                     request.Principal);
                 return await executor.StartAsync<ResourceMethodRequest<TProcess, DeliverSignalRequest, SignalDeliveryResult>, SignalDeliveryResult>(
-                    new(FlowOperations.Deliver, processCanonicalName, inner, request.Principal), services, token);
+                    new(FlowConstants.Operations.Deliver, candidate.Name, inner, request.Principal), services, token);
             }, ct);
-            return (index, result);
+            return (index, result with {
+                DefinitionName = result.DefinitionName ?? candidate.DefinitionName,
+                DefinitionVersion = result.DefinitionVersion ?? candidate.DefinitionVersion,
+            });
         } catch (OperationCanceledException) when (ct.IsCancellationRequested) {
-            return (index, new(processCanonicalName, SignalDeliveryStatus.Canceled));
+            return (index, candidate.Result(SignalDeliveryStatus.Canceled));
         } catch (Exception ex) {
-            return (index, new(processCanonicalName, SignalDeliveryStatus.Failed, ex));
+            return (index, candidate.Result(SignalDeliveryStatus.Failed, ex));
         } finally {
             gate.Release();
         }
+    }
+
+    private sealed record SignalCandidate(string Name, string DefinitionName, string DefinitionVersion)
+    {
+        internal SignalDeliveryResult Result(SignalDeliveryStatus status, Exception? error = null) =>
+            new(Name, status, error) { DefinitionName = DefinitionName, DefinitionVersion = DefinitionVersion };
     }
 
     private static async Task DrainOneAsync(

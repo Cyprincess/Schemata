@@ -41,9 +41,9 @@ flow.Use<ComplexProcess>(engine: "my-engine");     // custom keyed engine
 | Method                    | Behavior                                                                                                                                                                                                          |
 | ------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `StartAsync`              | Finds the start event, follows its outgoing flow, and writes the first transition row. A none task rests Active on arrival; parking at a gateway or completing through an end event takes an explicit `AdvanceAsync`, matching the BPMN engine. |
-| `TriggerAsync`            | Matches the trigger against the waiting element (event-based gateway, intermediate catch, or boundary) and advances to the matched target. Throws `STATE_MACHINE_INVALID_TRIGGER` when no outgoing flow matches.  |
+| `TriggerAsync`            | Consumes one selected catch on the live token. Rejects an empty, ambiguous, or invalid selection. |
 | `AdvanceAsync`            | Auto-traverses unconditional flows and exclusive gateways; stops at an event-based gateway (keeping the completed activity as `StateName`), an intermediate catch event, or a procedure task body. Returns the input snapshot unchanged when the token is parked. |
-| `FindTriggerTargetsAsync` | Returns the single token canonical name when one trigger can consume the supplied event; returns an empty list otherwise. Used by `FlowRunner.ResolveTargetAsync` to look up the token to address.                |
+| `FindTriggerTargetsAsync` | Returns each matching catch on the single live token, including its graph element and declaration. |
 
 The engine also runs `ProcedureTaskBase.InvokeAsync(FlowTaskContext)` while resolving the next
 hop, threading `FlowTaskContext` through every procedure task body so source bindings and

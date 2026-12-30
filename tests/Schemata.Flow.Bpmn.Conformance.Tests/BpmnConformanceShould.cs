@@ -100,7 +100,7 @@ public class BpmnConformanceShould
         };
 
         using var services = new ServiceCollection().AddCelExpressions().BuildServiceProvider();
-        var execution = Schemata.Flow.Tests.FlowTestCreation.Context(
+        var execution = Schemata.Tests.Shared.FlowTestCreation.Context(
             new Mock<IUnitOfWork>(MockBehavior.Strict).Object,
             services);
         var snapshot = await engine.StartAsync(definition, process, execution, CancellationToken.None);

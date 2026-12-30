@@ -1,5 +1,6 @@
 using Schemata.Abstractions.Entities;
 using Schemata.Abstractions.Resource;
+using Schemata.Flow.Skeleton;
 using Schemata.Flow.Skeleton.Entities;
 
 namespace Schemata.Flow.Foundation;
@@ -28,12 +29,12 @@ internal static class FlowResourceRegistration<TProcess, TToken>
     internal static readonly Operations[] TransitionOperations = [Operations.Get, Operations.List];
 
     internal static readonly ResourceMethodAttribute[] ProcessMethods = [
-        new(FlowOperations.Start,     typeof(FlowStartProcessHandler), ResourceMethodScope.Collection),
-        new(FlowOperations.Complete,  typeof(CompleteActivityHandler)),
-        new(FlowOperations.Correlate, typeof(CorrelateMessageHandler)),
-        new(FlowOperations.Signal,    typeof(ThrowSignalHandler),              ResourceMethodScope.Collection),
-        new(FlowOperations.Terminate, typeof(TerminateProcessHandler)),
+        new(FlowConstants.Operations.Start,     typeof(FlowStartProcessHandler), ResourceMethodScope.Collection),
+        new(FlowConstants.Operations.Complete,  typeof(CompleteActivityHandler)),
+        new(FlowConstants.Operations.Correlate, typeof(CorrelateMessageHandler)),
+        new(FlowConstants.Operations.Signal,    typeof(ThrowSignalHandler),              ResourceMethodScope.Collection),
+        new(FlowConstants.Operations.Terminate, typeof(TerminateProcessHandler)),
     ];
 
-    internal static readonly ResourceMethodAttribute[] TokenMethods = [new(FlowOperations.Cancel, typeof(CancelTokenHandler<TToken>))];
+    internal static readonly ResourceMethodAttribute[] TokenMethods = [new(FlowConstants.Operations.Cancel, typeof(CancelTokenHandler<TToken>))];
 }

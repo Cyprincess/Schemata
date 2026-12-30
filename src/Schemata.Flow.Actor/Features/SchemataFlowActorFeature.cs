@@ -41,7 +41,9 @@ public sealed class SchemataFlowActorFeature : FeatureBase
         Register<CompleteActivityRequest, ProcessSnapshot>(services);
         Register<CorrelateMessageRequest, ProcessSnapshot>(services);
         Register<RunEventRequest, ProcessSnapshot>(services);
+        Register<RunTimerRequest, ProcessSnapshot>(services);
         Register<DeliverSignalRequest, SignalDeliveryResult>(services);
+        Register<DeliverMatchedCatchRequest, SignalDeliveryResult>(services);
         Register<TerminateProcessRequest, ProcessSnapshot>(services);
         Register<CancelTokenRequest, ProcessSnapshot>(services);
 

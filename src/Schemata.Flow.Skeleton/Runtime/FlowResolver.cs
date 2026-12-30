@@ -1,46 +1,46 @@
 using System;
-using System.Linq;
+using System.Collections.Generic;
 using Schemata.Flow.Skeleton.Entities;
 using Schemata.Flow.Skeleton.Models;
+using Schemata.Flow.Skeleton.Utilities;
 
 namespace Schemata.Flow.Skeleton.Runtime;
 
-/// <summary>
-///     Shared flow-resolution helpers for the state-machine engine: builds the condition-evaluation
-///     context for a token and resolves the outgoing flow from an activity's boundary events. The
-///     BPMN engine carries its own resolution in <c>BpmnEngine.ResolveTargetAsync</c>.
-/// </summary>
+/// <summary>Shared flow resolution for external catches and condition evaluation.</summary>
 public static class FlowResolver
 {
-    /// <summary>
-    ///     Resolves the first outgoing flow from a boundary event on <paramref name="activity" />
-    ///     whose definition matches <paramref name="trigger" />.
-    /// </summary>
-    public static SequenceFlow? ResolveBoundaryEventFlow(
-        ProcessDefinition definition,
-        Activity          activity,
-        IEventDefinition  trigger
-    ) {
-        ArgumentNullException.ThrowIfNull(definition);
-        ArgumentNullException.ThrowIfNull(activity);
-        ArgumentNullException.ThrowIfNull(trigger);
-
-        var boundaries = definition.Elements.OfType<FlowEvent>()
-                                   .Where(e => e.Position == EventPosition.Boundary && e.AttachedTo == activity)
-                                   .ToList();
-
-        foreach (var @event in boundaries) {
-            if (!FlowEventMatcher.Matches(@event.Definition, trigger)) {
-                continue;
-            }
-
-            var outgoing = definition.Flows.Where(sf => sf.Source == @event).ToList();
-            if (outgoing.Count > 0) {
-                return outgoing[0];
-            }
+    /// <summary>Enumerates the direct, gateway or boundary catches exposed by a live token.</summary>
+    public static IEnumerable<FlowEvent> ExternalCatches(ProcessDefinition definition, SchemataProcessToken token) {
+        if (token.State is not { } state || !TokenStates.Live.Contains(state)) {
+            yield break;
         }
 
-        return null;
+        if (!string.IsNullOrEmpty(token.WaitingAtName)) {
+            switch (definition.FindElementByName(token.WaitingAtName)) {
+                case FlowEvent { Position: EventPosition.IntermediateCatch } caught:
+                    yield return caught;
+                    break;
+                case EventBasedGateway gateway:
+                    foreach (var flow in definition.Outgoing(gateway)) {
+                        if (flow.Target is FlowEvent { Position: EventPosition.IntermediateCatch } candidate) {
+                            yield return candidate;
+                        }
+                    }
+                    break;
+            }
+
+            yield break;
+        }
+
+        if (state != "Active" || definition.FindElementByName(token.StateName) is not Activity host) {
+            yield break;
+        }
+
+        foreach (var element in definition.AllElements) {
+            if (element is FlowEvent { Position: EventPosition.Boundary } caught && ReferenceEquals(caught.AttachedTo, host)) {
+                yield return caught;
+            }
+        }
     }
 
     /// <summary>

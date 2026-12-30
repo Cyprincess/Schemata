@@ -7,6 +7,7 @@ using Microsoft.Extensions.DependencyInjection;
 using Schemata.Abstractions.Entities;
 using Schemata.Entity.Repository;
 using Schemata.Flow.Skeleton.Entities;
+using Schemata.Flow.Skeleton.Runtime;
 
 namespace Schemata.Flow.Foundation;
 
@@ -43,6 +44,9 @@ public sealed class FlowPersistenceScope<TProcess, TToken, TTransition, TCompens
     public IRepository<TSource> Sources { get; } = sources;
 
     public IRepository<TCompensation> Compensations { get; } = compensations;
+
+    /// <summary>Unknown-outcome effect request identifiers collected within this persistence invocation.</summary>
+    public FlowEffectWriteSet EffectWrites { get; } = new();
 
     internal HashSet<TProcess> CreatedProcesses { get; } = new(ReferenceEqualityComparer.Instance);
 

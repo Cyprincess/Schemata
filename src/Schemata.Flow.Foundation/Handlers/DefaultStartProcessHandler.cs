@@ -1,3 +1,4 @@
+using System;
 using System.Collections.Generic;
 using System.Linq;
 using System.Threading;
@@ -57,8 +58,9 @@ internal sealed class DefaultStartProcessHandler<TProcess, TToken, TTransition, 
             if (support.Access is { } access) await access.RecordParticipationAsync(process, request.Principal, scope.UnitOfWork, current);
         }, ct);
 
-        await support.Notifier.NotifyStartedAsync(snapshot!, ct);
-        await support.Notifier.NotifyTransitionedAsync(snapshot!, ct);
+        if (snapshot is null) throw new InvalidOperationException("Process start did not produce a snapshot.");
+        await support.Notifier.NotifyStartedAsync(snapshot, ct);
+        await support.Notifier.NotifyTransitionedAsync(snapshot, ct);
         return process;
     }
 }

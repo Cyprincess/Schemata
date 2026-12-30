@@ -83,9 +83,17 @@ public static class FlowTaskInvocation
 
         try {
             await task.InvokeAsync(context, ct);
-        } catch (FlowEffectOutcomeUnknownException) {
+        } catch (FlowEffectOutcomeUnknownException error) {
             if (recorder is not null) {
-                await recorder.RecordOutcomeUnknownAsync(requestId, execution.UnitOfWork, ct);
+                if (execution.EffectWrites is { } writes) {
+                    writes.RecordOutcomeUnknown(requestId);
+                } else {
+                    try {
+                        await recorder.RecordOutcomeUnknownAsync(requestId, CancellationToken.None);
+                    } catch (Exception settlement) {
+                        throw new AggregateException(error, settlement);
+                    }
+                }
             }
 
             throw;

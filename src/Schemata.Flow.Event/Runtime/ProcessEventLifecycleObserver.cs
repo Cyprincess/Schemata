@@ -23,7 +23,7 @@ public sealed class ProcessEventLifecycleObserver : IProcessLifecycleObserver
 
     public async Task OnStartedAsync(SchemataProcess process, CancellationToken ct = default) {
         await PublishAsync(new ProcessStartedEvent {
-            ProcessCanonicalName = process.CanonicalName!,
+            ProcessCanonicalName = process.CanonicalName ?? string.Empty,
             DefinitionName       = process.DefinitionName,
             DefinitionVersion    = process.DefinitionVersion,
         }, process, ct);
@@ -35,7 +35,7 @@ public sealed class ProcessEventLifecycleObserver : IProcessLifecycleObserver
         CancellationToken         ct = default
     ) {
         await PublishAsync(new TransitionMadeEvent {
-            ProcessCanonicalName = process.CanonicalName!,
+            ProcessCanonicalName = process.CanonicalName ?? string.Empty,
             FromStateName        = transition.Previous,
             ToStateName          = transition.Posterior,
         }, process, ct);
@@ -43,7 +43,7 @@ public sealed class ProcessEventLifecycleObserver : IProcessLifecycleObserver
 
     public async Task OnTerminatedAsync(SchemataProcess process, CancellationToken ct = default) {
         await PublishAsync(new ProcessCompletedEvent {
-            ProcessCanonicalName = process.CanonicalName!,
+            ProcessCanonicalName = process.CanonicalName ?? string.Empty,
             DefinitionName       = process.DefinitionName,
             DefinitionVersion    = process.DefinitionVersion,
         }, process, ct);
@@ -51,7 +51,7 @@ public sealed class ProcessEventLifecycleObserver : IProcessLifecycleObserver
 
     public async Task OnFailedAsync(SchemataProcess process, Exception exception, CancellationToken ct = default) {
         await PublishAsync(new ProcessFailedEvent {
-            ProcessCanonicalName = process.CanonicalName!,
+            ProcessCanonicalName = process.CanonicalName ?? string.Empty,
             DefinitionName       = process.DefinitionName,
             DefinitionVersion    = process.DefinitionVersion,
             ErrorMessage         = exception.Message,

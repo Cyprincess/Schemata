@@ -30,7 +30,9 @@ public sealed class BpmnEngine_DerivedTokenShould
         var addressed = Assert.IsType<DerivedToken>(Assert.Single(started.Tokens));
         addressed.Bookkeeping["trigger"] = 17;
 
-        await engine.TriggerAsync(definition, process, [addressed], Context(staged), signal, null, addressed.CanonicalName, CancellationToken.None);
+        var execution = Context(staged);
+        var targets = await engine.FindTriggerTargetsAsync(definition, process, [addressed], execution, signal);
+        await engine.TriggerAsync(definition, process, [addressed], execution, signal, [(Assert.Single(targets), null)], CancellationToken.None);
 
         var child = Assert.IsType<DerivedToken>(staged[^1]);
         Assert.Equal(process.CanonicalName, child.Process);
@@ -148,12 +150,12 @@ public sealed class BpmnEngine_DerivedTokenShould
     private static FlowExecutionContext Context(List<SchemataProcessToken> staged) {
         return new(Mock.Of<IUnitOfWork>(), new ServiceCollection().BuildServiceProvider()) {
             CreateProcessAsync = (entity, _) => {
-                Schemata.Flow.Tests.FlowTestCreation.Assign(entity);
+                Schemata.Tests.Shared.FlowTestCreation.Assign(entity);
                 return Task.CompletedTask;
             },
             CreateTokenAsync = (entity, _) => {
                 staged.Add(entity);
-                Schemata.Flow.Tests.FlowTestCreation.Assign(entity);
+                Schemata.Tests.Shared.FlowTestCreation.Assign(entity);
                 return Task.CompletedTask;
             },
             PersistSnapshotAsync = (_, _) => Task.CompletedTask,

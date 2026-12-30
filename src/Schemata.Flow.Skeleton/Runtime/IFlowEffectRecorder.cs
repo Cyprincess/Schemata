@@ -62,7 +62,6 @@ public interface IFlowEffectRecorder
     ///     duplicate execution.
     /// </summary>
     /// <param name="requestId">The request identifier the intent was recorded with.</param>
-    /// <param name="unitOfWork">The outer unit of work for the current transition.</param>
     /// <param name="ct">A cancellation token.</param>
-    ValueTask RecordOutcomeUnknownAsync(string requestId, IUnitOfWork unitOfWork, CancellationToken ct);
+    ValueTask RecordOutcomeUnknownAsync(string requestId, CancellationToken ct);
 }

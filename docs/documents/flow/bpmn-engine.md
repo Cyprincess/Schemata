@@ -65,7 +65,7 @@ executable subset, not every semantic requirement of BPMN. `Subset` identifies a
 | Escalation end event                                                   | Event         | Full          | `EscalationBoundaryHandler.ThrowEndAsync` propagates through scope boundaries.                                                                                   |
 | Cancel end event                                                       | Event         | Full          | `TransactionExecutor.TryHandleCancelEndAsync` handles cancel-end compensation and boundary activation.                                                           |
 | Compensation end event                                                 | Event         | Full          | `ThrowEndCompensationAsync` invokes `CompensationThrowHandler.FireForEngineAsync`.                                                                               |
-| Intermediate catch event                                               | Event         | Full          | `TriggerIntermediateCatchAsync` resumes a waiting token when `FlowEventMatcher.Matches` accepts the trigger.                                                                 |
+| Intermediate catch event                                               | Event         | Full          | Resumes the waiting token through the selected catch in the pinned graph. |
 | Intermediate throw event                                               | Event         | Subset        | Compensation and escalation throw definitions execute; other throw definitions are model-only.                                                                   |
 | Boundary event, interrupting                                           | Event         | Full          | `FireBoundaryAsync` cancels the host token and routes a replacement token.                                                                                       |
 | Boundary event, non-interrupting                                       | Event         | Full          | `NonInterruptingBoundaryHandler` spawns a sibling token and leaves the host live.                                                                                |
@@ -88,11 +88,11 @@ executable subset, not every semantic requirement of BPMN. `Subset` identifies a
 | Parallel gateway, join                                                 | Gateway       | Full          | `ParallelGatewayHandler.ArriveAtJoinAsync` parks until `waitingHere.Count + 1 == incomingCount`, then `BpmnEngine.FireJoinAsync` fires.                          |
 | Inclusive gateway, branch                                              | Gateway       | Full          | `InclusiveGatewayHandler.BranchFromTokenAsync` evaluates conditions; `BpmnEngine.ResolveInclusiveBranchesAsync` selects matched flows plus default fallback.     |
 | Inclusive gateway, join                                                | Gateway       | Full          | `InclusiveGatewayHandler.ArriveAtJoinAsync` parks while `HasLiveUpstreamReachableTo` is true, otherwise fires.                                                   |
-| Event-based gateway, exclusive                                         | Gateway       | Full          | `EventBasedGatewayHandler.TriggerAsync` calls `BpmnEngine.RouteSingleEventBasedAsync` to route the existing token.                                               |
-| Event-based gateway, parallel                                          | Gateway       | Full          | `EventBasedGatewayHandler.TriggerAsync` calls `BpmnEngine.SpawnFromEventBasedAsync` to fork one child per matched branch.                                        |
+| Event-based gateway, exclusive                                         | Gateway       | Full          | Routes the existing token through one selected catch; ambiguous selections are rejected. |
+| Event-based gateway, parallel                                          | Gateway       | Full          | Evaluates the selected branches' guards before forking one child per catch. An addressed timer selects only its bound catch. |
 | Complex gateway                                                        | Gateway       | Subset        | `ComplexGatewayHandler.FromTokenAsync` honors an optional `ActivationCount`; absent that, falls back to inclusive-gateway behavior.                              |
 | Embedded sub-process                                                   | SubProcess    | Full          | `BpmnEngine.SpawnSubProcessChildAsync` parks the parent and spawns a child token in the nested scope.                                                            |
-| Event sub-process                                                      | SubProcess    | Full          | `EventSubProcessExecutor.TryFireAsync` handles interrupting and non-interrupting triggers.                                                                       |
+| Event sub-process                                                      | SubProcess    | Full          | The engine matches starts in the nearest eligible scope and runs the selected interrupting or non-interrupting start. |
 | Transaction sub-process                                                | SubProcess    | Full          | `TransactionExecutor.TryHandleCancelEndAsync` handles entry, cancel-end compensation, cancel-boundary activation, and scope cleanup.                             |
 | Ad hoc sub-process                                                     | SubProcess    | Not supported | AST shape accepted; no executor dispatches on it.                                                                                                                |
 | Call activity                                                          | SubProcess    | Subset        | `CallActivityExecutor` resolves the target via `IProcessRegistry`, spawns a same-registry child process, and resumes the parent when the child ends.             |
@@ -229,11 +229,18 @@ operation complete. `ICompensationLifecycleObserver` receives a start notificati
 handler. A targeted throw notifies completion after each successful handler; the global walk
 notifies completion only after all handlers succeed.
 
-Compensation registrations are persisted, not engine memory. Each persist replaces the process's
-rows in the `SchemataProcessCompensations` table (see
-[Runtime Services — Persisted compensation bindings](runtime.md#persisted-compensation-bindings));
-on load the engine rehydrates them from `FlowExecutionContext.LoadedCompensationBindings`, so a
-compensation throw after a host restart still resolves its handlers.
+The persistence layer reconciles compensation rows by scope owner, activity, boundary, and
+registration order. It retains matching rows, removes obsolete rows, and adds new ones. Terminal
+processes have no remaining registrations. The engine reloads the saved bindings after a restart
+(see [Persisted compensation bindings](runtime.md#persisted-compensation-bindings)).
+
+## Trigger guards
+
+BPMN evaluates a matching catch's outgoing guards and any immediately following exclusive decisions
+before creating or moving tokens or invoking task bodies. In a parallel event-based gateway, all
+selected routes must accept before any child starts. A refusal leaves the current wait in place;
+invalid payloads and execution errors follow the failure path. See
+[trigger delivery and outcomes](runtime.md#per-transition-core).
 
 ## Extension points
 
@@ -251,11 +258,15 @@ The concrete contracts live in `src/Schemata.Flow.Skeleton/Runtime/`. The
 ## Bridges
 
 `Schemata.Flow.Event` provisions message and signal wake-up infrastructure. Its
-`FlowEventCatchHandler` maintains subscriptions in the transition unit of work. Matched bus
-deliveries dispatch message or signal commands; see [Flow event integration](event.md).
+`FlowEventCatchHandler` maintains subscriptions (`Kind = "flow"`, concrete catch `Element`, and
+process/token correlation filters for messages) in the transition unit of work. Matched bus
+deliveries call `IRequestExecutor.StartAsync` for `DeliverMatchedCatchRequest` in the restored
+message scope. The handler verifies the current catch position inside the write transaction;
+see [Flow event integration](event.md).
 
-`Schemata.Flow.Scheduling` provisions timer wake-ups. A current timer firing dispatches
-`RunEventRequest`; see [Flow scheduling integration](scheduling.md).
+`Schemata.Flow.Scheduling` provisions timer wake-ups. A current timer firing calls
+`IRequestExecutor.ExecuteAsync` for `RunTimerRequest` with the parent `AdviceContext` from
+Scheduling; see [Flow scheduling integration](scheduling.md).
 
 The BPMN engine owns token routing once the trigger reaches it. The bridge packages own external
 subscription and scheduler state.

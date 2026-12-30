@@ -176,7 +176,7 @@ public sealed class TransactionExecutor<TProcess, TToken, TTransition>
             context,
             engine.CompensationObservers(execution),
             ct,
-            execution.Services.GetService<ILoggerFactory>()?.CreateLogger(typeof(CompensationCoordinator).FullName!));
+            execution.Services.GetService<ILoggerFactory>()?.CreateLogger(typeof(CompensationCoordinator).FullName ?? nameof(CompensationCoordinator)));
         foreach (var handler in result.Compensated) {
             stack.Remove(handler);
         }

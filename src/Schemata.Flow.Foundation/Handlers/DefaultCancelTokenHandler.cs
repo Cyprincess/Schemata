@@ -57,7 +57,7 @@ internal sealed class DefaultCancelTokenHandler<TProcess, TToken, TTransition, T
                     });
             }
             if (support.Access is { } access && request.Principal is not null) {
-                await access.RequireEligibilityAsync(FlowOperations.Cancel, process, [target], request.Principal, scope.UnitOfWork, current);
+                await access.RequireEligibilityAsync(FlowConstants.Operations.Cancel, process, [target], request.Principal, scope.UnitOfWork, current);
             }
 
             var before   = FlowHandlerSupport<TProcess, TToken, TTransition, TCompensation, TParticipant, TSource>.WaitingMap(tokens);
@@ -78,7 +78,8 @@ internal sealed class DefaultCancelTokenHandler<TProcess, TToken, TTransition, T
             if (support.Access is { } history) await history.RecordParticipationAsync(process, request.Principal, scope.UnitOfWork, current);
         }, ct);
 
-        await support.NotifyTransitionResultAsync(snapshot!, ct);
-        return snapshot!;
+        if (snapshot is null) throw new InvalidOperationException("Token cancellation did not produce a snapshot.");
+        await support.NotifyTransitionResultAsync(snapshot, ct);
+        return snapshot;
     }
 }

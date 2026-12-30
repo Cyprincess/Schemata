@@ -61,6 +61,7 @@ public sealed class ProcessRegistry : IProcessRegistry
     public ValueTask UnregisterAsync(string processName, string version, CancellationToken ct = default) {
         lock (_gate) {
             if (_registrations.TryGetValue(processName, out var versions)) versions.Remove(version);
+            // Retain _registeredVersions so a retired version key cannot be rebound to another graph.
             if (_latest.TryGetValue(processName, out var latest) && latest == version) _latest.Remove(processName);
         }
         return default;

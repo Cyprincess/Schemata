@@ -1,6 +1,8 @@
+#nullable enable
+
 using System.Security.Claims;
-using Schemata.Flow.Skeleton.Models;
 using Schemata.Dispatch;
+using Schemata.Flow.Skeleton.Models;
 
 namespace Schemata.Flow.Foundation.Commands;
 

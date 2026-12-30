@@ -7,9 +7,9 @@
 | Responsibility | Source |
 | --- | --- |
 | Feature and catch arming | `src/Schemata.Flow.Scheduling/Features/SchemataFlowSchedulingFeature.cs`, `Handlers/FlowTimerCatchHandler.cs` in the same package |
-| Schedule conversion and wake-up | `src/Schemata.Flow.Scheduling/Runtime/TimerDefinitionConverter.cs`, `Runtime/FlowTimerJob.cs` in the same package |
-| Schedule persistence | `src/Schemata.Scheduling.Foundation/Handlers/DefaultScheduleJobHandler.cs`, `Handlers/DefaultUnscheduleJobHandler.cs` in the same package |
-| Flow transition orchestration | `src/Schemata.Flow.Foundation/Handlers/FlowHandlerSupport.cs` |
+| Schedule conversion and wake-up | `src/Schemata.Flow.Scheduling/Runtime/TimerDefinitionConverter.cs`, `Runtime/FlowTimerJob.cs`, `Runtime/FlowTimerRegistration.cs` in the same package |
+| Schedule persistence | `src/Schemata.Scheduling.Foundation/Runtime/ScheduleTransaction.cs`, `Handlers/DefaultScheduleJobHandler.cs`, `Handlers/DefaultUnscheduleJobHandler.cs` in the same package |
+| Flow transition orchestration | `src/Schemata.Flow.Foundation/Commands/RunTimerRequest.cs`, `Handlers/DefaultRunTimerHandler.cs`, `Handlers/FlowHandlerSupport.cs` |
 
 ## Activation
 
@@ -19,9 +19,9 @@ Select a [Flow engine](overview.md#startup) and add `.UseScheduling()` on the Fl
 
 `FlowTimerCatchHandler<TJob, TExecution>` claims `Timer`. It handles a waiting intermediate catch, the outgoing timer branches of a waiting event-based gateway, and boundary timers on an active host activity. It removes timers for waits or hosts the token has left. It walks the complete element graph, including nested subprocesses.
 
-The bridge uses `SchemataJob.Key = flow-{processLeaf}-{elementName}-{tokenLeaf}` as the schedule slot. The dispatch `JobKey` comes from `IScheduledJobRegistry`; the job declares `schemata.flow.timer`. Resource `Name` comes from the application's repository naming advisor. `Subject` is the process canonical name. The job variables are `processName` and `tokenName` (both canonical names), `elementName`, and `timerDef` (serialized timer definition).
+The bridge uses a deterministic SHA-256 slot key (`flow-{hash}`) derived from `(processCanonicalName, tokenCanonicalName, elementName)` as `SchemataJob.Key`. The dispatch `JobKey` comes from `IScheduledJobRegistry`; the job declares `schemata.flow.timer`. Resource `Name` comes from the application's repository naming advisor. `Subject` is the process canonical name. The job variables are `processName` and `tokenName` (both canonical names), `elementName`, and `timerDef` (serialized timer definition).
 
-To remove a timer, the handler finds its schedule slot and dispatches `UnscheduleJobRequest` with the row's canonical name. To arm a timer, it dispatches `ScheduleJobRequest<TJob>` with the variables and `ReplaceVariables: true`. Both commands receive the Flow unit of work. With the default repository-backed handlers, job and pending-execution writes join that unit of work; timer refresh and scheduling notifications are commit sinks. The repositories must support joining that unit of work. This is not a separate scheduler commit that survives Flow rollback.
+To remove or arm a timer, the handler uses the registered `IScheduleTransaction<TJob, TExecution, IUnitOfWork>` participant with the Flow transition's `IUnitOfWork`: unscheduling looks up the slot without cache and calls `UnscheduleAsync`, and arming calls `ScheduleAsync` with `replaceVariables: true`. While a token stays on the same wait or active boundary host without leaving and re-entering, the existing registration and its generation are preserved so recurring schedules advance naturally. Job and pending-execution writes join the Flow unit of work, and timer refresh and scheduling notifications are registered as commit sinks. The repositories must support joining that unit of work. This is not a separate scheduler commit that survives Flow rollback.
 
 ## Schedule conversion
 
@@ -35,9 +35,19 @@ To remove a timer, the handler finds its schedule slot and dispatches `Unschedul
 
 ## Timer firing
 
-`FlowTimerJob<TJob>` reads the four variables and opens an asynchronous scope. It finds the registration by `JobContext.Job` (the job canonical name) and requires an `Active` row and a nonempty execution `ScheduleVersion` equal to the row's current version. A missing, paused, or superseded registration fails with `FLOW_TIMER_STALE_FIRING` before dispatch. Required variable absence fails with `FLOW_TIMER_MISSING_VARIABLE`.
+`FlowTimerJob<TJob>` runs in the restored execution scope (`AdviceContext`) supplied by Scheduling. It requires a scheduled occurrence (`OccurrenceTime` non-null) with non-empty `Uid` and `ScheduleVersion` on `JobContext.Execution`, rejecting manual `:run` or trigger invocations that have no occurrence with `FLOW_TIMER_STALE_FIRING`, even when they use the original binding variables. It preflights the four binding variables against the persisted `Active` job row (canonical name, `Subject`, `JobKey`, slot key, `ScheduleVersion`, and binding variables) without using the cache. Missing required variables fail with `FLOW_TIMER_MISSING_VARIABLE`.
 
-The job sends `RunEventRequest` with the process, token and timer definition, a null payload and no synthesized caller. The default handler resolves the persisted instance's keyed engine and advances the addressed token through the ordinary Flow transition path. The engine still checks whether the token can accept the trigger.
+The job calls `IRequestExecutor.ExecuteAsync` for `RunTimerRequest`, passing Scheduling's parent
+`AdviceContext`. Inside the joined serializable Flow transaction, `FlowHandlerSupport` reloads
+the process, tokens, and timer registration without cache. It uses the process's pinned definition
+version and requires one live match for the bound token and graph element with the same timer name,
+kind, and time expression. A same-named timer on a sibling element cannot satisfy that binding.
+When timers compete at one gateway, only the winning catch runs; sibling jobs are unscheduled when
+the token leaves the wait.
+
+Flow checks `SchemataProcessTransition.TimerExecutionUid` for duplicate delivery of the same occurrence. A duplicate occurrence UID returns without re-entering the engine or writing another transition. An accepted occurrence under the same generation stamps `TimerExecutionUid` on its first advancing transition, requiring the write to be `Applied`. `TimerExecutionUid` stays off HTTP and gRPC surfaces.
+
+If the timer catch's own guard refuses the occurrence, the scheduler settles it successfully and the Flow wait stays unchanged. This leaves sibling registrations intact. A refusal propagated from a procedure's nested Flow operation is an execution failure of the timer job.
 
 ## Extension points
 

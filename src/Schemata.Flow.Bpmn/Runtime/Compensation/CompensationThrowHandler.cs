@@ -133,7 +133,7 @@ public sealed class CompensationThrowHandler<TProcess, TToken, TTransition>
             context,
             observers,
             ct,
-            execution.Services.GetService<ILoggerFactory>()?.CreateLogger(typeof(CompensationCoordinator).FullName!));
+            execution.Services.GetService<ILoggerFactory>()?.CreateLogger(typeof(CompensationCoordinator).FullName ?? nameof(CompensationCoordinator)));
         foreach (var handler in result.Compensated) {
             stack.Remove(handler);
         }

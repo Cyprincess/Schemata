@@ -23,11 +23,12 @@ public class BpmnEngine_EventSubProcessShould
         token.State = "Waiting";
         var before = snapshot.Tokens.Select(current => (current.CanonicalName, current.StateName, current.WaitingAtName, current.State)).ToArray();
 
-        var targets = await engine.FindTriggerTargetsAsync(scenario.Definition, snapshot.Process, snapshot.Tokens, BpmnEngineTestExtensions.Context([]), scenario.Trigger);
-
-        Assert.Contains(token.CanonicalName, targets);
+        var context = BpmnEngineTestExtensions.Context([]);
+        var targets = await engine.FindTriggerTargetsAsync(scenario.Definition, snapshot.Process, snapshot.Tokens, context, scenario.Trigger);
+        var target = Assert.Single(targets, match => match.TokenName == token.CanonicalName);
+        Assert.Same(scenario.Trigger, target.Definition);
         Assert.Equal(before, snapshot.Tokens.Select(current => (current.CanonicalName, current.StateName, current.WaitingAtName, current.State)).ToArray());
-        var fired = await engine.TriggerAsync(scenario.Definition, snapshot.Process, snapshot.Tokens, scenario.Trigger, null, token.CanonicalName);
+        var fired = await engine.TriggerAsync(scenario.Definition, snapshot.Process, snapshot.Tokens, context, scenario.Trigger, [(target, null)]);
         Assert.Single(fired.Tokens, current => current.StateName == "event-task");
     }
 

@@ -164,20 +164,23 @@ public class BpmnValidatorShould
 
     [Fact]
     public void Validate_FlowWithUnknownTarget_Throws() {
-        var start       = new FlowEvent { Name = "start", Position = EventPosition.Start };
-        var endEvent    = new FlowEvent { Name = "end", Position = EventPosition.End };
-        var ghost       = new NoneTask { Name = "ghost" };
+        var start    = new FlowEvent { Name = "start", Position = EventPosition.Start };
+        var task     = new NoneTask { Name = "task" };
+        var endEvent = new FlowEvent { Name = "end", Position = EventPosition.End };
+        var ghost    = new NoneTask { Name = "ghost" };
 
         var definition = new ProcessDefinition {
             Name     = "unknown-target",
-            Elements = { start, endEvent },
+            Elements = { start, task, endEvent },
             Flows = {
-                new() { Source = start, Target = endEvent },
-                new() { Source = start, Target = ghost },
+                new() { Source = start, Target = task },
+                new() { Source = task, Target = endEvent },
+                new() { Source = task, Target = ghost },
             },
         };
 
-        Assert.Throws<FailedPreconditionException>(() => BpmnValidator.Validate(definition));
+        var error = Assert.Throws<FailedPreconditionException>(() => BpmnValidator.Validate(definition));
+        AssertReason("STATE_MACHINE_FLOW_UNKNOWN_TARGET", error);
     }
 
     [Fact]

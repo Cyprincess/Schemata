@@ -1,0 +1,33 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <ItemGroup>
+    <PackageReference Include="Microsoft.EntityFrameworkCore.Sqlite" />
+    <PackageReference Include="Moq" />
+    <PackageReference Include="SQLitePCLRaw.bundle_e_sqlite3" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <Compile Include="..\Shared\FlowTestCreation.cs" Link="FlowTestCreation.cs" />
+    <Compile Include="..\Schemata.Dispatch.RabbitMq.Integration.Tests\Fixtures\BrokerPair.cs" Link="Fixtures\BrokerPair.cs" />
+    <Compile Include="..\Shared\DomainRequestFixture.cs;..\Shared\DomainRepositoryAdvisors.cs;..\Shared\TwoWriterRendezvous.cs" Link="Fixtures\%(Filename)%(Extension)" />
+    <Compile Include="..\Schemata.Flow.Scheduling.Integration.Tests\Fixtures\BpmnDirectTimerBridgeProcess.cs;
+                      ..\Schemata.Flow.Scheduling.Integration.Tests\Fixtures\BoundaryTimerBridgeProcess.cs;
+                      ..\Shared\FlowVersionDefinitions.cs" Link="Fixtures\%(Filename)%(Extension)" />
+    <ProjectReference Include="..\..\src\Schemata.Dispatch.RabbitMq\Schemata.Dispatch.RabbitMq.csproj" />
+    <ProjectReference Include="..\..\src\Schemata.Entity.LinqToDB\Schemata.Entity.LinqToDB.csproj" />
+    <ProjectReference Include="..\..\src\Schemata.Event.Foundation\Schemata.Event.Foundation.csproj" />
+    <ProjectReference Include="..\..\src\Schemata.Flow.StateMachine\Schemata.Flow.StateMachine.csproj" />
+    <ProjectReference Include="..\..\src\Schemata.Scheduling.Skeleton\Schemata.Scheduling.Skeleton.csproj" />
+    <ProjectReference Include="..\..\src\Schemata.Tenancy.Dispatch\Schemata.Tenancy.Dispatch.csproj" />
+    <ProjectReference Include="..\..\src\Schemata.Tenancy.Foundation\Schemata.Tenancy.Foundation.csproj" />
+    <ProjectReference Include="..\..\src\Schemata.Flow.Bpmn\Schemata.Flow.Bpmn.csproj" />
+    <ProjectReference Include="..\..\src\Schemata.Flow.Foundation\Schemata.Flow.Foundation.csproj" />
+    <ProjectReference Include="..\..\src\Schemata.Entity.EntityFrameworkCore\Schemata.Entity.EntityFrameworkCore.csproj" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\..\src\Schemata.Expressions.Cel\Schemata.Expressions.Cel.csproj" />
+    <ProjectReference Include="..\..\src\Schemata.Security.Foundation\Schemata.Security.Foundation.csproj" />
+  </ItemGroup>
+
+</Project>

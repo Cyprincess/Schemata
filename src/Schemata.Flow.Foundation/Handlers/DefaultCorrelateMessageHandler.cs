@@ -1,15 +1,12 @@
 using System.Collections.Generic;
 using System.Linq;
-using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
-using Microsoft.Extensions.DependencyInjection;
-using Microsoft.Extensions.Options;
-using Schemata.Abstractions;
 using Schemata.Abstractions.Exceptions;
 using Schemata.Flow.Skeleton.Entities;
 using Schemata.Flow.Skeleton.Models;
 using Schemata.Flow.Skeleton;
+using Schemata.Flow.Skeleton.Runtime;
 using Schemata.Dispatch;
 using CorrelateProcessRequest = Schemata.Flow.Foundation.Commands.CorrelateMessageRequest;
 using Schemata.Abstractions.Advisors;
@@ -34,24 +31,21 @@ internal sealed class DefaultCorrelateMessageHandler<TProcess, TToken, TTransiti
     public async Task<ProcessSnapshot> HandleAsync(CorrelateProcessRequest request, AdviceContext context, CancellationToken ct = default) {
         var process      = await support.LoadProcessAsync(request.ProcessCanonicalName, ct);
         var registration = support.ResolveRegistration(process);
-        var message = registration.Definition.Messages.FirstOrDefault(current => current.Name == request.MessageName);
-        if (message is null) {
+        var message = FlowEventMatcher.MessageNamed(request.MessageName);
+        if (!registration.Definition.Messages.Any(declared => declared.Name == message.Name)
+         && !registration.Definition.AllElements.OfType<FlowEvent>().Any(caught => FlowEventMatcher.Matches(caught.Definition, message))) {
             throw new InvalidArgumentException(
                 FlowResources.PROCESS_MESSAGE_NOT_DEFINED,
                 new Dictionary<string, string?> { ["name"] = request.MessageName }
             );
         }
 
-        var payload = FlowPayload.Deserialize(
-            request.Payload,
-            registration.MessagePayloadTypes.GetValueOrDefault(request.MessageName),
-            support.Services.GetRequiredService<IOptions<JsonSerializerOptions>>().Value);
         return await support.TriggerAddressedAsync(
             process,
             registration,
             support.ResolveEngine(registration),
             message,
-            payload,
+            request.Payload,
             request.Token,
             resolveTarget: true,
             request.Principal,

@@ -25,11 +25,14 @@ internal sealed class DefaultRunEventHandler<TProcess, TToken, TTransition, TCom
 
         var process      = await support.LoadProcessAsync(request.ProcessCanonicalName, ct);
         var registration = support.ResolveRegistration(process);
+        var trigger = request.Trigger is FlowTrigger descriptor
+            ? descriptor.ResolveCriterion(registration.Definition)
+            : request.Trigger;
         return await support.TriggerAddressedAsync(
             process,
             registration,
             support.ResolveEngine(registration),
-            request.Trigger,
+            trigger,
             request.Payload,
             request.Token,
             resolveTarget: false,

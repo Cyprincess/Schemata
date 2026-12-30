@@ -1,3 +1,5 @@
+#nullable enable
+using System;
 using System.Collections.Generic;
 using System.Linq;
 using System.Threading;
@@ -21,6 +23,21 @@ public static class ParallelGatewayHandler<TProcess, TToken, TTransition>
     where TToken : SchemataProcessToken, new()
     where TTransition : SchemataProcessTransition, new()
 {
+    private const string IncomingFlowKey = "$bpmn:parallel-incoming";
+
+    internal static void RecordArrival(ProcessDefinition definition, ParallelGateway gateway, SequenceFlow flow, SchemataProcessToken token) {
+        // The pinned definition also restores the order of anonymous sequence flows.
+        var incoming = definition.Incoming(gateway);
+        for (var index = 0; index < incoming.Count; index++) {
+            if (ReferenceEquals(incoming[index], flow)) {
+                token.Bookkeeping[IncomingFlowKey] = index;
+                return;
+            }
+        }
+
+        throw new InvalidOperationException("The sequence flow does not enter the parallel gateway.");
+    }
+
     /// <summary>
     ///     Starts a process whose first flow target is a parallel fork: splits the incoming
     ///     token into one child per outgoing flow and records a Fork transition row.
@@ -73,18 +90,35 @@ public static class ParallelGatewayHandler<TProcess, TToken, TTransition>
         CancellationToken         ct = default
     ) {
         var incomingCount = definition.Incoming(pg).Count;
-        var waitingHere   = working
-                          .Where(t => !ReferenceEquals(t, token)
-                                   && t.StateName == pg.Name
-                                   && ProcessScopeMap.SameActivation(t, token, working)
-                                   && t.State is { } s
-                    && TokenStates.JoinCounted.Contains(s))
-                          .ToList();
+        if (!token.Bookkeeping.TryGetValue(IncomingFlowKey, out var entered) || (uint)entered >= (uint)incomingCount) {
+            throw new InvalidOperationException("The token has no incoming parallel sequence flow.");
+        }
 
-        if (waitingHere.Count + 1 < incomingCount) {
+        var selected = new SchemataProcessToken?[incomingCount];
+        selected[entered] = token;
+        var count = 1;
+        foreach (var sibling in working) {
+            if (sibling.StateName == pg.Name && sibling.State is { } state && TokenStates.JoinCounted.Contains(state)
+             && sibling.Bookkeeping.TryGetValue(IncomingFlowKey, out var index) && (uint)index < (uint)incomingCount
+             && selected[index] is null && ProcessScopeMap.SameActivation(sibling, token, working)) {
+                selected[index] = sibling;
+                if (++count == incomingCount) break;
+            }
+        }
+
+        if (count < incomingCount) {
             return engine.ParkAtGateway(process, token, working, pg, previousState, execution);
         }
 
-        return await engine.FireJoinAsync(definition, process, token, working, pg, waitingHere, previousState, execution, ct);
+        var consumed = new List<SchemataProcessToken>(incomingCount - 1);
+        token.Bookkeeping.Remove(IncomingFlowKey);
+        foreach (var sibling in selected) {
+            if (sibling is not null && !ReferenceEquals(sibling, token)) {
+                sibling.Bookkeeping.Remove(IncomingFlowKey);
+                consumed.Add(sibling);
+            }
+        }
+
+        return await engine.FireJoinAsync(definition, process, token, working, pg, consumed, previousState, execution, ct);
     }
 }

@@ -47,10 +47,14 @@ public interface IFlowRuntime<TProcess, TToken, TTransition> : IFlowRuntime
     );
 
     /// <summary>
-    ///     Applies an event trigger to the addressed token. The state-machine engine accepts a
-    ///     <see langword="null" /> <paramref name="tokenName" /> because the process has exactly one
-    ///     token; the BPMN engine requires <paramref name="tokenName" /> when more than one ready
-    ///     token exists.
+    ///     Applies the selected catches to one live token. Pass the match records obtained from
+    ///     <see cref="FindTriggerTargetsAsync" /> for the incoming trigger in the same graph and flow
+    ///     turn, paired with the business payload bound for each catch. The engine verifies that each
+    ///     selected catch matches the trigger before execution.
+    ///     History uses the incoming trigger's name, which may differ from the declaration's. An engine
+    ///     may consume multiple targets only for a parallel catch operation. Use
+    ///     <see cref="FlowExecutionContext.RefuseTrigger" /> to throw the current catch's refusal
+    ///     when its guards evaluate to false.
     /// </summary>
     ValueTask<ProcessSnapshot> TriggerAsync(
         ProcessDefinition    definition,
@@ -58,9 +62,8 @@ public interface IFlowRuntime<TProcess, TToken, TTransition> : IFlowRuntime
         IReadOnlyList<TToken> tokens,
         FlowExecutionContext context,
         IEventDefinition     trigger,
-        object?              payload,
-        string?              tokenName = null,
-        CancellationToken    ct        = default
+        IReadOnlyList<(FlowTriggerTarget Target, object? Payload)> deliveries,
+        CancellationToken    ct = default
     );
 
     /// <summary>
@@ -78,12 +81,10 @@ public interface IFlowRuntime<TProcess, TToken, TTransition> : IFlowRuntime
     );
 
     /// <summary>
-    ///     Finds waiting tokens that can consume the supplied event trigger. The returned values are
-    ///     token canonical names that callers may pass to <see cref="IFlowRuntime{TProcess,TToken,TTransition}.TriggerAsync" />.
-    ///     The probe runs inside the same operation as the subsequent trigger, so
-    ///     <paramref name="context" /> carries the same unit of work and scoped service provider.
+    ///     Finds each live catch matching the trigger without evaluating guards. Each result carries
+    ///     the addressed token, the actual graph element and its event declaration.
     /// </summary>
-    ValueTask<IReadOnlyList<string>> FindTriggerTargetsAsync(
+    ValueTask<IReadOnlyList<FlowTriggerTarget>> FindTriggerTargetsAsync(
         ProcessDefinition     definition,
         TProcess              process,
         IReadOnlyList<TToken> tokens,

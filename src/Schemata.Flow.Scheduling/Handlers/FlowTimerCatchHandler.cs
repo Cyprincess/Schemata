@@ -1,4 +1,5 @@
-using Schemata.Flow.Scheduling.Runtime;
+﻿﻿#nullable enable
+
 using System;
 using System.Collections.Generic;
 using System.Linq;
@@ -6,19 +7,16 @@ using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
 using Microsoft.Extensions.DependencyInjection;
-using Schemata.Abstractions;
+using Microsoft.Extensions.Options;
 using Schemata.Abstractions.Exceptions;
-using Schemata.Common;
 using Schemata.Entity.Repository;
+using Schemata.Flow.Scheduling.Runtime;
 using Schemata.Flow.Skeleton.Entities;
 using Schemata.Flow.Skeleton.Models;
 using Schemata.Flow.Skeleton.Observers;
 using Schemata.Flow.Skeleton.Runtime;
 using Schemata.Flow.Skeleton;
-using Schemata.Dispatch;
-using Schemata.Scheduling.Foundation.Commands;
 using Schemata.Scheduling.Skeleton;
-using Schemata.Scheduling.Skeleton.Commands;
 using Schemata.Scheduling.Skeleton.Entities;
 
 namespace Schemata.Flow.Scheduling.Handlers;
@@ -78,14 +76,22 @@ public sealed class FlowTimerCatchHandler<TJob, TExecution> : IFlowCatchHandler
 
         var timers = new List<(string ElementName, TimerDefinition Definition)>();
         if (!string.IsNullOrEmpty(token.WaitingAtName) && definition is not null) {
-            var waitingElement = definition.AllElements.FirstOrDefault(e => e.Name == token.WaitingAtName);
-            timers.AddRange(ResolveWaitingTimers(waitingElement, definition));
+            var sameWait      = string.Equals(context.PreviousWaitingAtName, token.WaitingAtName, StringComparison.Ordinal);
+            var reenteredWait = sameWait && ReenteredWait(context);
+            if (!sameWait || reenteredWait) {
+                var waitingElement = definition.AllElements.FirstOrDefault(e => e.Name == token.WaitingAtName);
+                timers.AddRange(ResolveWaitingTimers(waitingElement, definition));
+            }
         }
         if (timers.Count == 0
          && definition is not null
          && string.Equals(token.Status, "Active", StringComparison.Ordinal)
          && definition.AllElements.FirstOrDefault(e => e.Name == token.StateName) is Activity host) {
-            timers.AddRange(ResolveBoundaryTimers(host, definition));
+            var sameActiveHost = string.Equals(previousState, token.StateName, StringComparison.Ordinal);
+            var reenteredHost  = sameActiveHost && ReenteredHost(context, token.StateName);
+            if (!sameActiveHost || reenteredHost) {
+                timers.AddRange(ResolveBoundaryTimers(host, definition));
+            }
         }
 
         if (previousTimerJobs.Count == 0 && timers.Count == 0) {
@@ -101,27 +107,36 @@ public sealed class FlowTimerCatchHandler<TJob, TExecution> : IFlowCatchHandler
                 new Dictionary<string, string?> { ["name"] = process.CanonicalName });
         }
 
-        var dispatcher = _services.GetRequiredService<IRequestDispatcher>();
+        var transaction = context.UnitOfWork
+                       ?? throw new FailedPreconditionException("Flow timers require a participating schedule transaction.");
+        var scheduleTransaction = _services.GetService<IScheduleTransaction<TJob, TExecution, IUnitOfWork>>()
+                               ?? throw new FailedPreconditionException("Flow timers require an IScheduleTransaction participant.");
 
         if (previousTimerJobs.Count > 0) {
             var jobs = _services.GetRequiredService<IRepository<TJob>>();
-            if (context.UnitOfWork is { } unitOfWork) {
-                jobs.Join(unitOfWork);
-            }
+            jobs.Join(transaction);
             foreach (var previousTimerJob in previousTimerJobs.Distinct(StringComparer.Ordinal)) {
-                var job = await jobs.FirstOrDefaultAsync(query => query.Where(row => row.Key == previousTimerJob), ct);
-                if (job is not null) {
-                    await dispatcher.SendAsync<UnscheduleJobRequest, Unit>(
-                        new(job.CanonicalName!), ct);
+                var job = await jobs.FirstOrDefaultAsync(query => query.Where(row => row.Key == previousTimerJob), ct,
+                    new(IgnoreCache: true));
+                if (job?.CanonicalName is { } canonical) {
+                    await scheduleTransaction.UnscheduleAsync(canonical, transaction, ct);
                 }
             }
         }
 
+        if (timers.Count == 0) {
+            return;
+        }
+
         var jobKey = _services.GetRequiredService<IScheduledJobRegistry>().ResolveKey(typeof(FlowTimerJob<TJob>));
+        if (string.IsNullOrWhiteSpace(jobKey)) {
+            throw new FailedPreconditionException("Flow timer job key is not registered.");
+        }
+
+        var serializerOptions = _services.GetRequiredService<IOptions<JsonSerializerOptions>>().Value;
         foreach (var (elementName, timerDefinition) in timers) {
-            var (timerJob, timerVariables) = CreateTimerJob(process, token.CanonicalName, elementName, timerDefinition, jobKey);
-            await dispatcher.SendAsync<ScheduleJobRequest<TJob>, TJob>(
-                new(timerJob, timerVariables.ToArray(), ReplaceVariables: true), ct);
+            var (timerJob, timerVariables) = CreateTimerJob(process, token.CanonicalName, elementName, timerDefinition, jobKey, serializerOptions);
+            await scheduleTransaction.ScheduleAsync(timerJob, timerVariables, replaceVariables: true, transaction, ct);
         }
     }
 
@@ -133,17 +148,16 @@ public sealed class FlowTimerCatchHandler<TJob, TExecution> : IFlowCatchHandler
                 $"A timer catch cannot be scheduled for process '{process.Name}' because it has no canonical name.");
         }
 
-        var processLeaf = canonicalName[(canonicalName.LastIndexOf('/') + 1)..];
-        var token       = tokenCanonical[(tokenCanonical.LastIndexOf('/') + 1)..];
-        return $"flow-{processLeaf}-{elementName}-{token}";
+        return FlowTimerBinding.Slot(canonicalName, tokenCanonical, elementName);
     }
 
     private static (TJob Job, Dictionary<string, string?> Variables) CreateTimerJob(
-        SchemataProcess process,
-        string          token,
-        string          elementName,
-        TimerDefinition timerDefinition,
-        string?         jobKey
+        SchemataProcess       process,
+        string                token,
+        string                elementName,
+        TimerDefinition       timerDefinition,
+        string?               jobKey,
+        JsonSerializerOptions serializerOptions
     ) {
         var job = new TJob {
             Key    = JobName(process, elementName, token),
@@ -152,12 +166,7 @@ public sealed class FlowTimerCatchHandler<TJob, TExecution> : IFlowCatchHandler
             State  = JobState.Active,
         };
         ScheduleDefinitionMapper.ApplyToJob(TimerDefinitionConverter.ToSchedule(timerDefinition), job);
-        return (job, new() {
-            ["processName"] = process.CanonicalName,
-            ["tokenName"]   = token,
-            ["elementName"] = elementName,
-            ["timerDef"]    = JsonSerializer.Serialize(timerDefinition, SchemataJson.Default),
-        });
+        return (job, FlowTimerBinding.ToVariables(process.CanonicalName, token, elementName, timerDefinition, serializerOptions));
     }
 
     private static string? PreviousStateOf(FlowTransitionContext context) {
@@ -165,6 +174,20 @@ public sealed class FlowTimerCatchHandler<TJob, TExecution> : IFlowCatchHandler
                       .Where(transition => transition.Token == context.Token.CanonicalName)
                       .Select(transition => transition.Previous)
                       .FirstOrDefault();
+    }
+
+    private static bool ReenteredWait(FlowTransitionContext context) {
+        return context.Snapshot.Transitions.Any(transition =>
+            transition.Token == context.Token.CanonicalName
+            && transition.Kind == TransitionKind.Move
+            && !string.IsNullOrEmpty(transition.Posterior));
+    }
+
+    private static bool ReenteredHost(FlowTransitionContext context, string stateName) {
+        return context.Snapshot.Transitions.Any(transition =>
+            transition.Token == context.Token.CanonicalName
+            && transition.Kind == TransitionKind.Move
+            && string.Equals(transition.Posterior, stateName, StringComparison.Ordinal));
     }
 
     private static IEnumerable<(string ElementName, TimerDefinition Definition)> ResolveBoundaryTimers(
@@ -191,7 +214,7 @@ public sealed class FlowTimerCatchHandler<TJob, TExecution> : IFlowCatchHandler
                 yield return (catchEvent.Name, timer);
                 yield break;
             case EventBasedGateway gateway:
-                foreach (var flow in definition.Flows.Where(flow => flow.Source == gateway)) {
+                foreach (var flow in definition.AllFlows.Where(flow => flow.Source == gateway)) {
                     if (flow.Target is FlowEvent {
                             Position: EventPosition.IntermediateCatch, Definition: TimerDefinition gatewayTimer,
                         } gatewayCatch) {

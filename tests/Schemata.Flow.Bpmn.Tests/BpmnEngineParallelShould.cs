@@ -1,6 +1,8 @@
 using System.Linq;
+using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
+using Schemata.Abstractions.Errors;
 using Schemata.Abstractions.Exceptions;
 using Schemata.Flow.Skeleton.Entities;
 using Schemata.Flow.Skeleton.Models;
@@ -81,17 +83,55 @@ public class BpmnEngineParallelShould
         var taskC = snapshot.Tokens.First(t => t.StateName == "task-c");
 
         snapshot = await engine.AdvanceAsync(definition, snapshot.Process, snapshot.Tokens, taskA.CanonicalName, CancellationToken.None);
+        snapshot = await engine.AdvanceAsync(definition, snapshot.Process, snapshot.Tokens, taskB.CanonicalName, CancellationToken.None);
 
         var workingList = snapshot.Tokens.ToList();
-        var bToken      = workingList.First(t => t.CanonicalName == taskB.CanonicalName);
-        bToken.State       = "Failed";
-        bToken.StateName     = "join";
-        bToken.WaitingAtName = "join";
+        var bToken = workingList.First(t => t.CanonicalName == taskB.CanonicalName);
+        bToken.State = "Failed";
 
         snapshot = await engine.AdvanceAsync(definition, snapshot.Process, workingList, taskC.CanonicalName, CancellationToken.None);
 
         Assert.Contains(snapshot.Transitions, t => t.Kind == TransitionKind.Join);
         Assert.NotNull(snapshot.Tokens.FirstOrDefault(t => t.StateName == "after-join"));
+    }
+
+    [Fact]
+    public async Task Join_Consumes_One_Per_Incoming_Flow_After_Reload() {
+        var a = new NoneTask { Name = "a" };
+        var b = new NoneTask { Name = "b" };
+        var join = new ParallelGateway { Name = "join" };
+        var after = new NoneTask { Name = "after" };
+        var definition = new ProcessDefinition {
+            Name = "repeated-arrivals", Elements = { a, b, join, after },
+            Flows = { new() { Source = a, Target = join }, new() { Source = b, Target = join },
+                new() { Source = join, Target = after } },
+        };
+        var process = NewProcess(definition.Name);
+        var engine = new BpmnEngine();
+        var a1 = Token("a1", "a");
+        var a2 = Token("a2", "a");
+        var b1 = Token("b1", "b");
+        var b2 = Token("b2", "b");
+        var first = await engine.AdvanceAsync(definition, process, [a1, a2, b1, b2], a1.CanonicalName);
+        var second = await engine.AdvanceAsync(definition, process, first.Tokens, a2.CanonicalName);
+        Assert.Equal(new[] { "a1", "a2" }, second.Tokens.Where(t => t.WaitingAtName == "join").Select(t => t.Name).Order());
+        Assert.DoesNotContain(second.Tokens, t => t.StateName == "after");
+
+        var persisted = JsonSerializer.Deserialize<SchemataProcessToken[]>(JsonSerializer.Serialize(second.Tokens))!;
+        var third = await new BpmnEngine().AdvanceAsync(definition, process, persisted, b1.CanonicalName);
+        Assert.Single(third.Transitions, transition => transition.Kind == TransitionKind.Join);
+        Assert.Single(third.Tokens, t => t.StateName == "after" && t.State == "Active");
+        Assert.Equal("a2", Assert.Single(third.Tokens, t => t.WaitingAtName == "join").Name);
+
+        var fourth = await engine.AdvanceAsync(definition, process, third.Tokens, b2.CanonicalName);
+        Assert.Single(fourth.Transitions, transition => transition.Kind == TransitionKind.Join);
+        Assert.Equal(2, fourth.Tokens.Count(t => t.StateName == "after" && t.State == "Active"));
+        Assert.DoesNotContain(fourth.Tokens, t => t.WaitingAtName == "join");
+
+        SchemataProcessToken Token(string name, string state) => new() {
+            Name = name, Process = process.CanonicalName, CanonicalName = $"{process.CanonicalName}/tokens/{name}",
+            State = "Active", ScopeName = "", StateName = state,
+        };
     }
 
     [Fact]
@@ -130,13 +170,19 @@ public class BpmnEngineParallelShould
         var start    = new FlowEvent { Name = "start", Position = EventPosition.Start };
         var gateway  = new ParallelGateway { Name = "fork" };
         var endEvent = new FlowEvent { Name = "end", Position = EventPosition.End };
+        var route = new NoneTask { Name = "route" };
         var definition = new ProcessDefinition {
             Name     = "broken-parallel",
-            Elements = { start, gateway, endEvent },
-            Flows    = { new() { Source = start, Target = gateway } },
+            Elements = { start, route, gateway, endEvent },
+            Flows = {
+                new() { Source = start, Target = route },
+                new() { Source = route, Target = endEvent },
+                new() { Source = route, Target = gateway },
+            },
         };
 
-        Assert.Throws<FailedPreconditionException>(() => BpmnValidator.Validate(definition));
+        var error = Assert.Throws<FailedPreconditionException>(() => BpmnValidator.Validate(definition));
+        Assert.Equal("STATE_MACHINE_EXCLUSIVE_GATEWAY_NO_OUTGOING", Assert.Single(error.Details!.OfType<ErrorInfoDetail>()).Reason);
     }
 
     [Fact]
@@ -153,7 +199,8 @@ public class BpmnEngineParallelShould
             },
         };
 
-        Assert.Throws<FailedPreconditionException>(() => BpmnValidator.Validate(definition));
+        var error = Assert.Throws<FailedPreconditionException>(() => BpmnValidator.Validate(definition));
+        Assert.Equal("STATE_MACHINE_EXCLUSIVE_GATEWAY_NO_OUTGOING", Assert.Single(error.Details!.OfType<ErrorInfoDetail>()).Reason);
     }
 
     private static ProcessDefinition ForkDefinition() {

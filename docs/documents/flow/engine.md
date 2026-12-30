@@ -21,7 +21,7 @@
 | Start event (None, Message, Signal, Timer, Conditional)                               |    Yes    | One start, single outgoing flow enforced by the validator                                                |
 | End event (None, Terminate)                                                           |    Yes    | Other end definitions route through the BPMN engine                                                      |
 | Intermediate catch event                                                              |    Yes    | Reachable only from an event-based gateway                                                               |
-| Boundary event (Error, Timer, Message, Signal, Conditional, Escalation), interrupting |    Yes    | Resolved by `FlowResolver.ResolveBoundaryEventFlow`                                                      |
+| Boundary event (Error, Timer, Message, Signal, Conditional, Escalation), interrupting |    Yes    | Matches the boundary on the active host through `FlowResolver.ExternalCatches`. |
 | Boundary event, non-interrupting                                                      |    No     | The validator rejects non-interrupting boundaries (`!boundary.Interrupting` throws `RequiresBpmnEngine`) |
 | Exclusive gateway                                                                     |    Yes    | First-match guard wins                                                                                   |
 | Event-based gateway, exclusive mode (`Parallel == false`)                             |    Yes    | One matching branch is routed through the existing token                                                 |
@@ -55,21 +55,16 @@ token set and returns a `ProcessSnapshot` that the runtime persists under its ow
 
 ## TriggerAsync
 
-`TriggerAsync` receives a typed message or signal payload from the caller, then resolves the trigger
-against the current token position:
+`TriggerAsync` receives the incoming trigger and pairs of selected match records and their bound
+payloads. Pass the records discovered for that trigger in the same graph and Flow turn. The
+built-in engines reject a selected catch that fails the discovery matching rules before evaluating
+guards or moving tokens. Use `FlowExecutionContext.RefuseTrigger` when the current catch's guards
+evaluate to false. A refusal propagated from a nested operation remains an execution failure for
+the enclosing operation.
 
-1. **Waiting at an element** (`WaitingAtName` set): if the waiting element is an `EventBasedGateway`,
-   or an intermediate catch reached from one, the gateway's branches are matched against the trigger.
-2. **At an activity** (`WaitingAtName` null): boundary events attached to the current activity are
-   matched. A none task rests here on arrival like every other activity, so its boundary catches
-   fire before the next advance.
-
-A trigger that matches nothing valid from the current state throws `InvalidArgumentException`.
-
-**Matching** tries reference equality first (`ReferenceEquals(evt.Definition, trigger)`), then falls
-back to name and type (`evt.Definition.Name == trigger.Name && same runtime type`). Reference
-equality lets the same definition object serve every branch; the name/type fallback accepts triggers
-that arrive from outside by name, such as an `ErrorDefinition` reconstructed from a thrown exception.
+Transition history records the incoming trigger's name even when the catch matches by code or type.
+All selected catches in one engine invocation must address one token. A state-machine trigger
+requires one catch; the BPMN engine accepts multiple only on a parallel event-based gateway.
 
 ## AdvanceAsync
 
@@ -81,10 +76,11 @@ that arrive from outside by name, such as an `ErrorDefinition` reconstructed fro
 
 ## FindTriggerTargetsAsync
 
-Returns the canonical names of waiting tokens that can consume the supplied trigger. The
-state-machine engine either returns the single live token or an empty list. The BPMN engine uses the
-same call to enumerate every ready token before dispatching one or more `TriggerAsync` invocations
-(see [Runtime Services](runtime.md) and [BPMN Engine](bpmn-engine.md)).
+Returns a `FlowTriggerTarget` per matching live catch: the token's canonical name, the catch
+element's name in the graph, and that element's declaration. A direct intermediate wait exposes
+only its own catch. A gateway wait exposes its branches, and an active activity exposes its
+boundary catches. Timers match the name, kind, and time expression; named messages and signals
+can match inline and nested catches. The match records stay in-process.
 
 ## Target resolution
 

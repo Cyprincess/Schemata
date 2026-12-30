@@ -11,9 +11,13 @@ using Schemata.Flow.Skeleton.Entities;
 using Schemata.Flow.Skeleton.Observers;
 using Schemata.Flow.Skeleton.Runtime;
 using Schemata.Dispatch;
+using Schemata.Resource.Skeleton;
 using Schemata.Resource.Skeleton.Commands;
 using ProcessDefinitionInfo = Schemata.Flow.Skeleton.Models.ProcessDefinitionInfo;
 using ProcessSnapshot = Schemata.Flow.Skeleton.Models.ProcessSnapshot;
+using StartProcessInstanceRequest = Schemata.Flow.Skeleton.Models.StartProcessInstanceRequest;
+using CompleteActivityResourceRequest = Schemata.Flow.Skeleton.Models.CompleteActivityRequest;
+using CorrelateMessageResourceRequest = Schemata.Flow.Skeleton.Models.CorrelateMessageRequest;
 
 // ReSharper disable once CheckNamespace
 namespace Microsoft.Extensions.DependencyInjection;
@@ -59,6 +63,7 @@ public static class ServiceCollectionExtensions
         where TSource : SchemataProcessSource, new() {
         FlowLocalization.EnsureRegistered();
         services.AddDispatch();
+        services.TryAddEnumerable(ServiceDescriptor.Singleton<IRequestFailureCodec, FlowFailureCodec>());
         services.AddSchemataLinkContributor<FlowLinkContributor<TProcess, TToken, TTransition>>();
 
         services.TryAddSingleton<IProcessRegistry>(sp => {
@@ -75,7 +80,55 @@ public static class ServiceCollectionExtensions
             typeof(IFlowSourceAdvisor<>),
             typeof(AdviceSourceProjection<>)));
 
+        services.AddRequestContract<ListProcessDefinitionsQuery, IReadOnlyList<ProcessDefinitionInfo>>(FlowConstants.Contracts.ListDefinitions);
+        services.AddRequestContract<ResourceMethodRequest<TProcess, StartProcessRequest, SchemataProcess>, SchemataProcess>(FlowConstants.Contracts.Start);
+        services.AddRequestContract<ResourceMethodRequest<TProcess, CompleteActivityRequest, ProcessSnapshot>, ProcessSnapshot>(FlowConstants.Contracts.Complete);
+        services.AddRequestContract<ResourceMethodRequest<TProcess, CorrelateMessageRequest, ProcessSnapshot>, ProcessSnapshot>(FlowConstants.Contracts.Correlate);
+        services.AddRequestContract<ResourceMethodRequest<TProcess, ThrowSignalRequest, IReadOnlyList<SignalDeliveryResult>>, IReadOnlyList<SignalDeliveryResult>>(FlowConstants.Contracts.Signal);
+        services.AddRequestContract<ResourceMethodRequest<TProcess, TerminateProcessRequest, ProcessSnapshot>, ProcessSnapshot>(FlowConstants.Contracts.Terminate);
+        services.AddRequestContract<ResourceMethodRequest<TToken, CancelTokenRequest, ProcessSnapshot>, ProcessSnapshot>(FlowConstants.Contracts.CancelToken);
+        services.AddRequestContract<ResourceMethodRequest<TProcess, RunEventRequest, ProcessSnapshot>, ProcessSnapshot>(FlowConstants.Contracts.RunEvent);
+
+        services.TryAddScoped<IRequestCodec<ListProcessDefinitionsQuery, IReadOnlyList<ProcessDefinitionInfo>>, ListProcessDefinitionsQueryCodec>();
+        services.TryAddScoped<IRequestCodec<ResourceMethodRequest<TProcess, StartProcessRequest, SchemataProcess>, SchemataProcess>, StartProcessMethodRequestCodec<TProcess>>();
+        services.TryAddScoped<IRequestCodec<ResourceMethodRequest<TProcess, CompleteActivityRequest, ProcessSnapshot>, ProcessSnapshot>>(_ =>
+            new FlowCommandSnapshotCodec<TProcess, CompleteActivityRequest, TProcess, TToken, TTransition>(
+                FlowConstants.Operations.Complete,
+                static request => !string.IsNullOrWhiteSpace(request.ProcessCanonicalName)));
+        services.TryAddScoped<IRequestCodec<ResourceMethodRequest<TProcess, CorrelateMessageRequest, ProcessSnapshot>, ProcessSnapshot>, CorrelateMessageMethodRequestCodec<TProcess, TToken, TTransition>>();
+        services.TryAddScoped<IRequestCodec<ResourceMethodRequest<TProcess, ThrowSignalRequest, IReadOnlyList<SignalDeliveryResult>>, IReadOnlyList<SignalDeliveryResult>>, ThrowSignalMethodRequestCodec<TProcess>>();
+        services.TryAddScoped<IRequestCodec<ResourceMethodRequest<TProcess, TerminateProcessRequest, ProcessSnapshot>, ProcessSnapshot>>(_ =>
+            new FlowCommandSnapshotCodec<TProcess, TerminateProcessRequest, TProcess, TToken, TTransition>(
+                FlowConstants.Operations.Terminate,
+                static request => !string.IsNullOrWhiteSpace(request.ProcessCanonicalName)));
+        services.TryAddScoped<IRequestCodec<ResourceMethodRequest<TToken, CancelTokenRequest, ProcessSnapshot>, ProcessSnapshot>>(_ =>
+            new FlowCommandSnapshotCodec<TToken, CancelTokenRequest, TProcess, TToken, TTransition>(
+                FlowConstants.Operations.Cancel,
+                static request => !string.IsNullOrWhiteSpace(request.ProcessCanonicalName)
+                               && !string.IsNullOrWhiteSpace(request.TokenCanonicalName)));
+        services.TryAddScoped<IRequestCodec<ResourceMethodRequest<TProcess, RunEventRequest, ProcessSnapshot>, ProcessSnapshot>, RunEventMethodRequestCodec<TProcess, TToken, TTransition>>();
+
+        // Closed codecs for Flow's HTTP/gRPC Resource transport envelopes; Resource owns their contracts.
+        AddMountedCodec<ResourceMethodRequest<TProcess, StartProcessInstanceRequest, SchemataProcess>, SchemataProcess,
+            FlowResourceStartCodec<TProcess>>(services);
+        AddMountedCodec<ResourceMethodRequest<TProcess, CompleteActivityResourceRequest, ProcessSnapshot>, ProcessSnapshot,
+            FlowResourceSnapshotCodec<TProcess, CompleteActivityResourceRequest, TProcess, TToken, TTransition>>(services);
+        AddMountedCodec<ResourceMethodRequest<TProcess, CorrelateMessageResourceRequest, ProcessSnapshot>, ProcessSnapshot,
+            FlowResourceSnapshotCodec<TProcess, CorrelateMessageResourceRequest, TProcess, TToken, TTransition>>(services);
+        AddMountedCodec<ResourceMethodRequest<TProcess, TerminateProcessResourceRequest, ProcessSnapshot>, ProcessSnapshot,
+            FlowResourceSnapshotCodec<TProcess, TerminateProcessResourceRequest, TProcess, TToken, TTransition>>(services);
+        AddMountedCodec<ResourceMethodRequest<TToken, CancelTokenResourceRequest, ProcessSnapshot>, ProcessSnapshot,
+            FlowResourceSnapshotCodec<TToken, CancelTokenResourceRequest, TProcess, TToken, TTransition>>(services);
+
         return services.AddFlowExecution<TProcess, TToken, TTransition, TCompensation, TParticipant, TSource>();
+    }
+
+    private static void AddMountedCodec<TRequest, TResponse, TCodec>(IServiceCollection services)
+        where TRequest : IRequest<TResponse>
+        where TCodec : class, IRequestCodec<TRequest, TResponse> {
+        services.TryAddEnumerable(ServiceDescriptor.KeyedScoped<IRequestCodec<TRequest, TResponse>, TCodec>(ResourceConstants.Handlers.Default));
+        services.TryAddScoped<IRequestCodec<TRequest, TResponse>>(sp =>
+            sp.GetRequiredKeyedService<IRequestCodec<TRequest, TResponse>>(ResourceConstants.Handlers.Default));
     }
 
     /// <summary>
@@ -178,6 +231,12 @@ public static class ServiceCollectionExtensions
             sp.GetRequiredKeyedService<IRequestHandler<RunEventRequest, ProcessSnapshot>>(
                 FlowConstants.Handlers.Default));
 
+        services.TryAddKeyedTransient<IRequestHandler<RunTimerRequest, ProcessSnapshot>, DefaultRunTimerHandler<TProcess, TToken, TTransition, TCompensation, TParticipant, TSource>>(
+            FlowConstants.Handlers.Default);
+        services.TryAddTransient<IRequestHandler<RunTimerRequest, ProcessSnapshot>>(sp =>
+            sp.GetRequiredKeyedService<IRequestHandler<RunTimerRequest, ProcessSnapshot>>(
+                FlowConstants.Handlers.Default));
+
         services.TryAddKeyedTransient<
             IRequestHandler<ThrowSignalRequest, IReadOnlyList<SignalDeliveryResult>>,
             DefaultThrowSignalHandler<TProcess, TToken, TTransition, TCompensation, TParticipant, TSource>>(FlowConstants.Handlers.Default);
@@ -189,6 +248,12 @@ public static class ServiceCollectionExtensions
             FlowConstants.Handlers.Default);
         services.TryAddTransient<IRequestHandler<DeliverSignalRequest, SignalDeliveryResult>>(sp =>
             sp.GetRequiredKeyedService<IRequestHandler<DeliverSignalRequest, SignalDeliveryResult>>(
+                FlowConstants.Handlers.Default));
+
+        services.TryAddKeyedTransient<IRequestHandler<DeliverMatchedCatchRequest, SignalDeliveryResult>, DefaultDeliverMatchedCatchHandler<TProcess, TToken, TTransition, TCompensation, TParticipant, TSource>>(
+            FlowConstants.Handlers.Default);
+        services.TryAddTransient<IRequestHandler<DeliverMatchedCatchRequest, SignalDeliveryResult>>(sp =>
+            sp.GetRequiredKeyedService<IRequestHandler<DeliverMatchedCatchRequest, SignalDeliveryResult>>(
                 FlowConstants.Handlers.Default));
 
         services.TryAddKeyedTransient<IRequestHandler<TerminateProcessRequest, ProcessSnapshot>, DefaultTerminateProcessHandler<TProcess, TToken, TTransition, TCompensation, TParticipant, TSource>>(

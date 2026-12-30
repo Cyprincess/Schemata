@@ -6,13 +6,17 @@ namespace Schemata.Flow.Skeleton.Runtime;
 /// <summary>
 ///     Engine-neutral matching of a candidate <see cref="IEventDefinition" /> against an incoming
 ///     trigger, shared by every flow engine so boundary events, event-based gateway branches, and
-///     intermediate catches resolve triggers identically. Implements the full BPMN 2.0.2 rule:
-///     reference identity; <see cref="ErrorDefinition.ExceptionType" /> or name for errors;
-///     escalation code, with a code-less catch matching any escalation; and name plus CLR type for
-///     every other definition.
+///     intermediate catches resolve triggers identically. Timers match by name, kind and time
+///     expression. Named correlation and broadcast can address typed declarations without
+///     choosing their payload type.
 /// </summary>
 public static class FlowEventMatcher
 {
+    /// <summary>Creates a message matching criterion for name-only correlation.</summary>
+    public static IEventDefinition MessageNamed(string name) => new NamedMessage { Name = name };
+
+    /// <summary>Creates a signal matching criterion for name-only broadcast.</summary>
+    public static IEventDefinition SignalNamed(string name) => new NamedSignal { Name = name };
     /// <summary>
     ///     Determines whether <paramref name="candidate" /> is fired by <paramref name="trigger" />.
     /// </summary>
@@ -43,7 +47,18 @@ public static class FlowEventMatcher
             return string.Equals(expectedEscalation.EscalationCode, actualEscalation.EscalationCode, StringComparison.Ordinal);
         }
 
-        return string.Equals(candidate.Name, trigger.Name, StringComparison.Ordinal)
-            && candidate.GetType() == trigger.GetType();
+        if (!string.Equals(candidate.Name, trigger.Name, StringComparison.Ordinal)) {
+            return false;
+        }
+
+        return (candidate, trigger) switch {
+            (TimerDefinition expected, TimerDefinition actual) =>
+                expected.TimerType == actual.TimerType && expected.TimeExpression == actual.TimeExpression,
+            (Message, NamedMessage) or (Signal, NamedSignal) => true,
+            _ => candidate.GetType() == trigger.GetType(),
+        };
     }
+
+    private sealed class NamedMessage : Message;
+    private sealed class NamedSignal : Signal;
 }

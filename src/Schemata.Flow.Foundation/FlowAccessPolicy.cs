@@ -43,10 +43,10 @@ public sealed class FlowAccessPolicy<TProcess, TToken, TParticipant>(
         && matcher.IsMatch(principal, permissions.Resolve(operation, entity));
 
     public Task<AccessDecision> EvaluateAsync(ResourceTarget target, ClaimsPrincipal? principal, CancellationToken ct = default) {
-        if (principal is null || !principal.Identities.Any(identity => identity.IsAuthenticated)) return Task.FromResult(AccessDecision.Denied);
+        if (principal is null || !principal.Identities.Any(identity => identity.IsAuthenticated) || target.Entity is not { } entity) return Task.FromResult(AccessDecision.Denied);
         if (target.Operation is nameof(Operations.Get) or nameof(Operations.List)) return Task.FromResult(AccessDecision.Allowed);
-        var operation = target.Operation == FlowOperations.Deliver ? FlowOperations.Signal : target.Operation;
-        return Task.FromResult(HasPermission(operation, target.Entity!, principal) ? AccessDecision.Allowed : AccessDecision.Denied);
+        var operation = target.Operation == FlowConstants.Operations.Deliver ? FlowConstants.Operations.Signal : target.Operation;
+        return Task.FromResult(HasPermission(operation, entity, principal) ? AccessDecision.Allowed : AccessDecision.Denied);
     }
 
     internal void RequirePermission(string operation, Type entity, string? name, ClaimsPrincipal? principal) {
@@ -85,11 +85,11 @@ public sealed class FlowAccessPolicy<TProcess, TToken, TParticipant>(
         if (process.CanonicalName is not { Length: > 0 } canonical) {
             throw new InvalidOperationException("Process canonical name is required for eligibility.");
         }
-        var entity = operation == FlowOperations.Cancel ? typeof(TToken) : typeof(TProcess);
+        var entity = operation == FlowConstants.Operations.Cancel ? typeof(TToken) : typeof(TProcess);
         RequirePermission(operation, entity, process.CanonicalName, principal);
         if (HasPermission(Administration, typeof(TProcess), principal)) return;
-        if (ProcessStates.IsTerminal(process.State)) Deny();
-        var resolved = await subjects.ResolveAsync(principal!, ct);
+        if (principal is null || ProcessStates.IsTerminal(process.State)) Deny();
+        var resolved = await subjects.ResolveAsync(principal, ct);
         var identities = resolved.Actor is { } actor ? resolved.Groups.Append(actor).ToArray() : [];
         var now = clock.GetUtcNow().UtcDateTime;
         var participants = services.GetRequiredService<IRepository<TParticipant>>();
@@ -98,16 +98,17 @@ public sealed class FlowAccessPolicy<TProcess, TToken, TParticipant>(
             && identities.Contains(row.Subject)
             && row.Kind == ProcessParticipationKind.Eligibility && row.RevokedAt == null
             && (row.ExpiresAt == null || row.ExpiresAt > now)), ct).ToListAsync(ct);
-        if (operation == FlowOperations.Terminate) {
+        if (operation == FlowConstants.Operations.Terminate) {
             if (!rows.Any(row => row.Token == null && row.Activity == null)) Deny();
             return;
         }
         if (targets.Count == 0) Deny();
         foreach (var token in targets) {
-            if (token.Process != canonical || !TokenStates.Live.Contains(token.State!)) Deny();
+            if (token.Process != canonical || token.State is not { } state || !TokenStates.Live.Contains(state)) Deny();
             if (!rows.Any(row => row.Token == token.CanonicalName
                 && row.Activity == (token.WaitingAtName ?? token.StateName))) Deny();
         }
+        [System.Diagnostics.CodeAnalysis.DoesNotReturn]
         void Deny() => throw SchemataResourceErrors.PermissionDenied(entity, process.CanonicalName,
             description: string.Format(SchemataResourceErrors.PermissionDeniedTemplate, permissions.Resolve(operation, entity), process.CanonicalName));
     }
@@ -118,16 +119,16 @@ public sealed class FlowAccessPolicy<TProcess, TToken, TParticipant>(
         IUnitOfWork       unitOfWork,
         CancellationToken ct
     ) {
-        if (principal is null) return;
+        if (principal is null || process.CanonicalName is not { } processName) return;
         var subject = (await subjects.ResolveAsync(principal, ct)).Actor;
         if (string.IsNullOrWhiteSpace(subject)) return;
         var participants = services.GetRequiredService<IRepository<TParticipant>>();
         participants.Join(unitOfWork);
-        if (await participants.AnyAsync(query => query.Where(row => row.Process == process.CanonicalName
+        if (await participants.AnyAsync(query => query.Where(row => row.Process == processName
             && row.Subject == subject
             && row.Kind == ProcessParticipationKind.Participation), ct)) return;
         await services.GetRequiredService<IResourceMutation<TParticipant>>().CreateAsync(new() {
-            Process = process.CanonicalName!, Subject = subject,
+            Process = processName, Subject = subject,
             Kind = ProcessParticipationKind.Participation,
         }, unitOfWork, ct);
     }

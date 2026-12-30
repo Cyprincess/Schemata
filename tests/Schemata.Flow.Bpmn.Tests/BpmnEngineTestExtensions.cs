@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Linq;
 using System.Runtime.CompilerServices;
 using System.Threading;
 using System.Threading.Tasks;
@@ -38,7 +39,11 @@ internal static class BpmnEngineTestExtensions
         string? tokenName = null,
         CancellationToken ct = default
     ) {
-        var snapshot = await engine.TriggerAsync(definition, process, tokens, Context(process), trigger, payload, tokenName, ct);
+        var context = Context(process);
+        var matches = await engine.FindTriggerTargetsAsync(definition, process, tokens, context, trigger, ct);
+        var deliveries = matches.Where(target => tokenName is null || target.TokenName == tokenName)
+            .Select(target => (target, payload)).ToArray();
+        var snapshot = await engine.TriggerAsync(definition, process, tokens, context, trigger, deliveries, ct);
         Store(snapshot);
         return snapshot;
     }
@@ -57,12 +62,12 @@ internal static class BpmnEngineTestExtensions
     }
 
     private static FlowExecutionContext Context(SchemataProcess process) {
-        return Schemata.Flow.Tests.FlowTestCreation.Context(Mock.Of<IUnitOfWork>(), Services,
+        return Schemata.Tests.Shared.FlowTestCreation.Context(Mock.Of<IUnitOfWork>(), Services,
             CompensationBindings.TryGetValue(process, out var state) ? state.Bindings : []);
     }
 
     internal static FlowExecutionContext Context(IReadOnlyList<ProcessCompensationBinding> bindings) {
-        return Schemata.Flow.Tests.FlowTestCreation.Context(Mock.Of<IUnitOfWork>(), Services, bindings);
+        return Schemata.Tests.Shared.FlowTestCreation.Context(Mock.Of<IUnitOfWork>(), Services, bindings);
     }
 
     private static void Store(ProcessSnapshot snapshot) {

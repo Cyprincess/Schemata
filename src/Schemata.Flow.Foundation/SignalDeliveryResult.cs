@@ -12,4 +12,11 @@ namespace Schemata.Flow.Foundation;
 public sealed record SignalDeliveryResult(
     string               ProcessCanonicalName,
     SignalDeliveryStatus Status,
-    Exception?           Error = null);
+    Exception?           Error = null)
+{
+    /// <summary>The target definition name, when available.</summary>
+    public string? DefinitionName { get; init; }
+
+    /// <summary>The target definition version, when available.</summary>
+    public string? DefinitionVersion { get; init; }
+}

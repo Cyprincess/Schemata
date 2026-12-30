@@ -3,9 +3,11 @@ using System.Collections.Generic;
 using System.Data;
 using System.Linq;
 using System.Runtime.CompilerServices;
+using System.Runtime.ExceptionServices;
 using System.Threading;
 using System.Threading.Tasks;
 using Microsoft.Extensions.DependencyInjection;
+using Schemata.Abstractions.Exceptions;
 using Schemata.Common;
 using Schemata.Entity.Repository.Advisors;
 using Schemata.Entity.Repository;
@@ -92,34 +94,59 @@ public sealed class ProcessPersistence<TProcess, TToken, TTransition, TCompensat
         var transitions   = services.GetRequiredService<IRepository<TTransition>>();
         var sources       = services.GetRequiredService<IRepository<TSource>>();
         var compensations = services.GetRequiredService<IRepository<TCompensation>>();
+        var recorder      = services.GetService<IFlowEffectRecorder>();
 
-        await using var uow = processes.Begin(IsolationLevel.Serializable);
-        tokens.Join(uow);
-        transitions.Join(uow);
-        sources.Join(uow);
-        compensations.Join(uow);
+        var uow = processes.Begin(IsolationLevel.Serializable);
+        FlowPersistenceScope<TProcess, TToken, TTransition, TCompensation, TSource>? scope = null;
+        var commitEntered = false;
+        var errors        = new List<Exception>();
 
-        var scope = new FlowPersistenceScope<TProcess, TToken, TTransition, TCompensation, TSource>(
-            uow, processes, tokens, transitions, sources, compensations, services);
-        var settlements = FlowEffectSettlementQueue.Attach(uow);
         try {
-            try {
-                await work(scope, ct);
-                await uow.CommitAsync(ct);
-            } catch (Exception failure) {
-                await uow.RollbackAsync(CancellationToken.None);
+            tokens.Join(uow);
+            transitions.Join(uow);
+            sources.Join(uow);
+            compensations.Join(uow);
+
+            scope = new FlowPersistenceScope<TProcess, TToken, TTransition, TCompensation, TSource>(
+                uow, processes, tokens, transitions, sources, compensations, services);
+
+            await work(scope, ct);
+
+            commitEntered = true;
+            await uow.CommitAsync(ct);
+        } catch (Exception failure) {
+            errors.Add(failure);
+            if (!commitEntered) {
                 try {
-                    await settlements.FlushAsync(CancellationToken.None);
-                } catch (Exception flushFailure) {
-                    throw new AggregateException(failure, flushFailure);
+                    await uow.RollbackAsync(CancellationToken.None);
+                } catch (Exception rollback) {
+                    errors.Add(rollback);
                 }
-
-                throw;
             }
-
-            await settlements.FlushAsync(ct);
         } finally {
-            FlowEffectSettlementQueue.Detach(uow);
+            try {
+                await uow.DisposeAsync();
+            } catch (Exception disposal) {
+                errors.Add(disposal);
+            }
+        }
+
+        if (recorder is not null && scope is { EffectWrites.UnknownOutcomes.Count: > 0 }) {
+            foreach (var requestId in scope.EffectWrites.UnknownOutcomes) {
+                try {
+                    await recorder.RecordOutcomeUnknownAsync(requestId, CancellationToken.None);
+                } catch (Exception settlement) {
+                    errors.Add(settlement);
+                }
+            }
+        }
+
+        if (errors.Count == 1) {
+            ExceptionDispatchInfo.Capture(errors[0]).Throw();
+        }
+
+        if (errors.Count > 1) {
+            throw new AggregateException(errors);
         }
     }
 
@@ -180,7 +207,10 @@ public sealed class ProcessPersistence<TProcess, TToken, TTransition, TCompensat
         }
 
         foreach (var transition in snapshot.Transitions) {
-            await scope.Mutation<TTransition>().CreateAsync((TTransition)transition, scope.UnitOfWork, ct);
+            var result = await scope.Mutation<TTransition>().CreateAsync((TTransition)transition, scope.UnitOfWork, ct);
+            if (transition.TimerExecutionUid is not null && result != MutationResult.Applied) {
+                throw new FailedPreconditionException("Timer transition deduplication marker was not applied.");
+            }
         }
 
         await ReplaceCompensationBindingsAsync(scope, process, snapshot.CompensationBindings, ct);
@@ -200,8 +230,9 @@ public sealed class ProcessPersistence<TProcess, TToken, TTransition, TCompensat
                 remaining[key] = count + 1;
             }
         }
+        var processName = process.CanonicalName ?? throw new InvalidOperationException("Process canonical name is required.");
         var removed = new List<TCompensation>();
-        var effective = await scope.GetCompensationsAsync(process.CanonicalName!, ct);
+        var effective = await scope.GetCompensationsAsync(processName, ct);
         foreach (var row in effective) {
             var key = (row.ScopeOwnerCanonicalName, row.ActivityName, row.BoundaryName, row.RegistrationOrder);
             if (remaining.TryGetValue(key, out var count) && count > 0) remaining[key] = count - 1;
@@ -220,7 +251,7 @@ public sealed class ProcessPersistence<TProcess, TToken, TTransition, TCompensat
         foreach (var (key, count) in remaining) {
             for (var i = 0; i < count; i++) {
                 added.Add(new() {
-                    Process = process.CanonicalName!, ScopeOwnerCanonicalName = key.Scope,
+                    Process = processName, ScopeOwnerCanonicalName = key.Scope,
                     ActivityName = key.Activity, BoundaryName = key.Boundary, RegistrationOrder = key.Order,
                 });
             }
@@ -241,6 +272,10 @@ public sealed class ProcessPersistence<TProcess, TToken, TTransition, TCompensat
                 dst.Uid            = src.Uid;
                 dst.Name           = src.Name;
                 dst.CanonicalName  = src.CanonicalName;
+                dst.DisplayName    = src.DisplayName;
+                dst.DisplayNames   = src.DisplayNames is null ? null : new(src.DisplayNames);
+                dst.Description    = src.Description;
+                dst.Descriptions   = src.Descriptions is null ? null : new(src.Descriptions);
                 dst.DefinitionName = src.DefinitionName;
                 dst.DefinitionVersion = src.DefinitionVersion;
                 dst.IdempotencyKey = src.IdempotencyKey;
@@ -282,75 +317,5 @@ public sealed class ProcessPersistence<TProcess, TToken, TTransition, TCompensat
 
         process.Annotations["schemata/flow/idempotency-key"] = process.IdempotencyKey;
         process.IdempotencyKey = null;
-    }
-}
-
-internal sealed class FlowEffectSettlementQueue
-{
-    private static readonly ConditionalWeakTable<IUnitOfWork, FlowEffectSettlementQueue> Attached = new();
-
-    private readonly List<Func<CancellationToken, Task>> _actions = [];
-    private readonly Dictionary<string, FlowEffectIntent> _pending = new(StringComparer.Ordinal);
-
-    internal static FlowEffectSettlementQueue Attach(IUnitOfWork unitOfWork) {
-        var queue = new FlowEffectSettlementQueue();
-        Attached.AddOrUpdate(unitOfWork, queue);
-        return queue;
-    }
-
-    internal static FlowEffectSettlementQueue? TryGet(IUnitOfWork unitOfWork) {
-        return Attached.TryGetValue(unitOfWork, out var queue) ? queue : null;
-    }
-
-    internal static void Detach(IUnitOfWork unitOfWork) {
-        Attached.Remove(unitOfWork);
-    }
-
-    internal bool TryGetPending(string requestId, out FlowEffectIntent? intent) {
-        return _pending.TryGetValue(requestId, out intent);
-    }
-
-    internal void TrackPending(FlowEffectIntent intent, Func<CancellationToken, Task> persist) {
-        _pending[intent.RequestId] = new() {
-            RequestId  = intent.RequestId,
-            Process    = intent.Process,
-            Token      = intent.Token,
-            Task       = intent.Task,
-            State      = intent.State,
-            IsExisting = true,
-        };
-        _actions.Add(persist);
-    }
-
-    internal void SetPendingState(string requestId, FlowEffectState state) {
-        if (_pending.TryGetValue(requestId, out var intent)) {
-            intent.State = state;
-        }
-    }
-
-    internal void Enqueue(Func<CancellationToken, Task> action) {
-        _actions.Add(action);
-    }
-
-    internal async Task FlushAsync(CancellationToken ct) {
-        if (_actions.Count == 0) {
-            _pending.Clear();
-            return;
-        }
-
-        List<Exception>? errors = null;
-        foreach (var action in _actions) {
-            try {
-                await action(ct);
-            } catch (Exception ex) {
-                (errors ??= []).Add(ex);
-            }
-        }
-
-        _actions.Clear();
-        _pending.Clear();
-        if (errors is not null) {
-            throw errors.Count == 1 ? errors[0] : new AggregateException(errors);
-        }
     }
 }

@@ -201,9 +201,10 @@ public sealed class ThrowSignalRequest : ICanonicalName, IRequestIdentification
 ```
 
 `Source` is a canonical name bound to the started process. `Payload` carries the message or signal
-body as JSON and is deserialized before the runtime call: messages use the process registration's
-`MessagePayloadTypes`; signals resolve the payload type across every registered process and reject
-a signal name that maps to more than one payload type.
+body as JSON. Flow binds it to the declaration of each selected catch in its process's pinned
+definition. The HTTP `:signal` endpoint returns an empty resource response after the broadcast.
+The [Flow runner and its dispatch command](runtime.md) return per-process results, including payload
+failures. These results are not included in the HTTP response.
 `:terminate` and `:cancel` take no body.
 
 ## Error mapping
@@ -212,8 +213,8 @@ The Resource HTTP transport's `UseExceptionHandler` covers every flow endpoint. 
 map through the [shared HTTP error adapter](../resource/http-transport.md#error-mapping):
 `NotFoundException` for missing instances, definitions,
 or tokens; `FailedPreconditionException` for state-machine violations; `InvalidArgumentException`
-for malformed `Payload` JSON or when a signal name has multiple payload types registered across
-processes; and `Internal` for unmapped exceptions.
+for malformed or incompatible payloads in addressed operations; and `Internal` for unmapped
+exceptions.
 
 ## Reflection and metadata
 

@@ -87,7 +87,8 @@ The process reaches `Completed` and the token clears `WaitingAtName`. To inspect
 ## Common pitfalls
 
 - **A start is not a completion.** The timer is armed only after `:complete` moves the token from `Review` to the event-based gateway.
-- **A queued execution may be stale.** The timer job rejects deliveries for a missing, paused, or replaced registration. See [timer firing](../documents/flow/scheduling.md#timer-firing) for the version check.
+- **The timer belongs to the Flow transition.** The [schedule transaction participant](../documents/flow/scheduling.md#catch-arming) keeps the timer and Flow state in the same commit.
+- **Only a current scheduled occurrence can resume a timer.** Manual `:run` has no occurrence and the timer job rejects it with `FLOW_TIMER_STALE_FIRING`. See [timer firing](../documents/flow/scheduling.md#timer-firing).
 - **A duration is not a cron expression.** `OnTimer(TimeSpan)` creates a relative duration; see [schedule conversion](../documents/flow/scheduling.md#schedule-conversion) for date and cycle definitions.
 
 ## See also

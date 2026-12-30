@@ -1,9 +1,12 @@
 using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
+using Schemata.Abstractions.Errors;
 using Schemata.Abstractions.Exceptions;
+using Schemata.Flow.Skeleton;
 using Schemata.Flow.Skeleton.Entities;
 using Schemata.Flow.Skeleton.Models;
+using Schemata.Flow.Skeleton.Runtime;
 using Xunit;
 
 namespace Schemata.Flow.Bpmn.Tests;
@@ -86,6 +89,143 @@ public class BpmnEngineEventBasedShould
         Assert.Contains(routed.Transitions, t => t.Kind == TransitionKind.Fork);
     }
 
+    [Theory]
+    [InlineData("catch-a", "branch-a")]
+    [InlineData("catch-b", "branch-b")]
+    public async Task Parallel_Gateway_Consumes_Only_The_Explicitly_Selected_Catch(string element, string branch) {
+        var (definition, signal) = ParallelEventBasedDefinition();
+        var engine = new BpmnEngine();
+        var process = NewProcess(definition.Name);
+        var context = BpmnEngineTestExtensions.Context([]);
+        var started = await engine.StartAsync(definition, process, context);
+        var parked = await engine.AdvanceAsync(definition, process, started.Tokens, context);
+        var matches = await engine.FindTriggerTargetsAsync(definition, process, parked.Tokens, context, signal);
+        Assert.Equal(["catch-a", "catch-b"], matches.Select(target => target.ElementName).Order());
+        var target = Assert.Single(matches, candidate => candidate.ElementName == element);
+        Assert.Same(signal, target.Definition);
+
+        var routed = await engine.TriggerAsync(definition, process, parked.Tokens, context, signal, [(target, null)]);
+
+        Assert.Equal(branch, Assert.Single(routed.Tokens, token => token.State == "Active").StateName);
+        Assert.Equal(branch, Assert.Single(routed.Transitions, change => change.Kind == TransitionKind.Move).Posterior);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Reject_A_Selected_Catch_That_Does_Not_Match_The_Firing(bool parallel) {
+        var (definition, approved, rejected) = ExclusiveEventBasedWithEvents(parallel);
+        var engine = new BpmnEngine();
+        var process = NewProcess(definition.Name);
+        var context = BpmnEngineTestExtensions.Context([]);
+        var started = await engine.StartAsync(definition, process, context);
+        var parked = await engine.AdvanceAsync(definition, process, started.Tokens, context);
+        var token = Assert.Single(parked.Tokens);
+        var approvedTargets = await engine.FindTriggerTargetsAsync(definition, process, parked.Tokens, context, approved);
+        var rejectedTargets = await engine.FindTriggerTargetsAsync(definition, process, parked.Tokens, context, rejected);
+        var wrong = Assert.Single(rejectedTargets);
+        FlowTriggerTarget[] selected = parallel ? [Assert.Single(approvedTargets), wrong] : [wrong];
+        var before = (process.State, token.State, token.StateName, token.WaitingAtName);
+
+        await Assert.ThrowsAsync<InvalidArgumentException>(
+            () => engine.TriggerAsync(definition, process, parked.Tokens, context, approved,
+                selected.Select(target => (target, (object?)null)).ToArray()).AsTask());
+
+        Assert.Equal(before, (process.State, token.State, token.StateName, token.WaitingAtName));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Parallel_Gateway_Rejects_Duplicate_Or_Unrelated_Catch_Before_Evaluating_Any_Guard(bool duplicate) {
+        var (definition, signal) = ParallelEventBasedDefinition();
+        var elsewhere = new FlowEvent {
+            Name = "elsewhere", Position = EventPosition.IntermediateCatch, Definition = signal,
+        };
+        definition.Elements.Add(elsewhere);
+        definition.Flows.Single(flow => flow.Source.Name == "catch-a").Condition = new LambdaConditionExpression {
+            Lambda = _ => throw new System.InvalidOperationException("Invalid selections must be rejected before guards run."),
+        };
+        var engine = new BpmnEngine();
+        var process = NewProcess(definition.Name);
+        var context = BpmnEngineTestExtensions.Context([]);
+        var started = await engine.StartAsync(definition, process, context);
+        var parked = await engine.AdvanceAsync(definition, process, started.Tokens, context);
+        var matches = await engine.FindTriggerTargetsAsync(definition, process, parked.Tokens, context, signal);
+        var first = Assert.Single(matches, target => target.ElementName == "catch-a");
+        var invalid = duplicate ? first : new FlowTriggerTarget(first.TokenName, "elsewhere", signal);
+
+        await Assert.ThrowsAsync<InvalidArgumentException>(() =>
+            engine.TriggerAsync(definition, process, parked.Tokens, context, signal, [(first, null), (invalid, null)]).AsTask());
+
+        var token = Assert.Single(parked.Tokens);
+        Assert.Equal(("Waiting", "src", "eb"), (token.State, token.StateName, token.WaitingAtName));
+    }
+
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(false, true)]
+    [InlineData(true, false)]
+    [InlineData(true, true)]
+    public async Task Distinguish_Missing_Route_From_Refused_Guard_Without_Leaving_The_Wait(bool decision, bool guarded) {
+        var signal = new Signal { Name = "accept" };
+        var start = new StartEvent { Name = "start" };
+        var wait = new FlowEvent { Name = "wait", Position = EventPosition.IntermediateCatch, Definition = signal };
+        var gateway = new ExclusiveGateway { Name = "decision" };
+        var end = new EndEvent { Name = "end" };
+        var definition = new ProcessDefinition { Name = "catch-route", Elements = { start, wait, end } };
+        definition.Flows.Add(new() { Source = start, Target = wait });
+        if (decision) {
+            definition.Elements.Add(gateway);
+            definition.Flows.Add(new() { Source = wait, Target = gateway });
+        }
+
+        if (guarded) {
+            definition.Flows.Add(new() {
+                Source = decision ? gateway : wait,
+                Target = end,
+                Condition = new LambdaConditionExpression { Lambda = _ => new(false) },
+            });
+        }
+
+        var engine = new BpmnEngine();
+        var process = NewProcess(definition.Name);
+        var started = await engine.StartAsync(definition, process, CancellationToken.None);
+        if (guarded) {
+            await Assert.ThrowsAsync<FlowTriggerConditionNotMetException>(() => FireAsync());
+        } else {
+            var failure = await Assert.ThrowsAsync<FailedPreconditionException>(() => FireAsync());
+            Assert.NotNull(failure.Details);
+            var detail = Assert.Single(failure.Details.OfType<ErrorInfoDetail>());
+            Assert.Equal(FlowResources.STATE_MACHINE_EXCLUSIVE_GATEWAY_NO_OUTGOING, detail.Reason);
+            Assert.NotNull(detail.Metadata);
+            Assert.Equal(decision ? "decision" : "wait", detail.Metadata["name"]);
+        }
+
+        var token = Assert.Single(started.Tokens);
+        Assert.Equal(("Waiting", "Waiting", "wait"), (process.State, token.State, token.WaitingAtName));
+
+        async Task FireAsync() => await engine.TriggerAsync(definition, process, started.Tokens, signal, null, null, CancellationToken.None);
+    }
+
+    [Fact]
+    public async Task Exclusive_Gateway_Rejects_Two_Selected_Catches_Before_Leaving_The_Wait() {
+        var (definition, signal) = ParallelEventBasedDefinition(parallel: false);
+        var engine = new BpmnEngine();
+        var process = NewProcess(definition.Name);
+        var context = BpmnEngineTestExtensions.Context([]);
+        var started = await engine.StartAsync(definition, process, context);
+        var parked = await engine.AdvanceAsync(definition, process, started.Tokens, context);
+        var matches = await engine.FindTriggerTargetsAsync(definition, process, parked.Tokens, context, signal);
+
+        Assert.Equal(2, matches.Count);
+        await Assert.ThrowsAsync<InvalidArgumentException>(
+            () => engine.TriggerAsync(definition, process, parked.Tokens, context, signal,
+                matches.Select(target => (target, (object?)null)).ToArray()).AsTask());
+        Assert.Equal("eb", Assert.Single(parked.Tokens).WaitingAtName);
+        Assert.Equal("Waiting", process.State);
+    }
+
     [Fact]
     public async Task Surface_Gateway_Name_When_Process_Starts_Into_Await() {
         var definition = EventBasedDirectlyAfterStart();
@@ -104,13 +244,19 @@ public class BpmnEngineEventBasedShould
         var start    = new FlowEvent { Name = "start", Position = EventPosition.Start };
         var gateway  = new EventBasedGateway { Name = "eb" };
         var endEvent = new FlowEvent { Name = "end", Position = EventPosition.End };
+        var route = new NoneTask { Name = "route" };
         var definition = new ProcessDefinition {
             Name     = "broken-eventbased",
-            Elements = { start, gateway, endEvent },
-            Flows    = { new() { Source = start, Target = gateway } },
+            Elements = { start, route, gateway, endEvent },
+            Flows = {
+                new() { Source = start, Target = route },
+                new() { Source = route, Target = endEvent },
+                new() { Source = route, Target = gateway },
+            },
         };
 
-        Assert.Throws<FailedPreconditionException>(() => BpmnValidator.Validate(definition));
+        var error = Assert.Throws<FailedPreconditionException>(() => BpmnValidator.Validate(definition));
+        Assert.Equal("STATE_MACHINE_EXCLUSIVE_GATEWAY_NO_OUTGOING", Assert.Single(error.Details!.OfType<ErrorInfoDetail>()).Reason);
     }
 
     [Fact]
@@ -155,13 +301,13 @@ public class BpmnEngineEventBasedShould
         };
     }
 
-    private static (ProcessDefinition definition, Signal approved, Signal rejected) ExclusiveEventBasedWithEvents() {
+    private static (ProcessDefinition definition, Signal approved, Signal rejected) ExclusiveEventBasedWithEvents(bool parallel = false) {
         var approved = new Signal { Name = "approved" };
         var rejected = new Signal { Name = "rejected" };
 
         var start         = new FlowEvent { Name = "start", Position = EventPosition.Start };
         var src           = new NoneTask { Name = "src" };
-        var gateway       = new EventBasedGateway { Name = "eb" };
+        var gateway       = new EventBasedGateway { Name = "eb", Parallel = parallel };
         var approvedCatch = new FlowEvent {
             Name = "approved-catch",
             Position   = EventPosition.IntermediateCatch,
@@ -195,12 +341,12 @@ public class BpmnEngineEventBasedShould
         return (definition, approved, rejected);
     }
 
-    private static (ProcessDefinition definition, Signal signal) ParallelEventBasedDefinition() {
+    private static (ProcessDefinition definition, Signal signal) ParallelEventBasedDefinition(bool parallel = true) {
         var signal = new Signal { Name = "broadcast" };
 
         var start    = new FlowEvent { Name = "start", Position = EventPosition.Start };
         var src      = new NoneTask { Name = "src" };
-        var gateway  = new EventBasedGateway { Name = "eb", Parallel = true };
+        var gateway  = new EventBasedGateway { Name = "eb", Parallel = parallel };
         var catchA   = new FlowEvent {
             Name = "catch-a",
             Position   = EventPosition.IntermediateCatch,

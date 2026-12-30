@@ -31,50 +31,25 @@ public sealed class EventSubProcessExecutor<TProcess, TToken, TTransition>
         FlowLocalization.EnsureRegistered();
     }
 
-    /// <summary>
-    ///     Searches the addressed token's scope chain for the closest matching event sub-process
-    ///     start event and fires it when found.
-    /// </summary>
-    public async ValueTask<ProcessSnapshot?> TryFireAsync(
-        BpmnEngine<TProcess, TToken, TTransition>                    engine,
-        ProcessDefinition             definition,
-        SchemataProcess               process,
-        SchemataProcessToken          addressed,
-        List<SchemataProcessToken>    working,
-        IEventDefinition              trigger,
-        object?                       payload,
-        FlowExecutionContext          execution,
-        CancellationToken             ct = default
+    internal static IEnumerable<(EventSubProcess Process, FlowEvent Start, string Scope)> FindMatches(
+        SchemataProcess process, SchemataProcessToken addressed, ProcessScopeMap scopeMap, Func<FlowEvent, bool> matches
     ) {
-        ArgumentNullException.ThrowIfNull(engine);
-        ArgumentNullException.ThrowIfNull(definition);
-        ArgumentNullException.ThrowIfNull(process);
-        ArgumentNullException.ThrowIfNull(addressed);
-        ArgumentNullException.ThrowIfNull(working);
-        ArgumentNullException.ThrowIfNull(trigger);
-
-        var match = FindMatch(definition, process, addressed, trigger);
-        if (match is null) {
-            return null;
-        }
-        var (candidate, start, scopeName, scopeMap) = match.Value;
-        return await FireAsync(engine, definition, process, addressed, working, candidate, start, scopeName, trigger, payload, scopeMap, execution, ct);
-    }
-
-    internal static (EventSubProcess Process, FlowEvent Start, string Scope, ProcessScopeMap Map)? FindMatch(ProcessDefinition definition, SchemataProcess process, SchemataProcessToken addressed, IEventDefinition trigger, ProcessScopeMap? scopeMap = null) {
-        scopeMap ??= ProcessScopeMap.Build(definition, process);
         foreach (var scopeName in scopeMap.ScopeChain(process, addressed.ScopeName)) {
+            var matched = false;
             foreach (var candidate in scopeMap.EventSubProcessesInScope(scopeName)) {
-                var start = candidate.FindMatchingStart(value => FlowEventMatcher.Matches(value, trigger));
-                if (start is not null) {
-                    return (candidate, start, scopeName, scopeMap);
+                foreach (var child in candidate.Children) {
+                    if (child is FlowEvent { Position: EventPosition.Start } start && matches(start)) {
+                        matched = true;
+                        yield return (candidate, start, scopeName);
+                    }
                 }
             }
+
+            if (matched) yield break;
         }
-        return null;
     }
 
-    private static async ValueTask<ProcessSnapshot> FireAsync(
+    internal static async ValueTask<ProcessSnapshot> FireAsync(
         BpmnEngine<TProcess, TToken, TTransition>                    engine,
         ProcessDefinition             definition,
         SchemataProcess               process,
@@ -96,6 +71,8 @@ public sealed class EventSubProcessExecutor<TProcess, TToken, TTransition>
                 new Dictionary<string, string?> { ["name"] = eventSubProcess.Name });
         }
 
+        var variables = new Dictionary<string, int>(addressed.Bookkeeping, StringComparer.Ordinal);
+        var route = await engine.ResolveCatchRouteAsync(definition, start, addressed, variables, execution, process, trigger, payload);
         var transitions = new List<SchemataProcessTransition>();
         if (start.Interrupting) {
             foreach (var token in scopeMap.ParentScopeTokens(process, working, parentScopeName, addressed).ToList()) {
@@ -113,20 +90,10 @@ public sealed class EventSubProcessExecutor<TProcess, TToken, TTransition>
             }
         }
 
-        var variables = new Dictionary<string, int>(addressed.Bookkeeping, StringComparer.Ordinal);
-        var child = NewEventSubProcessToken(process, eventSubProcess, addressed, new(outgoing[0].Target.Name, null, false));
+        var child = NewEventSubProcessToken(process, eventSubProcess, addressed, new(route.Target.Name, null, false));
         await execution.CreateTokenAsync(child, ct);
         working.Add(child);
-        var resolved = await engine.ResolveTargetAsync(
-            definition,
-            outgoing[0].Target,
-            variables,
-            BpmnEngine<TProcess, TToken, TTransition>.TokenView(child),
-            execution,
-            working,
-            process,
-            child,
-            payload, ct: ct);
+        var resolved = await engine.ResolveCatchDownstreamAsync(definition, route, child, variables, execution, working, process, payload, ct);
         BpmnEngine<TProcess, TToken, TTransition>.ApplyResolvedToToken(child, resolved);
 
         transitions.Add(BpmnEngine<TProcess, TToken, TTransition>.NewTransition(

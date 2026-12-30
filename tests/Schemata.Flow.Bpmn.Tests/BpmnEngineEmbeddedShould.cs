@@ -2,6 +2,7 @@ using System;
 using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
+using Schemata.Abstractions.Errors;
 using Schemata.Abstractions.Exceptions;
 using Schemata.Flow.Skeleton.Entities;
 using Schemata.Flow.Skeleton.Models;
@@ -93,6 +94,7 @@ public class BpmnEngineEmbeddedShould
         var innerStart = new FlowEvent { Name = "in-start", Position = EventPosition.Start };
         var innerEnd   = new FlowEvent { Name = "in-end", Position = EventPosition.End };
         var endEvent   = new FlowEvent { Name = "end", Position = EventPosition.End };
+        var route = new NoneTask { Name = "route" };
 
         sub.Children.Add(innerStart);
         sub.Children.Add(innerEnd);
@@ -100,11 +102,16 @@ public class BpmnEngineEmbeddedShould
 
         var definition = new ProcessDefinition {
             Name     = "subprocess-no-outgoing",
-            Elements = { start, sub, endEvent },
-            Flows    = { new() { Source = start, Target = sub } },
+            Elements = { start, route, sub, endEvent },
+            Flows = {
+                new() { Source = start, Target = route },
+                new() { Source = route, Target = endEvent },
+                new() { Source = route, Target = sub },
+            },
         };
 
-        Assert.Throws<FailedPreconditionException>(() => BpmnValidator.Validate(definition));
+        var error = Assert.Throws<FailedPreconditionException>(() => BpmnValidator.Validate(definition));
+        Assert.Equal("STATE_MACHINE_EXCLUSIVE_GATEWAY_NO_OUTGOING", Assert.Single(error.Details!.OfType<ErrorInfoDetail>()).Reason);
     }
 
     private static ProcessDefinition SubProcessDefinition() {

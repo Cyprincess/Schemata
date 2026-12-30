@@ -68,6 +68,10 @@ public sealed class BusinessRuleTask<TInput, TResult> : BusinessRuleTask
             throw FlowTaskBinding.Error(this, FlowResources.FLOW_TASK_BINDING_REQUIRED, "rule", "Key/Version");
         }
 
+        if (Input is not { } readInput || Output is not { } applyOutput) {
+            throw FlowTaskBinding.Error(this, FlowResources.FLOW_TASK_BINDING_REQUIRED, "rule", "Input/Output");
+        }
+
         IFlowRuleHandler<TInput, TResult> handler;
         try {
             handler = context.GetRequiredService<IFlowRuleHandler<TInput, TResult>>((Key, Version));
@@ -75,7 +79,7 @@ public sealed class BusinessRuleTask<TInput, TResult> : BusinessRuleTask
             throw FlowTaskBinding.Error(this, FlowResources.FLOW_TASK_HANDLER_NOT_FOUND, "rule", Key, Version, exception);
         }
 
-        var input = await FlowTaskBinding.ReadInputAsync(this, Input!, context, ct);
+        var input = await FlowTaskBinding.ReadInputAsync(this, readInput, context, ct);
         ct.ThrowIfCancellationRequested();
         BusinessRuleResult<TResult> evaluation;
         try {
@@ -91,6 +95,10 @@ public sealed class BusinessRuleTask<TInput, TResult> : BusinessRuleTask
             return;
         }
 
-        await FlowTaskBinding.ApplyOutputAsync(this, Outputs, evaluation.Output!, Output!, context, ct);
+        if (evaluation.Output is not { } result) {
+            throw FlowTaskBinding.Error(this, FlowResources.FLOW_TASK_OUTPUT_INVALID, "output", typeof(TResult).FullName);
+        }
+
+        await FlowTaskBinding.ApplyOutputAsync(this, Outputs, result, applyOutput, context, ct);
     }
 }

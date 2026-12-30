@@ -1,0 +1,27 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <ItemGroup>
+    <PackageReference Include="Microsoft.EntityFrameworkCore.Sqlite" />
+    <PackageReference Include="Moq" />
+    <PackageReference Include="SQLitePCLRaw.bundle_e_sqlite3" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <Compile Include="..\Shared\FlowTestCreation.cs" Link="FlowTestCreation.cs" />
+    <Compile Include="..\Schemata.Dispatch.RabbitMq.Integration.Tests\Fixtures\BrokerPair.cs" Link="Fixtures\BrokerPair.cs" />
+    <ProjectReference Include="..\..\src\Schemata.Dispatch.RabbitMq\Schemata.Dispatch.RabbitMq.csproj" />
+    <Compile Include="..\Schemata.Flow.Foundation.Integration.Tests\Fixtures\BridgeDefinitionHelpers.cs;
+                      ..\Schemata.Flow.Foundation.Integration.Tests\Fixtures\Order.cs;
+                      ..\Schemata.Flow.Foundation.Integration.Tests\Fixtures\OwnedOrder.cs;
+                      ..\Schemata.Flow.Foundation.Integration.Tests\Fixtures\TestDbContext.cs;
+                      ..\Schemata.Flow.Foundation.Integration.Tests\Fixtures\FlowResourceTypeRegistration.cs;
+                      ..\Schemata.Flow.Foundation.Integration.Tests\Fixtures\BpmnDirectMessageBridgeProcess.cs"
+             Link="Fixtures\%(Filename)%(Extension)" />
+    <ProjectReference Include="..\..\src\Schemata.Entity.EntityFrameworkCore\Schemata.Entity.EntityFrameworkCore.csproj" />
+    <ProjectReference Include="..\..\src\Schemata.Flow.Bpmn\Schemata.Flow.Bpmn.csproj" />
+    <ProjectReference Include="..\..\src\Schemata.Flow.Event\Schemata.Flow.Event.csproj" />
+    <ProjectReference Include="..\..\src\Schemata.Flow.Scheduling\Schemata.Flow.Scheduling.csproj" />
+    <ProjectReference Include="..\..\src\Schemata.Scheduling.Foundation\Schemata.Scheduling.Foundation.csproj" />
+  </ItemGroup>
+
+</Project>

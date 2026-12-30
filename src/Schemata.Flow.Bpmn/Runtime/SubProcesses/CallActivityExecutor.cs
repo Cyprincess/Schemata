@@ -98,6 +98,7 @@ public sealed class CallActivityExecutor<TProcess, TToken, TTransition>
             UpdateSourceBindingAsync = context.UpdateSourceBindingAsync,
             TrackSourceBinding = context.TrackSourceBinding,
             ValidateSourceAsync = context.ValidateSourceAsync,
+            EffectWrites = context.EffectWrites,
             InitialSourceStamps = context.InitialSourceStamps,
             TouchedSources = context.TouchedSources,
         };
@@ -179,7 +180,7 @@ public sealed class CallActivityExecutor<TProcess, TToken, TTransition>
 
         return new(
             child.CanonicalName ?? string.Empty,
-            failed ? "Failed" : child.State!,
+            failed ? "Failed" : child.State ?? string.Empty,
             failed);
     }
 

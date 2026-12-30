@@ -73,6 +73,28 @@ public sealed class FlowExecutionContext
     /// <summary>Compensation handlers restored from persisted process state for this engine operation.</summary>
     public IReadOnlyList<ProcessCompensationBinding> LoadedCompensationBindings { get; init; } = [];
 
+    /// <summary>
+    ///     Unknown-outcome request identifiers owned by the enclosing Flow persistence scope, shared
+    ///     with called subprocesses that participate in the same unit of work.
+    /// </summary>
+    public FlowEffectWriteSet? EffectWrites { get; init; }
+
+    private FlowTriggerConditionNotMetException? _triggerRefusal;
+
+    /// <summary>Creates the refusal for the current catch after its transition guards evaluate to false.</summary>
+    public FlowTriggerConditionNotMetException RefuseTrigger(string trigger, string? state) {
+        return _triggerRefusal = new FlowTriggerConditionNotMetException(trigger, state);
+    }
+
+    internal bool TakeTriggerRefusal(FlowTriggerConditionNotMetException error) {
+        if (!ReferenceEquals(_triggerRefusal, error)) {
+            return false;
+        }
+
+        _triggerRefusal = null;
+        return true;
+    }
+
     internal List<ProcessCompensationBinding> CompensationBindings { get; } = [];
 
     internal bool CompensationBindingsLoaded { get; set; }
