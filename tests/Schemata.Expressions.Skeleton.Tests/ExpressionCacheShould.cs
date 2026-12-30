@@ -1,10 +1,8 @@
 using System;
-using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.Linq;
 using System.Linq.Expressions;
 using System.Text;
-using System.Threading;
 using System.Threading.Tasks;
 using Xunit;
 
@@ -53,28 +51,31 @@ public class ExpressionCacheShould
     [Fact]
     public async Task ExpressionCache_ConcurrentReadsAndWrites_ReturnSingleInstanceSafely() {
         var prefix = $"concurrent-{Guid.NewGuid():N}-";
-        var factoryCalls = new ConcurrentDictionary<int, int>();
-
-        var tasks = Enumerable.Range(0, 16).Select(worker => Task.Run(() => {
-            for (var i = 0; i < 64; i++) {
-                var slot = i % 16;
+        var start = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var tasks = Enumerable.Range(0, 16).Select(async _ => {
+            await start.Task;
+            var expressions = new Expression<Func<Student, bool>>[16];
+            for (var slot = 0; slot < expressions.Length; slot++) {
+                var expected = slot;
                 var key = ExpressionCacheKey.Create("test", prefix + slot, typeof(Student), typeof(bool), null);
-                var expr = ExpressionCache.GetOrAddExpression<Student, bool>(key, () => {
-                    factoryCalls.AddOrUpdate(slot, 1, (_, c) => c + 1);
-                    return s => s.Age == slot;
-                });
-                var del = ExpressionCache.GetOrAddDelegate(expr);
-                Assert.True(del(new Student { Age = slot }));
+                var expression = ExpressionCache.GetOrAddExpression<Student, bool>(key, () => row => row.Age == expected);
+                var matches = ExpressionCache.GetOrAddDelegate(expression);
+                Assert.True(matches(new Student { Age = slot }));
+                Assert.False(matches(new Student { Age = slot + 1 }));
+                expressions[slot] = expression;
             }
-        })).ToArray();
+            return expressions;
+        }).ToArray();
+        start.SetResult();
 
-        await Task.WhenAll(tasks);
+        var observed = await Task.WhenAll(tasks);
 
-        for (var slot = 0; slot < 16; slot++) {
+        for (var slot = 0; slot < observed[0].Length; slot++) {
             var key = ExpressionCacheKey.Create("test", prefix + slot, typeof(Student), typeof(bool), null);
-            var first = ExpressionCache.GetOrAddExpression<Student, bool>(key, () => throw new InvalidOperationException("Unexpected miss"));
-            var second = ExpressionCache.GetOrAddExpression<Student, bool>(key, () => throw new InvalidOperationException("Unexpected miss"));
-            Assert.Same(first, second);
+            var stored = ExpressionCache.GetOrAddExpression<Student, bool>(key, () => throw new InvalidOperationException("Unexpected miss"));
+            foreach (var reader in observed) {
+                Assert.Same(stored, reader[slot]);
+            }
         }
     }
 

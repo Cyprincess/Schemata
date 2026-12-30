@@ -1,4 +1,5 @@
 using System.Collections.Generic;
+using System.Linq.Expressions;
 using Schemata.Expressions.Cel.Expressions;
 using Schemata.Expressions.Skeleton;
 using Xunit;
@@ -50,6 +51,29 @@ public class CelPushdownPlannerShould
 
         Assert.True(plan.HasPushed);
         Assert.False(plan.HasResidual);
+    }
+
+    [Theory]
+    [Trait("Layer", "Unit")]
+    [InlineData("discount / 2 > 10", ExpressionType.Divide, 22L, 20L)]
+    [InlineData("discount % 2 > 0", ExpressionType.Modulo, 21L, 20L)]
+    public void Compile_Pushed_Safe_Arithmetic_As_A_Typed_Comparison(
+        string source, ExpressionType operation, long match, long miss
+    ) {
+        var tree = _compiler.Parse(source);
+        var plan = _planner.Plan(tree, ExpressionCapabilities.Relational, typeof(Row));
+        Assert.NotNull(plan.Pushed);
+
+        var predicate = _compiler.Compile<Row, bool>(plan.Pushed);
+        var comparison = Assert.IsAssignableFrom<BinaryExpression>(predicate.Body);
+        Assert.Equal(ExpressionType.GreaterThan, comparison.NodeType);
+        var arithmetic = Assert.IsAssignableFrom<BinaryExpression>(comparison.Left);
+        Assert.Equal(operation, arithmetic.NodeType);
+        Assert.Equal(typeof(long), arithmetic.Type);
+
+        var evaluate = predicate.Compile();
+        Assert.True(evaluate(new() { Discount = match }));
+        Assert.False(evaluate(new() { Discount = miss }));
     }
 
     [Theory]
@@ -124,14 +148,22 @@ public class CelPushdownPlannerShould
     }
 
     [Fact]
-    public void Split_Gives_Distinct_Compile_Cache_Sources() {
-        var plan = Plan("age == 1 && customer.name == 'x'");
+    public void Split_Compiles_To_Different_Predicates_For_The_Two_Stages() {
+        var plan = _planner.Plan(_compiler.Parse("age == 1 && customer.name == 'x'"), ExpressionCapabilities.Relational, typeof(Row));
+        var pushedTree = Assert.IsAssignableFrom<CelNode>(plan.Pushed);
+        var residualTree = Assert.IsAssignableFrom<CelNode>(plan.Residual);
+        Assert.False(string.IsNullOrWhiteSpace(pushedTree.Source));
+        Assert.False(string.IsNullOrWhiteSpace(residualTree.Source));
+        Assert.NotEqual(pushedTree.Source, residualTree.Source);
+        var pushed = _compiler.Compile<Row, bool>(pushedTree).Compile();
+        var residual = _compiler.Compile<Row, bool>(residualTree).Compile();
 
-        var pushed   = Assert.IsAssignableFrom<CelNode>(plan.Pushed);
-        var residual = Assert.IsAssignableFrom<CelNode>(plan.Residual);
-
-        Assert.NotEqual(pushed.Source, residual.Source);
-        Assert.NotEqual(string.Empty, pushed.Source);
+        var onlyPushed = new Row { Age = 1, Customer = new("y") };
+        var onlyResidual = new Row { Age = 2, Customer = new("x") };
+        Assert.True(pushed(onlyPushed));
+        Assert.False(residual(onlyPushed));
+        Assert.False(pushed(onlyResidual));
+        Assert.True(residual(onlyResidual));
     }
 
     [Theory]
@@ -164,6 +196,46 @@ public class CelPushdownPlannerShould
         Assert.False(predicate(new ShadowedRow { OtherTags = ["b"] }));
     }
 
+    [Theory]
+    [Trait("Layer", "Unit")]
+    [InlineData("customer.name == 'x'")]
+    [InlineData("customer.name == 'x' || age > 10")]
+    [InlineData("!(customer.name == 'x') || age > 10")]
+    public void Residual_Nullable_Predicate_Guards_Without_Throwing(string source) {
+        var plan = _planner.Plan(_compiler.Parse(source), ExpressionCapabilities.Relational, typeof(Row));
+        var residualNode = Assert.IsAssignableFrom<CelNode>(plan.Residual ?? plan.Pushed);
+        var expression = _compiler.Compile<Row, bool>(residualNode);
+        var scanner = new ExceptionControlFlowScanner();
+        scanner.Visit(expression);
+
+        Assert.False(scanner.HasTry);
+        Assert.False(scanner.HasThrow);
+
+        var predicate = expression.Compile();
+        Assert.Equal(source.Contains("age > 10"), predicate(new() { Age = 20, Customer = null }));
+        Assert.False(predicate(new() { Age = 5, Customer = null }));
+        Assert.Equal(!source.StartsWith("!"), predicate(new() { Age = 5, Customer = new("x") }));
+    }
+
+    private sealed class ExceptionControlFlowScanner : ExpressionVisitor
+    {
+        public bool HasTry { get; private set; }
+        public bool HasThrow { get; private set; }
+
+        protected override Expression VisitTry(TryExpression node) {
+            HasTry = true;
+            return base.VisitTry(node);
+        }
+
+        protected override Expression VisitUnary(UnaryExpression node) {
+            if (node.NodeType == ExpressionType.Throw) {
+                HasThrow = true;
+            }
+
+            return base.VisitUnary(node);
+        }
+    }
+
     private class BaseRow {
         public List<string> Tags { get; } = ["a"];
     }
@@ -173,8 +245,12 @@ public class CelPushdownPlannerShould
         public List<string> OtherTags { get; init; } = [];
     }
 
+    private sealed record Customer(string Name);
+
     private sealed class Row {
         public int Age { get; init; }
+        public Customer? Customer { get; init; }
+        public long Discount { get; init; }
         public List<string> Tags { get; init; } = [];
         public List<string> OtherTags { get; init; } = [];
     }

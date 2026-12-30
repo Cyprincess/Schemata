@@ -1,7 +1,6 @@
 using System;
 using System.Collections.Generic;
 using System.Linq.Expressions;
-using System.Reflection;
 using Parlot;
 using Schemata.Expressions.Cel.Expressions;
 using Schemata.Expressions.Skeleton;
@@ -13,13 +12,9 @@ namespace Schemata.Expressions.Cel;
 /// </summary>
 public sealed class CelCompiler : IExpressionCompiler, IEquiJoinKeyProvider
 {
-    private static readonly MethodInfo IsTrueMethod =
-        typeof(CelValues).GetMethod(nameof(CelValues.IsTrue), [typeof(object)])
-        ?? throw new InvalidOperationException("Missing CEL truth test.");
-
     #region IExpressionCompiler Members
 
-    public string Language => CelLanguage.Name;
+    public string Language => ExpressionLanguages.Cel;
 
     public IExpressionTree Parse(string source) {
         if (source is null) {
@@ -53,15 +48,8 @@ public sealed class CelCompiler : IExpressionCompiler, IEquiJoinKeyProvider
         try {
             var fingerprint = CelTreeFingerprint.Compute(node, out var cacheable);
             Expression<Func<TContext, TResult>> CompileTree() {
-                var visitor = new CelCompileVisitor(typeof(TContext), options);
-                var body    = visitor.Visit(node);
-                if (visitor.ValueMode && typeof(TResult) == typeof(bool)) {
-                    body = Expression.Call(IsTrueMethod, body);
-                } else if (body.Type != typeof(TResult)) {
-                    body = Expression.Convert(body, typeof(TResult));
-                }
-
-                return Expression.Lambda<Func<TContext, TResult>>(body, visitor.Parameter);
+                var visitor = new CelCompileVisitor(typeof(TContext), typeof(TResult), options);
+                return Expression.Lambda<Func<TContext, TResult>>(visitor.Bind(node), visitor.Parameter);
             }
 
             if (!cacheable) {

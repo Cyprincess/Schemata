@@ -65,8 +65,20 @@ public class AipDynamicEvaluationShould
         var predicate = Predicate("o.email : *");
 
         Assert.True(predicate(Row("o", ("email", "a@b.com"))));
+        Assert.True(predicate(Row("o", ("email", ""))));
+        Assert.True(predicate(Row("o", ("email", 0))));
+        Assert.True(predicate(Row("o", ("email", false))));
         Assert.False(predicate(Row("o", ("email", null))));
         Assert.False(predicate(Row("o", ("other", 1))));
+    }
+
+    [Theory]
+    [InlineData("o.tags : 'red'")]
+    [InlineData("o.tags : '*'")]
+    public void Reject_Membership_In_Dynamic_Evaluation(string source) {
+        var tree = _compiler.Parse(source);
+
+        Assert.Throws<ExpressionException>(() => _compiler.Compile<IReadOnlyDictionary<string, object?>, bool>(tree));
     }
 
     [Fact]

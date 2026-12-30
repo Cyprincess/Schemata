@@ -6,8 +6,10 @@ namespace Schemata.Expressions.Skeleton;
 
 /// <summary>
 ///     Runtime helpers an expression compiler emits calls to when compiling against a dynamic row
-///     keyed by source alias rather than a statically-typed context. Centralizing member access and
-///     operator semantics keeps dynamic evaluation identical across languages.
+///     keyed by source alias rather than a statically typed context. These helpers provide shared
+///     dynamic-row primitives; each language can apply its own operator rules.
+///     In these helpers, integral and decimal comparisons preserve precision, comparisons involving
+///     a float or double use binary64, and arithmetic uses binary64.
 /// </summary>
 public static class DynamicValues
 {
@@ -235,8 +237,8 @@ public static class DynamicValues
             return true;
         }
 
-        if (leftKind == NumberKind.Integral && rightKind == NumberKind.Integral) {
-            comparison = CompareIntegral(left!, right!);
+        if (leftKind == NumberKind.Integral && rightKind == NumberKind.Integral && left is not null && right is not null) {
+            comparison = CompareIntegral(left, right);
             return true;
         }
 

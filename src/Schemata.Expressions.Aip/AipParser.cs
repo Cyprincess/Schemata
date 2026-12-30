@@ -1,3 +1,4 @@
+#nullable enable
 using System;
 using System.Linq;
 using Parlot;
@@ -40,11 +41,14 @@ public static class AipParser
                                        && s[..^1].Any(char.IsDigit);
                                })
                               .Then((c, t) => new Text(c.Scanner.Cursor.Position, t.Span.ToString()));
-        var number = Parsers.Terms.Decimal().Then((c, n) => new Number(c.Scanner.Cursor.Position, n));
+        var number = Parsers.Terms.Decimal(NumberOptions.Float | NumberOptions.RequireFractionalPartForDecimals)
+                            .Then((c, n) => new Number(c.Scanner.Cursor.Position, n));
         var integer = Parsers.Terms.Integer()
                              .When((ctx, _) => {
                                   var cursor = ctx.Scanner.Cursor;
-                                  if (cursor.Eof || cursor.Current != '.') return true;
+                                  if (cursor.Eof) return true;
+                                  if (cursor.Current is 'e' or 'E') return false;
+                                  if (cursor.Current != '.') return true;
                                   var saved = cursor.Position;
                                   cursor.Advance();
                                   var isDecimal = !cursor.Eof && char.IsDigit(cursor.Current);
@@ -72,6 +76,7 @@ public static class AipParser
         var unquoted = @string.Then((c, t) => new Text(c.Scanner.Cursor.Position, t.Span.ToString()));
         var quoted = Parsers.Terms.String()
                             .Then((c, t) => new Text(c.Scanner.Cursor.Position, t.Span.ToString(), true));
+        var wildcard = Parsers.Terms.Char('*').Then((c, _) => new Text(c.Scanner.Cursor.Position, "*"));
 
         var le = Parsers.Terms.Text(LessThanOrEqual.Name)
                         .Then((c, _) => new LessThanOrEqual(c.Scanner.Cursor.Position));
@@ -89,7 +94,8 @@ public static class AipParser
                            .Or(truth.Then<IValue>(v => v))
                            .Or(@null.Then<IValue>(v => v))
                            .Or(unquoted.Then<IValue>(v => v))
-                           .Or(quoted.Then<IValue>(v => v));
+                           .Or(quoted.Then<IValue>(v => v))
+                           .Or(wildcard.Then<IValue>(v => v));
 
         var composite = Parsers.Between(lparen, filter, rparen);
 
@@ -146,12 +152,14 @@ public static class AipParser
         var factor = term.And(Parsers.ZeroOrMany(or.SkipAnd(term)))
                          .Then((c, f) => new Factor(c.Scanner.Cursor.Position, f.Item1, f.Item2));
 
-        var sequence = Parsers.OneOrMany(factor).Then((c, s) => new Sequence(c.Scanner.Cursor.Position, s));
+        var whitespace = Parsers.Literals.WhiteSpace(includeNewLines: true);
+        var sequence   = Parsers.Separated(whitespace, factor, min: 1)
+                                .Then((c, s) => new Sequence(c.Scanner.Cursor.Position, s));
 
         filter.Parser = sequence.And(Parsers.ZeroOrMany(and.SkipAnd(sequence)))
                                 .Then((c, f) => new Filter(c.Scanner.Cursor.Position, f.Item1, f.Item2));
 
-        Filter = filter;
+        Filter = filter.AndSkip(whitespace.Optional()).Eof();
     }
 
     private static Parser<string> WithWordBoundary(Parser<string> parser) {

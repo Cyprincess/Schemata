@@ -16,7 +16,7 @@ public sealed class AipCompiler : IExpressionCompiler, IEquiJoinKeyProvider
 {
     #region IExpressionCompiler Members
 
-    public string Language => AipLanguage.Name;
+    public string Language => ExpressionLanguages.Aip;
 
     public IExpressionTree Parse(string source) {
         if (source is null) {

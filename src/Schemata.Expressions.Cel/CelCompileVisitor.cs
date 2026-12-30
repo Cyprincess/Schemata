@@ -2,6 +2,7 @@ using System;
 using System.Collections;
 using System.Collections.Frozen;
 using System.Collections.Generic;
+using System.Collections.Immutable;
 using System.Diagnostics.CodeAnalysis;
 using System.Linq;
 using System.Linq.Expressions;
@@ -24,8 +25,9 @@ internal sealed class CelCompileVisitor
         ?? throw new InvalidOperationException("Missing string.Concat(string, string).");
 
     private static readonly MethodInfo CompareMethod =
-        typeof(string).GetMethod(nameof(string.Compare), [typeof(string), typeof(string)])
-        ?? throw new InvalidOperationException("Missing string.Compare(string, string).");
+        typeof(CelValues).GetMethod(nameof(CelValues.CompareStrings), BindingFlags.Static | BindingFlags.NonPublic,
+            [typeof(string), typeof(string)])
+        ?? throw new InvalidOperationException("Missing CEL code-point comparison helper.");
 
     private static readonly MethodInfo ContainsMethod =
         typeof(string).GetMethod(nameof(string.Contains), [typeof(string)])
@@ -54,82 +56,205 @@ internal sealed class CelCompileVisitor
             [typeof(string)])
         ?? throw new InvalidOperationException("Missing CEL string size helper.");
 
-    private static readonly MethodInfo ListAddMethod =
-        typeof(List<object?>).GetMethod(nameof(List<>.Add), [typeof(object)])
-        ?? throw new InvalidOperationException("Missing List<object>.Add(object).");
-
-    private static readonly MethodInfo DictionaryAddMethod =
-        typeof(Dictionary<object, object?>).GetMethod(nameof(Dictionary<,>.Add), [typeof(object), typeof(object)])
-        ?? throw new InvalidOperationException("Missing Dictionary<object, object>.Add(object, object).");
+    private static readonly ConstructorInfo MapConstructor =
+        typeof(Dictionary<object, object?>).GetConstructor([typeof(int), typeof(IEqualityComparer<object>)])
+        ?? throw new InvalidOperationException("Missing CEL map constructor.");
 
     private static readonly FrozenDictionary<(string Name, int Arity), MethodInfo> ValueMethods =
         typeof(CelValues).GetMethods(BindingFlags.Public | BindingFlags.Static | BindingFlags.DeclaredOnly)
                          .ToFrozenDictionary(static method => (method.Name, method.GetParameters().Length));
 
-    private readonly Stack<Dictionary<string, ParameterExpression>> _scopes = new();
-    private readonly CompileMode                                    _mode;
-    private readonly ExpressionCompileOptions?                      _options;
+    private static readonly ConstructorInfo EvaluationErrorConstructor =
+        typeof(EvaluationError).GetConstructor([typeof(CelError)])
+        ?? throw new InvalidOperationException("Missing CEL evaluation error constructor.");
 
-    /// <summary>
-    ///     Creates a visitor for expressions evaluated against the supplied context type.
-    /// </summary>
-    public CelCompileVisitor(Type contextType, ExpressionCompileOptions? options) {
-        _mode     = UsesValueSemantics(contextType) ? CompileMode.Value : CompileMode.Typed;
-        _options  = options;
-        Parameter = Expression.Parameter(contextType, LowerFirst(contextType.Name));
+    private readonly Stack<Dictionary<string, ParameterExpression>>           _scopes     = new();
+    private readonly Stack<List<(ParameterExpression Variable, Expression Value)>?> _nullGuards = new();
+    private readonly bool                                                     _valueMode;
+    private readonly bool                                                     _captureErrors;
+    private readonly Type                                                     _resultType;
+    private readonly ExpressionCompileOptions?                                _options;
+    private          HashSet<ListInitExpression>?                             _listLiterals;
+    private          int                                                      _errorSites;
+
+    private bool UseNullGuards => !_valueMode && _resultType == typeof(bool) && _nullGuards.Count > 0 && _nullGuards.Peek() is not null;
+
+    public CelCompileVisitor(Type contextType, Type resultType, ExpressionCompileOptions? options) {
+        _valueMode     = UsesValueSemantics(contextType);
+        _captureErrors = !_valueMode && (resultType == typeof(bool) || resultType == typeof(object));
+        _resultType    = resultType;
+        _options       = options;
+        Parameter      = Expression.Parameter(contextType, LowerFirst(contextType.Name));
     }
 
-    public bool ValueMode => _mode == CompileMode.Value;
-
-    /// <summary>
-    ///     Gets the root parameter used by generated expressions.
-    /// </summary>
     public ParameterExpression Parameter { get; }
 
-    /// <summary>
-    ///     Visits a CEL AST node.
-    /// </summary>
-    public Expression Visit(CelNode node) {
+    public Expression Bind(CelNode node) {
+        if (!_valueMode && _resultType == typeof(bool)) {
+            var guards = new List<(ParameterExpression, Expression)>();
+            _nullGuards.Push(guards);
+            Expression body;
+            try {
+                body = Visit(node);
+                if (body.Type == typeof(bool?)) {
+                    body = Expression.Equal(body, Expression.Constant(true, typeof(bool?)));
+                } else if (body.Type != typeof(bool)) {
+                    body = ToBoolean(body);
+                    if (body.Type == typeof(bool?)) {
+                        body = Expression.Equal(body, Expression.Constant(true, typeof(bool?)));
+                    }
+                }
+            } finally {
+                _nullGuards.Pop();
+            }
+
+            if (guards.Count > 0) {
+                body = FoldNullGuards(body, guards, Expression.Constant(false));
+            }
+
+            return _errorSites == 0 ? body : Expression.TryCatch(body,
+                Expression.Catch(typeof(EvaluationError), Expression.Constant(false)));
+        }
+
+        var resultBody = Visit(node);
+        if (_resultType == typeof(bool)) {
+            resultBody = Expression.Call(ValueMethod(nameof(CelValues.IsTrue), 1), ToObject(resultBody));
+            return _errorSites == 0 ? resultBody : Expression.TryCatch(resultBody,
+                Expression.Catch(typeof(EvaluationError), Expression.Constant(false)));
+        }
+
+        var result = _valueMode ? ConvertIfNeeded(resultBody, _resultType) : Project(resultBody, _resultType);
+        return _errorSites == 0 ? result : CaptureError(result);
+    }
+
+    private Expression Project(Expression source, Type target, bool elementProjection = false, bool sequenceView = false) {
+        if (target.IsAssignableFrom(source.Type) || Nullable.GetUnderlyingType(target) == source.Type) {
+            return ConvertIfNeeded(source, target);
+        }
+
+        if (IsNullConstant(source) && (!target.IsValueType || Nullable.GetUnderlyingType(target) is not null)) {
+            return Expression.Constant(null, target);
+        }
+
+        if (elementProjection && IsLosslessNumericConversion(source.Type, target)) {
+            return ConvertIfNeeded(source, target);
+        }
+
+        if (FindListElementType(target) is { } element && target.IsAssignableFrom(typeof(List<>).MakeGenericType(element))) {
+            if (source is ConditionalExpression conditional) {
+                return Expression.Condition(conditional.Test, Project(conditional.IfTrue, target, elementProjection, sequenceView),
+                                            Project(conditional.IfFalse, target, elementProjection, sequenceView));
+            }
+
+            // A conditional's sequence view is for CEL consumers of the joined type. A typed
+            // result can project the original branch before its element type is erased.
+            if (source is MethodCallExpression view && view.Method.DeclaringType == typeof(CelCompileVisitor)
+             && view.Method.Name == nameof(ProjectSequence)) {
+                return Project(view.Arguments[0], target, elementProjection, sequenceView);
+            }
+
+            if (source is UnaryExpression { NodeType: ExpressionType.Convert, Method: null } conversion
+             && source.Type.IsAssignableFrom(conversion.Operand.Type)) {
+                return Project(conversion.Operand, target, elementProjection, sequenceView);
+            }
+
+            if (!sequenceView && source is ListInitExpression literal && _listLiterals?.Contains(literal) == true) {
+                var items = literal.Initializers.Select(init => Project(Unbox(init.Arguments[0]), element, true));
+                return ConvertIfNeeded(BuildList(element, items), target);
+            }
+
+            if (!sequenceView && source is MethodCallExpression map && map.Method.DeclaringType == typeof(CelCompileVisitor)
+             && map.Method.Name == nameof(MapToList) && map.Arguments[1] is LambdaExpression selector) {
+                var item = selector.Parameters[0];
+                var list = BuildMapMacro(map.Arguments[0], item.Type, item, Project(selector.Body, element, true));
+                return ConvertIfNeeded(list, target);
+            }
+
+            if (FindListElementType(source.Type) is { } sourceElement) {
+                var item = Expression.Parameter(sourceElement, "item");
+                var project = Expression.Lambda(Project(item, element, true, sequenceView), item);
+                var list = Expression.Call(typeof(CelCompileVisitor), sequenceView ? nameof(ProjectSequence) : nameof(ProjectList),
+                    [sourceElement, element], source, project);
+                return ConvertIfNeeded(list, target);
+            }
+
+            throw new ParseException($"Cannot project '{source.Type}' to '{target}'.", default);
+        }
+
+        return elementProjection
+            ? throw new ParseException($"Cannot project list element '{source.Type}' to '{target}'.", default)
+            : ConvertIfNeeded(source, target);
+
+        static Expression Unbox(Expression value) =>
+            value is UnaryExpression { NodeType: ExpressionType.Convert, Method: null, Type: var type, Operand: var operand }
+                && type == typeof(object) ? operand : value;
+    }
+
+    private static IEnumerable<TResult>? ProjectSequence<TSource, TResult>(IEnumerable<TSource>? source, Func<TSource, TResult> project) =>
+        source?.Select(project);
+
+    private static List<TResult>? ProjectList<TSource, TResult>(IEnumerable<TSource>? source, Func<TSource, TResult> project) =>
+        ProjectSequence(source, project)?.ToList();
+
+    private static bool IsLosslessNumericConversion(Type source, Type target) {
+        var from = Nullable.GetUnderlyingType(source);
+        var to = Nullable.GetUnderlyingType(target);
+        if (from is not null && to is null) return false;
+        source = from ?? source;
+        target = to ?? target;
+        if (source.IsEnum || target.IsEnum) return false;
+
+        return Type.GetTypeCode(source) switch {
+            TypeCode.SByte => Type.GetTypeCode(target) is TypeCode.Int16 or TypeCode.Int32 or TypeCode.Int64
+                or TypeCode.Single or TypeCode.Double or TypeCode.Decimal,
+            TypeCode.Byte => Type.GetTypeCode(target) is TypeCode.Int16 or TypeCode.UInt16 or TypeCode.Int32 or TypeCode.UInt32
+                or TypeCode.Int64 or TypeCode.UInt64 or TypeCode.Single or TypeCode.Double or TypeCode.Decimal,
+            TypeCode.Int16 => Type.GetTypeCode(target) is TypeCode.Int32 or TypeCode.Int64
+                or TypeCode.Single or TypeCode.Double or TypeCode.Decimal,
+            TypeCode.UInt16 or TypeCode.Char => Type.GetTypeCode(target) is TypeCode.Int32 or TypeCode.UInt32
+                or TypeCode.Int64 or TypeCode.UInt64 or TypeCode.Single or TypeCode.Double or TypeCode.Decimal,
+            TypeCode.Int32 => Type.GetTypeCode(target) is TypeCode.Int64 or TypeCode.Double or TypeCode.Decimal,
+            TypeCode.UInt32 => Type.GetTypeCode(target) is TypeCode.Int64 or TypeCode.UInt64 or TypeCode.Double or TypeCode.Decimal,
+            TypeCode.Int64 or TypeCode.UInt64 => target == typeof(decimal),
+            TypeCode.Single => target == typeof(double),
+            _ => false,
+        };
+    }
+
+    private Expression Visit(CelNode node) {
         return node switch {
-            CelConstant constant       => ValueMode ? ValueConstant(constant) : Expression.Constant(constant.Value),
+            CelConstant { ParsedBytes.IsDefault: false } constant =>
+                CompileBytes(constant.ParsedBytes, _valueMode),
+            CelConstant constant       => _valueMode ? ValueConstant(constant) : Expression.Constant(constant.Value),
             CelIdentifier identifier   => Visit(identifier),
-            CelMember member           => ValueMode ? BuildValueMember(member) : Access(Visit(member.Target), member.Member),
-            CelIndex index             => ValueMode ? ValueBinary(nameof(CelValues.Index), Visit(index.Target), Visit(index.Index)) : UnsupportedValueOnly("CEL indexing"),
+            CelMember member           => _valueMode ? BuildValueMember(member) : Access(Visit(member.Target), member.Member),
+            CelIndex index             => _valueMode ? ValueBinary(nameof(CelValues.Index), Visit(index.Target), Visit(index.Index)) : UnsupportedValueOnly("CEL indexing"),
             CelUnary unary             => BuildUnary(unary),
             CelBinary binary           => BuildBinary(binary),
             CelCall call               => BuildCall(call),
-            CelMemberCall call         => ValueMode ? BuildValueMemberCall(call) : BuildMemberCall(call),
-            CelConditional conditional => ValueMode ? BuildValueConditional(conditional) : BuildConditional(conditional),
-            CelList list               => ValueMode ? BuildValueList(list) : BuildList(list),
-            CelMap map                 => ValueMode ? BuildValueMap(map) : BuildMap(map),
+            CelMemberCall call         => _valueMode ? BuildValueMemberCall(call) : BuildMemberCall(call),
+            CelConditional conditional => _valueMode ? BuildValueConditional(conditional) : BuildConditional(conditional),
+            CelList list               => _valueMode ? BuildValueList(list) : BuildList(list),
+            CelMap map                 => _valueMode ? BuildValueMap(map) : BuildMap(map),
             var _                      => throw new ParseException("Unsupported CEL node.", default),
         };
     }
 
     private Expression Visit(CelIdentifier node) {
-        if (ValueMode) {
-            foreach (var scope in _scopes) {
-                if (scope.TryGetValue(node.Name, out var local)) {
-                    return local;
-                }
-            }
-
-            if (TryKnownType(node.Name, out var type)) {
-                return Expression.Constant(type, typeof(object));
-            }
-
-            if (IsContextAlias(node.Name)) {
-                return Parameter;
-            }
-
-            return Expression.Call(ValueMethod(nameof(CelValues.Identifier), 2), ToObject(Parameter),
-                                   Expression.Constant(node.Name));
-        }
-
         foreach (var scope in _scopes) {
             if (scope.TryGetValue(node.Name, out var local)) {
                 return local;
             }
+        }
+
+        if (_valueMode) {
+            if (TryKnownType(node.Name, out var type)) {
+                return Expression.Constant(type, typeof(object));
+            }
+
+            return IsContextAlias(node.Name) ? Parameter
+                : Expression.Call(ValueMethod(nameof(CelValues.Identifier), 2), ToObject(Parameter),
+                                  Expression.Constant(node.Name));
         }
 
         if (string.Equals(node.Name, Parameter.Name, StringComparison.Ordinal) || IsContextAlias(node.Name)) {
@@ -144,7 +269,7 @@ internal sealed class CelCompileVisitor
     }
 
     private Expression BuildUnary(CelUnary node) {
-        if (ValueMode) {
+        if (_valueMode) {
             var valueOperand = Visit(node.Operand);
             return node.Operator switch {
                 "!"   => ValueUnary(nameof(CelValues.Not), valueOperand),
@@ -153,74 +278,109 @@ internal sealed class CelCompileVisitor
             };
         }
 
-        var operand = Visit(node.Operand);
         try {
-            return node.Operator switch {
-                "!"   => Expression.Not(ToBoolean(operand)),
-                "-"   => Expression.Negate(operand),
-                var _ => throw new ParseException($"Unsupported CEL unary operator '{node.Operator}'.", default),
-            };
+            if (node.Operator == "-") {
+                var operand = Visit(node.Operand);
+                if (IsDynamic(operand)) {
+                    return UnwrapValue(ValueUnary(nameof(CelValues.Negate), NormalizeScalar(operand)), typeof(object));
+                }
+
+                var integral = IsIntegral(operand.Type);
+                Expression negate = integral ? Expression.NegateChecked(operand) : Expression.Negate(operand);
+                if (_captureErrors && (integral || (Nullable.GetUnderlyingType(operand.Type) ?? operand.Type) == typeof(decimal))) {
+                    _errorSites++;
+                    negate = Expression.TryCatch(negate, ArithmeticError<OverflowException>(negate.Type, "overflow"));
+                }
+
+                return RequireValue(negate);
+            }
+
+            if (node.Operator == "!") {
+                if (!_valueMode && _resultType == typeof(bool)) {
+                    var operandCanFail = false;
+                    var guarded = CompileGuardedBool(() => CompileLogicalOperand(node.Operand), ref operandCanFail);
+                    return Expression.Not(guarded);
+                }
+
+                return Expression.Not(ToBoolean(Visit(node.Operand)));
+            }
+
+            throw new ParseException($"Unsupported CEL unary operator '{node.Operator}'.", default);
         } catch (Exception e) when (e is InvalidOperationException or ArgumentException) {
             throw new ParseException(e.Message, default);
         }
     }
 
     private Expression BuildBinary(CelBinary node) {
-        if (ValueMode) {
-            var valueLeft  = Visit(node.Left);
-            var valueRight = Visit(node.Right);
-            return node.Operator switch {
-                "&&" => ValueBinary(nameof(CelValues.And), valueLeft, valueRight),
-                "||" => ValueBinary(nameof(CelValues.Or), valueLeft, valueRight),
-                "+"  => ValueBinary(nameof(CelValues.Add), valueLeft, valueRight),
-                "-"  => ValueBinary(nameof(CelValues.Subtract), valueLeft, valueRight),
-                "*"  => ValueBinary(nameof(CelValues.Multiply), valueLeft, valueRight),
-                "/"  => ValueBinary(nameof(CelValues.Divide), valueLeft, valueRight),
-                "%"  => ValueBinary(nameof(CelValues.Modulo), valueLeft, valueRight),
-                "==" => ValueBinary(nameof(CelValues.Equal), valueLeft, valueRight),
-                "!=" => ValueBinary(nameof(CelValues.NotEqual), valueLeft, valueRight),
-                "<"  => ValueBinary(nameof(CelValues.Less), valueLeft, valueRight),
-                "<=" => ValueBinary(nameof(CelValues.LessOrEqual), valueLeft, valueRight),
-                ">"  => ValueBinary(nameof(CelValues.Greater), valueLeft, valueRight),
-                ">=" => ValueBinary(nameof(CelValues.GreaterOrEqual), valueLeft, valueRight),
-                "in" => ValueBinary(nameof(CelValues.Contains), valueRight, valueLeft),
-                var _ => throw new ParseException($"Unsupported CEL binary operator '{node.Operator}'.", default),
-            };
+        if (_valueMode) {
+            return BuildValueBinary(node.Operator, Visit(node.Left), Visit(node.Right));
         }
 
-        var left  = Visit(node.Left);
-        var right = Visit(node.Right);
+        if (node.Operator is "&&" or "||") {
+            try {
+                bool       leftCanFail  = false;
+                bool       rightCanFail = false;
+                Expression left;
+                Expression right;
+                if (UseNullGuards) {
+                    left  = CompileGuardedBool(() => CompileLogicalOperand(node.Left), ref leftCanFail);
+                    right = CompileGuardedBool(() => CompileLogicalOperand(node.Right), ref rightCanFail);
+                } else {
+                    var prior = _errorSites;
+                    left        = ToBoolean(Visit(node.Left));
+                    leftCanFail = _errorSites != prior;
+                    prior       = _errorSites;
+                    right        = ToBoolean(Visit(node.Right));
+                    rightCanFail = _errorSites != prior;
+                }
+
+                return BuildLogical(left, right, node.Operator == "||", leftCanFail, rightCanFail);
+            } catch (Exception e) when (e is InvalidOperationException or ArgumentException) {
+                throw new ParseException(e.Message, default);
+            }
+        }
+
+        var previousErrors = _errorSites;
+        var leftOperand    = Visit(node.Left);
+        var leftOpCanFail  = _errorSites != previousErrors;
+        previousErrors     = _errorSites;
+        var rightOperand   = Visit(node.Right);
+        var rightOpCanFail = _errorSites != previousErrors;
+        var rightConstant  = rightOperand as ConstantExpression;
 
         // Binary numeric promotion picks the common non-narrowing representation before either
         // operand converts, so operand order cannot decide whether a wider value narrows
         // (int + long -> long, int + uint -> long, uint + ulong -> ulong, float -> double).
-        if (TryNumericPromotion(left.Type, right.Type, out var commonType)) {
-            left  = ConvertIfNeeded(left, commonType);
-            right = ConvertIfNeeded(right, commonType);
+        if (TryNumericPromotion(leftOperand.Type, rightOperand.Type, out var commonType)) {
+            leftOperand  = ConvertIfNeeded(leftOperand, commonType);
+            rightOperand = ConvertIfNeeded(rightOperand, commonType);
         }
 
-        if (IsNullConstant(left) || IsNullConstant(right)) {
-            var comparison = TryBuildNullComparison(node.Operator, left, right);
+        if (IsNullConstant(leftOperand) || IsNullConstant(rightOperand)) {
+            var comparison = TryBuildNullComparison(node.Operator, leftOperand, rightOperand, leftOpCanFail || rightOpCanFail);
             if (comparison is not null) {
                 return comparison;
             }
         }
 
         try {
+            if (node.Operator != "in" && (IsDynamic(leftOperand) || IsDynamic(rightOperand))) {
+                if (node.Operator is not ("==" or "!=")) {
+                    leftOperand  = NormalizeScalar(leftOperand);
+                    rightOperand = NormalizeScalar(rightOperand);
+                }
+
+                var resultType = node.Operator is "+" or "-" or "*" or "/" or "%" ? typeof(object) : typeof(bool);
+                return UnwrapValue(BuildValueBinary(node.Operator, leftOperand, rightOperand), resultType);
+            }
+
             return node.Operator switch {
-                "&&" => Expression.AndAlso(ToBoolean(left), ToBoolean(right)),
-                "||" => Expression.OrElse(ToBoolean(left), ToBoolean(right)),
-                "+" when left.Type == typeof(string) && right.Type == typeof(string) =>
-                    Expression.Call(ConcatMethod, left, right),
-                "+" or "-" or "*" or "/" or "%" => BuildArithmetic(node.Operator, left, right),
-                "==" or "!=" => BuildEquality(node.Operator, left, right),
-                "<" or "<=" or ">" or ">=" when left.Type == typeof(string) && right.Type == typeof(string) =>
-                    BuildStringRelation(node.Operator, left, right),
-                "<" => Expression.LessThan(left, ConvertIfNeeded(right, left.Type)),
-                "<=" => Expression.LessThanOrEqual(left, ConvertIfNeeded(right, left.Type)),
-                ">" => Expression.GreaterThan(left, ConvertIfNeeded(right, left.Type)),
-                ">=" => Expression.GreaterThanOrEqual(left, ConvertIfNeeded(right, left.Type)),
-                "in" => BuildContains(right, left),
+                "+" when leftOperand.Type == typeof(string) && rightOperand.Type == typeof(string) =>
+                    Expression.Call(ConcatMethod, RequireValue(leftOperand), RequireValue(rightOperand)),
+                "+" or "-" or "*" or "/" or "%" => BuildArithmetic(node.Operator, leftOperand, rightOperand, rightConstant),
+                "==" or "!=" => BuildEquality(node.Operator, leftOperand, rightOperand),
+                "<" or "<=" or ">" or ">=" => BuildRelation(node.Operator, leftOperand, rightOperand),
+                "in" => BuildContains(rightOperand, leftOperand),
                 var _ => throw new ParseException($"Unsupported CEL binary operator '{node.Operator}'.", default),
             };
         } catch (Exception e) when (e is InvalidOperationException or ArgumentException) {
@@ -228,10 +388,34 @@ internal sealed class CelCompileVisitor
         }
     }
 
-    private static Expression BuildArithmetic(string op, Expression left, Expression right) {
+    private bool IsDynamic(Expression expression) =>
+        _captureErrors && expression.Type == typeof(object) && !IsNullConstant(expression);
+
+    private static Expression NormalizeScalar(Expression expression) =>
+        Expression.Call(typeof(CelValues), nameof(CelValues.NormalizeScalar), null, ToObject(expression));
+
+    private static Expression BuildValueBinary(string op, Expression left, Expression right) => op switch {
+        "&&" => BuildValueLogical(left, right, false),
+        "||" => BuildValueLogical(left, right, true),
+        "+"  => ValueBinary(nameof(CelValues.Add), left, right),
+        "-"  => ValueBinary(nameof(CelValues.Subtract), left, right),
+        "*"  => ValueBinary(nameof(CelValues.Multiply), left, right),
+        "/"  => ValueBinary(nameof(CelValues.Divide), left, right),
+        "%"  => ValueBinary(nameof(CelValues.Modulo), left, right),
+        "==" => ValueBinary(nameof(CelValues.Equal), left, right),
+        "!=" => ValueBinary(nameof(CelValues.NotEqual), left, right),
+        "<"  => ValueBinary(nameof(CelValues.Less), left, right),
+        "<=" => ValueBinary(nameof(CelValues.LessOrEqual), left, right),
+        ">"  => ValueBinary(nameof(CelValues.Greater), left, right),
+        ">=" => ValueBinary(nameof(CelValues.GreaterOrEqual), left, right),
+        "in" => ValueBinary(nameof(CelValues.Contains), right, left),
+        var _ => throw new ParseException($"Unsupported CEL binary operator '{op}'.", default),
+    };
+
+    private Expression BuildArithmetic(string op, Expression left, Expression right, ConstantExpression? divisor) {
         right = ConvertIfNeeded(right, left.Type);
         var integral = IsIntegral(left.Type);
-        return op switch {
+        var operation = op switch {
             "+" when integral => Expression.AddChecked(left, right),
             "+"               => Expression.Add(left, right),
             "-" when integral => Expression.SubtractChecked(left, right),
@@ -242,7 +426,33 @@ internal sealed class CelCompileVisitor
             "%"               => Expression.Modulo(left, right),
             var _             => throw new ParseException($"Unsupported CEL arithmetic operator '{op}'.", default),
         };
+
+        Expression result = operation;
+        if (_captureErrors) {
+            var decimalType = (Nullable.GetUnderlyingType(operation.Type) ?? operation.Type) == typeof(decimal);
+            if (op is "/" or "%") {
+                if (decimalType || (integral && !IsSafeDivisor(divisor))) {
+                    _errorSites++;
+                    result = Expression.TryCatch(operation,
+                        ArithmeticError<DivideByZeroException>(operation.Type, op == "/" ? "divide by zero" : "modulus by zero"),
+                        ArithmeticError<OverflowException>(operation.Type, "overflow"));
+                }
+            } else if (integral || decimalType) {
+                _errorSites++;
+                result = Expression.TryCatch(operation, ArithmeticError<OverflowException>(operation.Type, "overflow"));
+            }
+        }
+
+        return RequireValue(result);
     }
+
+    private static bool IsSafeDivisor(ConstantExpression? divisor) => divisor?.Value switch {
+        int n   => n is not (0 or -1),
+        long n  => n is not (0 or -1),
+        uint n  => n != 0,
+        ulong n => n != 0,
+        _       => false,
+    };
 
     private static Expression BuildEquality(string op, Expression left, Expression right) {
         if (IsCollection(left.Type) && IsCollection(right.Type)) {
@@ -254,16 +464,26 @@ internal sealed class CelCompileVisitor
         return op == "!=" ? Expression.NotEqual(left, right) : Expression.Equal(left, right);
     }
 
-    private static Expression BuildStringRelation(string op, Expression left, Expression right) {
-        var comparison = Expression.Call(CompareMethod, left, right);
-        var zero = Expression.Constant(0);
-        return op switch {
-            "<"  => Expression.LessThan(comparison, zero),
-            "<=" => Expression.LessThanOrEqual(comparison, zero),
-            ">"  => Expression.GreaterThan(comparison, zero),
-            ">=" => Expression.GreaterThanOrEqual(comparison, zero),
-            var _ => throw new ParseException($"Unsupported CEL string relation '{op}'.", default),
+    private Expression BuildRelation(string op, Expression left, Expression right) {
+        var comparison = op switch {
+            "<"  => ExpressionType.LessThan,
+            "<=" => ExpressionType.LessThanOrEqual,
+            ">"  => ExpressionType.GreaterThan,
+            ">=" => ExpressionType.GreaterThanOrEqual,
+            var _ => throw new ParseException($"Unsupported CEL relation '{op}'.", default),
         };
+
+        if (left.Type == typeof(string) && right.Type == typeof(string)) {
+            var ordered = Expression.Call(CompareMethod, RequireValue(left), RequireValue(right));
+            return Expression.MakeBinary(comparison, ordered, Expression.Constant(0));
+        }
+
+        right = ConvertIfNeeded(right, left.Type);
+        if (_captureErrors && Nullable.GetUnderlyingType(left.Type) is not null) {
+            return RequireValue(Expression.MakeBinary(comparison, left, right, true, null), typeof(bool));
+        }
+
+        return Expression.MakeBinary(comparison, left, right);
     }
 
     private static bool IsIntegral(Type type) {
@@ -279,7 +499,7 @@ internal sealed class CelCompileVisitor
     }
 
     private Expression BuildCall(CelCall node) {
-        if (ValueMode) {
+        if (_valueMode) {
             if (node is { Name: "has", Args.Count: 1 }) {
                 return Expression.Call(ValueMethod(nameof(CelValues.Has), 1), ToObject(Visit(node.Args[0])));
             }
@@ -329,36 +549,101 @@ internal sealed class CelCompileVisitor
             "startsWith" when node.Args.Count == 1 =>
                 CallString(target, StartsWithMethod, Visit(node.Args[0])),
             "endsWith" when node.Args.Count == 1 => CallString(target, EndsWithMethod, Visit(node.Args[0])),
-            "matches" when node.Args.Count == 1 => Expression.Call(RegexMatchMethod,
-                ConvertIfNeeded(target, typeof(string)), ConvertIfNeeded(Visit(node.Args[0]), typeof(string))),
+            "matches" when node.Args.Count == 1 => BuildRegex(target, Visit(node.Args[0])),
             "size" when node.Args.Count == 0 => BuildSize(target),
             var _ => throw new ParseException($"Unsupported CEL member function '{node.Name}'.", default),
         };
     }
 
+    private Expression BuildRegex(Expression target, Expression argument) {
+        target   = ConvertIfNeeded(target, typeof(string));
+        argument = ConvertIfNeeded(argument, typeof(string));
+        if (!_captureErrors) {
+            return Expression.Call(RegexMatchMethod, target, argument);
+        }
+
+        return UnwrapValue(ValueBinary(nameof(CelValues.Matches), target, argument), typeof(bool));
+    }
+
     private Expression BuildConditional(CelConditional node) {
-        var whenTrue  = Visit(node.WhenTrue);
-        var whenFalse = Visit(node.WhenFalse);
-        var type      = CommonType(whenTrue.Type, whenFalse.Type);
-        return Expression.Condition(ToBoolean(Visit(node.Condition)), ConvertIfNeeded(whenTrue, type),
-                                    ConvertIfNeeded(whenFalse, type));
+        var condition = ToBoolean(Visit(node.Condition));
+        _nullGuards.Push(null);
+        Expression whenTrue;
+        Expression whenFalse;
+        try {
+            whenTrue  = Visit(node.WhenTrue);
+            whenFalse = Visit(node.WhenFalse);
+        } finally {
+            _nullGuards.Pop();
+        }
+        if (whenTrue is ListInitExpression { Initializers.Count: 0 } left && _listLiterals?.Contains(left) == true
+         && FindListElementType(whenFalse.Type) is { } falseElement) {
+            whenTrue = BuildList(falseElement, []);
+        } else if (whenFalse is ListInitExpression { Initializers.Count: 0 } right && _listLiterals?.Contains(right) == true
+                && FindListElementType(whenTrue.Type) is { } trueElement) {
+            whenFalse = BuildList(trueElement, []);
+        }
+
+        var type = IsNullConstant(whenTrue) && FindListElementType(whenFalse.Type) is { } rightElement
+            ? NullableListType(whenFalse.Type, rightElement)
+            : IsNullConstant(whenFalse) && FindListElementType(whenTrue.Type) is { } leftElement
+                ? NullableListType(whenTrue.Type, leftElement)
+                : CommonType(whenTrue.Type, whenFalse.Type);
+        var sequenceView = type.IsGenericType && type.GetGenericTypeDefinition() == typeof(IEnumerable<>);
+        return Expression.Condition(condition, Project(whenTrue, type, sequenceView: sequenceView),
+                                    Project(whenFalse, type, sequenceView: sequenceView));
+
+        static Type NullableListType(Type list, Type element) =>
+            list.IsValueType ? typeof(IEnumerable<>).MakeGenericType(element) : list;
     }
 
     private Expression BuildList(CelList node) {
-        return Expression.ListInit(Expression.New(typeof(List<object?>)),
-                                   node.Items.Select(item => Expression.ElementInit(
-                                                         ListAddMethod, ConvertIfNeeded(Visit(item), typeof(object)))));
+        var items = node.Items.Select(Visit).ToArray();
+        var elementType = items.Length > 0 && items.All(item => item.Type == items[0].Type)
+            ? items[0].Type
+            : typeof(object);
+        return BuildList(elementType, items);
+    }
+
+    private ListInitExpression BuildList(Type elementType, IEnumerable<Expression> items) {
+        var list = typeof(List<>).MakeGenericType(elementType);
+        var add = list.GetMethod(nameof(List<>.Add), [elementType])
+            ?? throw new InvalidOperationException($"Missing {list}.Add({elementType}).");
+        var literal = Expression.ListInit(Expression.New(list),
+            items.Select(item => Expression.ElementInit(add, ConvertIfNeeded(item, elementType))));
+        (_listLiterals ??= new(ReferenceEqualityComparer.Instance)).Add(literal);
+        return literal;
     }
 
     private Expression BuildMap(CelMap node) {
-        return Expression.ListInit(Expression.New(typeof(Dictionary<object, object?>)),
-                                   node.Entries.Select(entry => Expression.ElementInit(
-                                                           DictionaryAddMethod, ConvertIfNeeded(Visit(entry.Key), typeof(object)),
-                                                           ConvertIfNeeded(Visit(entry.Value), typeof(object)))));
+        var count = node.Entries.Count;
+        var create = Expression.New(MapConstructor, Expression.Constant(count),
+                                    Expression.Constant(CelValues.KeyComparer, typeof(IEqualityComparer<object>)));
+        if (count == 0) {
+            return create;
+        }
+
+        var map = Expression.Variable(create.Type, "map");
+        var body = new Expression[count + 2];
+        body[0] = Expression.Assign(map, create);
+        for (var i = 0; i < count; i++) {
+            var entry = node.Entries[i];
+            var key = ToObject(RequireValue(Visit(entry.Key), message: "invalid_argument"));
+            var add = Expression.Call(map, nameof(Dictionary<,>.TryAdd), null, key, ToObject(Visit(entry.Value)));
+            body[i + 1] = Expression.IfThen(Expression.Not(add), Raise(typeof(void), "invalid_argument"));
+        }
+
+        if (_captureErrors) {
+            _errorSites++;
+        }
+
+        body[^1] = map;
+        return Expression.Block([map], body);
     }
 
-    private static Expression Access(Expression source, string name) {
-        if (TryAccess(source, name, out var expression)) {
+    private Expression Access(Expression source, string name) {
+        var receiver = source == Parameter ? source : RequireValue(source, message: "no such field");
+        if (TryAccess(receiver, name, out var expression)) {
             return expression;
         }
 
@@ -370,22 +655,90 @@ internal sealed class CelCompileVisitor
             throw new ParseException($"CEL macro '{name}' requires an iteration variable and expression.", default);
         }
 
+        source = RequireValue(source);
         var elementType = GetElementType(source.Type);
         var parameter   = Expression.Parameter(elementType, identifier.Name);
         _scopes.Push(new() { [identifier.Name] = parameter });
         try {
-            var body = Visit(args[1]);
-            return name switch {
-                "exists" => CallEnumerable(nameof(Enumerable.Any), elementType, source,
-                                           Expression.Lambda(ToBoolean(body), parameter)),
-                "all" => CallEnumerable(nameof(Enumerable.All), elementType, source,
-                                        Expression.Lambda(ToBoolean(body), parameter)),
-                "filter" => Expression.Call(typeof(Enumerable), nameof(Enumerable.ToList), [elementType],
-                                            CallEnumerable(nameof(Enumerable.Where), elementType, source,
-                                                           Expression.Lambda(ToBoolean(body), parameter))),
-                "map" => BuildMapMacro(source, elementType, parameter, body),
-                var _ => throw new ParseException($"Unsupported CEL macro '{name}'.", default),
-            };
+            var previousErrors = _errorSites;
+            if (name is "exists" or "all") {
+                var guards = !_valueMode && _resultType == typeof(bool) ? new List<(ParameterExpression, Expression)>() : null;
+                _nullGuards.Push(guards);
+                Expression body;
+                try {
+                    body = Visit(args[1]);
+                    if (body.Type != typeof(bool) && body.Type != typeof(bool?)) {
+                        body = ToBoolean(body);
+                    }
+                } finally {
+                    _nullGuards.Pop();
+                }
+
+                if (_errorSites != previousErrors) {
+                    if (guards is { Count: > 0 }) {
+                        body = FoldNullGuards(body, guards, Expression.Constant(null, typeof(bool?)));
+                    }
+
+                    var captured = body.Type == typeof(bool?)
+                        ? CaptureError(Expression.Coalesce(ToObject(body), Expression.Constant(new CelError("no matching overload"), typeof(object))))
+                        : CaptureError(body);
+                    var predicate = Expression.Lambda(captured, parameter);
+                    return UnwrapValue(Expression.Call(typeof(CelValues), nameof(CelValues.Quantify), [elementType],
+                                                       source, predicate, Expression.Constant(name == "exists")), typeof(bool));
+                }
+
+                if (guards is { Count: > 0 } || body.Type == typeof(bool?)) {
+                    if (guards is { Count: > 0 }) {
+                        body = FoldNullGuards(body, guards, Expression.Constant(null, typeof(bool?)));
+                    } else if (body.Type != typeof(bool?)) {
+                        body = Expression.Convert(body, typeof(bool?));
+                    }
+
+                    var predicate = Expression.Lambda(body, parameter);
+                    return RequireValue(Expression.Call(typeof(CelValues), nameof(CelValues.QuantifyBool), [elementType],
+                                                        source, predicate, Expression.Constant(name == "exists")), typeof(bool));
+                }
+
+                return name == "exists"
+                    ? CallEnumerable(nameof(Enumerable.Any), elementType, source, Expression.Lambda(body, parameter))
+                    : CallEnumerable(nameof(Enumerable.All), elementType, source, Expression.Lambda(body, parameter));
+            }
+
+            Expression macroBody;
+            if (name == "filter") {
+                var guards = !_valueMode && _resultType == typeof(bool) ? new List<(ParameterExpression, Expression)>() : null;
+                _nullGuards.Push(guards);
+                try {
+                    macroBody = Visit(args[1]);
+                    if (macroBody.Type == typeof(bool?)) {
+                        macroBody = Expression.Equal(macroBody, Expression.Constant(true, typeof(bool?)));
+                    } else if (macroBody.Type != typeof(bool)) {
+                        macroBody = ToBoolean(macroBody);
+                        if (macroBody.Type == typeof(bool?)) {
+                            macroBody = Expression.Equal(macroBody, Expression.Constant(true, typeof(bool?)));
+                        }
+                    }
+                } finally {
+                    _nullGuards.Pop();
+                }
+
+                if (guards is { Count: > 0 }) {
+                    macroBody = FoldNullGuards(macroBody, guards, Expression.Constant(false));
+                }
+
+                return Expression.Call(typeof(Enumerable), nameof(Enumerable.ToList), [elementType],
+                                       CallEnumerable(nameof(Enumerable.Where), elementType, source,
+                                                      Expression.Lambda(macroBody, parameter)));
+            }
+
+            _nullGuards.Push(null);
+            try {
+                macroBody = Visit(args[1]);
+            } finally {
+                _nullGuards.Pop();
+            }
+
+            return BuildMapMacro(source, elementType, parameter, macroBody);
         } finally {
             _scopes.Pop();
         }
@@ -396,11 +749,11 @@ internal sealed class CelCompileVisitor
         Type                elementType,
         ParameterExpression parameter,
         Expression          body
-    ) {
-        var selected = Expression.Call(typeof(Enumerable), nameof(Enumerable.Select), [elementType, body.Type],
-                                       source, Expression.Lambda(body, parameter));
-        return Expression.Call(typeof(Enumerable), nameof(Enumerable.ToList), [body.Type], selected);
-    }
+    ) => Expression.Call(typeof(CelCompileVisitor), nameof(MapToList), [elementType, body.Type],
+                         source, Expression.Lambda(body, parameter));
+
+    private static List<TResult> MapToList<TSource, TResult>(IEnumerable<TSource> source, Func<TSource, TResult> selector) =>
+        source.Select(selector).ToList();
 
     private static Expression CallEnumerable(
         string           name,
@@ -411,21 +764,32 @@ internal sealed class CelCompileVisitor
         return Expression.Call(typeof(Enumerable), name, [elementType], source, lambda);
     }
 
-    private static Expression BuildContains(Expression source, Expression value) {
+    private Expression BuildContains(Expression source, Expression value) {
         if (source.Type == typeof(string)) {
             return CallString(source, ContainsMethod, value);
         }
 
-        if (TryGetDictionaryContainsKey(source.Type, out var containsKey, out var keyType)) {
-            return Expression.Call(source, containsKey, ConvertIfNeeded(value, keyType));
+        if (IsDynamic(source) || source.Type == typeof(byte[])) {
+            return UnwrapValue(ValueBinary(nameof(CelValues.Contains), source, value), typeof(bool));
         }
 
-        var elementType = GetElementType(source.Type);
-        return Expression.Call(typeof(Enumerable), nameof(Enumerable.Contains), [elementType], source,
-                               ConvertIfNeeded(value, elementType));
+        source = RequireValue(source);
+        if (TryGetDictionaryContainsKey(source.Type, out var containsKey, out var keyType)) {
+            var key = ConvertIfNeeded(RequireValue(value, message: "no such key"), keyType);
+            return Expression.Call(source, containsKey, key);
+        }
+
+        if (!IsCollection(source.Type)) {
+            throw new ParseException($"Type '{source.Type}' is not enumerable.", default);
+        }
+
+        var contains = Expression.Call(typeof(CelValues), nameof(CelValues.ContainsElement), null,
+                                       ConvertIfNeeded(source, typeof(IEnumerable)), ToObject(value));
+        return UnwrapValue(contains, typeof(bool));
     }
 
-    private static Expression BuildSize(Expression source) {
+    private Expression BuildSize(Expression source) {
+        source = RequireValue(source);
         if (source.Type == typeof(string)) {
             return Expression.Call(StringSizeMethod, source);
         }
@@ -442,14 +806,29 @@ internal sealed class CelCompileVisitor
         return Expression.Call(typeof(Enumerable), nameof(Enumerable.Count), [elementType], source);
     }
 
-    private static Expression CallString(Expression source, MethodInfo method, Expression argument) {
-        return Expression.Call(ConvertIfNeeded(source, typeof(string)), method,
-                               ConvertIfNeeded(argument, typeof(string)));
+    private Expression CallString(Expression source, MethodInfo method, Expression argument) {
+        return Expression.Call(RequireValue(ConvertIfNeeded(source, typeof(string))), method,
+                               RequireValue(ConvertIfNeeded(argument, typeof(string))));
     }
 
-    private static Type GetElementType(Type type) {
+    private static Type GetElementType(Type type) =>
+        FindElementType(type) ?? throw new ParseException($"Type '{type}' is not enumerable.", default);
+
+    private static bool IsList(Type type) =>
+        type.IsGenericType && type.GetGenericTypeDefinition() == typeof(List<>);
+
+    private static Type? FindListElementType(Type type) {
+        if (IsList(type)) {
+            return type.GetGenericArguments()[0];
+        }
+
+        return IsCollection(type) && type != typeof(byte[]) && !typeof(IDictionary).IsAssignableFrom(type)
+            && !TryGetDictionaryKeyType(type, out _) ? FindElementType(type) : null;
+    }
+
+    private static Type? FindElementType(Type type) {
         if (type.IsArray) {
-            return type.GetElementType()!;
+            return type.GetElementType();
         }
 
         if (type.IsGenericType && type.GetGenericTypeDefinition() == typeof(IEnumerable<>)) {
@@ -462,7 +841,7 @@ internal sealed class CelCompileVisitor
             }
         }
 
-        throw new ParseException($"Type '{type}' is not enumerable.", default);
+        return null;
     }
 
     private static bool TryGetDictionaryKeyType(Type type, [NotNullWhen(true)] out Type? keyType) {
@@ -528,7 +907,7 @@ internal sealed class CelCompileVisitor
         return false;
     }
 
-    private static Type CommonType(Type left, Type right) {
+    private static Type CommonType(Type left, Type right, HashSet<(Type Left, Type Right)>? path = null) {
         if (left == right) {
             return left;
         }
@@ -539,6 +918,13 @@ internal sealed class CelCompileVisitor
 
         if (right.IsAssignableFrom(left)) {
             return right;
+        }
+
+        if (FindListElementType(left) is { } leftElement && FindListElementType(right) is { } rightElement) {
+            path ??= [];
+            if (!path.Add((left, right))) return typeof(object);
+            var element = CommonType(leftElement, rightElement, path);
+            return typeof(IEnumerable<>).MakeGenericType(element);
         }
 
         return typeof(object);
@@ -638,12 +1024,15 @@ internal sealed class CelCompileVisitor
             }
         }
 
-        return Has(Visit(node));
+        var previousErrors = _errorSites;
+        var argument = Visit(node);
+        return Has(argument, _errorSites != previousErrors);
     }
 
-    private static Expression Has(Expression expression) {
+    private static Expression Has(Expression expression, bool canFail = false) {
         if (expression.Type.IsValueType && Nullable.GetUnderlyingType(expression.Type) is null) {
-            return Expression.Constant(true);
+            var present = Expression.Constant(true);
+            return canFail ? Expression.Block(expression, present) : present;
         }
 
         return Expression.NotEqual(expression, Expression.Constant(null, expression.Type));
@@ -659,14 +1048,15 @@ internal sealed class CelCompileVisitor
 
     // Heterogeneous equality decides null comparisons by type agreement and never unwraps the
     // null constant; ordering has no null binding at all.
-    private static Expression? TryBuildNullComparison(string op, Expression left, Expression right) {
+    private static Expression? TryBuildNullComparison(string op, Expression left, Expression right, bool canFail) {
         switch (op) {
             case "==" or "!=":
                 var other = IsNullConstant(left) ? right : left;
                 if (other.Type.IsValueType && Nullable.GetUnderlyingType(other.Type) is null) {
                     // A non-nullable value operand has a different type than null, so the
                     // comparison is decided statically.
-                    return Expression.Constant(op == "!=");
+                    var unequal = Expression.Constant(op == "!=");
+                    return canFail ? Expression.Block(other, unequal) : unequal;
                 }
 
                 return null;
@@ -677,17 +1067,28 @@ internal sealed class CelCompileVisitor
         }
     }
 
-    private static Expression ToBoolean(Expression expression) {
+    private Expression ToBoolean(Expression expression) {
         if (expression.Type == typeof(bool)) {
             return expression;
         }
 
         if (expression.Type == typeof(bool?)) {
-            return Expression.Equal(expression, Expression.Constant(true, typeof(bool?)));
+            return _captureErrors
+                ? RequireValue(expression, typeof(bool))
+                : Expression.Equal(expression, Expression.Constant(true, typeof(bool?)));
         }
 
-        if (expression is ConstantExpression { Value: null }) {
-            return Expression.Constant(false);
+        if (IsNullConstant(expression)) {
+            if (UseNullGuards) {
+                return Expression.Constant(null, typeof(bool?));
+            }
+
+            if (!_captureErrors) {
+                return Expression.Constant(false);
+            }
+
+            _errorSites++;
+            return Raise(typeof(bool), "no matching overload");
         }
 
         throw new ParseException($"Expression of type '{expression.Type}' cannot be used as a boolean.", default);
@@ -704,10 +1105,16 @@ internal sealed class CelCompileVisitor
         return name is "int" or "uint" or "double" or "string" or "bytes" or "bool" or "timestamp" or "duration" or "dyn" or "type";
     }
 
+    private static Expression CompileBytes(ImmutableArray<byte> bytes, bool valueMode) {
+        var copy = Expression.Call(typeof(CelCompileVisitor), nameof(CopyBytes), null, Expression.Constant(bytes));
+        return valueMode ? Expression.Convert(copy, typeof(object)) : copy;
+    }
+
+    private static byte[] CopyBytes(ImmutableArray<byte> bytes) => bytes.AsSpan().ToArray();
+
     private static Expression ValueConstant(CelConstant value) {
         var constant = value.Value switch {
             int i        => (long)i,
-            byte[] bytes => bytes,
             var other    => other,
         };
 
@@ -778,6 +1185,193 @@ internal sealed class CelCompileVisitor
 
     private static Expression ValueBinary(string method, Expression left, Expression right) {
         return Expression.Call(ValueMethod(method, 2), ToObject(left), ToObject(right));
+    }
+
+    private static Expression BuildValueLogical(Expression left, Expression right, bool dominant) {
+        var value = Expression.Variable(typeof(object), "left");
+        var truth = dominant ? nameof(CelValues.IsTrue) : nameof(CelValues.IsFalse);
+        return Expression.Block([value], Expression.Assign(value, ToObject(left)),
+            Expression.Condition(Expression.Call(ValueMethod(truth, 1), value),
+                Expression.Constant(dominant, typeof(object)),
+                ValueBinary(dominant ? nameof(CelValues.Or) : nameof(CelValues.And), value, right)));
+    }
+
+    private Expression CompileLogicalOperand(CelNode node) {
+        var operand = Visit(node);
+        return operand.Type == typeof(bool?) ? operand : ToBoolean(operand);
+    }
+
+    private Expression CompileGuardedBool(Func<Expression> build, ref bool canFail) {
+        var previousErrors = _errorSites;
+        var guards = new List<(ParameterExpression, Expression)>();
+        _nullGuards.Push(guards);
+        Expression expression;
+        try {
+            expression = build();
+        } finally {
+            _nullGuards.Pop();
+        }
+
+        canFail = _errorSites != previousErrors;
+        return guards.Count > 0 ? FoldNullGuards(expression, guards, Expression.Constant(null, typeof(bool?))) : expression;
+    }
+
+    private static Expression FoldNullGuards(
+        Expression                                            body,
+        List<(ParameterExpression Variable, Expression Value)> guards,
+        Expression                                            fallback
+    ) {
+        var wrapped = body.Type == fallback.Type ? body : Expression.Convert(body, fallback.Type);
+        for (var i = guards.Count - 1; i >= 0; i--) {
+            var (variable, value) = guards[i];
+            var notNull = Expression.NotEqual(variable, Expression.Constant(null, variable.Type));
+            var guarded = Expression.Condition(notNull, wrapped, fallback);
+            wrapped = Expression.Block([variable], Expression.Assign(variable, value), guarded);
+        }
+
+        return wrapped;
+    }
+
+    private static Expression BuildLogical(Expression left, Expression right, bool dominant, bool leftCanFail, bool rightCanFail) {
+        if (!leftCanFail && !rightCanFail && left.Type == typeof(bool) && right.Type == typeof(bool)) {
+            return dominant ? Expression.OrElse(left, right) : Expression.AndAlso(left, right);
+        }
+
+        if (!leftCanFail && !rightCanFail) {
+            if (left.Type == typeof(bool)) {
+                var trueVal = Expression.Constant(true, typeof(bool?));
+                var falseVal = Expression.Constant(false, typeof(bool?));
+                return dominant
+                    ? Expression.Condition(left, trueVal, right)
+                    : Expression.Condition(left, right, falseVal);
+            }
+
+            var leftVar = Expression.Variable(typeof(bool?), "left");
+            var rightVar = Expression.Variable(typeof(bool?), "right");
+            var rhs = right.Type == typeof(bool?) ? right : Expression.Convert(right, typeof(bool?));
+            var domConst = Expression.Constant(dominant, typeof(bool?));
+            var nonDomConst = Expression.Constant(!dominant, typeof(bool?));
+            var unknownConst = Expression.Constant(null, typeof(bool?));
+
+            var checkRight = Expression.Block(
+                [rightVar],
+                Expression.Assign(rightVar, rhs),
+                Expression.Condition(
+                    Expression.Equal(rightVar, domConst),
+                    domConst,
+                    Expression.Condition(
+                        Expression.AndAlso(Expression.Equal(leftVar, nonDomConst), Expression.Equal(rightVar, nonDomConst)),
+                        nonDomConst,
+                        unknownConst)));
+
+            return Expression.Block(
+                [leftVar],
+                Expression.Assign(leftVar, left),
+                Expression.Condition(Expression.Equal(leftVar, domConst), domConst, checkRight));
+        }
+
+        if (!leftCanFail) {
+            if (left.Type == typeof(bool)) {
+                if (right.Type == typeof(bool)) {
+                    return dominant ? Expression.OrElse(left, right) : Expression.AndAlso(left, right);
+                }
+
+                return dominant
+                    ? Expression.Condition(left, Expression.Constant(true, typeof(bool?)), right)
+                    : Expression.Condition(left, right, Expression.Constant(false, typeof(bool?)));
+            }
+
+            // Left can be null (non-throwing); convert bool? null to EvaluationError only if needed.
+            var leftVar = Expression.Variable(typeof(bool?), "left");
+            var domConst = Expression.Constant(dominant, typeof(bool?));
+            var nonDomConst = Expression.Constant(!dominant, typeof(bool?));
+            var rightRecovered = WrapRightLogical(right, leftVar, nonDomConst, dominant, unknownIsError: true);
+            return Expression.Block(
+                [leftVar],
+                Expression.Assign(leftVar, left),
+                Expression.Condition(Expression.Equal(leftVar, domConst), Expression.Constant(dominant), rightRecovered));
+        }
+
+        // A left-side error still allows the right operand to determine the result.
+        var failure = Expression.Variable(typeof(EvaluationError), "failure");
+        var error   = Expression.Parameter(typeof(EvaluationError), "error");
+        var lExpr   = left.Type == typeof(bool?) ? Expression.Coalesce(left, Raise(typeof(bool), "no matching overload")) : left;
+        var recoveredLeft = Expression.TryCatch(lExpr,
+            Expression.Catch(error, Expression.Block(Expression.Assign(failure, error), Expression.Constant(!dominant))));
+        var rExpr = right.Type == typeof(bool?) ? Expression.Coalesce(right, Raise(typeof(bool), "no matching overload")) : right;
+        if (rightCanFail || right.Type == typeof(bool?)) {
+            rExpr = Expression.TryCatch(rExpr, Expression.Catch(error,
+                Expression.Throw(Expression.Coalesce(failure, error), typeof(bool))));
+        }
+
+        var logical = dominant ? Expression.OrElse(recoveredLeft, rExpr) : Expression.AndAlso(recoveredLeft, rExpr);
+        return Expression.Block([failure], Expression.Condition(Expression.Equal(logical, Expression.Constant(dominant)),
+            Expression.Constant(dominant),
+            Expression.Condition(Expression.ReferenceEqual(failure, Expression.Constant(null, failure.Type)),
+                Expression.Constant(!dominant), Expression.Throw(failure, typeof(bool)))));
+
+        static Expression WrapRightLogical(Expression right, ParameterExpression leftVar, ConstantExpression nonDomConst, bool dominant, bool unknownIsError) {
+            var rhs = right.Type == typeof(bool?) ? Expression.Coalesce(right, Raise(typeof(bool), "no matching overload")) : right;
+            var rightVar = Expression.Variable(typeof(bool), "r");
+            var errParam = Expression.Parameter(typeof(EvaluationError), "error");
+            var onRightSuccess = Expression.Condition(
+                Expression.Equal(rightVar, Expression.Constant(dominant)),
+                Expression.Constant(dominant),
+                Expression.Condition(
+                    Expression.Equal(leftVar, nonDomConst),
+                    Expression.Constant(!dominant),
+                    Raise(typeof(bool), "no matching overload")));
+            var body = Expression.Block([rightVar], Expression.Assign(rightVar, rhs), onRightSuccess);
+            return unknownIsError ? body : Expression.TryCatch(body, Expression.Catch(errParam, Expression.Constant(!dominant)));
+        }
+    }
+
+    private Expression RequireValue(Expression expression, Type? resultType = null, string message = "no matching overload") {
+        if (!_captureErrors || expression is ConstantExpression { Value: not null } or NewExpression or NewArrayExpression or ListInitExpression
+         || (expression.Type.IsValueType && Nullable.GetUnderlyingType(expression.Type) is null)) {
+            return expression;
+        }
+
+        if (!_valueMode && _resultType == typeof(bool) && _nullGuards.TryPeek(out var guards) && guards is not null) {
+            var variable = Expression.Variable(expression.Type, "guarded");
+            guards.Add((variable, expression));
+            return Nullable.GetUnderlyingType(expression.Type) is not null
+                ? Expression.Property(variable, "Value")
+                : variable;
+        }
+
+        _errorSites++;
+        return Expression.Coalesce(expression, Raise(resultType ?? expression.Type, message));
+    }
+
+    private static CatchBlock ArithmeticError<T>(Type resultType, string message) where T : ArithmeticException =>
+        Expression.Catch(typeof(T), Raise(resultType, message));
+
+    private static Expression Raise(Type resultType, string message) =>
+        Expression.Throw(Expression.New(EvaluationErrorConstructor, Expression.Constant(new CelError(message))), resultType);
+
+    private static Expression CaptureError(Expression expression) {
+        var error = Expression.Parameter(typeof(EvaluationError), "error");
+        return Expression.TryCatch(ToObject(expression), Expression.Catch(error,
+            ToObject(Expression.Property(error, nameof(EvaluationError.Value)))));
+    }
+
+    private Expression UnwrapValue(Expression expression, Type resultType) {
+        if (!_captureErrors) {
+            return ConvertIfNeeded(expression, resultType);
+        }
+
+        _errorSites++;
+        var result = Expression.Variable(typeof(object), "result");
+        return Expression.Block([result], Expression.Assign(result, expression),
+            Expression.Condition(Expression.TypeIs(result, typeof(CelError)),
+                Expression.Throw(Expression.New(EvaluationErrorConstructor, Expression.Convert(result, typeof(CelError))), resultType),
+                ConvertIfNeeded(result, resultType)));
+    }
+
+    private sealed class EvaluationError(CelError value) : Exception(value.Message)
+    {
+        public CelError Value { get; } = value;
     }
 
     private Expression BuildValueConditional(CelConditional node) {
@@ -921,9 +1515,4 @@ internal sealed class CelCompileVisitor
         return name.Length == 0 ? name : char.ToLowerInvariant(name[0]) + name[1..];
     }
 
-    private enum CompileMode
-    {
-        Typed,
-        Value,
-    }
 }

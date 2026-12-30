@@ -3,7 +3,7 @@ using System.Collections.Generic;
 using System.Linq;
 using Xunit;
 
-namespace Schemata.Expressions.Cel.Tests.Conformance;
+namespace Schemata.Expressions.Cel.Integration.Tests.Conformance;
 
 public class CelSpecShould
 {

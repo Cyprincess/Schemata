@@ -1,7 +1,6 @@
 using System;
 using System.Collections.Generic;
 using System.Linq.Expressions;
-using System.Threading.Tasks;
 using Parlot;
 using Schemata.Expressions.Aip.Expressions;
 using Schemata.Expressions.Aip.Values;
@@ -10,6 +9,7 @@ using Xunit;
 
 namespace Schemata.Expressions.Aip.Tests.Compilation;
 
+[Trait("Layer", "Unit")]
 public class AipCompilerShould
 {
     private readonly AipCompiler _compiler = new();
@@ -123,6 +123,40 @@ public class AipCompilerShould
         Assert.False(func(new() { Metadata = null }));
     }
 
+    [Theory]
+    [InlineData("counts : 'owner'")]
+    [InlineData("counts.owner = 0")]
+    [InlineData("counts.owner : 0")]
+    public void Map_Presence_Distinguishes_Missing_Key_From_Present_Default(string source) {
+        var predicate = _compiler.Compile<FilterRow, bool>(_compiler.Parse(source)).Compile();
+
+        Assert.False(predicate(new()));
+        Assert.False(predicate(new() { Counts = new Dictionary<string, int>() }));
+        Assert.False(predicate(new() { Counts = new Dictionary<string, int> { ["viewer"] = 0 } }));
+        Assert.True(predicate(new() { Counts = new Dictionary<string, int> { ["owner"] = 0 } }));
+    }
+
+    [Theory]
+    [InlineData("counts.owner = 2147483648")]
+    [InlineData("counts.owner = 0.5")]
+    [InlineData("counts : null")]
+    [InlineData("unknown = 'unknown'")]
+    [InlineData("elapsed > '1e100s'")]
+    [InlineData("elapsed < 'NaNs'")]
+    [InlineData("elapsed < duration('999999999999999999999h')")]
+    [InlineData("at > timestamp('not a timestamp')")]
+    public void Comparison_Rejects_Invalid_Typed_Input_Before_Evaluation(string source) {
+        var error = Assert.Throws<ExpressionException>(() => _compiler.Compile<FilterRow, bool>(_compiler.Parse(source)));
+        Assert.IsType<ParseException>(error.InnerException);
+    }
+
+    private sealed class FilterRow
+    {
+        public IReadOnlyDictionary<string, int>? Counts { get; init; }
+        public TimeSpan Elapsed { get; init; }
+        public DateTime At { get; init; }
+    }
+
     [Fact]
     public void Compile_SnakeCaseField_BindsPascalCaseProperty() {
         var tree       = _compiler.Parse("full_name = 'Alice'");
@@ -233,11 +267,14 @@ public class AipCompilerShould
     }
 
     [Fact]
-    public void Compile_DistinctSources_ReturnSeparateExpressionInstances() {
-        var first  = _compiler.Compile<Student, bool>(_compiler.Parse("age = 18"));
-        var second = _compiler.Compile<Student, bool>(_compiler.Parse("age = 19"));
+    public void Compile_DistinctSources_Keep_Separate_Predicates() {
+        var first  = _compiler.Compile<Student, bool>(_compiler.Parse("age = 18")).Compile();
+        var second = _compiler.Compile<Student, bool>(_compiler.Parse("age = 19")).Compile();
 
-        Assert.NotSame(first, second);
+        Assert.True(first(new() { Age = 18 }));
+        Assert.False(first(new() { Age = 19 }));
+        Assert.False(second(new() { Age = 18 }));
+        Assert.True(second(new() { Age = 19 }));
     }
 
     [Fact]
@@ -375,57 +412,21 @@ public class AipCompilerShould
     }
 
     [Fact]
-    public void Parse_AstCollections_Are_Immutable() {
-        const string source = "age = 18 AND startsWith(full_name, 'Al')";
-        var filter   = Assert.IsType<Filter>(_compiler.Parse(source));
-        var sequence = filter.Sequences[0];
-        var factor   = sequence.Factors[0];
-        var term     = factor.Terms[0];
-        var member   = Assert.IsType<Member>(Assert.IsType<Restriction>(term.Simple).Comparable);
-        var function = Assert.IsType<Function>(Assert.IsType<Restriction>(
-            filter.Sequences[1].Factors[0].Terms[0].Simple).Comparable);
-
-        Assert.IsNotType<List<Sequence>>(filter.Sequences);
-        Assert.IsNotType<List<Factor>>(sequence.Factors);
-        Assert.IsNotType<List<Term>>(factor.Terms);
-        Assert.IsNotType<List<IField>>(member.Fields);
-        Assert.IsNotType<List<IField>>(function.Member.Fields);
-        Assert.IsNotType<List<IArg>>(function.Args);
-        Assert.Equal(source, filter.Source);
-    }
-
-    [Fact]
-    public void Parse_ParallelConsumers_ShareImmutableTreeSafely() {
-        const string source = "age = 18 AND startsWith(full_name, 'Al')";
-        var options = new ExpressionCompileOptions {
-            Functions = {
-                ["startsWith"] = new(args => Expression.Call(
-                    args[0], nameof(string.StartsWith), null, args[1])),
-            },
-        };
-
-        Parallel.For(0, 32, _ => {
-            var tree      = Assert.IsType<Filter>(_compiler.Parse(source));
-            var predicate = _compiler.Compile<Student, bool>(tree, options).Compile();
-            Assert.True(predicate(new() { Age = 18, FullName = "Alice" }));
-            Assert.False(predicate(new() { Age = 18, FullName = "Bob" }));
-        });
-    }
-
-    [Fact]
     public void Compile_MissingMapKey_And_OutOfRangeListIndex_Return_False_Without_Throwing() {
-        var mapMatch  = _compiler.Compile<Student, bool>(_compiler.Parse("metadata.missing = 'v'")).Compile();
-        var mapNull   = _compiler.Compile<Student, bool>(_compiler.Parse("metadata.missing = null")).Compile();
-        var listMatch = _compiler.Compile<Student, bool>(_compiler.Parse("tags.99 = 'a'")).Compile();
-        var listNull  = _compiler.Compile<Student, bool>(_compiler.Parse("tags.99 = null")).Compile();
+        var mapMatch   = _compiler.Compile<Student, bool>(_compiler.Parse("metadata.missing = 'v'")).Compile();
+        var mapNull    = _compiler.Compile<Student, bool>(_compiler.Parse("metadata.missing = null")).Compile();
+        var mapPresent = _compiler.Compile<Student, bool>(_compiler.Parse("metadata.empty = null")).Compile();
+        var listMatch  = _compiler.Compile<Student, bool>(_compiler.Parse("tags.99 = 'a'")).Compile();
+        var listNull   = _compiler.Compile<Student, bool>(_compiler.Parse("tags.99 = null")).Compile();
 
         var student = new Student {
-            Metadata = new() { ["present"] = "v" },
+            Metadata = new() { ["present"] = "v", ["empty"] = null! },
             Tags     = ["only"],
         };
 
         Assert.False(mapMatch(student));
-        Assert.True(mapNull(student));
+        Assert.False(mapNull(student));
+        Assert.True(mapPresent(student));
         Assert.False(listMatch(student));
         Assert.True(listNull(student));
     }

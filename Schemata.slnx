@@ -138,7 +138,9 @@
     <Project Path="tests/Schemata.Entity.Repository.Tests/Schemata.Entity.Repository.Tests.csproj" />
     <Project Path="tests/Schemata.Event.Foundation.Tests/Schemata.Event.Foundation.Tests.csproj" />
     <Project Path="tests/Schemata.Event.Integration.Tests/Schemata.Event.Integration.Tests.csproj" />
+    <Project Path="tests/Schemata.Expressions.Aip.Integration.Tests/Schemata.Expressions.Aip.Integration.Tests.csproj" />
     <Project Path="tests/Schemata.Expressions.Aip.Tests/Schemata.Expressions.Aip.Tests.csproj" />
+    <Project Path="tests/Schemata.Expressions.Cel.Integration.Tests/Schemata.Expressions.Cel.Integration.Tests.csproj" />
     <Project Path="tests/Schemata.Expressions.Cel.Tests/Schemata.Expressions.Cel.Tests.csproj" />
     <Project Path="tests/Schemata.Expressions.Order.Tests/Schemata.Expressions.Order.Tests.csproj" />
     <Project Path="tests/Schemata.Expressions.Skeleton.Tests/Schemata.Expressions.Skeleton.Tests.csproj" />

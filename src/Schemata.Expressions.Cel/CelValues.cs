@@ -1,8 +1,11 @@
 using System;
 using System.Collections;
+using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.Globalization;
 using System.Linq;
+using System.Reflection;
+using System.Runtime.CompilerServices;
 using System.Text;
 using System.Text.RegularExpressions;
 using Schemata.Expressions.Skeleton;
@@ -12,6 +15,13 @@ namespace Schemata.Expressions.Cel;
 public static class CelValues
 {
     public static readonly IEqualityComparer<object> KeyComparer = new CelKeyComparer();
+
+    private static readonly ConcurrentDictionary<Type, Func<object, IEnumerable<KeyValuePair<object, object?>>?>> MapAdapters = new();
+
+    private static readonly EqualityComparer<(object Left, object Right)> CollectionPairComparer =
+        EqualityComparer<(object Left, object Right)>.Create(
+            static (a, b) => ReferenceEquals(a.Left, b.Left) && ReferenceEquals(a.Right, b.Right),
+            static pair => HashCode.Combine(RuntimeHelpers.GetHashCode(pair.Left), RuntimeHelpers.GetHashCode(pair.Right)));
 
     public static object? Member(object? container, string name) {
         if (container is CelError error) {
@@ -238,7 +248,7 @@ public static class CelValues
 
     public static object? NotEqual(object? left, object? right) {
         var equal = Equal(left, right);
-        return equal is CelError ? equal : !(bool)equal!;
+        return equal is bool value ? !value : equal;
     }
 
     public static object? Less(object? left, object? right) { return CompareResult(left, right, c => c < 0); }
@@ -258,19 +268,8 @@ public static class CelValues
             return text.Contains(fragment, StringComparison.Ordinal);
         }
 
-        if (source is IReadOnlyList<object?> list) {
-            foreach (var item in list) {
-                var equal = Equal(item, value);
-                if (equal is CelError e) {
-                    return e;
-                }
-
-                if (equal is true) {
-                    return true;
-                }
-            }
-
-            return false;
+        if (source is IEnumerable list && source is (IReadOnlyList<object?> or IList) and not byte[]) {
+            return ContainsElement(list, value);
         }
 
         if (source is IReadOnlyDictionary<object, object?> map) {
@@ -282,6 +281,17 @@ public static class CelValues
         }
 
         return Error("no matching overload");
+    }
+
+    internal static object ContainsElement(IEnumerable source, object? value) {
+        foreach (var item in source) {
+            var equal = Equal(item, value);
+            if (equal is true or CelError) {
+                return equal;
+            }
+        }
+
+        return false;
     }
 
     public static object? Index(object? source, object? index) {
@@ -444,62 +454,78 @@ public static class CelValues
 
     public static object? UnknownFunction(string name) { return Error("unbound function"); }
 
-    private static object? Normalize(object? value) {
-        return value switch {
-            int i => (long)i,
-            short i => (long)i,
-            sbyte i => (long)i,
-            byte i => (long)i,
-            uint u => (ulong)u,
-            ushort u => (ulong)u,
-            float f => (double)f,
-            IDictionary<string, object?> map => map.ToDictionary(pair => (object)pair.Key, pair => Normalize(pair.Value), KeyComparer),
-            IReadOnlyDictionary<string, object?> map => map.ToDictionary(pair => (object)pair.Key, pair => Normalize(pair.Value), KeyComparer),
-            IEnumerable<object?> list when value is not string and not byte[] => list.Select(Normalize).ToList(),
-            var other => other,
-        };
+    internal static object? Normalize(object? value) {
+        HashSet<object>? path = null;
+        return Visit(value);
+
+        object? Visit(object? item) {
+            if (item is null || (item is not (IReadOnlyDictionary<string, object?> or IDictionary<string, object?> or IEnumerable<object?>)
+             && (item is not IList || item is byte[] || !item.GetType().GetInterfaces().Any(IsTypedSequence)))) {
+                return NormalizeScalar(item);
+            }
+
+            path ??= new(ReferenceEqualityComparer.Instance);
+            if (!path.Add(item)) return item;
+            try {
+                return item switch {
+                    IReadOnlyDictionary<string, object?> map => map.ToDictionary(pair => (object)pair.Key, pair => Visit(pair.Value), KeyComparer),
+                    IDictionary<string, object?> map => map.ToDictionary(pair => (object)pair.Key, pair => Visit(pair.Value), KeyComparer),
+                    IEnumerable<object?> list => list.Select(Visit).ToList(),
+                    _ => ((IList)item).Cast<object?>().Select(Visit).ToList(),
+                };
+            } finally {
+                path.Remove(item);
+            }
+        }
+
+        static bool IsTypedSequence(Type type) => type.IsGenericType && type.GetGenericTypeDefinition() == typeof(IEnumerable<>);
     }
 
-    public static object? Exists(object? source, Func<object?, object?> predicate) {
-        if (MacroSourceError(source) is { } sourceError) {
-            return sourceError;
-        }
+    internal static object? NormalizeScalar(object? value) => value switch {
+        int i => (long)i,
+        short i => (long)i,
+        sbyte i => (long)i,
+        byte i => (long)i,
+        uint u => (ulong)u,
+        ushort u => (ulong)u,
+        float f => (double)f,
+        var other => other,
+    };
 
-        var error = (CelError?)null;
-        foreach (var item in Iterate(source)) {
+    public static object? Exists(object? source, Func<object?, object?> predicate) =>
+        MacroSourceError(source) ?? Quantify(Iterate(source), predicate, true);
+
+    public static object? All(object? source, Func<object?, object?> predicate) =>
+        MacroSourceError(source) ?? Quantify(Iterate(source), predicate, false);
+
+    internal static object Quantify<T>(IEnumerable<T> source, Func<T, object?> predicate, bool dominant) {
+        CelError? error = null;
+        foreach (var item in source) {
             var result = predicate(item);
-            if (result is true) {
-                return true;
+            if (result is bool match && match == dominant) {
+                return dominant;
             }
 
-            var failure = result as CelError ?? InvalidPredicate(result);
-            if (failure is not null && error is null) {
-                error = failure;
-            }
+            error ??= result as CelError ?? InvalidPredicate(result);
         }
 
-        return error is null ? false : error;
+        return error is null ? !dominant : error;
     }
 
-    public static object? All(object? source, Func<object?, object?> predicate) {
-        if (MacroSourceError(source) is { } sourceError) {
-            return sourceError;
-        }
-
-        var error = (CelError?)null;
-        foreach (var item in Iterate(source)) {
+    internal static bool? QuantifyBool<T>(IEnumerable<T> source, Func<T, bool?> predicate, bool dominant) {
+        var sawNull = false;
+        foreach (var item in source) {
             var result = predicate(item);
-            if (result is false) {
-                return false;
+            if (result == dominant) {
+                return dominant;
             }
 
-            var failure = result as CelError ?? InvalidPredicate(result);
-            if (failure is not null && error is null) {
-                error = failure;
+            if (result is null) {
+                sawNull = true;
             }
         }
 
-        return error is null ? true : error;
+        return sawNull ? null : !dominant;
     }
 
     public static object? ExistsOne(object? source, Func<object?, object?> predicate) {
@@ -822,20 +848,40 @@ public static class CelValues
     }
 
     private static bool EqualValue(object? left, object? right, bool mapKey = false) {
-        if (ReferenceEquals(left, right)) {
+        HashSet<(object Left, object Right)>? path = null;
+        return EqualValue(left, right, mapKey, ref path);
+    }
+
+    private static bool EqualValue(
+        object? left, object? right, bool mapKey, ref HashSet<(object Left, object Right)>? path
+    ) {
+        if (mapKey && ReferenceEquals(left, right)) {
             return true;
         }
 
         if (left is null || right is null || DynamicValues.IsMissing(left) || DynamicValues.IsMissing(right)) {
-            return false;
+            return ReferenceEquals(left, right);
         }
 
-        if (IsNumber(left) && IsNumber(right)) {
-            if (IsNaN(left) || IsNaN(right)) {
+        var leftNumber = NormalizeScalar(left);
+        var rightNumber = NormalizeScalar(right);
+        if (!mapKey && (leftNumber is decimal || rightNumber is decimal)) {
+            return (leftNumber, rightNumber) switch {
+                (decimal l, decimal r) => l == r,
+                (decimal l, long r)    => l == r,
+                (decimal l, ulong r)   => l == r,
+                (long l, decimal r)    => l == r,
+                (ulong l, decimal r)   => l == r,
+                _                      => false,
+            };
+        }
+
+        if (IsNumber(leftNumber) && IsNumber(rightNumber)) {
+            if (IsNaN(leftNumber) || IsNaN(rightNumber)) {
                 return false;
             }
 
-            if (TryCompareNumbers(left, right, out var numeric, mapKey)) {
+            if (TryCompareNumbers(leftNumber, rightNumber, out var numeric, mapKey)) {
                 return numeric == 0;
             }
         }
@@ -844,69 +890,134 @@ public static class CelValues
             return lb.SequenceEqual(rb);
         }
 
-        if (left is IReadOnlyList<object?> ll && right is IReadOnlyList<object?> rl) {
-            return ll.Count == rl.Count && ll.Zip(rl).All(pair => EqualValue(pair.First, pair.Second, mapKey));
+        if (left is not IEnumerable leftItems || right is not IEnumerable rightItems
+         || left is string or byte[] || right is string or byte[]) {
+            return left.GetType() == right.GetType() && left.Equals(right);
         }
 
-        if (left is IReadOnlyDictionary<object, object?> lm && right is IReadOnlyDictionary<object, object?> rm) {
-            return lm.Count == rm.Count
-                && lm.All(kv => rm.TryGetValue(kv.Key, out var value) && EqualValue(kv.Value, value, mapKey));
-        }
-
-        if (left is IDictionary leftMap && right is IDictionary rightMap) {
-            if (leftMap.Count != rightMap.Count) {
-                return false;
-            }
-
-            foreach (DictionaryEntry entry in leftMap) {
-                if (!rightMap.Contains(entry.Key) || !EqualValue(entry.Value, rightMap[entry.Key], mapKey)) {
-                    return false;
-                }
-            }
-
+        var pair = (left, right);
+        var active = path ??= new(CollectionPairComparer);
+        // The active frame still compares the elements after this back edge.
+        if (!active.Add(pair)) {
             return true;
         }
 
-        if ((left is IDictionary or IReadOnlyDictionary<object, object?>)
-         || (right is IDictionary or IReadOnlyDictionary<object, object?>)) {
-            return false;
-        }
+        try {
+            if (left is IReadOnlyList<object?> ll && right is IReadOnlyList<object?> rl) {
+                var count = ll.Count;
+                if (count != rl.Count) {
+                    return false;
+                }
 
-        if (left is byte[] || right is byte[]) {
-            return false;
-        }
-
-        if (left is IEnumerable leftItems && right is IEnumerable rightItems && left is not string && right is not string) {
-            if (left is ICollection leftCollection && right is ICollection rightCollection
-             && leftCollection.Count != rightCollection.Count) {
-                return false;
-            }
-
-            var leftEnumerator  = leftItems.GetEnumerator();
-            var rightEnumerator = rightItems.GetEnumerator();
-            try {
-                while (true) {
-                    var hasLeft  = leftEnumerator.MoveNext();
-                    var hasRight = rightEnumerator.MoveNext();
-                    if (hasLeft != hasRight) {
-                        return false;
-                    }
-
-                    if (!hasLeft) {
-                        return true;
-                    }
-
-                    if (!EqualValue(leftEnumerator.Current, rightEnumerator.Current, mapKey)) {
+                for (var i = 0; i < count; i++) {
+                    if (!EqualValue(ll[i], rl[i], mapKey, ref path)) {
                         return false;
                     }
                 }
+
+                return true;
+            }
+
+            var leftEntries = MapEntries(left);
+            var rightEntries = MapEntries(right);
+            if (leftEntries is not null || rightEntries is not null) {
+                return leftEntries is not null && rightEntries is not null && EqualMaps(leftEntries, rightEntries, mapKey, ref path);
+            }
+
+            return EqualSequences(leftItems, rightItems, mapKey, ref path);
+        } finally {
+            active.Remove(pair);
+        }
+    }
+
+    private static bool EqualSequences(
+        IEnumerable left, IEnumerable right, bool mapKey, ref HashSet<(object Left, object Right)>? path
+    ) {
+        if (left is ICollection leftCollection && right is ICollection rightCollection
+         && leftCollection.Count != rightCollection.Count) {
+            return false;
+        }
+
+        var leftEnumerator = left.GetEnumerator();
+        try {
+            var rightEnumerator = right.GetEnumerator();
+            try {
+                while (leftEnumerator.MoveNext()) {
+                    if (!rightEnumerator.MoveNext() || !EqualValue(leftEnumerator.Current, rightEnumerator.Current, mapKey, ref path)) {
+                        return false;
+                    }
+                }
+
+                return !rightEnumerator.MoveNext();
             } finally {
-                (leftEnumerator as IDisposable)?.Dispose();
                 (rightEnumerator as IDisposable)?.Dispose();
+            }
+        } finally {
+            (leftEnumerator as IDisposable)?.Dispose();
+        }
+    }
+
+    private static bool EqualMaps(
+        IEnumerable<KeyValuePair<object, object?>> left,
+        IEnumerable<KeyValuePair<object, object?>> right,
+        bool mapKey,
+        ref HashSet<(object Left, object Right)>? path
+    ) {
+        var bothCanonical = left is Dictionary<object, object?> leftMap && ReferenceEquals(leftMap.Comparer, KeyComparer)
+                         && right is Dictionary<object, object?> rightMap && ReferenceEquals(rightMap.Comparer, KeyComparer);
+        Dictionary<object, object?> lookup;
+        if (bothCanonical) {
+            lookup = (Dictionary<object, object?>)right;
+        } else {
+            lookup = new(KeyComparer);
+            foreach (var (key, value) in right) {
+                if (!lookup.TryAdd(key, value)) {
+                    return false;
+                }
             }
         }
 
-        return left.GetType() == right.GetType() && left.Equals(right);
+        // A CLR map's comparer may allow two keys that CEL considers equal.
+        var remaining = lookup.Count;
+        foreach (var (key, entry) in left) {
+            if (--remaining < 0
+             || !(bothCanonical ? lookup.TryGetValue(key, out var value) : lookup.Remove(key, out value))
+             || !EqualValue(entry, value, mapKey, ref path)) {
+                return false;
+            }
+        }
+
+        return remaining == 0;
+    }
+
+    private static IEnumerable<KeyValuePair<object, object?>>? MapEntries(object value) {
+        return value switch {
+            IReadOnlyDictionary<object, object?> map => map,
+            IDictionary map => ReadDictionary(map),
+            IEnumerable when value is not string and not Array => MapAdapters.GetOrAdd(value.GetType(), static type => {
+                var contract = type.GetInterfaces().FirstOrDefault(candidate =>
+                    candidate.IsGenericType && candidate.GetGenericTypeDefinition() == typeof(IReadOnlyDictionary<,>));
+                if (contract is null) return static _ => null;
+
+                var adapter = typeof(CelValues).GetMethod(nameof(ReadMap), BindingFlags.Static | BindingFlags.NonPublic)
+                           ?? throw new InvalidOperationException("Missing CEL map adapter.");
+                return adapter.MakeGenericMethod(contract.GetGenericArguments())
+                    .CreateDelegate<Func<object, IEnumerable<KeyValuePair<object, object?>>?>>();
+            })(value),
+            _ => null,
+        };
+    }
+
+    private static IEnumerable<KeyValuePair<object, object?>> ReadDictionary(IDictionary map) {
+        foreach (DictionaryEntry entry in map) {
+            yield return new(entry.Key, entry.Value);
+        }
+    }
+
+    private static IEnumerable<KeyValuePair<object, object?>> ReadMap<TKey, TValue>(object value) where TKey : notnull {
+        foreach (var (key, entry) in (IReadOnlyDictionary<TKey, TValue>)value) {
+            yield return new(key, entry);
+        }
     }
 
     private static bool TryCompareNumbers(object? left, object? right, out int comparison, bool mapKey = false) {
@@ -920,13 +1031,13 @@ public static class CelValues
             return true;
         }
 
-        if (left is double leftDouble) {
-            comparison = -CompareIntegerWithDouble(right!, leftDouble, mapKey);
+        if (left is double leftDouble && right is not null) {
+            comparison = -CompareIntegerWithDouble(right, leftDouble, mapKey);
             return true;
         }
 
-        if (right is double rightDouble) {
-            comparison = CompareIntegerWithDouble(left!, rightDouble, mapKey);
+        if (right is double rightDouble && left is not null) {
+            comparison = CompareIntegerWithDouble(left, rightDouble, mapKey);
             return true;
         }
 
@@ -1460,6 +1571,7 @@ public static class CelValues
 
     // Losslessly equal numeric map keys share a hash; structural keys follow the same rule.
     private static int HashValue(object? value) {
+        value = NormalizeScalar(value);
         switch (value) {
             case null:
                 return 0;
@@ -1473,17 +1585,8 @@ public static class CelValues
                 return u <= long.MaxValue ? ((long)u).GetHashCode() : u.GetHashCode();
         }
 
-        if (value is IReadOnlyDictionary<object, object?> readOnlyMap) {
-            return readOnlyMap.Aggregate(17, (hash, pair) => hash ^ HashValue(pair.Key) * 397 ^ HashValue(pair.Value));
-        }
-
-        if (value is IDictionary map) {
-            var hash = 17;
-            foreach (DictionaryEntry pair in map) {
-                hash ^= HashValue(pair.Key) * 397 ^ HashValue(pair.Value);
-            }
-
-            return hash;
+        if (MapEntries(value) is { } map) {
+            return map.Aggregate(17, (hash, pair) => hash ^ HashValue(pair.Key) * 397 ^ HashValue(pair.Value));
         }
 
         if (value is IEnumerable items && value is not string) {

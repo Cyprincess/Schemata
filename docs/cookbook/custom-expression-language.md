@@ -2,25 +2,26 @@
 
 ## What you'll build
 
-Add a `simple` resource filter that accepts `full_name = 'Alice'` on the Student API. The compiler emits a LINQ predicate for the repository query. The language is predicate-only and uses strict filtering.
+Add a `simple` resource filter that accepts `age = 20` on the Student API. The compiler emits a LINQ predicate for the repository query. The language is predicate-only and uses strict filtering.
 
 ## Prerequisites
 
 - The HTTP Student API and database from [Getting started](../guides/getting-started.md).
 - A reference to `Schemata.Expressions.Skeleton` in the project that implements the language.
-- Two students with different `FullName` values, one of them `Alice`.
+- Two students with different ages, one aged 20.
 
 ## Step 1: Parse and compile the filter
 
-Add `SimpleCompiler.cs` next to `Student.cs`. Parse first, keeping the decoded value in an immutable tree. This grammar accepts exactly one equality and has no escaping inside the quoted value.
+Add `SimpleCompiler.cs` next to `Student.cs`. Parse first, keeping the integer in an immutable tree. This grammar accepts one equality with a nonnegative 32-bit integer.
 
 ```csharp
 using System;
+using System.Globalization;
 using System.Linq.Expressions;
 using System.Text.RegularExpressions;
 using Schemata.Expressions.Skeleton;
 
-public sealed record SimpleTree(string FullName) : IExpressionTree
+public sealed record SimpleTree(int Age) : IExpressionTree
 {
     public string Language => SimpleCompiler.Name;
 }
@@ -32,12 +33,12 @@ public sealed class SimpleCompiler : IExpressionCompiler
 
     public IExpressionTree Parse(string source)
     {
-        var match = Regex.Match(source, @"\Afull_name\s*=\s*'([^']*)'\z", RegexOptions.CultureInvariant);
-        if (!match.Success) {
-            throw new ExpressionException("Expected full_name = 'value'.");
+        var match = Regex.Match(source, @"\Aage\s*=\s*([0-9]+)\z", RegexOptions.CultureInvariant);
+        if (!match.Success || !int.TryParse(match.Groups[1].ValueSpan, NumberStyles.None, CultureInfo.InvariantCulture, out var age)) {
+            throw new ExpressionException("Expected age = <nonnegative 32-bit integer>.");
         }
 
-        return new SimpleTree(match.Groups[1].Value);
+        return new SimpleTree(age);
     }
 
     public Expression<Func<TContext, TResult>> Compile<TContext, TResult>(
@@ -48,8 +49,8 @@ public sealed class SimpleCompiler : IExpressionCompiler
         }
 
         var student = Expression.Parameter(typeof(Student), "student");
-        var member = Expression.Property(student, nameof(Student.FullName));
-        var body = Expression.Equal(member, Expression.Constant(filter.FullName));
+        var member = Expression.Property(student, nameof(Student.Age));
+        var body = Expression.Equal(member, Expression.Constant(filter.Age));
         return Expression.Lambda<Func<TContext, TResult>>(body, student);
     }
 }
@@ -60,6 +61,7 @@ public sealed class SimpleCompiler : IExpressionCompiler
 Add `SimpleExpressionExtensions.cs`. Key the compiler and descriptor by the same name, then enable that name in the module profile.
 
 ```csharp
+using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
 using Schemata.Expressions.Skeleton;
 
@@ -86,7 +88,7 @@ schema.UseResource()
       .Use<Student>();
 ```
 
-The resource handler resolves the keyed compiler when a non-empty `filter` selects `simple`. Strict mode applies the whole predicate in the repository query and does not resolve a pushdown planner.
+The resource handler resolves the keyed compiler when a non-empty `filter` selects `simple`. Strict mode requires the repository to prepare the whole predicate. The Student SQLite mapping supports this integer comparison.
 
 ## Step 3: Verify the results
 
@@ -95,10 +97,10 @@ Restart the app, adjust the port to match its URL, and request the Student colle
 ```shell
 curl -G 'http://localhost:5000/v1/students' \
      --data-urlencode 'language=simple' \
-     --data-urlencode "filter=full_name = 'Alice'"
+     --data-urlencode 'filter=age = 20'
 ```
 
-Check that the response lists Alice and excludes the differently named student. Replace `=` with `>` and check that the response reports the `INVALID_FILTER` field violation. When `simple` is the first enabled language, omitting `language` selects it for a non-empty filter.
+Check that the response includes the student aged 20 and excludes the other student. Replace `=` with `>` and check that the response reports the `INVALID_FILTER` field violation. When `simple` is the first enabled language, omitting `language` selects it for a non-empty filter.
 
 ## Common pitfalls
 

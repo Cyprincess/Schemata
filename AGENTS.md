@@ -50,4 +50,4 @@ docfx metadata docs/docfx.json && docfx build docs/docfx.json
 
 - Use xUnit `Assert`, Moq where needed, `<Subject>Should` classes and `Pascal_Snake_Case` test methods. Integration projects own their hosts; use local SQLite for persistence. Keep tests independent of live brokers and containers.
 - `Directory.Build.targets` configures Arcade's VSTest coverage collection. Check the actual run and target framework before reporting a result.
-- Check `tests/Schemata.Flow.Bpmn.Conformance.Tests/PendingCatalog.cs` and `tests/Schemata.Expressions.Cel.Tests/Conformance/cel-spec-skips.txt` before making coverage claims. Keep the BPMN stale-entry guard active.
+- Check `tests/Schemata.Flow.Bpmn.Conformance.Tests/PendingCatalog.cs` and `tests/Schemata.Expressions.Cel.Integration.Tests/Conformance/cel-spec-skips.txt` before making coverage claims. Keep the BPMN stale-entry guard active.

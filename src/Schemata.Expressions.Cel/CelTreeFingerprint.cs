@@ -7,7 +7,7 @@ using Schemata.Expressions.Cel.Expressions;
 namespace Schemata.Expressions.Cel;
 
 /// <summary>
-///     Produces structural cache keys for trees containing immutable scalar literals.
+///     Produces structural cache keys for trees containing immutable literals.
 ///     Captured reference constants keep their consumer-owned identity and bypass structural caching.
 ///     The mutable <see cref="CelNode.Source" /> annotation does not contribute to the key.
 /// </summary>
@@ -25,17 +25,20 @@ internal static class CelTreeFingerprint
 
     private static void Write(CelNode node, StringBuilder builder, ref bool cacheable) {
         switch (node) {
+            case CelConstant { ParsedBytes.IsDefault: false } bytes:
+                builder.Append("(bytes ").Append(Convert.ToHexString(bytes.ParsedBytes.AsSpan()));
+                break;
             case CelConstant constant:
                 builder.Append("(const ");
-                if (constant.Value is null) {
+                if (constant.Value is not { } value) {
                     builder.Append("null");
                     break;
                 }
 
                 builder.Append("of:");
-                builder.Append(constant.Value.GetType().FullName ?? constant.Value.GetType().Name);
+                builder.Append(value.GetType().FullName ?? value.GetType().Name);
                 builder.Append(' ');
-                cacheable &= AppendValue(constant.Value, builder);
+                cacheable &= AppendValue(value, builder);
                 break;
             case CelIdentifier identifier:
                 builder.Append("(id ");

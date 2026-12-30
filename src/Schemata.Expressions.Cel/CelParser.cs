@@ -1,5 +1,7 @@
+#nullable enable
 using System;
 using System.Collections.Generic;
+using System.Collections.Immutable;
 using System.Globalization;
 using System.Text;
 using Parlot;
@@ -17,6 +19,8 @@ public static class CelParser
     ///     Parses CEL expressions.
     /// </summary>
     public static readonly Parser<CelNode> Expression;
+
+    private static readonly Encoding StrictUtf8 = new UTF8Encoding(false, true);
 
     static CelParser() {
         var expression = Parsers.Deferred<CelNode>();
@@ -43,32 +47,28 @@ public static class CelParser
         var @true     = WithWordBoundary(Parsers.Terms.Text("true", true)).Then<CelNode>(_ => new CelConstant(true));
         var @false    = WithWordBoundary(Parsers.Terms.Text("false", true)).Then<CelNode>(_ => new CelConstant(false));
         var @null     = WithWordBoundary(Parsers.Terms.Text("null", true)).Then<CelNode>(_ => new CelConstant(null));
-        var hexDigits = Parsers.Terms.Pattern(IsHexDigit);
-        var digits    = Parsers.Terms.Pattern(char.IsDigit);
-        var sign      = Parsers.Terms.Char('+').Or(Parsers.Terms.Char('-')).Optional();
-        var exponent  = Parsers.Terms.Char('e').Or(Parsers.Terms.Char('E')).AndSkip(sign).And(digits);
+        var hexDigits = Parsers.Literals.Pattern(IsHexDigit);
+        var digits    = Parsers.Literals.Pattern(char.IsAsciiDigit);
+        var sign      = Parsers.Literals.Char('+').Or(Parsers.Literals.Char('-')).Optional();
+        var exponent  = Parsers.Literals.Char('e').Or(Parsers.Literals.Char('E')).AndSkip(sign).And(digits);
+        var uintSuffix = Parsers.Literals.Text("u", true);
         var hexUint = Parsers.Terms.Text("0x", true)
                              .SkipAnd(hexDigits)
-                             .And(Parsers.Terms.Text("u", true))
-                             .Then<CelNode>((ctx, n) => new CelConstant(ParseUIntHex(ctx, n.Item1.Span.ToString())));
-        var decimalUint = digits.And(Parsers.Terms.Text("u", true))
-                                .Then<CelNode>((ctx, n) => new CelConstant(
-                                                   ParseUInt(ctx, n.Item1.Span.ToString())));
+                             .AndSkip(uintSuffix)
+                             .Then<CelNode>((ctx, n) => new CelConstant(ParseUIntHex(ctx, n.Span.ToString())));
+        var decimalUint = Parsers.SkipWhiteSpace(digits.AndSkip(uintSuffix))
+                                 .Then<CelNode>((ctx, n) => new CelConstant(ParseUInt(ctx, n.Span.ToString())));
         var negativeHexInt = Parsers.Terms.Text("-0x", true)
                                     .SkipAnd(hexDigits)
                                     .Then<CelNode>((ctx, n) => new CelConstant(ParseIntHex(ctx, n.Span.ToString(), true)));
         var hexInt = Parsers.Terms.Text("0x", true)
                             .SkipAnd(hexDigits)
                             .Then<CelNode>((ctx, n) => new CelConstant(ParseIntHex(ctx, n.Span.ToString())));
-        var optionalExponent = exponent.Optional();
-        var decimalWithDot
-            = Parsers.Capture(sign.And(digits).And(Parsers.Terms.Char('.')).And(digits).AndSkip(optionalExponent));
-        var decimalLeadingDot
-            = Parsers.Capture(sign.And(Parsers.Terms.Char('.')).And(digits).AndSkip(optionalExponent));
+        var decimalWithDot = Parsers.Capture(sign.And(digits.Optional()).And(Parsers.Literals.Char('.'))
+                                                 .And(digits).AndSkip(exponent.Optional()));
         var decimalWithExponent = Parsers.Capture(sign.And(digits).And(exponent));
-        var @double = decimalWithDot.Or(decimalLeadingDot).Or(decimalWithExponent)
-                                     .Then<CelNode>((_, s) => new CelConstant(
-                                                        double.Parse(s.Span.ToString(), CultureInfo.InvariantCulture)));
+        var @double = Parsers.SkipWhiteSpace(decimalWithDot.Or(decimalWithExponent))
+                             .Then<CelNode>((ctx, s) => new CelConstant(ParseDouble(ctx, s.Span)));
         var integer = Parsers.Terms.Integer().Then<CelNode>((_, n) => new CelConstant(n));
         var number  = hexUint.Or(decimalUint).Or(negativeHexInt).Or(hexInt).Or(@double).Or(integer);
 
@@ -84,30 +84,30 @@ public static class CelParser
         var normalString = quotedLiteral.Then<CelNode>((ctx, s) => new CelConstant(DecodeString(ctx, s)));
         var rawString = Parsers.Terms.Text("r", true)
                                .SkipAnd(quotedLiteral)
-                               .Then<CelNode>((_, s) => new CelConstant(s));
+                               .Then<CelNode>((ctx, s) => new CelConstant(DecodeRaw(ctx, s)));
         var rawTripleString = Parsers.Terms.Text("r", true)
                                      .SkipAnd(tripleQuotedLiteral)
-                                     .Then<CelNode>((_, s) => new CelConstant(s.Span.ToString()));
+                                     .Then<CelNode>((ctx, s) => new CelConstant(DecodeRaw(ctx, s.Span.ToString())));
         var bytesString = Parsers.Terms.Text("b", true)
                                  .SkipAnd(quotedLiteral)
-                                 .Then<CelNode>((ctx, s) => new CelConstant(DecodeBytes(ctx, s)));
+                                 .Then<CelNode>((ctx, s) => CelConstant.FromBytes(DecodeBytes(ctx, s)));
         var text = rawTripleString.Or(rawString).Or(bytesString).Or(normalString);
 
         var has = WithWordBoundary(Parsers.Terms.Text("has"))
                  .SkipAnd(Parsers.Between(lparen, expression, rparen))
-                 .Then<CelNode>(arg => new CelCall("has", [arg]));
+                 .Then<CelNode>(arg => new CelCall("has", ImmutableArray.Create(arg)));
 
         var arguments = Parsers.Between(lparen, Parsers.Separated(comma, expression, min: 0), rparen);
 
-        var call = identifier.And(arguments).Then<CelNode>(c => new CelCall(c.Item1, c.Item2));
+        var call = identifier.And(arguments).Then<CelNode>(c => new CelCall(c.Item1, c.Item2.ToImmutableArray()));
 
         var list = Parsers.Between(lbracket, Parsers.Separated(comma, expression, min: 0), rbracket)
-                          .Then<CelNode>(items => new CelList(items));
+                          .Then<CelNode>(items => new CelList(items.ToImmutableArray()));
 
         var mapEntry = expression.And(colon.SkipAnd(expression))
                                  .Then(e => new KeyValuePair<CelNode, CelNode>(e.Item1, e.Item2));
         var map = Parsers.Between(lbrace, Parsers.Separated(comma, mapEntry, min: 0), rbrace)
-                         .Then<CelNode>(entries => new CelMap(entries));
+                         .Then<CelNode>(entries => new CelMap(entries.ToImmutableArray()));
 
         var identifierNode = identifier.Then<CelNode>(name => new CelIdentifier(name));
         var composite      = Parsers.Between(lparen, expression, rparen);
@@ -169,7 +169,8 @@ public static class CelParser
                                                : c.Item1);
 
         expression.Parser = conditional;
-        Expression        = expression;
+        Expression = expression.AndSkip(Parsers.Terms.WhiteSpace().Optional()).Eof()
+                               .WithComments(builder => builder.WithWhiteSpaceOrNewLine().WithSingleLine("//"));
     }
 
     private static Parser<string> WithWordBoundary(Parser<string> parser) {
@@ -186,7 +187,7 @@ public static class CelParser
             node = suffix switch {
                 CelNode index => new CelIndex(node, index),
                 ValueTuple<string, Option<IReadOnlyList<CelNode>>> member => member.Item2.TryGetValue(out var args)
-                    ? new CelMemberCall(node, member.Item1, args)
+                    ? new CelMemberCall(node, member.Item1, args.ToImmutableArray())
                     : new CelMember(node, member.Item1),
                 var _ => node,
             };
@@ -220,7 +221,7 @@ public static class CelParser
     private static T DecodeLiteral<T>(ParseContext context, Func<T> conversion, string literal) {
         try {
             return conversion();
-        } catch (Exception e) when (e is OverflowException or FormatException or ArgumentOutOfRangeException) {
+        } catch (Exception e) when (e is OverflowException or FormatException or ArgumentOutOfRangeException or EncoderFallbackException) {
             throw new ParseException($"Invalid {literal} literal.", context.Scanner.Cursor.Position);
         }
     }
@@ -246,6 +247,21 @@ public static class CelParser
         return DecodeLiteral(context, () => ulong.Parse(source, CultureInfo.InvariantCulture), "integer");
     }
 
+    private static double ParseDouble(ParseContext context, ReadOnlySpan<char> source) {
+        if (!double.TryParse(source, NumberStyles.Float, CultureInfo.InvariantCulture, out var number) || !double.IsFinite(number)) {
+            throw new ParseException("Invalid double literal.", context.Scanner.Cursor.Position);
+        }
+
+        return number;
+    }
+
+    private static string DecodeRaw(ParseContext context, string source) {
+        return DecodeLiteral(context, () => {
+            _ = StrictUtf8.GetByteCount(source);
+            return source;
+        }, "raw string");
+    }
+
     private static string DecodeString(ParseContext context, string source) {
         return DecodeLiteral(context, () => DecodeString(source), "string");
     }
@@ -254,65 +270,21 @@ public static class CelParser
         var builder = new StringBuilder(source.Length);
         for (var i = 0; i < source.Length; i++) {
             var c = source[i];
-            if (c != '\\' || i + 1 >= source.Length) {
+            if (c == '\\') {
+                var scalar = ReadEscape(source, ref i, unicode: true);
+                if (scalar <= char.MaxValue) {
+                    builder.Append((char)scalar);
+                } else {
+                    builder.Append(char.ConvertFromUtf32(scalar));
+                }
+            } else if (char.IsSurrogate(c)) {
+                if (!char.IsSurrogatePair(source, i)) {
+                    throw new FormatException();
+                }
+
+                builder.Append(c).Append(source[++i]);
+            } else {
                 builder.Append(c);
-                continue;
-            }
-
-            var escaped = source[++i];
-            switch (escaped) {
-                case 'a':
-                    builder.Append('\a');
-                    break;
-                case 'b':
-                    builder.Append('\b');
-                    break;
-                case 'f':
-                    builder.Append('\f');
-                    break;
-                case 'n':
-                    builder.Append('\n');
-                    break;
-                case 'r':
-                    builder.Append('\r');
-                    break;
-                case 't':
-                    builder.Append('\t');
-                    break;
-                case 'v':
-                    builder.Append('\v');
-                    break;
-                case '\\':
-                case '\"':
-                case '\'':
-                    builder.Append(escaped);
-                    break;
-                case 'x':
-                case 'X':
-                    builder.Append((char)int.Parse(source.AsSpan(i + 1, 2), NumberStyles.HexNumber,
-                                                   CultureInfo.InvariantCulture));
-                    i += 2;
-                    break;
-                case 'u':
-                    builder.Append((char)int.Parse(source.AsSpan(i + 1, 4), NumberStyles.HexNumber,
-                                                   CultureInfo.InvariantCulture));
-                    i += 4;
-                    break;
-                case 'U':
-                    builder.Append(char.ConvertFromUtf32(int.Parse(source.AsSpan(i + 1, 8), NumberStyles.HexNumber,
-                                                                    CultureInfo.InvariantCulture)));
-                    i += 8;
-                    break;
-                default:
-                    if (escaped is >= '0' and <= '7') {
-                        var octal = source.Substring(i, Math.Min(3, source.Length - i));
-                        builder.Append((char)Convert.ToByte(octal, 8));
-                        i += octal.Length - 1;
-                    } else {
-                        throw new ParseException($"Invalid string escape sequence '\\{escaped}'.", default);
-                    }
-
-                    break;
             }
         }
 
@@ -327,9 +299,9 @@ public static class CelParser
         var bytes = new List<byte>(source.Length);
 
         void AddUtf8(ReadOnlySpan<char> text) {
-            var length = Encoding.UTF8.GetMaxByteCount(text.Length);
+            var length = StrictUtf8.GetMaxByteCount(text.Length);
             Span<byte> encoded = length <= 256 ? stackalloc byte[length] : new byte[length];
-            var count = Encoding.UTF8.GetBytes(text, encoded);
+            var count = StrictUtf8.GetBytes(text, encoded);
             foreach (var b in encoded[..count]) {
                 bytes.Add(b);
             }
@@ -340,7 +312,7 @@ public static class CelParser
         var start = 0;
         var i     = 0;
         while (i < source.Length) {
-            if (source[i] != '\\' || i + 1 >= source.Length) {
+            if (source[i] != '\\') {
                 i++;
                 continue;
             }
@@ -349,51 +321,7 @@ public static class CelParser
                 AddUtf8(source.AsSpan(start, i - start));
             }
 
-            var escaped = source[++i];
-            switch (escaped) {
-                case 'a':
-                    bytes.Add((byte)'\a');
-                    break;
-                case 'b':
-                    bytes.Add((byte)'\b');
-                    break;
-                case 'f':
-                    bytes.Add((byte)'\f');
-                    break;
-                case 'n':
-                    bytes.Add((byte)'\n');
-                    break;
-                case 'r':
-                    bytes.Add((byte)'\r');
-                    break;
-                case 't':
-                    bytes.Add((byte)'\t');
-                    break;
-                case 'v':
-                    bytes.Add((byte)'\v');
-                    break;
-                case '\\':
-                case '"':
-                case '\'':
-                    bytes.Add((byte)escaped);
-                    break;
-                case 'x':
-                    bytes.Add(byte.Parse(source.AsSpan(i + 1, 2), NumberStyles.HexNumber,
-                                         CultureInfo.InvariantCulture));
-                    i += 2;
-                    break;
-                default:
-                    if (escaped is >= '0' and <= '7') {
-                        var octal = source.Substring(i, Math.Min(3, source.Length - i));
-                        bytes.Add(Convert.ToByte(octal, 8));
-                        i += octal.Length - 1;
-                    } else {
-                        throw new ParseException($"Invalid bytes escape sequence '\\{escaped}'.", default);
-                    }
-
-                    break;
-            }
-
+            bytes.Add((byte)ReadEscape(source, ref i, unicode: false));
             start = i + 1;
         }
 
@@ -402,5 +330,40 @@ public static class CelParser
         }
 
         return [.. bytes];
+    }
+
+    private static int ReadEscape(string source, ref int position, bool unicode) {
+        var escape = source.AsSpan(position + 1);
+        if (escape.IsEmpty) throw new FormatException();
+
+        position++;
+        switch (escape[0]) {
+            case 'a': return '\a';
+            case 'b': return '\b';
+            case 'f': return '\f';
+            case 'n': return '\n';
+            case 'r': return '\r';
+            case 't': return '\t';
+            case 'v': return '\v';
+            case '\\' or '"' or '\'' or '?' or '`': return escape[0];
+            case 'x' or 'X':
+            case 'u' or 'U' when unicode:
+                var width = escape[0] switch { 'u' => 4, 'U' => 8, _ => 2 };
+                var hex = escape.Slice(1, width);
+                if (!int.TryParse(hex, NumberStyles.AllowHexSpecifier, CultureInfo.InvariantCulture, out var scalar)
+                 || !Rune.IsValid(scalar)) {
+                    throw new FormatException();
+                }
+
+                position += width;
+                return scalar;
+
+            case >= '0' and <= '3' when escape.Length >= 3 && escape[1] is >= '0' and <= '7' && escape[2] is >= '0' and <= '7':
+                position += 2;
+                return (escape[0] - '0') * 64 + (escape[1] - '0') * 8 + escape[2] - '0';
+
+            default:
+                throw new FormatException();
+        }
     }
 }

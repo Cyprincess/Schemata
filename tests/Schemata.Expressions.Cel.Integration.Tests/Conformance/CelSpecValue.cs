@@ -1,4 +1,4 @@
-namespace Schemata.Expressions.Cel.Tests.Conformance;
+namespace Schemata.Expressions.Cel.Integration.Tests.Conformance;
 
 public sealed record CelSpecValue(object? Value)
 {

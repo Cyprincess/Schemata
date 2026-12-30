@@ -17,7 +17,10 @@ Expression languages turn filter text into typed LINQ expressions. Modules selec
 
 `IExpressionPushdownPlanner.Plan(tree, capabilities, elementType)` reports the backend predicate and remaining local predicate. `IExpressionReferenceProvider.Analyze(tree)` reports field accesses and output shape before compilation; Insight uses that information to validate public plan fields. See [Custom language](custom-language.md) for extension requirements.
 
-`IOrderCompiler` is unkeyed. `Parse(string)` returns `OrderKey` values and `CompileOrder<T>(string)` builds an `OrderBy`/`ThenBy` query transform. `UseOrdering()` or `AddOrderExpressions()` registers it independently of the chosen filter language. See [AIP filtering and ordering](aip.md) for the resource wire behavior.
+`IOrderCompiler` is unkeyed. `UseOrdering()` or `AddOrderExpressions()` registers it independently of the chosen filter language. Implement both entry points when supplying a custom order compiler:
+
+- `CompileOrder<T>(string)` parses the [resource ordering expression](aip.md) and builds an `OrderBy`/`ThenBy` query transform.
+- `CompileOrder<T>(IReadOnlyList<OrderKey> keys, string? contextAlias)` consumes the result of `Parse(string)` directly. Insight passes the repository source alias. For `s.address.city` with alias `s`, bind `address.city` on the row. A single field named `s` still binds as a field.
 
 ## Language profiles
 
@@ -31,7 +34,7 @@ A null, empty, or whitespace-only requested language selects the first entry; a 
 | `MaxResidualScanRows` | Use the first positive value from the entry, then profile, then descriptor; otherwise use `10_000`. |
 | `SupportsValues` | A descriptor capability read by consumers that need value-producing expressions, including computed expressions in Insight. It does not select a language or change its filtering mode. |
 
-In `Strict`, Resource compiles the whole predicate into the query; it does not fall back to in-memory evaluation after a provider error. In `Residual`, it resolves the language's keyed planner. See [Pushdown and residual evaluation](pushdown.md).
+In `Strict`, Resource requires repository preparation of the whole predicate. In `Residual`, an optional keyed planner can split off a native candidate; without one, Resource evaluates the whole unprepared predicate within the scan limit. See [Pushdown and residual evaluation](pushdown.md).
 
 ## Cache and options
 

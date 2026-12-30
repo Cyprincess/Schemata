@@ -25,7 +25,7 @@ For Resource `Strict` mode, emit an expression the selected repository provider 
 | Keyed `IExpressionCompiler` | Consumers that parse and compile this language. |
 | Keyed `ExpressionLanguageDescriptor` | Global filtering defaults and value capability. Set `SupportsValues` to `true` only when the compiler supports value-producing contexts. |
 | `IExpressionLanguageBuilder.Languages.Enable(name)` | Module requests selecting this language, explicitly or by profile order. A DI registration alone does not enable it. |
-| Keyed `IExpressionPushdownPlanner` | Resource filters that select the language in `Residual` mode. |
+| Keyed `IExpressionPushdownPlanner` | Optional candidate splitting for residual filters. Without a planner, residual evaluation applies the whole unprepared predicate within the scan limit. |
 | Keyed `IExpressionReferenceProvider` | Insight public expressions, including filter, join, compute, and selection expressions. The validator rejects a language with no provider. |
 
 Use matching names for the compiler, descriptor, extension services, and profile entry. Use a thread-safe implementation for a singleton. An `Add…Expressions` extension can register defaults at host level; a `Use…` extension can enable a language in a module, following the [language profile rules](overview.md#language-profiles). Order-by uses the separate unkeyed `IOrderCompiler` contract and does not follow filter-language selection.

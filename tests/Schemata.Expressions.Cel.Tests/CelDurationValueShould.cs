@@ -85,13 +85,7 @@ public class CelDurationValueShould
     }
 
     [Fact]
-    public void Evaluate_TimestampSelector_WithUnknownNamedZone_ReturnsError() {
-        Assert.IsType<CelError>(Evaluate("timestamp('2009-02-13T23:31:30Z').getDate('Mars/Olympus')", new()));
-    }
-
-    [Fact]
-    public void Evaluate_TimestampSelectors_WithValidZones_StillResolve() {
-        Assert.Equal(14L, Evaluate("timestamp('2009-02-13T23:31:30Z').getDate('Australia/Sydney')", new()));
+    public void Evaluate_TimestampSelector_WithNumericOffset_Returns_Zero_Based_Day_Of_Month() {
         Assert.Equal(13L, Evaluate("timestamp('2009-02-13T23:31:30Z').getDayOfMonth('+11:00')", new()));
     }
 

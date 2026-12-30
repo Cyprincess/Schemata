@@ -60,7 +60,7 @@ public class Filter : LogicalBase, IArg, ISimple, IExpressionTree
 
     #region IExpressionTree Members
 
-    public string Language => AipLanguage.Name;
+    public string Language => ExpressionLanguages.Aip;
 
     #endregion
 

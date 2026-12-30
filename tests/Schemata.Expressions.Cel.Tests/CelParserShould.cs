@@ -6,6 +6,7 @@ using Xunit;
 
 namespace Schemata.Expressions.Cel.Tests;
 
+[Trait("Layer", "Unit")]
 public class CelParserShould
 {
     [Theory]
@@ -17,6 +18,10 @@ public class CelParserShould
     [InlineData("0x10u", 16UL)]
     [InlineData("1.5", 1.5d)]
     [InlineData("1e2", 100d)]
+    [InlineData(" (1e2) \t\r\n", 100d)]
+    [InlineData("1e2 // trailing comment\r\n", 100d)]
+    [InlineData("-2.5E+2", -250d)]
+    [InlineData(".25e-1", 0.025d)]
     [InlineData("18446744073709551615u", 18446744073709551615UL)]
     [InlineData("-9223372036854775808", -9223372036854775808L)]
     [InlineData("0x7FFFFFFFFFFFFFFF", 9223372036854775807L)]
@@ -47,6 +52,7 @@ public class CelParserShould
     [InlineData("b\"😀\"", new byte[] { 0xF0, 0x9F, 0x98, 0x80 })]
     [InlineData("b\"aé😀\\x42\"", new byte[] { 0x61, 0xC3, 0xA9, 0xF0, 0x9F, 0x98, 0x80, 0x42 })]
     [InlineData("b\"\\x41z\"", new byte[] { 0x41, 0x7A })]
+    [InlineData("b'\\Xff\\3770'", new byte[] { 0xff, 0xff, 0x30 })]
     public void Parse_BytesLiteralThroughGrammar_ReturnsByteArrayConstant(string source, byte[] expected) {
         var node  = Assert.IsType<CelConstant>(CelParser.Expression.Parse(source));
         var bytes = Assert.IsType<byte[]>(node.Value);
@@ -71,6 +77,8 @@ public class CelParserShould
     [InlineData("'\\X41'", "A")]
     [InlineData("'\\xff'", "ÿ")]
     [InlineData("'a\\x41b'", "aAb")]
+    [InlineData("'\\3770'", "ÿ0")]
+    [InlineData("'\\uD7FF\\uE000\\U00010000'", "\uD7FF\uE000\U00010000")]
     public void Parse_HexEscapeThroughGrammar_ReturnsStringConstant(string source, string expected) {
         var node = Assert.IsType<CelConstant>(CelParser.Expression.Parse(source));
         Assert.Equal(expected, node.Value);
@@ -111,6 +119,20 @@ public class CelParserShould
     }
 
     [Theory]
+    [InlineData("age == 18 ; ignored")]
+    [InlineData("age == 18 &&")]
+    [InlineData("age == 18 && (active")]
+    [InlineData("age == 1e")]
+    [InlineData("age == 1e+")]
+    [InlineData("age == 1 e2")]
+    [InlineData("age == 1e +2")]
+    [InlineData("age == 1 u")]
+    public void Reject_Expression_With_Unconsumed_Input(string source) {
+        Assert.Null(CelParser.Expression.Parse(source));
+        Assert.Throws<ExpressionException>(() => new CelCompiler().Parse(source));
+    }
+
+    [Theory]
     [InlineData("'\\q'")]
     [InlineData("b'\\q'")]
     public void Parse_InvalidEscapeSequence_ThrowsParseException(string source) {
@@ -138,10 +160,30 @@ public class CelParserShould
 
     [Theory]
     [InlineData("18446744073709551616u")]
+    [InlineData("1e1000")]
     [InlineData("'\\x1'")]
     [InlineData("'\\xZZ'")]
     [InlineData("'\\x'")]
+    [InlineData("'\\x A'")]
+    [InlineData("b'\\XA'")]
+    [InlineData("'\\0'")]
+    [InlineData("'\\12'")]
+    [InlineData("b'\\00'")]
+    [InlineData("b'\\128'")]
+    [InlineData("'\\uD800'")]
+    [InlineData("'\\uD83D\\uDE00'")]
+    [InlineData("'\\U0000DFFF'")]
+    [InlineData("b'\\u0041'")]
     public void Parse_MalformedLiteral_ThroughCompilerSurfacesExpressionException(string source) {
+        Assert.Throws<ExpressionException>(() => new CelCompiler().Parse(source));
+    }
+
+    [Theory]
+    [InlineData("")]
+    [InlineData("r")]
+    [InlineData("b")]
+    public void Parse_Rejects_Unpaired_Surrogate_In_Source_Text(string prefix) {
+        var source = prefix + "'" + (char)0xD800 + "'";
         Assert.Throws<ExpressionException>(() => new CelCompiler().Parse(source));
     }
 }

@@ -18,7 +18,7 @@ public sealed class AipPushdownPlanner : IExpressionPushdownPlanner
 {
     #region IExpressionPushdownPlanner Members
 
-    public string Language => AipLanguage.Name;
+    public string Language => ExpressionLanguages.Aip;
 
     public ExpressionPushdownPlan Plan(IExpressionTree tree, ExpressionCapabilities capabilities, Type elementType) {
         if (tree is not Filter filter) {
@@ -34,7 +34,9 @@ public sealed class AipPushdownPlanner : IExpressionPushdownPlanner
         var pushed   = new List<Factor>();
         var residual = new List<Factor>();
         foreach (var factor in filter.Sequences.SelectMany(sequence => sequence.Factors)) {
-            (IsPushable(factor, capabilities) ? pushed : residual).Add(factor);
+            var accepted = IsPushable(factor, capabilities)
+                && (capabilities.AcceptPredicate is not { } accept || accept(Rebuild(filter, [factor], "\u0001P")));
+            (accepted ? pushed : residual).Add(factor);
         }
 
         if (residual.Count == 0) {

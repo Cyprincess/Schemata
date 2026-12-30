@@ -1,6 +1,6 @@
 using System.Collections.Generic;
 
-namespace Schemata.Expressions.Cel.Tests.Conformance;
+namespace Schemata.Expressions.Cel.Integration.Tests.Conformance;
 
 public sealed record CelSpecCase(
     string Suite,

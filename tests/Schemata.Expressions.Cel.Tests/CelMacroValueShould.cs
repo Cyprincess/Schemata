@@ -87,9 +87,11 @@ public class CelMacroValueShould
         Assert.Equal(expected, EvaluateBool(source, bindings));
     }
 
-    [Fact]
-    public void Evaluate_ExistsWithDecisiveTrue_DominatesPredicateError() {
-        var bindings = new Dictionary<string, object?> { ["scores"] = new List<object?> { 1L, 0L } };
+    [Theory]
+    [InlineData(1L, 0L)]
+    [InlineData(0L, 1L)]
+    public void Evaluate_ExistsWithDecisiveTrue_DominatesPredicateError(long first, long second) {
+        var bindings = new Dictionary<string, object?> { ["scores"] = new List<object?> { first, second } };
 
         Assert.Equal(true, Evaluate("scores.exists(s, 1 / s == 1)", bindings));
     }

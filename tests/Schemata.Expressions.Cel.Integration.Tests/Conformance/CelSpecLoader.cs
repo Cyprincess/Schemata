@@ -7,7 +7,7 @@ using System.Text;
 using System.Text.RegularExpressions;
 using Xunit;
 
-namespace Schemata.Expressions.Cel.Tests.Conformance;
+namespace Schemata.Expressions.Cel.Integration.Tests.Conformance;
 
 public static class CelSpecLoader
 {
@@ -44,10 +44,6 @@ public static class CelSpecLoader
                 yield return [test];
             }
         }
-    }
-
-    public static IEnumerable<object[]> BasicSelfEvalCases() {
-        return Cases().Where(row => ((CelSpecCase)row[0]).Suite == "basic");
     }
 
     private static IEnumerable<CelSpecCase> ParseTests(string suite, string content) {
@@ -291,8 +287,7 @@ public static class CelSpecLoader
     }
 
     private static HashSet<string> LoadSkips() {
-        var path = Path.GetFullPath(Path.Combine(AppContext.BaseDirectory,
-                                                 "../../../../../tests/Schemata.Expressions.Cel.Tests/Conformance/cel-spec-skips.txt"));
+        var path = Path.Combine(AppContext.BaseDirectory, "Conformance", "cel-spec-skips.txt");
         var skips = new HashSet<string>();
         foreach (var line in File.ReadAllLines(path)) {
             var trimmed = line.Trim();

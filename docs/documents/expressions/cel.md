@@ -10,7 +10,7 @@
 | Scalar, collection and time semantics | `src/Schemata.Expressions.Cel/CelValues.cs` (including the key comparer), `CelTimestamp.cs`, `CelDuration.cs`, `CelError.cs` |
 | Integration | `src/Schemata.Expressions.Cel/ServiceCollectionExtensions.cs`, `ExpressionLanguageBuilderExtensions.cs`, `CelReferenceProvider.cs`, `CelPushdownPlanner.cs` |
 | Cache identity | `src/Schemata.Expressions.Cel/CelTreeFingerprint.cs` |
-| Conformance scope | `tests/Schemata.Expressions.Cel.Tests/Conformance/CelSpecLoader.cs`, `cel-spec-skips.txt`; `specs/cel` |
+| Conformance scope | `tests/Schemata.Expressions.Cel.Integration.Tests/Conformance/CelSpecLoader.cs`, `cel-spec-skips.txt`; `specs/cel` |
 
 ## Registration
 
@@ -33,8 +33,20 @@ The syntax accepted by the parser is broader than the set that can run in typed 
 
 | Context passed to `Compile` | Evaluation |
 | --- | --- |
-| CLR entity or other statically typed object | Resolve CLR members and emit LINQ operators. Integral `+`, `-` and `*` use checked arithmetic. Invalid typed combinations fail compilation or evaluation depending on the operator. |
-| `object`, a compatible `IReadOnlyDictionary<string, object?>` / `IDictionary<string, object?>`, or `IDictionary` | Evaluate through `CelValues`. Request `object?` for CEL values, including `CelError`. Request `bool` for a predicate: only CEL `true` passes. Errors, null, and other values do not match. |
+| CLR entity or other statically typed object | Resolve CLR members and macro variables to their declared types and emit typed LINQ operators. Integral `+`, `-` and `*` use checked arithmetic. CLR numeric promotion applies before the operation, including promotion of `int` and `uint` to `long`. |
+| `object`, a compatible `IReadOnlyDictionary<string, object?>` / `IDictionary<string, object?>`, or `IDictionary` | Evaluate through `CelValues`. A dictionary key can be present with a null value. |
+
+For a typed CLR property, `has(full_name)` tests whether `FullName` has a value, even inside a larger predicate. For dictionary selection, `has(student.full_name)` tests whether the key exists, even when its value is null.
+
+A dominating `true` for `||` or `false` for `&&` masks evaluation errors from the other operand. A dominating left operand skips the right operand. A null operand used as a boolean produces an error, so it cannot determine the result of `&&` or `||`. `exists` and `all` apply the same masking rules across elements. A null macro source is an error, not an empty collection.
+
+Request `object?` to observe undominated `CelError` values, including checked overflow, division by zero, invalid regular expressions, null map keys, and member selection on a null element. For a `bool` predicate, such an error is a non-match. Other typed result types can throw on evaluation.
+
+Homogeneous list literals retain their inferred CLR element type, including nested lists. Macros retain that type for compatible conditional branches and for a typed list paired with an empty literal. A conditional whose lists have no shared CLR element type yields a list of boxed elements. Iterating over `[amount]` retains the checked width of an `int` field, and iterating over a list of `decimal` values retains CLR decimal arithmetic.
+
+Request `List<T>` for a compatible typed result or specify boxed elements, including in nested shapes such as `List<List<object?>>`. A null result stays null. An `object` result can carry an inferred CLR list directly; value mode accepts that list in a dictionary input and retains byte strings as bytes.
+
+List membership uses structural CEL equality. Nested collections compare by content, and `NaN` does not match itself, even in a shared CLR collection. Integral CLR values match `decimal` elements when their values are exactly equal. Map equality matches distinct keys in both directions, using lossless numeric key comparisons across CLR integer widths. Equivalent keys in the same typed map literal produce an evaluation error.
 
 In value mode, nested string-keyed dictionaries can represent aliases. The following evaluates a scalar against a dictionary row:
 
@@ -52,7 +64,7 @@ var row = new Dictionary<string, object?> {
 var result = ExpressionCache.GetOrAddDelegate(expression)(row);
 ```
 
-The result is `20L`. Missing members stay distinguishable from explicit null; `has(o.amount)` tests presence without requiring a value result from that member.
+The result is `20L`. A missing dictionary member stays distinct from an explicitly present null.
 
 ## Value semantics
 
@@ -60,7 +72,7 @@ The result is `20L`. Missing members stay distinguishable from explicit null; `h
 - Value-mode integral pairs retain signed and unsigned precision. Mixed integer and double operands compare in the double domain after range checks. A large integer can therefore compare equal to a rounded double.
 - Map keys use lossless matching across numeric types. Keys `1` and `1.0` identify the same entry; `9007199254740993` and `9007199254740992.0` do not. The signed-integer lower endpoint `-9223372036854775808` and its double representation also remain distinct keys.
 - `int(double)` rejects the rounded `Int64` endpoints. `uint(double)` accepts zero and rejects negatives and values at or above `18446744073709551616.0`. A successful conversion truncates toward zero.
-- Value-mode `matches` uses .NET regex with a 100 ms timeout. Invalid patterns and timeouts produce `CelError`; typed local evaluation uses the regex call directly. Do not assume .NET pattern semantics match another CEL host.
+- `matches` uses .NET regex with a 100 ms timeout. Invalid patterns and timeouts enter the CEL error path for `object?` and `bool` results. Other typed result types can surface .NET regex exceptions. Pattern behavior can differ from other CEL hosts.
 
 ## Extension points
 
