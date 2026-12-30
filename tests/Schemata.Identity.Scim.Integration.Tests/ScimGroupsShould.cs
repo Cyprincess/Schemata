@@ -1,12 +1,15 @@
 using System;
 using System.Collections.Generic;
+using System.Data.Common;
 using System.Linq;
 using System.Net;
 using System.Net.Http;
 using System.Text;
 using System.Text.Json;
+using System.Threading;
 using System.Threading.Tasks;
 using Microsoft.AspNetCore.Identity;
+using Microsoft.EntityFrameworkCore.Diagnostics;
 using Microsoft.Extensions.DependencyInjection;
 using Schemata.Entity.Repository;
 using Schemata.Identity.Scim.Integration.Tests.Fixtures;
@@ -231,6 +234,88 @@ public sealed class ScimGroupsShould
     }
 
     [Fact]
+    public async Task Patch_Removes_A_Membership_In_The_Transaction_That_Read_It() {
+        using var factory = new WebAppFactory("MembershipTransaction");
+        using var client = CreateClient(factory);
+        var member = (await CreateUserAsync(client, "Transactional-Group-User")).GetProperty("id").GetString()!;
+        var group = await CreateGroupAsync(client, "Transactional Group", members: Member(member));
+        var id = group.GetProperty("id").GetString()!;
+        var probe = factory.Services.GetRequiredService<MembershipTransactionProbe>();
+        probe.Reads.Clear();
+
+        using var removed = await client.PatchAsync($"{Groups}/{id}", PatchContent(
+            new Dictionary<string, object?> { ["op"] = "remove", ["path"] = $"members[value eq \"{member}\"]" }));
+        Assert.Equal(HttpStatusCode.OK, removed.StatusCode);
+        Assert.Empty((await ReadJsonAsync(removed)).GetProperty("members").EnumerateArray());
+        var transaction = Assert.Single(probe.Deletes);
+        Assert.NotNull(transaction);
+        Assert.NotEmpty(probe.Reads);
+        Assert.All(probe.Reads, read => Assert.Same(transaction, read));
+    }
+
+    internal sealed class MembershipTransactionProbe : DbCommandInterceptor
+    {
+        public List<DbTransaction?> Reads { get; } = [];
+        public List<DbTransaction?> Deletes { get; } = [];
+
+        public override ValueTask<InterceptionResult<DbDataReader>> ReaderExecutingAsync(
+            DbCommand command, CommandEventData eventData, InterceptionResult<DbDataReader> result, CancellationToken ct = default
+        ) {
+            if (command.CommandText.Contains("DELETE FROM \"SchemataUserRole\"", StringComparison.Ordinal)) {
+                Deletes.Add(command.Transaction);
+            } else if (command.CommandText.StartsWith("SELECT", StringComparison.Ordinal)
+                && command.CommandText.Contains("FROM \"SchemataUserRole\"", StringComparison.Ordinal)) {
+                Reads.Add(command.Transaction);
+            }
+
+            return ValueTask.FromResult(result);
+        }
+    }
+
+    [Fact]
+    public async Task Label_Patch_And_Duplicate_Add_Preserve_Native_Members_And_No_Op_Version() {
+        using var factory = new WebAppFactory();
+        using var client = CreateClient(factory);
+        var managed = await CreateUserAsync(client, "Managed-Group-User");
+        var managedId = managed.GetProperty("id").GetString()!;
+        var created = await CreateGroupAsync(client, "Mixed Membership", members: Member(managedId));
+        var id = created.GetProperty("id").GetString()!;
+        var unmanaged = new SchemataUser { UserName = "unmanaged-group-user" };
+        using (var scope = factory.Services.CreateScope()) {
+            var users = scope.ServiceProvider.GetRequiredService<UserManager<SchemataUser>>();
+            Assert.True((await users.CreateAsync(unmanaged)).Succeeded);
+            Assert.True((await users.AddToRoleAsync(unmanaged, "Mixed Membership")).Succeeded);
+        }
+
+        using var renamed = await client.PatchAsync($"{Groups}/{id}", PatchContent(
+            Operation("replace", "displayName", "Renamed Mixed Membership")));
+        Assert.Equal(HttpStatusCode.OK, renamed.StatusCode);
+        var group = await ReadJsonAsync(renamed);
+        Assert.Equal("Renamed Mixed Membership", group.GetProperty("displayName").GetString());
+        Assert.Equal(managedId, Assert.Single(group.GetProperty("members").EnumerateArray()).GetProperty("value").GetString());
+
+        Guid revision;
+        using (var scope = factory.Services.CreateScope()) {
+            var role = await scope.ServiceProvider.GetRequiredService<IRepository<SchemataRole>>().FindAsync([Guid.Parse(id)]);
+            revision = Assert.IsType<SchemataRole>(role).Timestamp;
+        }
+
+        using var repeated = await client.PatchAsync($"{Groups}/{id}", PatchContent(Operation("add", "members", Member(managedId))));
+        Assert.Equal(HttpStatusCode.OK, repeated.StatusCode);
+        var replay = await ReadJsonAsync(repeated);
+        Assert.Equal(group.GetProperty("meta").GetProperty("lastModified").GetDateTimeOffset(),
+            replay.GetProperty("meta").GetProperty("lastModified").GetDateTimeOffset());
+        Assert.Equal(managedId, Assert.Single(replay.GetProperty("members").EnumerateArray()).GetProperty("value").GetString());
+
+        using var verification = factory.Services.CreateScope();
+        var services = verification.ServiceProvider;
+        var persisted = await services.GetRequiredService<IRepository<SchemataRole>>().FindAsync([Guid.Parse(id)]);
+        Assert.Equal(revision, Assert.IsType<SchemataRole>(persisted).Timestamp);
+        Assert.True(await services.GetRequiredService<UserManager<SchemataUser>>()
+            .IsInRoleAsync(unmanaged, "Renamed Mixed Membership"));
+    }
+
+    [Fact]
     public async Task Patch_Add_Remove_Replace_And_ValuePath_Preserve_Membership_Idempotence() {
         using var factory = new WebAppFactory();
         using var client = CreateClient(factory);
@@ -368,6 +453,32 @@ public sealed class ScimGroupsShould
         using var patch = await domainA.PatchAsync($"{Groups}/{victimId}",
             PatchContent(Operation("replace", "externalId", "taken-ext")));
         Assert.Equal(HttpStatusCode.Forbidden, patch.StatusCode);
+    }
+
+    [Theory]
+    [InlineData("StaleIdentityEfCore")]
+    [InlineData("StaleIdentityLinqToDb")]
+    public async Task A_Stale_Group_Patch_Is_Not_A_Uniqueness_Error_And_Preserves_Members_And_Binding(string environment) {
+        using var factory = new WebAppFactory(environment);
+        using var client = CreateClient(factory);
+        var first = await CreateUserAsync(client, "Concurrent-First");
+        var second = await CreateUserAsync(client, "Concurrent-Second");
+        var group = await CreateGroupAsync(client, "Original Group", "before-binding",
+            members: Member(first.GetProperty("id").GetString()!));
+        var id = group.GetProperty("id").GetString()!;
+        var before = await ReadGroupSnapshotAsync(factory, id);
+
+        using var response = await client.PatchAsync($"{Groups}/{id}", PatchContent(
+            Operation("replace", "displayName", "Stale Group"),
+            Operation("replace", "externalId", "stale-binding"),
+            Operation("add", "members", new[] { Member(second.GetProperty("id").GetString()!) })));
+        Assert.Equal(HttpStatusCode.Conflict, response.StatusCode);
+        AssertScimError(await ReadJsonAsync(response), "409");
+        Assert.Equal(before, await ReadGroupSnapshotAsync(factory, id));
+
+        using var verification = factory.Services.CreateScope();
+        var bindings = verification.ServiceProvider.GetRequiredService<IRepository<ScimProvisioningBinding>>();
+        Assert.Empty(await bindings.ListAsync(query => query.Where(binding => binding.ExternalId == "stale-binding")).ToListAsync());
     }
 
     [Fact]

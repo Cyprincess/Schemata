@@ -62,7 +62,6 @@ public sealed class SchemataIdentityFeature<TUser, TRole, TUserClaim, TRoleClaim
         IConfiguration      configuration,
         IWebHostEnvironment environment
     ) {
-        services.GetOrAddIdentityCapabilities(schemata);
         services.AddSchemataApplicationPart<
             SchemataIdentityFeature<TUser, TRole, TUserClaim, TRoleClaim, TUserLogin, TUserToken, TUserRole, TUserStore, TRoleStore>>();
         services.AddSchemataIdentity<TUser, TRole, TUserClaim, TRoleClaim, TUserLogin, TUserToken, TUserRole, TUserStore, TRoleStore>(

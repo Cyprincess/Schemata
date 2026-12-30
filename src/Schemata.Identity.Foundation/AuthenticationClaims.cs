@@ -9,7 +9,9 @@ namespace Schemata.Identity.Foundation;
 internal static class AuthenticationClaims
 {
     internal static void Stamp(ClaimsPrincipal principal, string? requested, bool multifactor, TimeProvider time, bool otp = false) {
-        var identity = (ClaimsIdentity)principal.Identity!;
+        if (principal.Identity is not ClaimsIdentity identity) {
+            throw new InvalidOperationException("Principal requires a ClaimsIdentity.");
+        }
         while (identity.FindFirst("amr") is { } method) identity.RemoveClaim(method);
         while (identity.FindFirst("acr") is { } context) identity.RemoveClaim(context);
         while (identity.FindFirst("auth_time") is { } timestamp) identity.RemoveClaim(timestamp);
@@ -37,7 +39,9 @@ internal static class AuthenticationClaims
     }
 
     internal static void Carry(ClaimsPrincipal source, ClaimsPrincipal target) {
-        var identity = (ClaimsIdentity)target.Identity!;
+        if (target.Identity is not ClaimsIdentity identity) {
+            throw new InvalidOperationException("Target principal requires a ClaimsIdentity.");
+        }
         foreach (var claim in source.Claims) {
             if (claim.Type is "amr" or "acr" or "auth_time") {
                 identity.AddClaim(new(claim.Type, claim.Value, claim.ValueType));

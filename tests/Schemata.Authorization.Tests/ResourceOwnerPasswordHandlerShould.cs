@@ -325,7 +325,7 @@ public class IdentityResourceOwnerPasswordValidatorShould
             new HttpContextAccessor { HttpContext = context }, claims.Object, options,
             NullLogger<SignInManager<SchemataUser>>.Instance, Mock.Of<IAuthenticationSchemeProvider>(),
             Mock.Of<IUserConfirmation<SchemataUser>>(),
-            new DisabledUserAliasResolver(), []);
+            Mock.Of<IUserAliasResolver>(), null);
         var validator = new IdentityResourceOwnerPasswordValidator<SchemataUser>(manager, sign, claims.Object);
 
         var principal = await validator.ValidateAsync(new(), "alice", Password, CancellationToken.None);

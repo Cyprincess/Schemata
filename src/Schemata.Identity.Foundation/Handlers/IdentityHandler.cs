@@ -28,19 +28,19 @@ public sealed class IdentityHandler<TUser>
     }
 
     /// <summary>Registers a user and builds the sign-in principal.</summary>
-    public Task<IdentityResult<ClaimsPrincipal>> RegisterAsync(
+    public Task<SignInDecision> RegisterAsync(
         RegisterRequest   request,
         ClaimsPrincipal   principal,
         CancellationToken ct = default
-    ) => _dispatcher.SendAsync<RegisterUserRequest<TUser>, IdentityResult<ClaimsPrincipal>>(
+    ) => _dispatcher.SendAsync<RegisterUserRequest<TUser>, SignInDecision>(
         new(request, principal), ct);
 
-    /// <summary>Authenticates a user and writes sign-in credentials.</summary>
-    public Task<IdentityResult<Unit>> LoginAsync(
+    /// <summary>Authenticates a user and returns the login decision for the caller host.</summary>
+    public Task<SignInDecision> LoginAsync(
         LoginRequest      request,
         ClaimsPrincipal   principal,
         CancellationToken ct = default
-    ) => _dispatcher.SendAsync<LoginUserRequest<TUser>, IdentityResult<Unit>>(
+    ) => _dispatcher.SendAsync<LoginUserRequest<TUser>, SignInDecision>(
         new(request, principal), ct);
 
     /// <summary>Refreshes a sign-in principal from an authentication ticket.</summary>

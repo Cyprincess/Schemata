@@ -35,18 +35,6 @@ public sealed class DisabledUserAliasResolver : IUserAliasResolver
 
 internal static class UserAliasSelectionRules
 {
-    internal static string CanonicalPhone(IPhoneNumberNormalizer phoneNumbers, string? phone) {
-        if (phone is null) {
-            throw Invalid("phone_number", "The phone_number field is required by the selected alias mode.");
-        }
-
-        try {
-            return phoneNumbers.NormalizePhoneNumber(phone);
-        } catch (System.FormatException) {
-            throw Invalid("phone_number", "The phone number must be a complete E.164 value with at most 15 digits.");
-        }
-    }
-
     internal static string Required(string? value, string field) {
         if (string.IsNullOrWhiteSpace(value)) {
             throw Invalid(field, $"The {field} field is required by the selected alias mode.");

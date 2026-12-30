@@ -8,7 +8,6 @@ using System.Threading.Tasks;
 using Microsoft.AspNetCore.Identity;
 using Microsoft.Extensions.DependencyInjection;
 using Schemata.Abstractions.Entities;
-using Schemata.Abstractions.Exceptions;
 using Schemata.Entity.Repository;
 using Schemata.Identity.Skeleton.Entities;
 
@@ -86,8 +85,9 @@ public class SchemataRoleStore<TRole, TRoleClaim, TUserRole> : IRoleClaimStore<T
         ThrowIfDisposed();
         ArgumentNullException.ThrowIfNull(role);
         ArgumentNullException.ThrowIfNull(transaction);
-        await _mutation.CreateAsync(role, transaction, ct);
-        return IdentityResult.Success;
+        return await _mutation.CreateAsync(role, transaction, ct) == MutationResult.Applied
+            ? IdentityResult.Success
+            : IdentityResult.Failed(ErrorDescriber.DefaultError());
     }
 
     public virtual async Task<IdentityResult> UpdateAsync(TRole role, CancellationToken ct = default) {
@@ -95,16 +95,7 @@ public class SchemataRoleStore<TRole, TRoleClaim, TUserRole> : IRoleClaimStore<T
         ThrowIfDisposed();
         ArgumentNullException.ThrowIfNull(role);
         await using var transaction = BeginProvisioning();
-        var result = await UpdateAsync(role, transaction, ct);
-        if (result.Succeeded) {
-            try {
-                await transaction.CommitAsync(ct);
-            } catch (AbortedException) {
-                return IdentityResult.Failed(ErrorDescriber.ConcurrencyFailure());
-            }
-        }
-
-        return result;
+        return await IdentityWrite.ExecuteAsync(transaction, () => UpdateAsync(role, transaction, ct), ErrorDescriber, ct);
     }
 
     public virtual async Task<IdentityResult> UpdateAsync(
@@ -116,13 +107,9 @@ public class SchemataRoleStore<TRole, TRoleClaim, TUserRole> : IRoleClaimStore<T
         ThrowIfDisposed();
         ArgumentNullException.ThrowIfNull(role);
         ArgumentNullException.ThrowIfNull(transaction);
-        try {
-            await _mutation.UpdateAsync(role, transaction, Operations.Update, ct);
-        } catch (AbortedException) {
-            return IdentityResult.Failed(ErrorDescriber.ConcurrencyFailure());
-        }
-
-        return IdentityResult.Success;
+        return await _mutation.UpdateAsync(role, transaction, Operations.Update, ct) == MutationResult.Applied
+            ? IdentityResult.Success
+            : IdentityResult.Failed(ErrorDescriber.DefaultError());
     }
 
     public virtual async Task<IdentityResult> DeleteAsync(TRole role, CancellationToken ct = default) {
@@ -130,16 +117,7 @@ public class SchemataRoleStore<TRole, TRoleClaim, TUserRole> : IRoleClaimStore<T
         ThrowIfDisposed();
         ArgumentNullException.ThrowIfNull(role);
         await using var transaction = BeginProvisioning();
-        var result = await DeleteAsync(role, transaction, ct);
-        if (result.Succeeded) {
-            try {
-                await transaction.CommitAsync(ct);
-            } catch (AbortedException) {
-                return IdentityResult.Failed(ErrorDescriber.ConcurrencyFailure());
-            }
-        }
-
-        return result;
+        return await IdentityWrite.ExecuteAsync(transaction, () => DeleteAsync(role, transaction, ct), ErrorDescriber, ct);
     }
 
     public virtual async Task<IdentityResult> DeleteAsync(
@@ -151,13 +129,9 @@ public class SchemataRoleStore<TRole, TRoleClaim, TUserRole> : IRoleClaimStore<T
         ThrowIfDisposed();
         ArgumentNullException.ThrowIfNull(role);
         ArgumentNullException.ThrowIfNull(transaction);
-        try {
-            await _mutation.DeleteAsync(role, transaction, Operations.Delete, ct);
-        } catch (AbortedException) {
-            return IdentityResult.Failed(ErrorDescriber.ConcurrencyFailure());
-        }
-
-        return IdentityResult.Success;
+        return await _mutation.DeleteAsync(role, transaction, Operations.Delete, ct) == MutationResult.Applied
+            ? IdentityResult.Success
+            : IdentityResult.Failed(ErrorDescriber.DefaultError());
     }
 
     public virtual Task<string> GetRoleIdAsync(TRole role, CancellationToken ct = default) {
@@ -221,8 +195,9 @@ public class SchemataRoleStore<TRole, TRoleClaim, TUserRole> : IRoleClaimStore<T
         }
 
         return await RoleClaimsRepository.ListAsync(q => q.Where(rc => rc.RoleId == role.CanonicalName
+                                                                    && rc.ClaimType != null
                                                                     && rc.ClaimValue != null), ct)
-                                         .Map(c => new Claim(c.ClaimType!, c.ClaimValue!), ct)
+                                         .Map(c => new Claim(c.ClaimType ?? string.Empty, c.ClaimValue ?? string.Empty), ct)
                                          .ToListAsync(ct);
     }
 
@@ -236,8 +211,9 @@ public class SchemataRoleStore<TRole, TRoleClaim, TUserRole> : IRoleClaimStore<T
             throw new ArgumentNullException(nameof(claim));
         }
 
+        var roleId = role.CanonicalName ?? throw new InvalidOperationException("Role requires a canonical name.");
         await RoleClaimsRepository.AddAsync(new() {
-                                                RoleId = role.CanonicalName!, ClaimType = claim.Type, ClaimValue = claim.Value,
+                                                RoleId = roleId, ClaimType = claim.Type, ClaimValue = claim.Value,
                                             }, ct);
         await RoleClaimsRepository.CommitAsync(ct);
     }

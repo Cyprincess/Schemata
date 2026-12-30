@@ -163,7 +163,14 @@ internal sealed partial class IdentityOperationHandler<TUser>
             throw SchemataResourceErrors.NotFound<TUser>(principal.FindFirstValue(IdentityClaims.Subject));
         }
 
-        var result = await _users.ChangePasswordAsync(found, request.OldPassword!, request.NewPassword!);
+        var oldPassword = request.OldPassword ?? throw new ValidationException([new() {
+            Field = nameof(request.OldPassword), Reason = SchemataResources.NOT_EMPTY,
+        }]);
+        var newPassword = request.NewPassword ?? throw new ValidationException([new() {
+            Field = nameof(request.NewPassword), Reason = SchemataResources.NOT_EMPTY,
+        }]);
+
+        var result = await _users.ChangePasswordAsync(found, oldPassword, newPassword);
         if (!result.Succeeded) {
             throw new ValidationException(result.Errors.Select(e => new ErrorFieldViolation {
                 Reason      = NormalizeIdentityCode(e.Code),

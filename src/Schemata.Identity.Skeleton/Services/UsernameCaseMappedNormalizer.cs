@@ -6,7 +6,7 @@ using Microsoft.AspNetCore.Identity;
 namespace Schemata.Identity.Skeleton.Services;
 
 /// <summary>Enforces RFC 8265 UsernameCaseMapped with the pinned Unicode 6.3 PRECIS tables.</summary>
-public sealed class UsernameCaseMappedNormalizer : ILookupNormalizer
+public sealed class UsernameCaseMappedNormalizer : ILookupNormalizer, IUserNameComparison
 {
     public string? NormalizeEmail(string? email) => email?.ToUpperInvariant();
 
@@ -60,7 +60,7 @@ public sealed class UsernameCaseMappedNormalizer : ILookupNormalizer
         return result.ToString();
     }
 
-    public static string PrepareComparison(string input) {
+    string IUserNameComparison.PrepareComparison(string input) {
         EnsureValidUtf16(input);
         return Prepare(Width(input));
     }

@@ -1,12 +1,10 @@
 using System;
-using System.Collections.Generic;
 using System.Security.Claims;
 using System.Threading;
 using System.Threading.Tasks;
 using Microsoft.AspNetCore.Authentication;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Identity;
-using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
 using Schemata.Abstractions;
@@ -24,17 +22,17 @@ using Schemata.Validation.Skeleton;
 
 namespace Schemata.Identity.Foundation;
 
-/// <summary>Runs platform credential verification before Schemata login policy and credential issuance.</summary>
+/// <summary>Runs platform credential verification before Schemata login policy and returns a <see cref="SignInDecision" /> for the originating host.</summary>
 /// <typeparam name="TUser">The identity user type.</typeparam>
 public class SchemataSignInManager<TUser> : SignInManager<TUser>
     where TUser : SchemataUser, new()
 {
-    private readonly SchemataUserManager<TUser>       _users;
-    private readonly IHttpContextAccessor             _accessor;
-    private readonly IAuthenticationSchemeProvider    _schemes;
-    private readonly IUserAliasResolver               _aliases;
-    private readonly IEnumerable<IHostSignInObserver> _observers;
-    private readonly TimeProvider                     _time;
+    private readonly SchemataUserManager<TUser> _users;
+    private readonly IHttpContextAccessor       _accessor;
+    private readonly IUserAliasResolver         _aliases;
+    private readonly TimeProvider               _time;
+
+    private readonly AsyncLocal<(bool Active, string? UserId)> _rememberedTwoFactor = new();
 
     /// <summary>Initializes a new instance of <see cref="SchemataSignInManager{TUser}" />.</summary>
     public SchemataSignInManager(
@@ -46,25 +44,42 @@ public class SchemataSignInManager<TUser> : SignInManager<TUser>
         IAuthenticationSchemeProvider      schemes,
         IUserConfirmation<TUser>           confirmation,
         IUserAliasResolver                 aliases,
-        IEnumerable<IHostSignInObserver>   observers,
         TimeProvider?                      time = null
     ) : base(users, accessor, claims, options, logger, schemes, confirmation) {
-        _users     = users;
-        _accessor  = accessor;
-        _schemes   = schemes;
-        _aliases   = aliases;
-        _observers = observers;
-        _time      = time ?? TimeProvider.System;
+        _users    = users;
+        _accessor = accessor;
+        _aliases  = aliases;
+        _time     = time ?? TimeProvider.System;
     }
 
-    /// <summary>Authenticates the supplied credentials and writes the selected sign-in response.</summary>
-    public async Task<IdentityResult<Unit>> LoginAsync(
+    /// <summary>
+    ///     Authenticates the supplied credentials and returns a <see cref="SignInDecision" />
+    ///     without writing browser cookies or bearer responses directly on the executing host.
+    /// </summary>
+    public async Task<SignInDecision> LoginAsync(
         LoginRequest      request,
         ClaimsPrincipal   principal,
         AdviceContext     context,
-        CancellationToken ct = default
+        CancellationToken ct                        = default,
+        string?           rememberedTwoFactorUserId = null
     ) {
         ct.ThrowIfCancellationRequested();
+        var previous = _rememberedTwoFactor.Value;
+        _rememberedTwoFactor.Value = (true, rememberedTwoFactorUserId);
+        try {
+            return await LoginCoreAsync(request, principal, context, ct, rememberedTwoFactorUserId);
+        } finally {
+            _rememberedTwoFactor.Value = previous;
+        }
+    }
+
+    private async Task<SignInDecision> LoginCoreAsync(
+        LoginRequest      request,
+        ClaimsPrincipal   principal,
+        AdviceContext     context,
+        CancellationToken ct,
+        string?           rememberedTwoFactorUserId
+    ) {
         var execution = new IdentityOperationExecution<IdentityResult<ClaimsPrincipal>> {
             Operation = IdentityOperation.Login,
             Principal = principal,
@@ -75,7 +90,7 @@ public class SchemataSignInManager<TUser> : SignInManager<TUser>
                          .RunAsync(context, request, execution, ct),
             static () => new PermissionDeniedException());
         if (handled is not null) {
-            return await CompleteAsync(handled, request, principal, ct);
+            return SignInDecision.From(handled, request.UseCookies == true);
         }
 
         await ValidationHelper.ValidateAsync(context, request, Operations.Authenticate, ct);
@@ -95,42 +110,65 @@ public class SchemataSignInManager<TUser> : SignInManager<TUser>
             throw new UnauthenticatedException();
         }
 
-        var (pending, multifactor, otp) = await VerifySecondFactorAsync(user, request);
-        if (pending) {
-            return IdentityResult<Unit>.Challenge();
+        var (pendingUserId, multifactor, otp, clearSecondFactor) =
+            await VerifySecondFactorAsync(user, request, rememberedTwoFactorUserId);
+        if (pendingUserId is not null) {
+            return new SignInDecision(IdentityStatus.Challenge, null, pendingUserId, false, false);
         }
 
-        // The login stage starts with no handled response: a request-stage write that continued
-        // must not stand in for this stage's result.
+        // Discard a response set by a request advisor that allowed the pipeline to continue.
         execution.ClearResponse();
+        IdentityResult<ClaimsPrincipal>? handledLogin;
+        try {
+            handledLogin = await HandledResponseRunner.RunAsync(
+                execution,
+                () => Advisor.For<IIdentityLoginAdvisor>().RunAsync(context, user, request, execution, ct),
+                static () => new PermissionDeniedException());
+        } catch (SchemataException ex) when (clearSecondFactor) {
+            throw new LoginCleanupException(ex);
+        }
 
-        var handledLogin = await HandledResponseRunner.RunAsync(
-            execution,
-            () => Advisor.For<IIdentityLoginAdvisor>().RunAsync(context, user, request, execution, ct),
-            static () => new PermissionDeniedException());
         if (handledLogin is not null) {
-            return await CompleteAsync(handledLogin, request, principal, ct);
+            return SignInDecision.From(handledLogin, request.UseCookies == true, clearSecondFactor);
         }
 
         var issued = await CreateUserPrincipalAsync(user);
         AuthenticationClaims.Stamp(issued, request.AcrValues, multifactor, _time, otp);
-        return await CompleteAsync(IdentityResult<ClaimsPrincipal>.Success(issued), request, principal, ct);
+        return new SignInDecision(IdentityStatus.Success, issued, null, clearSecondFactor, request.UseCookies == true);
     }
 
     /// <inheritdoc />
-    protected override async Task<SignInResult?> PreSignInCheck(TUser user) {
-        var result = await base.PreSignInCheck(user);
-        if (result is not null) {
-            return result;
+    public override async Task<bool> IsTwoFactorClientRememberedAsync(TUser user) {
+        var remembered = _rememberedTwoFactor.Value;
+        if (remembered.Active) {
+            return !string.IsNullOrEmpty(remembered.UserId)
+                && string.Equals(remembered.UserId, await UserManager.GetUserIdAsync(user), StringComparison.Ordinal);
         }
 
-        var ct = _accessor.HttpContext?.RequestAborted ?? CancellationToken.None;
-        return await _users.IsAdministrativelyActiveAsync(user, ct) ? null : SignInResult.NotAllowed;
+        return _accessor.HttpContext is not null && await base.IsTwoFactorClientRememberedAsync(user);
     }
 
-    private async Task<(bool Pending, bool Multifactor, bool Otp)> VerifySecondFactorAsync(TUser user, LoginRequest request) {
-        if (!await IsTwoFactorEnabledAsync(user) || await IsTwoFactorClientRememberedAsync(user)) {
-            return (false, false, false);
+    /// <inheritdoc />
+    public override async Task<bool> CanSignInAsync(TUser user) {
+        var ct = _accessor.HttpContext?.RequestAborted ?? CancellationToken.None;
+        return await _users.IsAdministrativelyActiveAsync(user, ct) && await base.CanSignInAsync(user);
+    }
+
+    private async Task<(string? PendingUserId, bool Multifactor, bool Otp, bool ClearSecondFactor)> VerifySecondFactorAsync(
+        TUser        user,
+        LoginRequest request,
+        string?      rememberedTwoFactorUserId
+    ) {
+        if (!_users.SupportsUserTwoFactor
+         || !await _users.GetTwoFactorEnabledAsync(user)
+         || (await _users.GetValidTwoFactorProvidersAsync(user)).Count == 0) {
+            return (null, false, false, false);
+        }
+
+        var userId = await _users.GetUserIdAsync(user);
+        if (!string.IsNullOrEmpty(rememberedTwoFactorUserId)
+         && string.Equals(rememberedTwoFactorUserId, userId, StringComparison.Ordinal)) {
+            return (null, false, false, false);
         }
 
         bool otp;
@@ -152,59 +190,13 @@ public class SchemataSignInManager<TUser> : SignInManager<TUser>
 
             otp = false;
         } else {
-            if (await _schemes.GetSchemeAsync(IdentityConstants.TwoFactorUserIdScheme) is not null) {
-                var userId  = await _users.GetUserIdAsync(user);
-                var pending = new ClaimsIdentity(IdentityConstants.TwoFactorUserIdScheme);
-                pending.AddClaim(new(ClaimTypes.Name, userId));
-                await Context.SignInAsync(IdentityConstants.TwoFactorUserIdScheme, new ClaimsPrincipal(pending));
-            }
-
-            return (true, false, false);
+            return (userId, false, false, false);
         }
 
         if (_users.SupportsUserLockout && await _users.ResetAccessFailedCountAsync(user) is { Succeeded: false }) {
             throw new UnauthenticatedException();
         }
 
-        if (await _schemes.GetSchemeAsync(IdentityConstants.ExternalScheme) is not null) {
-            await Context.SignOutAsync(IdentityConstants.ExternalScheme);
-        }
-
-        if (await _schemes.GetSchemeAsync(IdentityConstants.TwoFactorUserIdScheme) is not null) {
-            await Context.SignOutAsync(IdentityConstants.TwoFactorUserIdScheme);
-        }
-
-        return (false, true, otp);
-    }
-
-    private async Task<IdentityResult<Unit>> CompleteAsync(
-        IdentityResult<ClaimsPrincipal> result,
-        LoginRequest                    request,
-        ClaimsPrincipal                 incoming,
-        CancellationToken               ct
-    ) {
-        if (result.Status == IdentityStatus.Challenge) {
-            return IdentityResult<Unit>.Challenge();
-        }
-
-        var principal = result.Data ?? throw new InvalidOperationException("Successful login requires a principal.");
-        foreach (var observer in _observers) {
-            await observer.OnSigningInAsync(principal, incoming, ct);
-        }
-
-        var http = Context;
-        if (request.UseCookies == true) {
-            await http.SignInAsync(Schemes(http).ApplicationScheme, principal);
-        }
-
-        http.User = principal;
-        await http.SignInAsync(Schemes(http).BearerScheme, principal);
-        return IdentityResult<Unit>.Success(Unit.Value);
-    }
-
-    // The executing request scope decides the profile: a host scope reads the global Identity
-    // constants, a tenant scope reads the tenant options naming its UseCookie/bearer schemes.
-    private static SchemataIdentityOptions Schemes(HttpContext http) {
-        return http.RequestServices.GetRequiredService<IOptions<SchemataIdentityOptions>>().Value;
+        return (null, true, otp, true);
     }
 }

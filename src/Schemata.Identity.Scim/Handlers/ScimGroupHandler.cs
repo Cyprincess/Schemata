@@ -8,12 +8,10 @@ using System.Threading.Tasks;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Identity;
 using Microsoft.Extensions.Options;
-using Schemata.Abstractions.Exceptions;
 using Schemata.Entity.Repository;
 using Schemata.Identity.Scim.Services;
 using Schemata.Identity.Skeleton.Entities;
 using Schemata.Identity.Skeleton.Managers;
-using Schemata.Identity.Skeleton.Stores;
 using Schemata.Scim;
 using Schemata.Scim.Entities;
 using Schemata.Scim.Models;
@@ -27,7 +25,6 @@ namespace Schemata.Identity.Scim.Handlers;
 public sealed class ScimGroupHandler<TUser, TRole>(
     SchemataRoleManager<TRole> roles,
     SchemataUserManager<TUser> users,
-    IRoleStore<TRole> roleStore,
     IRepository<TRole> roleRepository,
     IRepository<TUser> userRepository,
     IScimBindingStore bindings,
@@ -58,33 +55,7 @@ public sealed class ScimGroupHandler<TUser, TRole>(
         ClaimsPrincipal principal,
         CancellationToken ct
     ) {
-        return GuardAsync(() => SearchCoreAsync(request, principal, ct));
-    }
-
-    public Task<ScimResource> CreateAsync(JsonObject body, ClaimsPrincipal principal, CancellationToken ct) {
-        return GuardAsync(() => CreateCoreAsync(body, principal, ct));
-    }
-
-    public Task<ScimResource?> ReplaceAsync(
-        string id,
-        JsonObject body,
-        ClaimsPrincipal principal,
-        CancellationToken ct
-    ) {
-        return GuardAsync(() => ReplaceCoreAsync(id, body, principal, ct));
-    }
-
-    public Task<ScimResource?> PatchAsync(
-        string id,
-        ScimPatchDocument patch,
-        ClaimsPrincipal principal,
-        CancellationToken ct
-    ) {
-        return GuardAsync(() => PatchCoreAsync(id, patch, principal, ct));
-    }
-
-    public Task<bool> DeleteAsync(string id, ClaimsPrincipal principal, CancellationToken ct) {
-        return GuardAsync(() => DeleteCoreAsync(id, principal, ct));
+        return ScimIdentityWrite.GuardAsync(() => SearchCoreAsync(request, principal, ct));
     }
 
     async Task<IReadOnlyDictionary<Guid, IReadOnlyList<ScimUserGroup>>> IScimUserGroupReader<TUser>.ListAsync(
@@ -194,58 +165,63 @@ public sealed class ScimGroupHandler<TUser, TRole>(
         };
     }
 
-    private async Task<ScimResource> CreateCoreAsync(
+    public async Task<ScimResource> CreateAsync(
         JsonObject body,
         ClaimsPrincipal principal,
         CancellationToken ct
     ) {
         var input = ScimGroupMapper.Read(body);
         var domain = await domains.GetDomainAsync(principal, ct);
-
-
-        var members = await ResolveMembersAsync(input.Members, domain, ct);
         var role = new TRole { DisplayName = input.DisplayName };
-        await using var transaction = BeginProvisioning();
-        await bindings.EnsureAvailableAsync(ResourceType.Name, domain, input.ExternalId, null, transaction, ct);
-        ThrowIfFailed(await roles.CreateAsync(role, transaction, ct));
-        await bindings.SyncAsync(ResourceType.Name, role.Uid, domain, input.ExternalId, null, transaction, ct);
-        await SynchronizeMembersAsync(role, members, [], transaction, ct);
-        await transaction.CommitAsync(ct);
-        return ScimGroupMapper.Map(role, input.ExternalId, members.Select(MapMember).ToList());
+        await using var transaction = roles.BeginProvisioning();
+        return await ScimIdentityWrite.ExecuteAsync(transaction, async () => {
+            await bindings.EnsureAvailableAsync(ResourceType.Name, domain, input.ExternalId, null, transaction, ct);
+            var members = await ResolveMembersAsync(input.Members, domain, transaction, ct);
+            ThrowIfFailed(await roles.CreateAsync(role, transaction, ct));
+            await bindings.SyncAsync(ResourceType.Name, role.Uid, domain, input.ExternalId, null, transaction, ct);
+            foreach (var member in members) {
+                await users.AddToRoleAsync(member, role, transaction, ct);
+            }
+
+            return ScimGroupMapper.Map(role, input.ExternalId, members.Select(MapMember).ToList());
+        }, ct);
     }
 
-    private async Task<ScimResource?> ReplaceCoreAsync(
+    public async Task<ScimResource?> ReplaceAsync(
         string id,
         JsonObject body,
         ClaimsPrincipal principal,
         CancellationToken ct
     ) {
-        var role = await FindEntityAsync(id, ct);
+        var domain = await domains.GetDomainAsync(principal, ct);
+        await using var transaction = roles.BeginProvisioning();
+        var role = await FindEntityAsync(id, ct, transaction);
         if (role is null) {
             return null;
         }
 
-        var input = ScimGroupMapper.Read(body);
-        var domain = await domains.GetDomainAsync(principal, ct);
-        await WritableBindingAsync(role, domain, null, ct);
-        return await UpdateAsync(role, input, domain, ct);
+        var binding = await WritableBindingAsync(role, domain, transaction, ct);
+        var current = await VisibleMembersAsync(role, domain, transaction, ct);
+        return await UpdateAsync(role, ScimGroupMapper.Read(body), binding, current, transaction, ct);
     }
 
-    private async Task<ScimResource?> PatchCoreAsync(
+    public async Task<ScimResource?> PatchAsync(
         string id,
         ScimPatchDocument patch,
         ClaimsPrincipal principal,
         CancellationToken ct
     ) {
-        var role = await FindEntityAsync(id, ct);
+        var domain = await domains.GetDomainAsync(principal, ct);
+        await using var transaction = roles.BeginProvisioning();
+        var role = await FindEntityAsync(id, ct, transaction);
         if (role is null) {
             return null;
         }
 
-        var domain = await domains.GetDomainAsync(principal, ct);
-        var binding = await WritableBindingAsync(role, domain, null, ct);
-        var current = await MapAsync(role, binding, domain, ct);
-        var json = ScimProjection.Apply(current, Schemas, null, null);
+        var binding = await WritableBindingAsync(role, domain, transaction, ct);
+        var current = await VisibleMembersAsync(role, domain, transaction, ct);
+        var mapped = ScimGroupMapper.Map(role, binding.ExternalId, current.Select(MapMember).ToList());
+        var json = ScimProjection.Apply(mapped, Schemas, null, null);
         var patched = ScimPatchProcessor.Apply(
             json,
             patch,
@@ -255,40 +231,54 @@ public sealed class ScimGroupHandler<TUser, TRole>(
             options.Value.MaxFilterDepth,
             options.Value.MaxFilterNodes);
         var input = ScimGroupMapper.Read(patched);
-        return await UpdateAsync(role, input, domain, ct);
+        return await UpdateAsync(role, input, binding, current, transaction, ct);
     }
 
     private async Task<ScimResource> UpdateAsync(
         TRole role,
         ScimGroupInput input,
-        string domain,
+        ScimProvisioningBinding binding,
+        IReadOnlyList<TUser> current,
+        IUnitOfWork transaction,
         CancellationToken ct
     ) {
-        var desired = await ResolveMembersAsync(input.Members, domain, ct);
-        var current = await MembersInRoleAsync(role, ct);
-        role.DisplayName = input.DisplayName;
-        await using var transaction = BeginProvisioning();
-        var binding = await WritableBindingAsync(role, domain, transaction, ct);
-        await bindings.EnsureAvailableAsync(ResourceType.Name, domain, input.ExternalId, role.Uid, transaction, ct);
-        ThrowIfFailed(await roles.UpdateAsync(role, transaction, ct));
-        await bindings.SyncAsync(ResourceType.Name, role.Uid, domain, input.ExternalId, binding, transaction, ct);
-        await SynchronizeMembersAsync(role, desired, current, transaction, ct);
-        await transaction.CommitAsync(ct);
-        return ScimGroupMapper.Map(role, input.ExternalId, desired.Select(MapMember).ToList());
+        var desiredIds = input.Members.ToHashSet();
+        if (role.DisplayName == input.DisplayName && binding.ExternalId == input.ExternalId
+            && current.Count == desiredIds.Count && current.All(user => desiredIds.Contains(user.Uid))) {
+            return ScimGroupMapper.Map(role, binding.ExternalId, current.Select(MapMember).ToList());
+        }
+
+        return await ScimIdentityWrite.ExecuteAsync(transaction, async () => {
+            var domain = binding.ProvisioningDomain;
+            var desired = await ResolveMembersAsync(input.Members, domain, transaction, ct);
+            await bindings.EnsureAvailableAsync(ResourceType.Name, domain, input.ExternalId, role.Uid, transaction, ct);
+            role.DisplayName = input.DisplayName;
+            ThrowIfFailed(await roles.UpdateAsync(role, transaction, ct));
+            await bindings.SyncAsync(ResourceType.Name, role.Uid, domain, input.ExternalId, binding, transaction, ct);
+            var currentIds = current.Select(user => user.Uid).ToHashSet();
+            foreach (var removed in current.Where(user => !desiredIds.Contains(user.Uid))) {
+                await users.RemoveFromRoleAsync(removed, role, transaction, ct);
+            }
+            foreach (var added in desired.Where(user => !currentIds.Contains(user.Uid))) {
+                await users.AddToRoleAsync(added, role, transaction, ct);
+            }
+
+            return ScimGroupMapper.Map(role, input.ExternalId, desired.Select(MapMember).ToList());
+        }, ct);
     }
 
-    private async Task<bool> DeleteCoreAsync(string id, ClaimsPrincipal principal, CancellationToken ct) {
-        var role = await FindEntityAsync(id, ct);
+    public async Task<bool> DeleteAsync(string id, ClaimsPrincipal principal, CancellationToken ct) {
+        var domain = await domains.GetDomainAsync(principal, ct);
+        await using var transaction = roles.BeginProvisioning();
+        var role = await FindEntityAsync(id, ct, transaction);
         if (role is null) {
             return false;
         }
 
-        var domain = await domains.GetDomainAsync(principal, ct);
-        await using var transaction = BeginProvisioning();
-        var binding = await WritableBindingAsync(role, domain, transaction, ct);
-        ThrowIfFailed(await roles.DeleteAsync(role, transaction, ct));
-        await bindings.RemoveAsync(binding, transaction, ct);
-        await transaction.CommitAsync(ct);
+        await ScimIdentityWrite.ExecuteAsync(transaction, async () => {
+            await WritableBindingAsync(role, domain, transaction, ct);
+            ThrowIfFailed(await roles.DeleteAsync(role, transaction, ct));
+        }, ct);
         return true;
     }
 
@@ -314,19 +304,24 @@ public sealed class ScimGroupHandler<TUser, TRole>(
         string domain,
         CancellationToken ct
     ) {
-        var entities = await MembersInRoleAsync(role, ct);
-        if (entities.Count == 0) {
-            return ScimGroupMapper.Map(role, binding.ExternalId, []);
+        var members = await VisibleMembersAsync(role, domain, null, ct);
+        return ScimGroupMapper.Map(role, binding.ExternalId, members.Select(MapMember).ToList());
+    }
+
+    private async Task<IReadOnlyList<TUser>> VisibleMembersAsync(
+        TRole role,
+        string domain,
+        IUnitOfWork? transaction,
+        CancellationToken ct
+    ) {
+        var members = await users.GetUsersInRoleAsync(role, transaction, ct);
+        if (members.Count == 0) {
+            return [];
         }
 
-        var memberUids = entities.Select(user => user.Uid).ToArray();
-        var memberBindings = await bindings.ListByEntityUidsAsync(ScimUserMapper.ResourceType.Name, domain, memberUids, ct);
-        var members = entities.OrderBy(user => user.Uid)
-                              .Where(user => memberBindings.ContainsKey(user.Uid))
-                              .Select(MapMember)
-                              .ToList();
-
-        return ScimGroupMapper.Map(role, binding.ExternalId, members);
+        var memberUids = members.Select(user => user.Uid).ToArray();
+        var memberBindings = await bindings.ListByEntityUidsAsync(ScimUserMapper.ResourceType.Name, domain, memberUids, ct, transaction);
+        return members.Where(user => memberBindings.ContainsKey(user.Uid)).OrderBy(user => user.Uid).ToList();
     }
 
     private ScimGroupMember MapMember(TUser user) {
@@ -335,23 +330,21 @@ public sealed class ScimGroupHandler<TUser, TRole>(
             ScimResults.ReferenceLocation(request, ScimUserMapper.ResourceType.Name, user.Uid.ToString()));
     }
 
-    private async Task<List<TUser>> MembersInRoleAsync(TRole role, CancellationToken ct) {
-        ct.ThrowIfCancellationRequested();
-        return (await users.GetUsersInRoleAsync(role.DisplayName ?? string.Empty)).ToList();
-    }
-
     private async Task<IReadOnlyList<TUser>> ResolveMembersAsync(
         IReadOnlyList<Guid> ids,
         string domain,
+        IUnitOfWork transaction,
         CancellationToken ct
     ) {
         if (ids.Count == 0) {
             return [];
         }
 
-        var entities = await userRepository.ListAsync(query => query.Where(user => ids.Contains(user.Uid)), ct).ToListAsync(ct);
+        userRepository.Join(transaction);
+        var entities = await userRepository.ListAsync(query => query.Where(user => ids.Contains(user.Uid)), ct, new(IgnoreCache: true))
+                                           .ToListAsync(ct);
         var byUid = entities.ToDictionary(user => user.Uid);
-        var memberBindings = await bindings.ListByEntityUidsAsync(ScimUserMapper.ResourceType.Name, domain, ids, ct);
+        var memberBindings = await bindings.ListByEntityUidsAsync(ScimUserMapper.ResourceType.Name, domain, ids, ct, transaction);
         var members = new List<TUser>(ids.Count);
         foreach (var id in ids) {
             if (!byUid.TryGetValue(id, out var user) || !memberBindings.ContainsKey(id)) {
@@ -365,33 +358,13 @@ public sealed class ScimGroupHandler<TUser, TRole>(
         return members;
     }
 
-    private async Task SynchronizeMembersAsync(
-        TRole role,
-        IReadOnlyList<TUser> desired,
-        IReadOnlyList<TUser> current,
-        IUnitOfWork transaction,
-        CancellationToken ct
-    ) {
-        var keep = desired.Select(user => user.Uid).ToHashSet();
-        foreach (var user in current.Where(user => !keep.Contains(user.Uid))) {
-            await users.RemoveFromRoleAsync(user, role, transaction, ct);
-        }
-
-        var present = current.Select(user => user.Uid).ToHashSet();
-        foreach (var user in desired.Where(user => !present.Contains(user.Uid))) {
-            await users.AddToRoleAsync(user, role, transaction, ct);
-        }
-    }
-
     private async Task<ScimProvisioningBinding> WritableBindingAsync(
         TRole role,
         string domain,
-        IUnitOfWork? transaction,
+        IUnitOfWork transaction,
         CancellationToken ct
     ) {
-        var entityBindings = transaction is null
-            ? await bindings.ListByEntityUidAsync(ResourceType.Name, role.Uid, ct)
-            : await bindings.ListByEntityUidAsync(ResourceType.Name, role.Uid, transaction, ct);
+        var entityBindings = await bindings.ListByEntityUidAsync(ResourceType.Name, role.Uid, transaction, ct);
         if (entityBindings.Any(binding => !string.Equals(binding.ProvisioningDomain, domain, StringComparison.Ordinal))) {
             throw new ScimProtocolException(403, null, "The group is provisioned in another domain.");
         }
@@ -401,26 +374,17 @@ public sealed class ScimGroupHandler<TUser, TRole>(
     }
 
 
-    private IUnitOfWork BeginProvisioning() {
-        if (roleStore is not IRoleProvisioningStore<TRole> provisioning) {
-            throw new NotSupportedException("The role store does not support transactional provisioning.");
+    private async Task<TRole?> FindEntityAsync(string id, CancellationToken ct, IUnitOfWork? transaction = null) {
+        if (!Guid.TryParse(id, out var uid)) {
+            return null;
         }
 
-        return provisioning.BeginProvisioning();
-    }
-
-    private async Task<TRole?> FindEntityAsync(string id, CancellationToken ct) {
-        return Guid.TryParse(id, out var uid) ? await roles.FindByIdAsync(uid.ToString()) : null;
-    }
-
-    private static async Task<T> GuardAsync<T>(Func<Task<T>> operation) {
-        try {
-            return await operation();
-        } catch (Exception error) when (error is AlreadyExistsException or AbortedException) {
-            throw new ScimProtocolException(409, ScimConstants.Uniqueness, "The group conflicts with an existing resource.");
-        } catch (FormatException error) {
-            throw new ScimProtocolException(400, ScimConstants.InvalidValue, error.Message);
+        if (transaction is not null) {
+            roleRepository.Join(transaction);
         }
+
+        return await roleRepository.SingleOrDefaultAsync(query => query.Where(role => role.Uid == uid), ct,
+            new(IgnoreCache: transaction is not null));
     }
 
     private static void ThrowIfFailed(IdentityResult result) {

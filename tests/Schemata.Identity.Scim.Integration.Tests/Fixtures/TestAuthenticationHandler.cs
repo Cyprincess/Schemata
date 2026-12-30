@@ -29,4 +29,9 @@ internal sealed class TestAuthenticationHandler(
 
         return Task.FromResult(AuthenticateResult.Success(new(principal, SchemeName)));
     }
+
+    protected override Task HandleChallengeAsync(AuthenticationProperties properties) {
+        Response.Headers.WWWAuthenticate = "Bearer realm=\"scim-test\"";
+        return base.HandleChallengeAsync(properties);
+    }
 }

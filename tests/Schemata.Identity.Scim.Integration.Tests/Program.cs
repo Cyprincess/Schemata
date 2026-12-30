@@ -5,6 +5,7 @@ using LinqToDB.Mapping;
 using Microsoft.AspNetCore.Authentication;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Hosting;
+using Microsoft.AspNetCore.Identity;
 using Microsoft.Data.Sqlite;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Infrastructure;
@@ -56,12 +57,34 @@ builder.UseSchemata(schema => {
     if (privilegeDenied) {
         schema.Services.TryAddScoped<IScimProvisioningAuthorizer, PrivilegeDeniedProvisioningAuthorizer>();
     }
+    if (environment == "CustomNormalizer") {
+        schema.Services.Replace(ServiceDescriptor.Scoped<ILookupNormalizer, CasePreservingNormalizer>());
+    }
+    if (environment == "FragmentNormalizer") {
+        schema.Services.Replace(ServiceDescriptor.Scoped<ILookupNormalizer, WordSeparatingNormalizer>());
+    }
+    if (environment == "ProviderEfCoreVeto") {
+        schema.Services.AddSingleton<MutationVeto>();
+        schema.Services.TryAddEnumerable(ServiceDescriptor.Scoped<IRepositoryAddAdvisor<CustomUser>, VetoIdentityMutation<CustomUser>>());
+        schema.Services.TryAddEnumerable(ServiceDescriptor.Scoped<IRepositoryUpdateAdvisor<CustomUser>, VetoIdentityMutation<CustomUser>>());
+        schema.Services.TryAddEnumerable(ServiceDescriptor.Scoped<IRepositoryRemoveAdvisor<CustomUser>, VetoIdentityMutation<CustomUser>>());
+        schema.Services.TryAddEnumerable(ServiceDescriptor.Scoped<IRepositoryAddAdvisor<ProviderRole>, VetoIdentityMutation<ProviderRole>>());
+        schema.Services.TryAddEnumerable(ServiceDescriptor.Scoped<IRepositoryUpdateAdvisor<ProviderRole>, VetoIdentityMutation<ProviderRole>>());
+        schema.Services.TryAddEnumerable(ServiceDescriptor.Scoped<IRepositoryRemoveAdvisor<ProviderRole>, VetoIdentityMutation<ProviderRole>>());
+    }
     if (bindingFailure) {
         schema.Services.TryAddEnumerable(ServiceDescriptor.Scoped<IRepositoryAddAdvisor<ScimProvisioningBinding>, FailingBindingAdvisor>());
         schema.Services.TryAddEnumerable(ServiceDescriptor.Scoped<IRepositoryUpdateAdvisor<ScimProvisioningBinding>, FailingBindingAdvisor>());
     }
     if (membershipFailure) {
         schema.Services.TryAddEnumerable(ServiceDescriptor.Scoped<IRepositoryAddAdvisor<SchemataUserRole>, FailingSecondMembershipAdvisor>());
+    }
+    if (environment.StartsWith("StaleIdentity", StringComparison.Ordinal)) {
+        schema.Services.TryAddEnumerable(ServiceDescriptor.Scoped<IRepositoryUpdateAdvisor<SchemataUser>, StaleIdentityUpdate<SchemataUser>>());
+        schema.Services.TryAddEnumerable(ServiceDescriptor.Scoped<IRepositoryUpdateAdvisor<SchemataRole>, StaleIdentityUpdate<SchemataRole>>());
+    }
+    if (environment == "PostCommitAbort") {
+        schema.Services.TryAddEnumerable(ServiceDescriptor.Scoped<IResourceMutationCommittedAdvisor<SchemataUser>, AbortAfterUserUpdate>());
     }
     if (missingCapability) {
         schema.Services.Replace(ServiceDescriptor.Scoped(_ => Mock.Of<Microsoft.AspNetCore.Identity.IUserStore<SchemataUser>>()));
@@ -77,7 +100,11 @@ builder.UseSchemata(schema => {
         var options = linqOptions;
         schema.Services.AddSingleton<Func<IdentityScimConnection>>(_ => () => new(options));
         schema.Services.AddRepository<ScimProvisioningBinding, LinqToDbRepository<IdentityScimConnection, ScimProvisioningBinding>>();
-        schema.Services.AddRepository<SchemataUser, LinqToDbRepository<IdentityScimConnection, SchemataUser>>();
+        if (providerEvidence) {
+            schema.Services.AddRepository<CustomUser, LinqToDbRepository<IdentityScimConnection, CustomUser>>();
+        } else {
+            schema.Services.AddRepository<SchemataUser, LinqToDbRepository<IdentityScimConnection, SchemataUser>>();
+        }
         schema.Services.AddRepository<SchemataUserClaim, LinqToDbRepository<IdentityScimConnection, SchemataUserClaim>>();
         schema.Services.AddRepository<SchemataUserRole, LinqToDbRepository<IdentityScimConnection, SchemataUserRole>>();
         schema.Services.AddRepository<SchemataUserLogin, LinqToDbRepository<IdentityScimConnection, SchemataUserLogin>>();
@@ -85,7 +112,7 @@ builder.UseSchemata(schema => {
         schema.Services.AddRepository<SchemataRoleClaim, LinqToDbRepository<IdentityScimConnection, SchemataRoleClaim>>();
         if (providerEvidence) {
             schema.Services.AddRepository<ProviderRole, LinqToDbRepository<IdentityScimConnection, ProviderRole>>();
-            schema.UseIdentity<SchemataUser, ProviderRole>().UseScim(configureScim);
+            schema.UseIdentity<CustomUser, ProviderRole>().UseScim(configureScim);
         } else if (customRole) {
             schema.Services.AddRepository<CustomRole, LinqToDbRepository<IdentityScimConnection, CustomRole>>();
             schema.UseIdentity<SchemataUser, CustomRole>().UseScim(configureScim);
@@ -96,14 +123,14 @@ builder.UseSchemata(schema => {
     } else if (providerEvidence) {
         schema.Services.AddRepository<ScimProvisioningBinding, EfCoreRepository<ProviderIdentityDbContext, ScimProvisioningBinding>>();
         schema.Services.AddDbContextFactory<ProviderIdentityDbContext>(options => options.UseSqlite(connectionString).ReplaceService<IModelCustomizer, SchemataModelCustomizer>());
-        schema.Services.AddRepository<SchemataUser, EfCoreRepository<ProviderIdentityDbContext, SchemataUser>>();
+        schema.Services.AddRepository<CustomUser, EfCoreRepository<ProviderIdentityDbContext, CustomUser>>();
         schema.Services.AddRepository<ProviderRole, EfCoreRepository<ProviderIdentityDbContext, ProviderRole>>();
         schema.Services.AddRepository<SchemataUserClaim, EfCoreRepository<ProviderIdentityDbContext, SchemataUserClaim>>();
         schema.Services.AddRepository<SchemataUserRole, EfCoreRepository<ProviderIdentityDbContext, SchemataUserRole>>();
         schema.Services.AddRepository<SchemataUserLogin, EfCoreRepository<ProviderIdentityDbContext, SchemataUserLogin>>();
         schema.Services.AddRepository<SchemataUserToken, EfCoreRepository<ProviderIdentityDbContext, SchemataUserToken>>();
         schema.Services.AddRepository<SchemataRoleClaim, EfCoreRepository<ProviderIdentityDbContext, SchemataRoleClaim>>();
-        schema.UseIdentity<SchemataUser, ProviderRole>().UseScim(configureScim);
+        schema.UseIdentity<CustomUser, ProviderRole>().UseScim(configureScim);
     } else if (customRole) {
         schema.Services.AddRepository<ScimProvisioningBinding, EfCoreRepository<CustomRoleDbContext, ScimProvisioningBinding>>();
         schema.Services.AddDbContextFactory<CustomRoleDbContext>(options => options.UseSqlite(connectionString).ReplaceService<IModelCustomizer, SchemataModelCustomizer>());
@@ -117,7 +144,16 @@ builder.UseSchemata(schema => {
         schema.UseIdentity<SchemataUser, CustomRole>().UseScim(configureScim);
     } else {
         schema.Services.AddRepository<ScimProvisioningBinding, EfCoreRepository<IdentityDbContext, ScimProvisioningBinding>>();
-        schema.Services.AddDbContextFactory<IdentityDbContext>(options => options.UseSqlite(connectionString).ReplaceService<IModelCustomizer, SchemataModelCustomizer>());
+        if (environment == "MembershipTransaction") {
+            schema.Services.AddSingleton<ScimGroupsShould.MembershipTransactionProbe>();
+        }
+
+        schema.Services.AddDbContextFactory<IdentityDbContext>((services, options) => {
+            options.UseSqlite(connectionString).ReplaceService<IModelCustomizer, SchemataModelCustomizer>();
+            if (services.GetService<ScimGroupsShould.MembershipTransactionProbe>() is { } probe) {
+                options.AddInterceptors(probe);
+            }
+        });
         schema.Services.AddRepository<SchemataUser, EfCoreRepository<IdentityDbContext, SchemataUser>>();
         schema.Services.AddRepository<SchemataRole, EfCoreRepository<IdentityDbContext, SchemataRole>>();
         schema.Services.AddRepository<SchemataUserClaim, EfCoreRepository<IdentityDbContext, SchemataUserClaim>>();
@@ -144,7 +180,8 @@ using (var scope = app.Services.CreateScope()) {
     if (linqOptions is not null) {
         using var db = new IdentityScimConnection(linqOptions);
         db.CreateTable<ScimProvisioningBinding>();
-        db.CreateTable<SchemataUser>();
+        if (providerEvidence) db.CreateTable<CustomUser>();
+        else db.CreateTable<SchemataUser>();
         if (providerEvidence) db.CreateTable<ProviderRole>("ProviderRoles");
         else if (customRole) db.CreateTable<CustomRole>("CustomRoles");
         else db.CreateTable<SchemataRole>();
@@ -180,6 +217,14 @@ namespace Schemata.Identity.Scim.Integration.Tests
 
     public sealed class IdentityScimConnection(DataOptions options) : DataConnection(options);
 
+    [System.ComponentModel.DataAnnotations.Schema.Table("ProviderUsers")]
+    [Schemata.Abstractions.Entities.CanonicalName("users/{user}")]
+    [Schemata.Abstractions.Entities.PrimaryKey(nameof(Uid))]
+    public sealed class CustomUser : SchemataUser
+    {
+        public string? DirectoryLabel { get; set; }
+    }
+
     [System.ComponentModel.DataAnnotations.Schema.Table("ProviderRoles")]
     [Schemata.Abstractions.Entities.CanonicalName("roles/{role}")]
     [Schemata.Abstractions.Entities.PrimaryKey(nameof(Uid))]
@@ -187,7 +232,7 @@ namespace Schemata.Identity.Scim.Integration.Tests
 
     public sealed class ProviderIdentityDbContext(DbContextOptions<ProviderIdentityDbContext> options) : DbContext(options)
     {
-        public DbSet<SchemataUser> Users { get; set; } = null!;
+        public DbSet<CustomUser> Users { get; set; } = null!;
         public DbSet<ProviderRole> Roles { get; set; } = null!;
         public DbSet<SchemataUserClaim> UserClaims { get; set; } = null!;
         public DbSet<SchemataUserRole> UserRoles { get; set; } = null!;

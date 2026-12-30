@@ -58,20 +58,23 @@ public sealed class ScimFilterShould
     }
 
     [Theory]
-    [InlineData("")]
-    [InlineData("userName")]
-    [InlineData("userName regex \"alice\"")]
-    [InlineData("userName eq")]
-    [InlineData("userName eq\"alice\"")]
-    [InlineData("(userName eq \"alice\"")]
-    [InlineData("unknown eq \"value\"")]
-    [InlineData("active gt false")]
-    public void Malformed_Or_Unsupported_Filters_Return_Invalid_Filter(string expression) {
+    [InlineData("", null)]
+    [InlineData("userName", null)]
+    [InlineData("userName regex \"alice\"", "alice")]
+    [InlineData("userName eq", null)]
+    [InlineData("userName eq\"alice\"", "alice")]
+    [InlineData("(userName eq \"alice\"", "alice")]
+    [InlineData("unknown eq \"value\"", "\"value\"")]
+    [InlineData("active gt false", null)]
+    [InlineData("emails.value regex \"alice@work.example\"", "alice@work.example")]
+    public void Malformed_Or_Unsupported_Filters_Return_Invalid_Filter(string expression, string? literal) {
         var error = Assert.Throws<ScimProtocolException>(() => ScimFilterParser.Parse(expression, ScimSchemaRegistry.CoreUser));
 
         Assert.Equal(400, error.Status);
         Assert.Equal(ScimConstants.InvalidFilter, error.ScimType);
-        Assert.DoesNotContain("alice@work.example", error.Detail, StringComparison.Ordinal);
+        if (literal is not null) {
+            Assert.DoesNotContain(literal, error.Detail, StringComparison.Ordinal);
+        }
     }
 
     [Fact]
@@ -100,6 +103,21 @@ public sealed class ScimFilterShould
         Assert.False(projected.ContainsKey("userName"));
         Assert.False(projected.ContainsKey("password"));
         Assert.False(projected.ContainsKey("meta"));
+    }
+
+    [Fact]
+    public void Projection_Combines_Sibling_Selections_In_Each_Array_Element() {
+        var projected = ScimProjection.Apply(Resource, [ScimSchemaRegistry.CoreUser], ["emails.type", "EMAILS.value"], null);
+        Assert.Collection(projected["emails"]!.AsArray(),
+            work => {
+                Assert.Equal("alice@work.example", work?["value"]?.GetValue<string>());
+                Assert.Equal("work", work?["type"]?.GetValue<string>());
+                Assert.False(work!.AsObject().ContainsKey("primary"));
+            },
+            home => {
+                Assert.Equal("alice@home.example", home?["value"]?.GetValue<string>());
+                Assert.Equal("home", home?["type"]?.GetValue<string>());
+            });
     }
 
     [Fact]
@@ -135,9 +153,11 @@ public sealed class ScimFilterShould
             uri.ToUpperInvariant() + ":department eq \"engineering\"", [ScimSchemaRegistry.CoreUser, extension]));
     }
 
-    [Fact]
-    public void Parse_Rejects_Flat_And_Or_Chains_Exceeding_MaxFilterNodes() {
-        var expression = string.Join(" or ", Enumerable.Range(0, 40).Select(index => $"userName eq \"user-{index}\""));
+    [Theory]
+    [InlineData(" and ")]
+    [InlineData(" or ")]
+    public void Parse_Rejects_Flat_Chains_Exceeding_MaxFilterNodes(string separator) {
+        var expression = string.Join(separator, Enumerable.Range(0, 40).Select(index => $"userName eq \"user-{index}\""));
 
         var error = Assert.Throws<ScimProtocolException>(() => ScimFilterParser.Parse(
             expression, 8 * 1024, 32, 20, [ScimSchemaRegistry.CoreUser]));
@@ -148,10 +168,12 @@ public sealed class ScimFilterShould
 
     [Fact]
     public void ParsePatchPath_Rejects_Path_Exceeding_MaxFilterLength() {
-        var path = new string('a', 65);
+        const string path = ScimConstants.UserSchema + ":userName";
+        var parsed = ScimFilterParser.ParsePatchPath(path, path.Length, 32, 256, [ScimSchemaRegistry.CoreUser]);
+        Assert.Equal("userName", parsed.Path.Name);
 
         var error = Assert.Throws<ScimProtocolException>(() => ScimFilterParser.ParsePatchPath(
-            path, 64, 32, 256, [ScimSchemaRegistry.CoreUser]));
+            path, path.Length - 1, 32, 256, [ScimSchemaRegistry.CoreUser]));
 
         Assert.Equal(400, error.Status);
         Assert.Equal(ScimConstants.InvalidPath, error.ScimType);

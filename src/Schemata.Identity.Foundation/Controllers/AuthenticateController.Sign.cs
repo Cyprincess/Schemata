@@ -1,11 +1,14 @@
 using System;
+using System.Runtime.ExceptionServices;
 using System.Security.Claims;
 using System.Threading;
 using System.Threading.Tasks;
 using Microsoft.AspNetCore.Authentication;
 using Microsoft.AspNetCore.Authorization;
+using Microsoft.AspNetCore.Http;
+using Microsoft.AspNetCore.Identity;
 using Microsoft.AspNetCore.Mvc;
-using Schemata.Abstractions;
+using Microsoft.Extensions.DependencyInjection;
 using Schemata.Abstractions.Exceptions;
 using Schemata.Identity.Foundation.Commands;
 using Schemata.Identity.Skeleton;
@@ -20,25 +23,62 @@ public sealed partial class AuthenticateController<TUser>
     /// <summary>Registers a user and signs in the created account.</summary>
     [HttpPost(nameof(Register))]
     public async Task<IActionResult> Register([FromBody] RegisterRequest request, CancellationToken ct) {
-        var result = await dispatcher.SendAsync<RegisterUserRequest<TUser>, IdentityResult<ClaimsPrincipal>>(
+        var result = await dispatcher.SendAsync<RegisterUserRequest<TUser>, SignInDecision>(
             new(request, HttpContext.User), ct);
-        return result.Status switch {
-            IdentityStatus.Success   => await BearerSignInAsync(result.Data!, request.UseCookies == true),
-            IdentityStatus.Challenge => Challenge(),
-            var _                    => throw new NoContentException(),
+        return result switch {
+            { Status: IdentityStatus.Success, Principal: { } issued } => await BearerSignInAsync(issued, result.UseCookies),
+            { Status: IdentityStatus.Challenge } => Challenge(),
+            _ => throw new NoContentException(),
         };
     }
 
-    /// <summary>Authenticates a user and issues sign-in credentials.</summary>
+    /// <summary>Authenticates a user and issues sign-in credentials on the originating HTTP host.</summary>
     [HttpPost(nameof(Login))]
     public async Task<IActionResult> Login([FromBody] LoginRequest request, CancellationToken ct) {
-        var result = await dispatcher.SendAsync<LoginUserRequest<TUser>, IdentityResult<Unit>>(
-            new(request, HttpContext.User), ct);
-        return result.Status switch {
-            IdentityStatus.Success   => new EmptyResult(),
-            IdentityStatus.Challenge => Challenge(),
-            var _                    => throw new NoContentException(),
-        };
+        var schemeProvider = schemes ?? HttpContext.RequestServices?.GetService<IAuthenticationSchemeProvider>();
+        string? rememberedUserId = null;
+        if (schemeProvider is not null
+         && await schemeProvider.GetSchemeAsync(IdentityConstants.TwoFactorRememberMeScheme) is not null) {
+            var remembered = await HttpContext.AuthenticateAsync(IdentityConstants.TwoFactorRememberMeScheme);
+            if (remembered.Succeeded) {
+                rememberedUserId = remembered.Principal?.FindFirstValue(ClaimTypes.Name);
+            }
+        }
+
+        SignInDecision decision;
+        try {
+            decision = await dispatcher.SendAsync<LoginUserRequest<TUser>, SignInDecision>(
+                new(request, HttpContext.User, rememberedUserId), ct);
+        } catch (LoginCleanupException ex) {
+            if (schemeProvider is not null) {
+                var http = HttpContext;
+                http.Response.OnStarting(() => ClearSecondFactorSchemesAsync(http, schemeProvider));
+            }
+            ExceptionDispatchInfo.Throw(ex.Error);
+            throw;
+        }
+
+        if (decision.ClearSecondFactor && schemeProvider is not null) {
+            await ClearSecondFactorSchemesAsync(HttpContext, schemeProvider);
+        }
+
+        if (decision.PendingUserId is { } userId
+         && schemeProvider is not null
+         && await schemeProvider.GetSchemeAsync(IdentityConstants.TwoFactorUserIdScheme) is not null) {
+            var pending = new ClaimsIdentity(IdentityConstants.TwoFactorUserIdScheme);
+            pending.AddClaim(new Claim(ClaimTypes.Name, userId));
+            await HttpContext.SignInAsync(IdentityConstants.TwoFactorUserIdScheme, new ClaimsPrincipal(pending));
+        }
+
+        if (decision.Status == IdentityStatus.Challenge) {
+            return Challenge();
+        }
+
+        if (decision is not { Status: IdentityStatus.Success, Principal: { } issued }) {
+            throw new NoContentException();
+        }
+
+        return await BearerSignInAsync(issued, decision.UseCookies, updateUser: true);
     }
 
     /// <summary>Refreshes bearer credentials from a refresh token.</summary>
@@ -53,7 +93,7 @@ public sealed partial class AuthenticateController<TUser>
         var result = await dispatcher.SendAsync<RefreshUserRequest<TUser>, IdentityResult<ClaimsPrincipal>>(
             new(ticket, HttpContext.User), ct);
         return result.Status switch {
-            IdentityStatus.Success   => await BearerSignInAsync(result.Data!, renewal: true),
+            IdentityStatus.Success when result.Data is { } signed => await BearerSignInAsync(signed, renewal: true),
             IdentityStatus.Challenge => Challenge(),
             var _                    => throw new NoContentException(),
         };
@@ -92,7 +132,22 @@ public sealed partial class AuthenticateController<TUser>
         throw new NoContentException();
     }
 
-    private async Task<IActionResult> BearerSignInAsync(ClaimsPrincipal principal, bool useCookies = false, bool renewal = false) {
+    private static async Task ClearSecondFactorSchemesAsync(HttpContext http, IAuthenticationSchemeProvider schemes) {
+        if (await schemes.GetSchemeAsync(IdentityConstants.ExternalScheme) is not null) {
+            await http.SignOutAsync(IdentityConstants.ExternalScheme);
+        }
+
+        if (await schemes.GetSchemeAsync(IdentityConstants.TwoFactorUserIdScheme) is not null) {
+            await http.SignOutAsync(IdentityConstants.TwoFactorUserIdScheme);
+        }
+    }
+
+    private async Task<IActionResult> BearerSignInAsync(
+        ClaimsPrincipal principal,
+        bool            useCookies = false,
+        bool            renewal    = false,
+        bool            updateUser = false
+    ) {
         // Host authentication completes here for fresh sign-ins: observers may bind session
         // identity to the ticket before either transport serializes it. A renewal replays an
         // already-issued ticket whose session lineage is preserved by the refresh rebuild, so
@@ -105,6 +160,10 @@ public sealed partial class AuthenticateController<TUser>
 
         if (useCookies) {
             await HttpContext.SignInAsync(identity.Value.ApplicationScheme, principal);
+        }
+
+        if (updateUser) {
+            HttpContext.User = principal;
         }
 
         return SignIn(principal, identity.Value.BearerScheme);

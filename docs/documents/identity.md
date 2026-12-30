@@ -27,9 +27,11 @@ Register a repository for every selected entity type. The feature registers the 
 
 ## HTTP account operations
 
-The default controller and handlers use JSON for request and response bodies. Enable the host's authorization middleware with `schema.UseAuthentication(...)` when exposing protected account routes. The table's **Caller** column identifies actions carrying `[Authorize]`; host-wide fallback policies can impose additional checks. The MVC convention names the enabled capabilities explicitly: registering a handler separately does not expose an optional action.
+The default controller and handlers use JSON for request and response bodies. `UseIdentity()` activates authentication and authorization. Authentication establishes the caller's principal; authorization enforces the actions marked `[Authorize]` in the **Caller** column and any applicable host policy. Use `schema.UseAuthentication(...)` to configure the host's schemes or policy.
 
-| Method and path | Capability | Caller | Behavior |
+MVC includes an optional action when its request handler is registered for the selected User type. The **Default registration** column lists the capability methods that install those handlers. An application can also register its own handler for the same closed request and response types.
+
+| Method and path | Default registration | Caller | Behavior |
 | --- | --- | --- | --- |
 | `POST /Authenticate/Login` | Base | No action-level requirement | Verifies the selected login key and credentials and issues bearer tokens on success. |
 | `POST /Authenticate/Refresh` | Base | No action-level requirement | Accepts a refresh token in the request body and issues replacement bearer tokens on successful renewal. |
@@ -37,7 +39,7 @@ The default controller and handlers use JSON for request and response bodies. En
 | `GET /Authenticate/Continue` | Base | No action-level requirement | Resolves a protected continuation to a local redirect target. |
 | `GET /Account/Profile` | Base | Authenticated | Resolves the account and returns the caller's profile claims. |
 | `POST /Authenticate/Register` | `UseRegistration()` | No action-level requirement | Creates an account; issues credentials if the operation returns a successful sign-in principal. |
-| `GET /Authenticate/Confirm` | `UseAccountConfirmation()`, `UseEmailChange()` or `UsePhoneNumberChange()` | No action-level requirement | Confirms a supplied email or phone with a code. |
+| `GET /Authenticate/Confirm` | `UseAccountConfirmation()`, `UseEmailChange()` or `UsePhoneNumberChange()` | No action-level requirement | Confirms a current contact for an anonymous caller or applies a contact change to the authenticated account. |
 | `POST /Authenticate/Code` | `UseAccountConfirmation()` | No action-level requirement | Requests an account confirmation code. |
 | `POST /Authenticate/Forgot`, `POST /Authenticate/Reset` | `UsePasswordReset()` | No action-level requirement | Requests a password reset code or submits it with a new password. |
 | `PUT /Account/Profile/Password` | `UsePasswordChange()` | Authenticated | Changes the caller's password. |
@@ -47,11 +49,19 @@ The default controller and handlers use JSON for request and response bodies. En
 
 Account actions dispatch commands or queries; sign-out and continuation operate on the HTTP context directly. See [extension points](#extension-points) for request advisors and channel senders.
 
+### Registration confirmation
+
+When sign-in policy requires confirmation, registration sends codes to the required, unconfirmed contacts. Delivery uses the email address and complete phone number set by registration advisors before the manager derives the stored comparison values. If policy requires both contacts and neither is confirmed, registration sends a separate code to each.
+
+Submit `EmailAddress` or `PhoneNumber` with `code` as query parameters to `GET /Authenticate/Confirm`. An anonymous request resolves the account by its current contact and confirms that contact without changing its stored address or invalidating the other contact's code. A signed-in request uses the caller's own account to redeem a contact-change code. The HTTP `204` response does not by itself establish that a code was accepted; a missing account and an invalid code also yield that response.
+
 ### Credential issuance and renewal
 
 `SchemataSignInManager<TUser>` resolves the selected alias, calls `CheckPasswordSignInAsync` with lockout-on-failure, then checks whether another factor is needed. An unremembered account with two-factor enabled must supply a valid authenticator or recovery code. Without a code, the handler challenges instead of issuing credentials. If a remembered-device ticket satisfies the check, a supplied code is not verified and the authentication evidence remains password-only. Login advisors and then host sign-in observers run before final issuance. A later refusal prevents issuance but does not undo earlier effects such as recovery-code redemption.
 
-`use_cookies: true` on successful registration or login adds an application cookie to the bearer response. It requests neither persistence nor a remembered-device grant. Login writes credentials through the selected authentication scheme; the controller does not serialize the login result as the response body.
+Login and registration return a `SignInDecision` with the effective cookie preference after execution. `use_cookies: true` requests an application cookie in addition to the bearer response; it does not request persistence or a remembered-device grant. An advisor can change that preference on the execution side. The originating HTTP host invokes its sign-in observers once and issues the application cookie, when selected, and the bearer response.
+
+A challenge issues neither credential and can record a pending two-factor user for login. A policy denial after completed second-factor verification clears the temporary external and pending-factor cookies before the originating HTTP host sends the error response. Applications can handle the error with an exception filter; the default renderer includes public details and retry guidance. These outcomes apply to both in-process dispatch and RabbitMQ.
 
 Refresh unprotects the ticket and rejects missing or elapsed expiry, an invalid security stamp or an administratively inactive user. It rebuilds the principal and carries forward authentication-event claims, rather than treating renewal as a fresh login. Host renewal observers can preserve or validate session lineage. This account API's bearer credentials are separate from the OAuth/OIDC tokens issued by [Authorization](authorization.md).
 
@@ -69,7 +79,7 @@ The application cookie scheme's login-redirect event returns `401` when `LoginUr
 
 `FindByIdAsync` accepts the persistence GUID. `GetUserAsync` resolves the principal's canonical subject through `FindByCanonicalNameAsync`, including when the last canonical-name segment resembles a GUID. User claims, logins, tokens and role links store canonical `users/{name}` references; role claims and links store canonical `roles/{name}` references. Use a regular EF Core `DbContext` with the Schemata mappings for these separate key shapes.
 
-The built-in `IResourceMutation<TUser>` and `IResourceMutation<TRole>` implementations stage entity removal and dependent cleanup together. User deletion removes associated user claims, logins, user tokens and role links. Role deletion removes role claims and role links. A blocked dependent removal fails the mutation rather than leaving the deleted identity's built-in relationships behind. If the primary removal returns `NoWrite`, the mutation skips cleanup and the built-in store can still return success. Direct repository writes bypass these lifecycle owners. The built-in entity types do not implement soft delete.
+The built-in `IResourceMutation<TUser>` and `IResourceMutation<TRole>` implementations stage entity removal and dependent cleanup together. User deletion removes associated user claims, logins, user tokens and role links. Role deletion removes role claims and role links. A blocked dependent removal fails the mutation rather than leaving the deleted identity's built-in relationships behind. If the primary removal returns `NoWrite`, the built-in store returns an Identity failure and skips cleanup. Direct repository writes bypass these lifecycle owners. The built-in entity types do not implement soft delete.
 
 ### Subject reuse in an OIDC deployment
 
@@ -83,11 +93,13 @@ Existing credentials have different lifetimes. The built-in application cookie c
 
 ## Username normalization
 
-`UsernameCaseMappedNormalizer` is the default `ILookupNormalizer`. It preserves the input in `UserName` and produces the comparison key for `NormalizedUserName`. Call the manager's `NormalizeName` for the key; call `FindByNameAsync` with raw input. The default lookup treats invalid normalization input as no match. The SCIM User handler prepares `userName` filters with the manager; contains, starts-with and ends-with literals use width/case/NFC preparation without requiring the fragment to be a valid complete username.
+`UsernameCaseMappedNormalizer` is the default `ILookupNormalizer`. It preserves the input in `UserName` and produces the comparison key for `NormalizedUserName`. Call the manager's `NormalizeName` for the key; call `FindByNameAsync` with raw input. The default lookup treats invalid normalization input as no match.
+
+The manager's `NormalizeNameFragment` uses `IUserNameComparison` when the selected `ILookupNormalizer` implements it. Implement both interfaces on the same replacement normalizer to distinguish fragments from complete usernames. Fragment keys must be comparable to the full username's normalized key. The default fragment preparation maps width, case and NFC without enforcing the full username profile. If the selected normalizer has no fragment capability, the manager uses its ordinary username normalization.
 
 The default normalizer validates UTF-16, maps width, lowercases, applies runtime NFC, and validates PRECIS IdentifierClass, contextual characters and the Bidi Rule per userpart. Its mapping and property tables use IANA and Unicode 6.3 data. It repeats normalization up to four passes to obtain a stable key. The implementation requires exactly one ASCII space between parts and rejects leading or trailing spaces. [RFC 8265 §3.1](https://www.rfc-editor.org/rfc/rfc8265#section-3.1) permits one or more separators between userparts, so this acceptance profile is stricter. [RFC 8265 §3.3](https://www.rfc-editor.org/rfc/rfc8265#section-3.3), [RFC 8264 §7](https://www.rfc-editor.org/rfc/rfc8264#section-7) and [RFC 5893 §2](https://www.rfc-editor.org/rfc/rfc5893#section-2) describe case-mapped enforcement, repeated preparation and the Bidi Rule. Username profile coverage is **Partial** on Identity and SCIM HTTP and **Not applicable** on gRPC here. The database provider's comparison and collation also affect key lookups; the normalizer alone does not set a database collation.
 
-The manager uses separate `IEmailNormalizer` and `IPhoneNumberNormalizer` services. By default, the email comparison key is uppercased and a complete phone input starts with `+` and a nonzero digit and contains at most 15 digits. Persistence strips the plus sign. The default phone normalizer expects a leading plus sign on each invocation, including on later manager updates, so an unchanged digit-only value read from storage can fail revalidation. A replacement normalizer must account for both incoming and persisted representations if the app needs to support such updates.
+The manager uses separate `IEmailNormalizer` and `IPhoneNumberNormalizer` services. By default, the email comparison key is uppercased, and a complete phone input starts with `+` and a nonzero digit and contains at most 15 digits. The default phone normalizer removes the plus sign for storage and lookup. An update preserves an unchanged stored phone value, normalizes a new value, or clears the phone when set to `null`.
 
 ## Alias selection and write ownership
 
@@ -103,7 +115,9 @@ Registration assigns the selected key to `UserName`; for a phone alias it uses t
 
 For user creates and updates, the manager runs its user validators, normalizes `UserName`, `Email` and `PhoneNumber`, then runs `IIdentityAliasUniquenessAdvisor<TUser>` before staging. The built-in advisor checks the final comparison keys in the caller's transaction and excludes the user's own UID on update. Invalid contact phone input at normalization produces the `INVALID_PHONE_NUMBER` violation on `phone_number`. Domains can customize key selection, normalization and alias uniqueness through DI.
 
-The transactional manager overloads stage through `IUserProvisioningStore<TUser>` or `IRoleProvisioningStore<TRole>` as appropriate. Passing an outer `IUnitOfWork` leaves its commit to the caller. Otherwise the built-in stores open a serializable transaction and the transactional manager path commits once on success. Both built-in stores translate update/delete staging concurrency failures into Identity errors. Their own update/delete commit paths translate concurrency failures there too; code that owns the outer commit handles its own commit-time failure.
+The transactional manager overloads stage through `IUserProvisioningStore<TUser>` or `IRoleProvisioningStore<TRole>`. Passing an outer `IUnitOfWork` leaves staging exceptions, commit and rollback to its caller. Otherwise the built-in stores open a serializable transaction. The manager or store that owns it reports `ConcurrencyFailure` when a conditional write rejects a stale version and rollback is confirmed. The conflict can surface while staging on LinqToDB or during commit on EF Core. Uniqueness failures, cancellation, unknown commit outcomes and post-commit failures keep their existing error categories.
+
+Recovery-code redemption returns `false` for a confirmed concurrent loss. An unconfirmed save outcome propagates as an exception; the attempted redemption may already have consumed the code.
 
 ## Extension points
 

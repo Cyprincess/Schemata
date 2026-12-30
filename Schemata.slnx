@@ -147,8 +147,11 @@
     <Project Path="tests/Schemata.Expressions.Order.Tests/Schemata.Expressions.Order.Tests.csproj" />
     <Project Path="tests/Schemata.Expressions.Skeleton.Tests/Schemata.Expressions.Skeleton.Tests.csproj" />
     <Project Path="tests/Schemata.Flow.Bpmn.Conformance.Tests/Schemata.Flow.Bpmn.Conformance.Tests.csproj" />
-    <Project Path="tests/Schemata.Identity.Integration.Tests/Schemata.Identity.Integration.Tests.csproj" />
+    <Project Path="tests/Schemata.Identity.Foundation.Integration.Tests/Schemata.Identity.Foundation.Integration.Tests.csproj" />
+    <Project Path="tests/Schemata.Identity.Foundation.Tests/Schemata.Identity.Foundation.Tests.csproj" />
     <Project Path="tests/Schemata.Identity.Scim.Integration.Tests/Schemata.Identity.Scim.Integration.Tests.csproj" />
+    <Project Path="tests/Schemata.Identity.Skeleton.Integration.Tests/Schemata.Identity.Skeleton.Integration.Tests.csproj" />
+    <Project Path="tests/Schemata.Identity.Skeleton.Tests/Schemata.Identity.Skeleton.Tests.csproj" />
     <Project Path="tests/Schemata.Flow.Actor.Integration.Tests/Schemata.Flow.Actor.Integration.Tests.csproj" />
     <Project Path="tests/Schemata.Flow.Bpmn.Integration.Tests/Schemata.Flow.Bpmn.Integration.Tests.csproj" />
     <Project Path="tests/Schemata.Flow.Bpmn.Tests/Schemata.Flow.Bpmn.Tests.csproj" />
@@ -163,7 +166,6 @@
     <Project Path="tests/Schemata.Flow.Skeleton.Integration.Tests/Schemata.Flow.Skeleton.Integration.Tests.csproj" />
     <Project Path="tests/Schemata.Flow.Skeleton.Tests/Schemata.Flow.Skeleton.Tests.csproj" />
     <Project Path="tests/Schemata.Flow.StateMachine.Tests/Schemata.Flow.StateMachine.Tests.csproj" />
-    <Project Path="tests/Schemata.Identity.Tests/Schemata.Identity.Tests.csproj" />
     <Project Path="tests/Schemata.Insight.Foundation.Integration.Tests/Schemata.Insight.Foundation.Integration.Tests.csproj" />
     <Project Path="tests/Schemata.Insight.Foundation.Tests/Schemata.Insight.Foundation.Tests.csproj" />
     <Project Path="tests/Schemata.Insight.Grpc.Integration.Tests/Schemata.Insight.Grpc.Integration.Tests.csproj" />
@@ -204,6 +206,7 @@
     <Project Path="tests/Schemata.Scheduling.Grpc.Integration.Tests/Schemata.Scheduling.Grpc.Integration.Tests.csproj" />
     <Project Path="tests/Schemata.Scheduling.Http.Integration.Tests/Schemata.Scheduling.Http.Integration.Tests.csproj" />
     <Project Path="tests/Schemata.Scheduling.Skeleton.Tests/Schemata.Scheduling.Skeleton.Tests.csproj" />
+    <Project Path="tests/Schemata.Scim.Integration.Tests/Schemata.Scim.Integration.Tests.csproj" />
     <Project Path="tests/Schemata.Scim.Tests/Schemata.Scim.Tests.csproj" />
     <Project Path="tests/Schemata.Modular.Integration.Tests/Schemata.Modular.Integration.Tests.csproj" />
     <Project Path="tests/Schemata.Modular.Tests/Schemata.Modular.Tests.csproj" />

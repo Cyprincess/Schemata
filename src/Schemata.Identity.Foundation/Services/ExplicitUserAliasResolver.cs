@@ -4,15 +4,12 @@ using Schemata.Identity.Skeleton.Services;
 namespace Schemata.Identity.Foundation.Services;
 
 /// <summary>Selects the registration or login key declared by <c>username_type</c>.</summary>
-public sealed class ExplicitUserAliasResolver(IPhoneNumberNormalizer phoneNumbers) : IUserAliasResolver
+public sealed class ExplicitUserAliasResolver : IUserAliasResolver
 {
     public UserAliasSelection ResolveRegistration(RegisterRequest request) {
         var phone = UserAliasSelectionRules.AssemblePhone(request.PhoneNumber, request.PhoneRegion);
         request.PhoneNumber = phone;
-        var selected = Select(request.Username, request.EmailAddress, phone, request.UsernameType);
-        return selected.Type == UserAliasType.PhoneNumber
-            ? selected with { RegistrationName = UserAliasSelectionRules.CanonicalPhone(phoneNumbers, phone) }
-            : selected;
+        return Select(request.Username, request.EmailAddress, phone, request.UsernameType);
     }
 
     public UserAliasSelection ResolveLogin(LoginRequest request) {

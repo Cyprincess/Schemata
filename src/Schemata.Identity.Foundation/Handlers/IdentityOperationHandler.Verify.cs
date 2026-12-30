@@ -1,6 +1,7 @@
 using System.Security.Claims;
 using System.Threading;
 using System.Threading.Tasks;
+using Microsoft.AspNetCore.Identity;
 using Schemata.Abstractions;
 using Schemata.Abstractions.Advisors;
 using Schemata.Abstractions.Exceptions;
@@ -36,23 +37,21 @@ internal sealed partial class IdentityOperationHandler<TUser>
             return handled;
         }
 
-        // A signed-in initiator confirms against their own account: the change code binds the
-        // initiating user and the requested contact through the UserManager's purpose-specific
-        // verification, never a contact-side lookup that could resolve a different account.
-        // Anonymous callers keep the current-contact confirmation path, whose uniform
-        // missing-account/invalid-code shape resists account enumeration.
-        var found = principal.Identity is ClaimsIdentity { IsAuthenticated: true }
+        var signedIn = principal.Identity is ClaimsIdentity { IsAuthenticated: true };
+        var found = signedIn
             ? await _users.GetUserAsync(principal)
             : await GetUserAsync(request.EmailAddress, request.PhoneNumber);
         if (found is null) {
             throw new NoContentException();
         }
 
-        var result = request switch {
-            var _ when !string.IsNullOrWhiteSpace(request.EmailAddress) => await _users.ChangeEmailAsync(found, request.EmailAddress, request.Code),
-            var _ when !string.IsNullOrWhiteSpace(request.PhoneNumber) => await _users.ChangePhoneNumberAsync(found, request.PhoneNumber, request.Code),
-            var _ => null,
-        };
+        var result = signedIn
+            ? request switch {
+                var _ when !string.IsNullOrWhiteSpace(request.EmailAddress) => await _users.ChangeEmailAsync(found, request.EmailAddress, request.Code),
+                var _ when !string.IsNullOrWhiteSpace(request.PhoneNumber) => await _users.ChangePhoneNumberAsync(found, request.PhoneNumber, request.Code),
+                var _ => null,
+            }
+            : await ConfirmCurrentContactAsync(found, request);
 
         if (result is not { Succeeded: true }) {
             throw new NoContentException();
@@ -67,6 +66,29 @@ internal sealed partial class IdentityOperationHandler<TUser>
         }
 
         return IdentityResult<Unit>.Success(null);
+    }
+
+    private async Task<IdentityResult?> ConfirmCurrentContactAsync(TUser user, ConfirmRequest request) {
+        if (!string.IsNullOrWhiteSpace(request.EmailAddress)) {
+            var purpose = UserManager<TUser>.GetChangeEmailTokenPurpose(request.EmailAddress);
+            if (user.EmailConfirmed
+             || !await _users.VerifyUserTokenAsync(user, _users.Options.Tokens.ChangeEmailTokenProvider, purpose, request.Code)) {
+                return null;
+            }
+
+            user.EmailConfirmed = true;
+        } else if (!string.IsNullOrWhiteSpace(request.PhoneNumber)) {
+            if (user.PhoneNumberConfirmed || !await _users.VerifyChangePhoneNumberTokenAsync(user, request.Code, request.PhoneNumber)) {
+                return null;
+            }
+
+            user.PhoneNumberConfirmed = true;
+        } else {
+            return null;
+        }
+
+        // Updating only the confirmation state keeps the other contact's outstanding code valid.
+        return await _users.UpdateAsync(user);
     }
 
     /// <summary>Sends an account-confirmation code to a contact address.</summary>

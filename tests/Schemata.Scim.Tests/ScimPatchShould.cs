@@ -78,7 +78,7 @@ public sealed class ScimPatchShould
     }
 
     [Fact]
-    public void ReadOnly_And_Required_Removals_Return_Mutability() {
+    public void ReadOnly_Replacement_And_Required_Removal_Return_Mutability() {
         var original = Group("user-1");
         original["id"] = "group-1";
 

@@ -1,3 +1,5 @@
+using System;
+using System.Collections.Generic;
 using System.Threading;
 using System.Threading.Tasks;
 using Microsoft.AspNetCore.Identity;
@@ -16,7 +18,14 @@ public interface IUserProvisioningStore<TUser>
 
     Task<IdentityResult> UpdateAsync(TUser user, IUnitOfWork transaction, CancellationToken ct);
 
+    Task<string?> GetPersistedPhoneNumberAsync(Guid uid, IUnitOfWork transaction, CancellationToken ct);
+
     Task<IdentityResult> DeleteAsync(TUser user, IUnitOfWork transaction, CancellationToken ct);
+
+    Task<IList<TUser>> GetUsersInRoleAsync(SchemataRole role, IUnitOfWork? transaction, CancellationToken ct);
+
+    Task<IdentityResult> UpdateRoleMembershipAsync(
+        TUser user, string normalizedRoleName, bool add, IUnitOfWork transaction, CancellationToken ct);
 
     Task AddToRoleAsync(TUser user, SchemataRole role, IUnitOfWork transaction, CancellationToken ct);
 

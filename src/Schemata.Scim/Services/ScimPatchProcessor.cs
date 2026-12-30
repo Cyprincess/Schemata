@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using System.Text;
 using System.Text.Json.Nodes;
 using Schemata.Scim.Models;
 
@@ -69,12 +70,25 @@ public static class ScimPatchProcessor
             }
 
             foreach (var property in values) {
-                if (property.Key.Length > maxFilterLength) {
+                if (Encoding.UTF8.GetByteCount(property.Key) > maxFilterLength) {
                     throw new ScimProtocolException(400, ScimConstants.InvalidPath, "The PATCH path exceeds the configured length limit.");
                 }
 
-                var path = ScimFilterParser.ParseAttributePath(property.Key, schemas);
-                ApplySimple(resource, verb, path, property.Value);
+                if (schemas.Skip(1).Any(schema => string.Equals(schema.Id, property.Key, StringComparison.Ordinal))) {
+                    if (property.Value is not JsonObject extension) {
+                        throw new ScimProtocolException(400, ScimConstants.InvalidValue, "A SCIM extension must be an object.");
+                    }
+                    foreach (var (name, value) in extension) {
+                        if (Encoding.UTF8.GetByteCount(property.Key) + 1 + Encoding.UTF8.GetByteCount(name) > maxFilterLength) {
+                            throw new ScimProtocolException(400, ScimConstants.InvalidPath, "The PATCH path exceeds the configured length limit.");
+                        }
+                        var path = ScimFilterParser.ParseAttributePath($"{property.Key}:{name}", schemas);
+                        ApplySimple(resource, verb, path, value);
+                    }
+                } else {
+                    var path = ScimFilterParser.ParseAttributePath(property.Key, schemas);
+                    ApplySimple(resource, verb, path, property.Value);
+                }
             }
 
             return;
@@ -93,6 +107,10 @@ public static class ScimPatchProcessor
     }
 
     private static void ApplySimple(JsonObject resource, string verb, ScimAttributePath path, JsonNode? value) {
+        if (verb != "remove") {
+            ScimJson.ValidateValue(path.Attribute, value, single: value is not JsonArray);
+        }
+
         var container = verb == "remove"
             ? ScimJson.Container(resource, path.SchemaUri)
             : ScimJson.ContainerForWrite(resource, path.SchemaUri);
@@ -101,6 +119,9 @@ public static class ScimPatchProcessor
         }
 
         if (path.Parent is not null && path.SubAttribute is { } subAttribute) {
+            if (path.Parent.Mutability == ScimConstants.ReadOnly) {
+                throw Mutability("The attribute is read-only.");
+            }
             ApplySubAttribute(container, verb, path, subAttribute, value);
             return;
         }
@@ -161,7 +182,7 @@ public static class ScimPatchProcessor
 
                 ScimJson.Remove(target, subAttribute);
             } else {
-                ScimJson.Set(target, subAttribute, value?.DeepClone());
+                ScimJson.Set(target, subAttribute, ScimProjection.CopyInputValue(path.Attribute, value));
             }
         }
 
@@ -171,6 +192,14 @@ public static class ScimPatchProcessor
     }
 
     private static void ApplyValuePath(JsonObject resource, string verb, ScimPatchPath path, JsonNode? value) {
+        if (path.Path.Attribute.Mutability == ScimConstants.ReadOnly) {
+            throw Mutability("The attribute is read-only.");
+        }
+        if (verb != "remove") {
+            var attribute = path.SelectedAttribute ?? path.Path.Attribute;
+            ScimJson.ValidateValue(attribute, value, single: path.SelectedAttribute is null);
+        }
+
         if (ScimJson.Container(resource, path.Path.SchemaUri) is not { } container
             || !ScimJson.TryGet(container, path.Path.Name, out var node) || node is not JsonArray array) {
             if (verb == "remove") {
@@ -217,7 +246,7 @@ public static class ScimPatchProcessor
 
                     ScimJson.Remove(match, selectedName);
                 } else {
-                    ScimJson.Set(match, selectedName, value?.DeepClone());
+                    ScimJson.Set(match, selectedName, ScimProjection.CopyInputValue(selected, value));
                 }
             }
         } else {
@@ -241,13 +270,15 @@ public static class ScimPatchProcessor
 
         if (attribute.MultiValued) {
             var result = current as JsonArray ?? new JsonArray(current.DeepClone());
-            var additions = value is JsonArray array ? array.DeepClone().AsArray() : new JsonArray(value?.DeepClone());
-            if (attribute.SubAttributes is { } definitions) {
-                StripReadOnly(additions, definitions);
+            var additions = CopyForAttribute(attribute, value) as JsonArray;
+            if (additions is null) {
+                return result;
             }
-            foreach (var item in additions.ToList()) {
+            for (var i = 0; i < additions.Count; i++) {
+                var item = additions[i];
                 if (!result.Any(existing => ValuesEqual(existing, item, attribute.SubAttributes))) {
-                    result.Add(item?.DeepClone());
+                    additions[i] = null;
+                    result.Add(item);
                 }
             }
 
@@ -276,12 +307,10 @@ public static class ScimPatchProcessor
             return null;
         }
 
-        JsonNode result = attribute.MultiValued && value is not JsonArray ? new JsonArray(value.DeepClone()) : value.DeepClone();
-        if (attribute.SubAttributes is { } definitions) {
-            StripReadOnly(result, definitions);
+        if (attribute.MultiValued && value is not JsonArray) {
+            return new JsonArray(ScimProjection.CopyInputValue(attribute, value));
         }
-
-        return result;
+        return ScimProjection.CopyInputValue(attribute, value);
     }
 
     private static bool ValuesEqual(JsonNode? left, JsonNode? right, IReadOnlyList<ScimAttribute>? definitions) {
@@ -323,17 +352,18 @@ public static class ScimPatchProcessor
     private static void Merge(JsonObject target, JsonObject source, IReadOnlyList<ScimAttribute>? definitions) {
         foreach (var property in source) {
             var attribute = definitions?.FirstOrDefault(item => string.Equals(item.Name, property.Key, StringComparison.OrdinalIgnoreCase));
-            if (attribute?.Mutability == ScimConstants.ReadOnly) {
+            if (definitions is not null && (attribute is null || attribute.Mutability == ScimConstants.ReadOnly)) {
                 continue;
             }
 
-            ScimJson.TryGet(target, property.Key, out var current);
+            var name = attribute?.Name ?? property.Key;
+            ScimJson.TryGet(target, name, out var current);
             if (attribute?.Mutability == ScimConstants.Immutable && current is not null
                 && !JsonNode.DeepEquals(current, property.Value)) {
                 throw Mutability("An immutable sub-attribute cannot be changed after it is assigned.");
             }
 
-            ScimJson.Set(target, property.Key, property.Value?.DeepClone());
+            ScimJson.Set(target, name, property.Value?.DeepClone());
         }
     }
 

@@ -36,17 +36,19 @@ The built-in adapters use the entity `Uid` as the GUID string `id`. The shared c
 
 | HTTP request | Result |
 | --- | --- |
-| `GET /ServiceProviderConfig` | `200` with feature flags; `patch` and `filter` are true, `bulk`, `sort`, `changePassword` and `etag` are false. |
+| `GET /ServiceProviderConfig` | `200` with feature flags; `patch` and `filter` describe resource support and are true, while `bulk`, `sort`, `changePassword` and `etag` are false. |
 | `GET /ResourceTypes` | `200 ListResponse` containing the registered types. |
 | `GET /ResourceTypes/{id}` | `200 ResourceType` for a registered ID or name, otherwise `404`. |
-| `GET /Schemas` | `200 ListResponse` with the discovery schemas and installed resource schemas. Use this collection to retrieve the Application schemas, whose HTTPS identifiers contain path separators. |
-| `GET /Schemas/{id}` | `200 Schema` for an exact registered identifier passed as one route segment, otherwise `404`. The route is not a catch-all for URI paths. |
+| `GET /Schemas` | `200 ListResponse` with the discovery schemas and installed resource schemas. |
+| `GET /Schemas/{id}` | `200 Schema` for an exact registered identifier, otherwise `404`. The catch-all route accepts HTTPS schema identifiers with path separators, including their percent-encoded form. Clients can follow the schema's `meta.location` from the list. |
 | `POST`, `PUT`, `PATCH`, `DELETE` on the discovery paths | `405`. |
 | `POST /Bulk` or `POST /.search` | `501`. |
 | `GET`, `POST`, `PUT`, `PATCH`, `DELETE /Me` | `501`. |
 | `GET` at the SCIM root, or requests to unregistered collection paths | Ordinarily `404` under the SCIM middleware. |
 
-Discovery does not use the SCIM resource authentication gate and ignores filter, sort and pagination query parameters. The SCIM middleware converts unstarted `404`, `405` and `415` responses under the configured root to the SCIM error format. It also converts protocol exceptions before the response starts. It does not rewrite responses already sent by the host.
+All five discovery GETs return a SCIM `403` error if the `filter` query parameter is present, including when it is empty or repeated. They ignore other query parameters, including pagination, sorting and attribute projection. The collection responses remain complete and retain their order. The SCIM resource authentication gate does not apply to these routes.
+
+The SCIM middleware converts unstarted `404`, `405` and `415` responses under the configured root to the SCIM error format. It also converts protocol exceptions before the response starts. It does not rewrite responses already sent by the host.
 
 ## SCIM errors
 
@@ -55,9 +57,9 @@ The envelope contains the Error schema URI, string `status`, optional `scimType`
 | Status | `scimType` | Typical condition |
 | --- | --- | --- |
 | `400` | `invalidSyntax` | Invalid JSON, missing SearchRequest or PatchOp schema, or unsupported PATCH operation verb. |
-| `400` | `invalidFilter` | Invalid filter grammar, attribute, value type or complexity. |
+| `400` | `invalidFilter` | Invalid filter grammar, attribute, value type or complexity, or a User `userName` literal rejected by the selected normalization rules. |
 | `400` | `invalidPath` | Invalid PATCH attribute path. |
-| `400` | `invalidValue` | Invalid attributes or projections, User password input, or an empty or oversized PATCH operation list. |
+| `400` | `invalidValue` | Invalid attributes or projections, User password input, an empty or oversized PATCH operation list, or Application metadata rejected by the [Authorization policy](authorization.md#managers). |
 | `400` | `noTarget` | Missing path for `remove` or unmatched filtered `add` or `replace`. |
 | `400` | `mutability` | A read-only or immutable change, or removal of a required attribute. |
 | `401`, `403`, `404`, `405`, `501` | omitted | Authentication, permission, missing target or route, unsupported method, or unimplemented operation. |
@@ -76,14 +78,14 @@ The matrix classifies this profile against [RFC 7643](https://www.rfc-editor.org
 | Provisioning-domain `externalId` (RFC 7643 §3.1) | Enforced | Binding lookup is scoped by domain and resource type. Schemata additionally rejects duplicates in that scope. |
 | User attributes and Group membership (RFC 7643 §§4.1–4.2) | Partial | Required username and Group display name are checked. The adapter exposes a minimal User and direct User membership only; password provisioning and the Enterprise User extension are not installed. |
 | Custom Application resource (RFC 7643 §§3.2–3.3) | Enforced | Project-defined resource and authorization extension are declared in discovery. They are not SCIM core schemas or dynamic client registration routes. |
-| Caller-to-policy mapping and HTTP challenges (RFC 7644 §2) | Partial | Opt-in gates check authentication and writes. The controller's `401` is a SCIM error result rather than a scheme challenge and does not add `WWW-Authenticate`. |
+| Caller-to-policy mapping and HTTP challenges (RFC 7644 §2) | Partial | Opt-in gates check authentication and writes. On authentication failure the controller challenges the selected or default scheme when available and supplies a SCIM `401` if the response has not started. Configure the scheme to supply `WWW-Authenticate`. |
 | Credential validation, read policy and deployment TLS (RFC 7644 §§2, 7.2) | Application responsibility | Configure authentication, read policy, provisioning-domain resolution and HTTPS in the host. |
 | Collection queries (RFC 7644 §§3.4.2–3.4.3) | Enforced | Registered collections accept list and `.search`, including index pagination and schema-bound filters. Sorting is optional and not supported. |
 | Cross-resource query (RFC 7644 §§3.4.2.1, 3.4.3) | Not implemented | Root GET has no list route; root POST `.search` returns `501`. |
-| Write schemas and mutation rules (RFC 7643 §3; RFC 7644 §§3.5.1–3.5.2) | Partial | Create and PUT do not require the resource schema URI in `schemas`. PATCH validates its schema and operation list, and uses one domain write. `active` on User is defaulted by the domain mapper if removed. |
-| Delete (RFC 7644 §3.6) | Partial | Successful removal returns `204` and the removed resource disappears from reads. A suppressed native delete can also return `204`; see [repository advisor outcomes](scim.md#repository-advisor-outcomes). |
+| Write schemas and mutation rules (RFC 7643 §3; RFC 7644 §§3.5.1–3.5.2) | Partial | Create and PUT require the primary resource schema and required extension URIs in `schemas`. PATCH validates its schema and operation list, and uses one domain write. `active` on User is defaulted by the domain mapper if removed; see [query and write configuration](scim.md#query-and-write-configuration). |
+| Delete (RFC 7644 §3.6) | Enforced | Successful removal returns `204` and the removed resource disappears from reads; a suppressed or vetoed primary mutation fails instead of returning `204`. |
 | SCIM JSON error envelope (RFC 7644 §3.12) | Enforced | SCIM-generated protocol errors carry the HTTP status as a JSON string, with the SCIM error schema and a keyword where supplied. |
-| Discovery (RFC 7644 §4) | Partial | Discovery lists are returned and query parameters are ignored; a discovery `filter` does not trigger the recommended `403`. Schema lookup is limited to one path segment. |
+| Discovery read query controls ([RFC 7644 §4](https://www.rfc-editor.org/rfc/rfc7644.html#section-4)) | Enforced | All five discovery GETs implement the section's `SHOULD` to return `403` for a supplied `filter` and its `SHALL` to ignore other query controls. |
 | PRECIS username comparison (RFC 7644 §5) | Partial | Uses the newer UsernameCaseMapped implementation with the [Identity normalization boundaries](identity.md#username-normalization). |
 | Bulk, `/Me`, and resource versioning (RFC 7644 §§3.7, 3.11, 3.14) | Not implemented | Bulk and `/Me` return `501`. There is no SCIM ETag, `meta.version` or conditional-write contract. |
 | Cursor pagination ([RFC 9865](https://www.rfc-editor.org/rfc/rfc9865) §§2–4) | Not implemented | A supplied `cursor` has no effect. Use `startIndex`; the response carries no cursor. |

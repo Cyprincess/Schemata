@@ -102,12 +102,12 @@ public static class ServiceCollectionExtensions
                 .ConfigureApplicationPartManager(manager => {
                      manager.FeatureProviders.Add(new IdentityControllerFeatureProvider(typeof(AuthenticateController<TUser>)));
                  });
-        services.TryAddSingleton<IdentityCapabilityRegistry>();
         services.AddOptions<Microsoft.AspNetCore.Mvc.MvcOptions>()
-            .Configure<IdentityCapabilityRegistry>((mvc, capabilities) => mvc.Conventions.Add(new IdentityControllerConvention<TUser>(capabilities)));
+            .Configure<IServiceProviderIsService>((mvc, installed) => mvc.Conventions.Add(new IdentityControllerConvention<TUser>(installed)));
 
         services.AddDispatch();
         AddIdentityExecution<TUser>(services);
+        AddIdentityContracts<TUser>(services);
 
         services.TryAddEnumerable(ServiceDescriptor.Scoped<IIdentityRequestAdvisor<ConfirmRequest, IdentityResult<Unit>>, AdviceRequestConfirmValidation>());
         services.TryAddEnumerable(ServiceDescriptor.Scoped<IIdentityRequestAdvisor<ProfileRequest, IdentityResult<Unit>>, AdviceRequestEmailValidation<TUser>>());
@@ -156,10 +156,9 @@ public static class ServiceCollectionExtensions
 
     private static void AddIdentityHandlers<TUser>(IServiceCollection services)
         where TUser : SchemataUser, new() {
-        var user = typeof(TUser);
+        var user            = typeof(TUser);
         var principalResult = typeof(IdentityResult<ClaimsPrincipal>);
-        var unitResult      = typeof(IdentityResult<Unit>);
-        AddHandler(services, typeof(LoginUserRequest<>), unitResult, typeof(LoginUserHandler<>), user);
+        AddHandler(services, typeof(LoginUserRequest<>), typeof(SignInDecision), typeof(LoginUserHandler<>), user);
         AddHandler(services, typeof(RefreshUserRequest<>), principalResult, typeof(RefreshUserHandler<>), user);
         AddHandler(
             services,
@@ -167,6 +166,40 @@ public static class ServiceCollectionExtensions
             typeof(IdentityResult<ClaimsStore>),
             typeof(GetUserProfileHandler<>),
             user);
+    }
+
+    private static void AddIdentityContracts<TUser>(IServiceCollection services)
+        where TUser : SchemataUser, new() {
+        services.AddRequestContract<LoginUserRequest<TUser>, SignInDecision>(SchemataIdentityConstants.Contracts.Login);
+        services.AddRequestContract<RefreshUserRequest<TUser>, IdentityResult<ClaimsPrincipal>>(SchemataIdentityConstants.Contracts.Refresh);
+        services.AddRequestContract<GetUserProfileQuery<TUser>, IdentityResult<ClaimsStore>>(SchemataIdentityConstants.Contracts.GetProfile);
+        services.TryAddEnumerable(ServiceDescriptor.Singleton<IRequestContractContributor, IdentityContractContributor<TUser>>());
+        services.TryAddEnumerable(ServiceDescriptor.Singleton<IRequestFailureCodec, IdentityFailureCodec>());
+
+        services.TryAddScoped<IRequestCodec<LoginUserRequest<TUser>, SignInDecision>, LoginUserRequestCodec<TUser>>();
+        services.TryAddScoped<IRequestCodec<RefreshUserRequest<TUser>, IdentityResult<ClaimsPrincipal>>, RefreshUserRequestCodec<TUser>>();
+        services.TryAddScoped<IRequestCodec<RegisterUserRequest<TUser>, SignInDecision>, RegisterUserRequestCodec<TUser>>();
+        services.TryAddScoped<IRequestCodec<GetUserProfileQuery<TUser>, IdentityResult<ClaimsStore>>, GetUserProfileCodec<TUser>>();
+        services.TryAddScoped<IRequestCodec<GetUserAuthenticatorRequest<TUser>, IdentityResult<AuthenticatorResponse>>, GetUserAuthenticatorCodec<TUser>>();
+
+        services.TryAddScoped<IRequestCodec<ConfirmUserRequest<TUser>, IdentityResult<Unit>>>(_ =>
+            new IdentityUnitRequestCodec<ConfirmUserRequest<TUser>, ConfirmRequest>(r => r.Request, (p, u) => new(p, u)));
+        services.TryAddScoped<IRequestCodec<SendUserConfirmationCodeRequest<TUser>, IdentityResult<Unit>>>(_ =>
+            new IdentityUnitRequestCodec<SendUserConfirmationCodeRequest<TUser>, ForgetRequest>(r => r.Request, (p, u) => new(p, u)));
+        services.TryAddScoped<IRequestCodec<ForgotUserPasswordRequest<TUser>, IdentityResult<Unit>>>(_ =>
+            new IdentityUnitRequestCodec<ForgotUserPasswordRequest<TUser>, ForgetRequest>(r => r.Request, (p, u) => new(p, u)));
+        services.TryAddScoped<IRequestCodec<ResetUserPasswordRequest<TUser>, IdentityResult<Unit>>>(_ =>
+            new IdentityUnitRequestCodec<ResetUserPasswordRequest<TUser>, ResetRequest>(r => r.Request, (p, u) => new(p, u)));
+        services.TryAddScoped<IRequestCodec<ChangeUserEmailRequest<TUser>, IdentityResult<Unit>>>(_ =>
+            new IdentityUnitRequestCodec<ChangeUserEmailRequest<TUser>, ProfileRequest>(r => r.Request, (p, u) => new(p, u)));
+        services.TryAddScoped<IRequestCodec<ChangeUserPhoneRequest<TUser>, IdentityResult<Unit>>>(_ =>
+            new IdentityUnitRequestCodec<ChangeUserPhoneRequest<TUser>, ProfileRequest>(r => r.Request, (p, u) => new(p, u)));
+        services.TryAddScoped<IRequestCodec<ChangeUserPasswordRequest<TUser>, IdentityResult<Unit>>>(_ =>
+            new IdentityUnitRequestCodec<ChangeUserPasswordRequest<TUser>, ProfileRequest>(r => r.Request, (p, u) => new(p, u)));
+        services.TryAddScoped<IRequestCodec<EnrollUserAuthenticatorRequest<TUser>, IdentityResult<Unit>>>(_ =>
+            new IdentityUnitRequestCodec<EnrollUserAuthenticatorRequest<TUser>, AuthenticatorRequest>(r => r.Request, (p, u) => new(p, u)));
+        services.TryAddScoped<IRequestCodec<DowngradeUserAuthenticatorRequest<TUser>, IdentityResult<Unit>>>(_ =>
+            new IdentityUnitRequestCodec<DowngradeUserAuthenticatorRequest<TUser>, AuthenticatorRequest>(r => r.Request, (p, u) => new(p, u)));
     }
 
     private static void AddHandler(
