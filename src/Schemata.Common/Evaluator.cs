@@ -218,30 +218,32 @@ public static class Evaluator
         // A decided controlling operand makes the other branch unreachable; nominated candidates
         // inside it must never be compiled or invoked (e.g. a division folding to zero).
         private Expression VisitShortCircuit(BinaryExpression node) {
-            var left = Visit(node.Left);
+            var left = Visit(node.Left) ?? node.Left;
 
             if (left is ConstantExpression { Value: bool decided }
              && node.NodeType == (decided ? ExpressionType.OrElse : ExpressionType.AndAlso)) {
                 return Expression.Constant(decided, node.Type);
             }
 
-            var right = Visit(node.Right);
+            var right = Visit(node.Right) ?? node.Right;
             return left != node.Left || right != node.Right
-                ? Expression.MakeBinary(node.NodeType, left!, right!, node.IsLiftedToNull, node.Method)
+                ? Expression.MakeBinary(node.NodeType, left, right, node.IsLiftedToNull, node.Method)
                 : node;
         }
 
         private Expression VisitConditionalShortCircuit(ConditionalExpression node) {
-            var test = Visit(node.Test);
+            var test = Visit(node.Test) ?? node.Test;
 
             if (test is ConstantExpression { Value: bool decided }) {
-                return (decided ? Visit(node.IfTrue) : Visit(node.IfFalse))!;
+                return decided
+                    ? Visit(node.IfTrue) ?? node.IfTrue
+                    : Visit(node.IfFalse) ?? node.IfFalse;
             }
 
-            var ifTrue  = Visit(node.IfTrue);
-            var ifFalse = Visit(node.IfFalse);
+            var ifTrue  = Visit(node.IfTrue) ?? node.IfTrue;
+            var ifFalse = Visit(node.IfFalse) ?? node.IfFalse;
             return test != node.Test || ifTrue != node.IfTrue || ifFalse != node.IfFalse
-                ? Expression.Condition(test!, ifTrue!, ifFalse!)
+                ? Expression.Condition(test, ifTrue, ifFalse)
                 : node;
         }
 

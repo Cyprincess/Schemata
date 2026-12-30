@@ -1,8 +1,7 @@
 using System;
+using System.Linq;
 using System.Threading.Tasks;
-using Schemata.Abstractions.Exceptions;
 using Schemata.Entity.Repository.Integration.Tests.Fixtures;
-using Schemata.Event.Skeleton.Entities;
 using Schemata.Flow.Skeleton.Entities;
 using Xunit;
 
@@ -32,20 +31,11 @@ public class UidStampingShould : IAsyncLifetime
         }
 
         Assert.NotEqual(Guid.Empty, entity.Uid);
-    }
-
-    [Fact]
-    public async Task Add_SchemataEvent_AssignsUidBeforeMissingNameIsRejected() {
-        var entity = new SchemataEvent {
-            EventType = "order.placed",
-            Payload   = "{}",
-        };
-
-        var (repository, scope) = _fixture.CreateScope<SchemataEvent>();
-        using (scope) {
-            await Assert.ThrowsAsync<ValidationException>(() => repository.AddAsync(entity));
+        var (reader, readScope) = _fixture.CreateScope<SchemataProcess>();
+        using (readScope) {
+            var persisted = await reader.FirstOrDefaultAsync(q => q.Where(row => row.Name == "process-1"));
+            Assert.Equal(entity.Uid, persisted?.Uid);
         }
-
-        Assert.NotEqual(Guid.Empty, entity.Uid);
     }
+
 }

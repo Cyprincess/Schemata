@@ -1,7 +1,6 @@
 using System;
 using System.Threading;
 using System.Threading.Tasks;
-using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Time.Testing;
 using Moq;
 using Schemata.Abstractions.Advisors;
@@ -17,7 +16,7 @@ public class AdviceUpdateTimestampShould
     public async Task Advise_TimestampEntity_UpdatesOnlyUpdateTime() {
         var now        = new DateTimeOffset(2026, 7, 24, 12, 0, 0, TimeSpan.Zero);
         var advisor    = new AdviceUpdateTimestamp<Student>(new FakeTimeProvider(now));
-        var ctx        = new AdviceContext(new ServiceCollection().BuildServiceProvider());
+        var ctx        = new AdviceContext(Mock.Of<IServiceProvider>(MockBehavior.Strict));
         var repository = new Mock<IRepository<Student>>().Object;
         var original   = new DateTime(2020, 1, 1, 0, 0, 0, DateTimeKind.Utc);
         var entity     = new Student { CreateTime = original, UpdateTime = original };
@@ -32,7 +31,7 @@ public class AdviceUpdateTimestampShould
     [Fact]
     public async Task Advise_NonTimestampEntity_Continues() {
         var advisor    = new AdviceUpdateTimestamp<PlainEntity>();
-        var ctx        = new AdviceContext(new ServiceCollection().BuildServiceProvider());
+        var ctx        = new AdviceContext(Mock.Of<IServiceProvider>(MockBehavior.Strict));
         var repository = new Mock<IRepository<PlainEntity>>().Object;
         var entity     = new PlainEntity();
 

@@ -31,7 +31,7 @@ public static class AdviceQueryCache
 ///     </para>
 ///     <para>
 ///         Registered by
-///         <see cref="Microsoft.AspNetCore.Builder.SchemataRepositoryBuilderExtensions.UseQueryCache" />;
+///         <see cref="Microsoft.AspNetCore.Builder.CacheRepositoryBuilderExtensions.UseQueryCache" />;
 ///         not auto-registered.
 ///     </para>
 ///     <para>Returns <see cref="AdviseResult.Handle" /> on cache hit, which prevents database execution.</para>
@@ -75,6 +75,7 @@ public sealed class AdviceQueryCache<TEntity, TResult, T> : IRepositoryQueryAdvi
 
         if (queryContext?.TryAddKey(context, key) == true) {
             context.OnCompleted(queryContext.Remove);
+            context.PrepareCacheFill();
         }
 
         return AdviseResult.Continue;

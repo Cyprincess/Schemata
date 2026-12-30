@@ -1,6 +1,6 @@
+using System;
 using System.Threading;
 using System.Threading.Tasks;
-using Microsoft.Extensions.DependencyInjection;
 using Moq;
 using Schemata.Abstractions.Advisors;
 using Schemata.Entity.Repository.Advisors;
@@ -14,7 +14,7 @@ public class AdviceAddConcurrencyShould
     [Fact]
     public async Task Advise_NonConcurrencyEntity_Continues() {
         var advisor    = new AdviceAddConcurrency<PlainEntity>();
-        var ctx        = new AdviceContext(new ServiceCollection().BuildServiceProvider());
+        var ctx        = new AdviceContext(Mock.Of<IServiceProvider>(MockBehavior.Strict));
         var repository = new Mock<IRepository<PlainEntity>>().Object;
         var entity     = new PlainEntity();
 

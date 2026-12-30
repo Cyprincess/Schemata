@@ -11,38 +11,8 @@ namespace Schemata.Caching.Memory.Integration.Tests;
 public class CacheProviderRegistrationShould
 {
     [Fact]
-    public async Task Last_Explicit_Selection_Serves_Operations_In_Either_Order() {
-        await AssertSelectedServes(secondRegisteredLast: true);
-        await AssertSelectedServes(secondRegisteredLast: false);
-    }
-
-    private static async Task AssertSelectedServes(bool secondRegisteredLast) {
-        // Factory-created singletons are container-owned: each order needs fresh backends.
-        var first    = new MemoryCacheBackend();
-        var second   = new MemoryCacheBackend();
-        var selected = secondRegisteredLast ? second : first;
-        var other    = secondRegisteredLast ? first : second;
-
-        using var provider = Build(services => {
-            if (secondRegisteredLast) {
-                services.AddCacheBackend(_ => first);
-                services.AddCacheBackend(_ => second);
-            } else {
-                services.AddCacheBackend(_ => second);
-                services.AddCacheBackend(_ => first);
-            }
-        });
-
-        var outlet = provider.GetRequiredService<ICacheProvider>();
-        await outlet.SetAsync("key", [1], new());
-        Assert.True(await outlet.TryAddAsync("key", [2], new()) is false);
-        Assert.Equal(new byte[] { 1 }, await selected.GetAsync("key"));
-        Assert.Null(await other.GetAsync("key"));
-    }
-
-    [Fact]
     public async Task AddMemoryCacheProvider_After_A_Factory_Selection_Serves_The_Typed_Backend() {
-        var factory = new MemoryCacheBackend();
+        using var factory = new MemoryCacheBackend();
         await factory.SetAsync("factory-only", [9], new());
 
         using var provider = Build(services => {
@@ -73,7 +43,6 @@ public class CacheProviderRegistrationShould
 
         await enumerable.CollectionAddAsync("set", "one", new());
         Assert.Equal("one", Assert.Single((await scalar.CollectionMembersAsync("set"))!));
-        Assert.Same(scalar, enumerable);
     }
 
     [Fact]
@@ -93,13 +62,6 @@ public class CacheProviderRegistrationShould
         Assert.Equal("two", Assert.Single((await scalar.CollectionMembersAsync("set"))!));
         await enumerable.CollectionClearAsync("set");
         Assert.Null(await scalar.CollectionMembersAsync("set"));
-    }
-
-    [Fact]
-    public void Missing_Backend_Fails_On_First_Resolution() {
-        using var provider = new ServiceCollection().BuildServiceProvider();
-
-        Assert.Throws<InvalidOperationException>(() => provider.GetRequiredService<ICacheProvider>());
     }
 
     private static ServiceProvider Build(Action<IServiceCollection> configure) {

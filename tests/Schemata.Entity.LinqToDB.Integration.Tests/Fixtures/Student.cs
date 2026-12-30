@@ -9,9 +9,27 @@ namespace Schemata.Entity.LinqToDB.Integration.Tests.Fixtures;
 [PrimaryKey(nameof(Uid))]
 public class Student : IIdentifier, ICanonicalName, IConcurrency, ISoftDelete, ITimestamp
 {
+    [global::LinqToDB.Mapping.Column(DbType = "TEXT COLLATE NOCASE")]
     public string? FullName { get; set; }
     public int     Age      { get; set; }
     public int     Grade    { get; set; }
+    public string[]? Members { get; set; }
+
+    [global::LinqToDB.Mapping.Column(DbType = "TEXT COLLATE BINARY")]
+    public string? BinaryName { get; set; }
+
+    [NotMapped]
+    public string? LocalName => FullName;
+
+    public int? Score { get; set; }
+
+    [global::LinqToDB.Mapping.ValueConverter(ConverterType = typeof(ReverseScoreConverter))]
+    public int ConvertedScore { get; set; }
+
+    public sealed class ReverseScoreConverter : global::LinqToDB.Mapping.ValueConverter<int, int>
+    {
+        public ReverseScoreConverter() : base(value => -value, value => -value, false) { }
+    }
 
     #region ICanonicalName Members
 

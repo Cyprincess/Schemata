@@ -2,7 +2,6 @@ using System;
 using System.Threading;
 using System.Threading.Tasks;
 using Moq;
-using Schemata.Abstractions;
 using Schemata.Abstractions.Entities;
 using Schemata.Entity.Event.Advisors;
 using Schemata.Entity.Event.Tests.Fixtures;
@@ -14,16 +13,23 @@ namespace Schemata.Entity.Event.Tests;
 public class AdviceCommittedPendingEventsShould
 {
     [Fact]
-    public async Task Publish_EventsBufferedOnACommittedEntity() {
-        var bus    = new Mock<IEventBus>();
+    public async Task Await_The_Buffered_Event_Publication_And_Propagate_Its_Cancellation() {
+        var bus = new Mock<IEventBus>(MockBehavior.Strict);
+        using var cancellation = new CancellationTokenSource();
+        var publish = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        bus.Setup(b => b.PublishAsync<IEvent>(new WidgetRenamed("hub"), cancellation.Token)).Returns(publish.Task);
         var entity = new Widget();
         entity.Rename("hub");
 
         var callback = Prepare(bus, entity);
         Assert.NotNull(callback);
-        await callback(CancellationToken.None);
+        var completion = callback(cancellation.Token);
+        Assert.False(completion.IsCompleted);
 
-        bus.Verify(b => b.PublishAsync(It.IsAny<IEvent>(), It.IsAny<CancellationToken>()), Times.Once);
+        publish.SetCanceled(cancellation.Token);
+        var canceled = await Assert.ThrowsAnyAsync<OperationCanceledException>(() => completion);
+        Assert.Equal(cancellation.Token, canceled.CancellationToken);
+        Assert.Single(bus.Invocations);
     }
 
     [Fact]
@@ -38,7 +44,10 @@ public class AdviceCommittedPendingEventsShould
         Assert.NotNull(callback);
         await callback(CancellationToken.None);
 
-        bus.Verify(b => b.PublishAsync(It.IsAny<IEvent>(), It.IsAny<CancellationToken>()), Times.Exactly(3));
+        Assert.Collection(bus.Invocations,
+            call => Assert.Equal(new WidgetRenamed("first"), call.Arguments[0]),
+            call => Assert.Equal(new WidgetRenamed("second"), call.Arguments[0]),
+            call => Assert.Equal(new WidgetRenamed("third"), call.Arguments[0]));
     }
 
     [Trait("Layer", "Unit")]
@@ -99,13 +108,23 @@ public class AdviceCommittedPendingEventsShould
         bus.Verify(b => b.PublishAsync(It.IsAny<IEvent>(), It.IsAny<CancellationToken>()), Times.Once);
     }
 
+    [Trait("Layer", "Unit")]
     [Fact]
-    public void Order_SitsBeforeCacheEviction() {
-        // Cache eviction is structural (repository segment runs before the resource segment);
-        // within the resource segment this advisor keeps its relative order.
-        var advisor = new AdviceCommittedPendingEvents<Widget>(Mock.Of<IEventBus>());
+    public async Task Stop_Publishing_On_Failure_Without_Retrying_Or_Leaving_Events_Buffered() {
+        var failure = new InvalidOperationException("publish failed");
+        var bus     = new Mock<IEventBus>();
+        bus.Setup(b => b.PublishAsync(It.IsAny<IEvent>(), It.IsAny<CancellationToken>()))
+           .ThrowsAsync(failure);
+        var entity = new Widget();
+        entity.Rename("first");
+        entity.Rename("second");
 
-        Assert.Equal(SchemataConstants.Orders.Max - 1_000, advisor.Order);
+        var callback = Prepare(bus, entity);
+        Assert.NotNull(callback);
+
+        Assert.Same(failure, await Assert.ThrowsAsync<InvalidOperationException>(() => callback(CancellationToken.None)));
+        bus.Verify(b => b.PublishAsync(It.IsAny<IEvent>(), It.IsAny<CancellationToken>()), Times.Once);
+        Assert.Empty(entity.DequeuePendingEvents());
     }
 
     private static Func<CancellationToken, Task>? Prepare(Mock<IEventBus> bus, Widget entity) {

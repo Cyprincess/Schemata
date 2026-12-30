@@ -4,6 +4,7 @@ using System.Linq;
 using System.Linq.Expressions;
 using System.Threading;
 using Schemata.Entity.Cache.Tests.Fixtures;
+using Schemata.Tests.Shared.EntityCache;
 using Xunit;
 
 namespace Schemata.Entity.Cache.Tests;

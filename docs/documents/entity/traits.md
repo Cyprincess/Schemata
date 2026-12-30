@@ -283,12 +283,12 @@ public interface IStateful
 Declares a string-valued state for application or subsystem logic. The repository adds no state
 machine or enum contract.
 
-## Component audit fields
+## Component observation fields
 
 [Flow transitions](../flow/runtime.md) store `Event`, `Note`, and `UpdatedBy` as concrete fields
-on `SchemataProcessTransition`. Event audit rows store `SourceType`, `Source`, and `SourceTimestamp`
-on `SchemataEvent`. The audit observer captures the source's CLR type name, canonical name when
-available, and concurrency stamp when available.
+on `SchemataProcessTransition`. [Event observers](../event/overview.md#identity-correlation-source-snapshots-and-tracing) can read
+`EventSourceSnapshot`, which holds the source entity's canonical name and concurrency stamp at
+publication. The snapshot does not retain the entity or its CLR type name.
 
 ## Common combinations
 

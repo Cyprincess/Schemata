@@ -6,11 +6,10 @@ using static Schemata.Abstractions.SchemataConstants;
 namespace Schemata.Common.Errors;
 
 /// <summary>
-///     Factory for resource-themed Schemata exceptions. Every method produces an exception
-///     pre-populated with a <see cref="ResourceInfoDetail" /> identifying the resource type
-///     and canonical name, plus an <see cref="ErrorInfoDetail" /> carrying a domain-specific
-///     AIP-193 reason (defaulting to the matching <see cref="ErrorReasons" /> entry, which
-///     is intentionally more specific than the top-level <c>google.rpc.Code</c>). The
+///     Factory for resource-themed Schemata exceptions. An <see cref="ErrorInfoDetail" />
+///     provides a reason clients can use to distinguish failures that share a canonical status.
+///     When the resource type is known, a <see cref="ResourceInfoDetail" /> identifies the
+///     type and includes the canonical name if available. The
 ///     transport layer's central <c>EnsureLocalizedMessage</c> attaches the localized
 ///     message from the resx bundle, falling back from Reason to Status when the reason
 ///     has no dedicated entry.
@@ -18,9 +17,8 @@ namespace Schemata.Common.Errors;
 /// <remarks>
 ///     <para>
 ///         The exception's developer-facing <c>Message</c> is the English invariant from the
-///         resx bundle; resource type and canonical name are <em>not</em> templated into the
-///         message because they are already carried structurally by
-///         <see cref="ResourceInfoDetail" />.
+///         resx bundle. Resource identity, when available, is carried separately from the
+///         message in <see cref="ResourceInfoDetail" />.
 ///     </para>
 ///     <para>
 ///         Per <seealso href="https://google.aip.dev/211">AIP-211</seealso>, the
@@ -28,15 +26,11 @@ namespace Schemata.Common.Errors;
 ///         paths to avoid leaking existence; it is permitted on <c>PERMISSION_DENIED</c>
 ///         where existence is already acknowledged.
 ///     </para>
-///     <para>
-///         Every factory accepts an optional <c>reason</c> parameter. Throw sites with
-///         finer context should override the default (for example
-///         <c>NotFound&lt;SchemataUser&gt;(name, reason: "USER_NOT_FOUND")</c>) so clients
-///         branch on the specific failure mode the throw site identifies.
-///     </para>
 /// </remarks>
 public static class SchemataResourceErrors
 {
+    private static readonly object ConditionalWriteConflictKey = new();
+
     /// <summary>
     ///     Builds a <see cref="NotFoundException" /> for a named resource of type
     ///     <typeparamref name="T" />. The <see cref="ResourceInfoDetail.Owner" /> field is
@@ -143,27 +137,43 @@ public static class SchemataResourceErrors
         string? name        = null,
         string? subject     = null,
         string? description = null,
-        string  reason      = ErrorReasons.PreconditionNotSatisfied) {
-        var resource  = ResourceType(typeof(T));
-        var exception = new FailedPreconditionException { Details = [
-                new ErrorInfoDetail { Reason = reason },
-                new ResourceInfoDetail {
-                    ResourceType = resource,
-                    ResourceName = name,
-                    Description  = description,
-                },
-                new PreconditionFailureDetail {
-                    Violations = [
-                        new() {
-                            Type        = resource,
-                            Subject     = subject,
-                            Description = description,
-                        },
-                    ],
-                },
-            ],
-        };
-        return exception;
+        string  reason      = ErrorReasons.PreconditionNotSatisfied) =>
+        WithPreconditionDetails<T>(new FailedPreconditionException(), name, subject, description, reason);
+
+    /// <summary>
+    ///     Builds a rejection of a resource's business state transition with HTTP 400
+    ///     and canonical <c>FAILED_PRECONDITION</c>.
+    /// </summary>
+    /// <typeparam name="T">The resource entity type.</typeparam>
+    /// <param name="name">The canonical resource name.</param>
+    /// <param name="subject">The precondition subject identifier.</param>
+    /// <param name="description">The state rule that blocked the transition.</param>
+    /// <param name="reason">The machine-readable reason the transition was rejected.</param>
+    public static FailedPreconditionException InvalidTransition<T>(
+        string? name, string subject, string description, string reason) =>
+        WithPreconditionDetails<T>(FailedPreconditionException.InvalidTransition(), name, subject, description, reason);
+
+    private static FailedPreconditionException WithPreconditionDetails<T>(
+        FailedPreconditionException error, string? name, string? subject, string? description, string reason) {
+        var resource = ResourceType(typeof(T));
+        error.Details = [
+            new ErrorInfoDetail { Reason = reason },
+            new ResourceInfoDetail {
+                ResourceType = resource,
+                ResourceName = name,
+                Description  = description,
+            },
+            new PreconditionFailureDetail {
+                Violations = [
+                    new() {
+                        Type        = resource,
+                        Subject     = subject,
+                        Description = description,
+                    },
+                ],
+            },
+        ];
+        return error;
     }
 
     /// <summary>
@@ -245,18 +255,32 @@ public static class SchemataResourceErrors
         string? name = null,
         string? description = null,
         string reason = ErrorReasons.ConcurrencyMismatch) {
-        var resource = ResourceType(type);
-        var exception = new AbortedException { Details = [
+        return new() {
+            Details = [
                 new ErrorInfoDetail { Reason = reason },
                 new ResourceInfoDetail {
-                    ResourceType = resource,
+                    ResourceType = ResourceType(type),
                     ResourceName = name,
                     Description  = description,
                 },
             ],
         };
-        return exception;
     }
+
+    /// <summary>Reports a stale version rejected by a conditional resource write.</summary>
+    /// <param name="type">The resource type, when the provider identifies one.</param>
+    /// <param name="name">The canonical resource name, when known.</param>
+    public static AbortedException ConditionalWriteConflict(Type? type = null, string? name = null) {
+        var error = type is null ? new AbortedException() : Aborted(type, name);
+        error.Data[ConditionalWriteConflictKey] = null;
+        return error;
+    }
+
+    /// <summary>
+    ///     Identifies a provider-reported conditional write rejection. Rollback evidence is separate.
+    /// </summary>
+    public static bool IsConditionalWriteConflict(AbortedException error) =>
+        error.Data.Contains(ConditionalWriteConflictKey);
 
     /// <summary>
     ///     Labels <paramref name="type" /> for <see cref="ResourceInfoDetail.ResourceType" />. Addressable

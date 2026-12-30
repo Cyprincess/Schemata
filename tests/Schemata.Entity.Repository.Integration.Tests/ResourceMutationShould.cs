@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
+using Microsoft.AspNetCore.Builder;
 using Microsoft.Data.Sqlite;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Infrastructure;
@@ -12,11 +13,11 @@ using Schemata.Abstractions;
 using Schemata.Abstractions.Advisors;
 using Schemata.Abstractions.Entities;
 using Schemata.Abstractions.Exceptions;
+using Schemata.Authorization.Integration.Tests.Fixtures;
 using Schemata.Entity.EntityFrameworkCore;
 using Schemata.Entity.Repository.Advisors;
 using Schemata.Entity.Repository.Integration.Tests.Fixtures;
 using Schemata.Flow.Skeleton.Entities;
-using Schemata.Flow.Tests;
 using Schemata.Scheduling.Skeleton.Entities;
 using Xunit;
 using Schemata.Entity.Repository;
@@ -45,6 +46,24 @@ public class ResourceMutationShould
 
         var reloaded = await FindProcessAsync(host, canonicalName);
         Assert.NotNull(reloaded);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Validation_Returns_The_Advisor_Outcome_Without_Publishing_A_Write(bool blocked) {
+        await using var host = await CreateHostAsync();
+        host.Recorder.BlockAdds = blocked;
+
+        using var scope = host.Root.CreateScope();
+        var mutation = scope.ServiceProvider.GetRequiredService<IResourceMutation<SchemataProcess>>();
+        var candidate = NewProcess();
+
+        Assert.Equal(blocked ? AdviseResult.Block : AdviseResult.Continue,
+            await mutation.ValidateAsync(candidate, Operations.Create));
+        Assert.NotNull(candidate.CanonicalName);
+        Assert.Equal(0, await CountProcessesAsync(host));
+        Assert.Empty(host.Recorder.Calls);
     }
 
     [Fact]
@@ -187,8 +206,7 @@ public class ResourceMutationShould
             var duplicate  = NewProcess();
             duplicate.Uid = seeded.Uid;
 
-            // Bypass the optimistic pre-check so the duplicate key reaches the saving boundary.
-            await repository.AddAsync(duplicate, default, new MutationOptions(IgnoreUniqueness: true));
+            await repository.AddAsync(duplicate);
             await Assert.ThrowsAsync<AlreadyExistsException>(() => repository.CommitAsync());
         }
 
@@ -330,6 +348,7 @@ public class ResourceMutationShould
         Assert.Equal((Operations.Create, "1"), Assert.Single(host.Recorder.Mutations));
     }
 
+
     private static SchemataProcess NewProcess() {
         return new() {
             DefinitionName    = "definition",
@@ -380,7 +399,7 @@ public class ResourceMutationShould
         services.AddSingleton(recorder);
 
         services.TryAddEnumerable(
-            ServiceDescriptor.Singleton<IRepositoryAddAdvisor<SchemataProcess>, FlowTestCreation.NameAdvisor<SchemataProcess>>());
+            ServiceDescriptor.Singleton<IRepositoryAddAdvisor<SchemataProcess>, ResourceNameAdvisor<SchemataProcess>>());
         services.TryAddEnumerable(ServiceDescriptor.Scoped<IRepositoryAddAdvisor<SchemataProcess>, BlockingAddAdvisor>());
         services.TryAddEnumerable(ServiceDescriptor.Scoped<IRepositoryAddAdvisor<SchemataProcess>, ThrowingAddAdvisor>());
         services.TryAddEnumerable(ServiceDescriptor.Scoped<IRepositoryCommittedAdvisor<SchemataProcess>, RecordingCommittedAdvisor>());
@@ -404,6 +423,7 @@ public class ResourceMutationShould
         return new(connection, root, recorder);
     }
 
+
     private sealed class Recorder
     {
         public List<string> Calls { get; } = [];
@@ -411,6 +431,7 @@ public class ResourceMutationShould
         public List<(Operations Operation, string Version)> Mutations { get; } = [];
 
         public bool BlockAdds { get; set; }
+
 
         public bool ThrowOnAdd { get; set; }
 
@@ -423,11 +444,13 @@ public class ResourceMutationShould
 
         public Recorder Recorder { get; } = recorder;
 
+
         public async ValueTask DisposeAsync() {
             await Root.DisposeAsync();
             await connection.DisposeAsync();
         }
     }
+
 
     private sealed class BlockingAddAdvisor(Recorder recorder) : IRepositoryAddAdvisor<SchemataProcess>
     {

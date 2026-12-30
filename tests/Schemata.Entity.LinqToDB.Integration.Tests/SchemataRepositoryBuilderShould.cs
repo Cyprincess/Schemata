@@ -24,9 +24,9 @@ public class SchemataRepositoryBuilderShould
         using var first  = root.CreateScope();
         using var second = root.CreateScope();
 
-        var firstConnection  = first.ServiceProvider.GetRequiredService<Func<ScopeBoundConnection>>()();
-        var firstAgain       = first.ServiceProvider.GetRequiredService<Func<ScopeBoundConnection>>()();
-        var secondConnection = second.ServiceProvider.GetRequiredService<Func<ScopeBoundConnection>>()();
+        using var firstConnection = first.ServiceProvider.GetRequiredService<Func<ScopeBoundConnection>>()();
+        using var firstAgain = first.ServiceProvider.GetRequiredService<Func<ScopeBoundConnection>>()();
+        using var secondConnection = second.ServiceProvider.GetRequiredService<Func<ScopeBoundConnection>>()();
 
         Assert.Same(firstConnection.Marker, firstAgain.Marker);
         Assert.NotSame(firstConnection.Marker, secondConnection.Marker);
@@ -47,10 +47,17 @@ public class SchemataRepositoryBuilderShould
         using var scope = root.CreateScope();
 
         var factory        = scope.ServiceProvider.GetRequiredService<Func<ScopeBoundConnection>>();
-        using var first  = factory();
-        using var second = factory();
+        using (var first = factory()) {
+            first.Execute("CREATE TEMP TABLE connection_marker (value INTEGER)");
+            first.Execute("INSERT INTO connection_marker VALUES (17)");
+            Assert.Equal(17, first.Execute<int>("SELECT value FROM connection_marker"));
 
-        Assert.NotSame(first, second);
+            using var second = factory();
+            Assert.Equal(0, second.Execute<int>("SELECT COUNT(*) FROM sqlite_temp_master WHERE name = 'connection_marker'"));
+        }
+
+        using var third = factory();
+        Assert.Equal(0, third.Execute<int>("SELECT COUNT(*) FROM sqlite_temp_master WHERE name = 'connection_marker'"));
     }
 
     #region Nested type: ScopeMarker

@@ -36,9 +36,10 @@ public static class Predicate
 
         var parameter = Expression.Parameter(typeof(T));
 
-        var body = ExpressionReplacer.Replace(predicate, parameter);
+        var body = ExpressionReplacer.Replace(predicate, parameter)
+                ?? throw new InvalidOperationException("Could not rebind predicate expression.");
 
-        return Expression.Lambda<Func<TResult, bool>>(body!, parameter);
+        return Expression.Lambda<Func<TResult, bool>>(body, parameter);
     }
 
     /// <summary>
@@ -74,26 +75,29 @@ public static class Predicate
         Expression<Func<T, bool>>?      right,
         ExpressionType                  type
     ) {
-        if (left is null && right is null) {
-            return False<T>();
+        return (left, right) switch {
+            (null, null) => False<T>(),
+            (null, { } r) => r,
+            ({ } l, null) => l,
+            _ => CombineCore(left, right, type),
+        };
+
+        static Expression<Func<T, bool>> CombineCore(
+            Expression<Func<T, bool>> left,
+            Expression<Func<T, bool>> right,
+            ExpressionType            type
+        ) {
+            var parameter = Expression.Parameter(typeof(T));
+
+            var l = ExpressionReplacer.Replace(left, parameter)
+                 ?? throw new InvalidOperationException("Could not rebind left predicate expression.");
+            var r = ExpressionReplacer.Replace(right, parameter)
+                 ?? throw new InvalidOperationException("Could not rebind right predicate expression.");
+
+            var body = Expression.MakeBinary(type, l, r);
+
+            return Expression.Lambda<Func<T, bool>>(body, parameter);
         }
-
-        if (left is null) {
-            return right!;
-        }
-
-        if (right is null) {
-            return left;
-        }
-
-        var parameter = Expression.Parameter(typeof(T));
-
-        var l = ExpressionReplacer.Replace(left, parameter);
-        var r = ExpressionReplacer.Replace(right, parameter);
-
-        var body = Expression.MakeBinary(type, l!, r!);
-
-        return Expression.Lambda<Func<T, bool>>(body, parameter);
     }
 
     #region Nested type: ExpressionReplacer

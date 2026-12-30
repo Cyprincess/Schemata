@@ -27,7 +27,7 @@ public class CanonicalNamePopulationShould : IAsyncLifetime
             await repository.CommitAsync();
         }
 
-        Assert.StartsWith("consumer-", entity.Name);
+        Assert.StartsWith("resource-", entity.Name);
         Assert.Equal($"processes/{entity.Name}", entity.CanonicalName);
     }
 }

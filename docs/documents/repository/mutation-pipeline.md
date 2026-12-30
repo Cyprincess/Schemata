@@ -78,7 +78,6 @@ Built-in add advisors, in execution order:
 | 120,000,000 | `AdviceAddCanonicalName<TEntity>`                   | `ICanonicalName` | Resolves the `[CanonicalName]` pattern and writes `CanonicalName`. No suppress flag.                                                                                        |
 | 121,000,000 | `AdviceAddOwner<TEntity>`                           | `IOwnable`       | Calls `IOwnerResolver<TEntity>.ResolveAsync` and sets `Owner`. Registered by `UseOwner()`. Skipped when the entity already carries a non-empty `Owner`.                                                 |
 | 130,000,000 | `AdviceAddValidation<TEntity>`                      | (any)            | Runs `IValidationAdvisor<TEntity>` for `Operations.Create`. Throws `ValidationException` when an advisor blocks. Skipped by `MutationOptions.IgnoreValidation`.                   |
-| 160,000,000 | `AdviceAddUniqueness<TEntity>`                      | (any)            | Looks up the entity by key (with the query soft-delete filter suppressed); throws `AlreadyExistsException` when a row already exists. Skipped by `MutationOptions.IgnoreUniqueness`. |
 | 900,000,000 | `AdviceAddSoftDelete<TEntity>`                      | `ISoftDelete`    | Clears `DeleteTime` to `null`. Skipped by `MutationOptions.IgnoreSoftDelete`.                                                                                                        |
 
 After every advisor returns `Continue`, the entity is staged for the store: EF Core calls

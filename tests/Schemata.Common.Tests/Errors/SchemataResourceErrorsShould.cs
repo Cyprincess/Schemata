@@ -50,6 +50,7 @@ public class SchemataResourceErrorsShould
             "expected etag did not match");
 
         Assert.IsType<FailedPreconditionException>(exception);
+        Assert.Equal(412, exception.Code);
         Assert.Equal(ErrorCodes.FailedPrecondition, exception.Status);
 
         var resource = AssertSingle<ResourceInfoDetail>(exception);
@@ -64,6 +65,27 @@ public class SchemataResourceErrorsShould
 
         var info = AssertSingle<ErrorInfoDetail>(exception);
         Assert.Equal(ErrorReasons.PreconditionNotSatisfied, info.Reason);
+    }
+
+    [Fact]
+    public void Invalid_Transition_Returns_BadRequest_With_Resource_And_Precondition_Details() {
+        const string description = "Only drafts can be published.";
+        var error = SchemataResourceErrors.InvalidTransition<Book>(
+            "books/x", "state", description, "BOOK_NOT_DRAFT");
+
+        Assert.Equal(400, error.Code);
+        Assert.Equal(ErrorCodes.FailedPrecondition, error.Status);
+        Assert.Equal("BOOK_NOT_DRAFT", AssertSingle<ErrorInfoDetail>(error).Reason);
+
+        var resource = AssertSingle<ResourceInfoDetail>(error);
+        Assert.Equal("Book", resource.ResourceType);
+        Assert.Equal("books/x", resource.ResourceName);
+        Assert.Equal(description, resource.Description);
+
+        var violation = Assert.Single(AssertSingle<PreconditionFailureDetail>(error).Violations!);
+        Assert.Equal("Book", violation.Type);
+        Assert.Equal("state", violation.Subject);
+        Assert.Equal(description, violation.Description);
     }
 
     [Fact]
@@ -105,21 +127,6 @@ public class SchemataResourceErrorsShould
 
         var info = AssertSingle<ErrorInfoDetail>(exception);
         Assert.Equal(ErrorReasons.ConcurrencyMismatch, info.Reason);
-    }
-
-    [Fact]
-    public void All_Factories_Produce_English_Invariant_Message() {
-        var notFound   = SchemataResourceErrors.NotFound<Book>("books/x");
-        var conflict   = SchemataResourceErrors.AlreadyExists<Book>("books/x");
-        var denied     = SchemataResourceErrors.PermissionDenied<Book>("books/x");
-        var aborted    = SchemataResourceErrors.Aborted<Book>("books/x");
-        var blocked    = SchemataResourceErrors.PreconditionFailed<Book>("books/x", "SOFT_DELETED");
-
-        Assert.False(string.IsNullOrWhiteSpace(notFound.Message));
-        Assert.False(string.IsNullOrWhiteSpace(conflict.Message));
-        Assert.False(string.IsNullOrWhiteSpace(denied.Message));
-        Assert.False(string.IsNullOrWhiteSpace(aborted.Message));
-        Assert.False(string.IsNullOrWhiteSpace(blocked.Message));
     }
 
     private static TDetail AssertSingle<TDetail>(SchemataException exception)

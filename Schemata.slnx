@@ -198,5 +198,11 @@
     <Project Path="tests/Schemata.Transport.RabbitMq.Tests/Schemata.Transport.RabbitMq.Tests.csproj" />
     <Project Path="tests/Schemata.Validation.FluentValidation.Integration.Tests/Schemata.Validation.FluentValidation.Integration.Tests.csproj" />
     <Project Path="tests/Schemata.Validation.Skeleton.Integration.Tests/Schemata.Validation.Skeleton.Integration.Tests.csproj" />
+    <Project Path="tests/Schemata.Caching.Redis.Integration.Tests/Schemata.Caching.Redis.Integration.Tests.csproj" />
+    <Project Path="tests/Schemata.Caching.Skeleton.Integration.Tests/Schemata.Caching.Skeleton.Integration.Tests.csproj" />
+    <Project Path="tests/Schemata.Entity.Cache.Integration.Tests/Schemata.Entity.Cache.Integration.Tests.csproj" />
+    <Project Path="tests/Schemata.Entity.EntityFrameworkCore.Tests/Schemata.Entity.EntityFrameworkCore.Tests.csproj" />
+    <Project Path="tests/Schemata.Entity.Event.Integration.Tests/Schemata.Entity.Event.Integration.Tests.csproj" />
+    <Project Path="tests/Schemata.Entity.LinqToDB.Tests/Schemata.Entity.LinqToDB.Tests.csproj" />
   </Folder>
 </Solution>

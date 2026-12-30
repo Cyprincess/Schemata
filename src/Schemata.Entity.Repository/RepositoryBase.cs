@@ -305,7 +305,7 @@ public abstract class RepositoryBase<TEntity> : RepositoryBase, IRepository<TEnt
                     return context.Result;
             }
 
-            context.Result = await execute(this, query, ct);
+            context.Result = await execute(this, context.Query, ct);
 
             var advice = await Advisor.For<IRepositoryResultAdvisor<TEntity, TResult, T>>()
                                       .RunAsync(AdviceContext, context, ct);
@@ -696,6 +696,11 @@ public abstract class RepositoryBase<TEntity> : RepositoryBase, IRepository<TEnt
 
         return BuildQuery(container.Query, predicate);
     }
+
+    /// <summary>
+    ///     Prepares a query to materialize results independently of the repository's change tracker.
+    /// </summary>
+    public virtual IQueryable<TResult> AsDetachedQuery<TResult>(IQueryable<TResult> query) => query;
 
     /// <summary>
     ///     Creates a query container from the provider query root.

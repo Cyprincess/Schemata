@@ -3,7 +3,7 @@
 `IRepository<TEntity>` is the data-access abstraction in Schemata. It wraps a backing store (Entity
 Framework Core, LinqToDB, or a custom provider) behind a uniform API and routes every read and write
 through an advisor pipeline that handles timestamps, concurrency stamps, soft-delete, validation,
-uniqueness, and canonical-name generation. A non-generic `IRepository` carries the entity-agnostic
+and canonical-name composition. A non-generic `IRepository` carries the entity-agnostic
 surface — `AdviceContext`, `Begin`/`Join`/`CommitAsync` — so coordination
 code that does not know `TEntity` depends on the non-generic interface; `IRepository<TEntity>`
 extends it with typed CRUD members and the per-operation `QueryOptions`/`MutationOptions`
@@ -105,7 +105,6 @@ records declare it.
 | Option                | Type               | Advisors bypassed                                                 |
 | --------------------- | ------------------ | ----------------------------------------------------------------- |
 | `IgnoreValidation`    | `MutationOptions`  | `AdviceAddValidation`, `AdviceUpdateValidation`                   |
-| `IgnoreUniqueness`    | `MutationOptions`  | `AdviceAddUniqueness`                                             |
 | `IgnoreSoftDelete`    | both               | query: `AdviceBuildQuerySoftDelete`; mutation: `AdviceAddSoftDelete`, `AdviceRemoveSoftDelete` |
 | `IgnoreOwner`         | `QueryOptions`     | `AdviceBuildQueryOwner`                                           |
 | `IgnoreCache`         | `QueryOptions`     | `AdviceQueryCache`, `AdviceResultCache`                           |

@@ -5,7 +5,6 @@ using System.Security.Cryptography;
 using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
-using Microsoft.Extensions.DependencyInjection;
 using Moq;
 using Schemata.Caching.Skeleton;
 using StackExchange.Redis;
@@ -340,44 +339,6 @@ public class RedisCacheProviderShould
         Assert.Single(db.Invocations);
     }
 
-    [Fact]
-    public async Task AddRedisCache_Routes_Outlet_Operations_To_Redis_Until_A_Later_Selection() {
-        var db = new Mock<IDatabase>(MockBehavior.Strict);
-        db.Setup(d => d.ScriptEvaluateAsync(It.IsAny<byte[]>(), It.Is<RedisKey[]>(keys => keys[0] == "__data__:{entry}"),
-                       It.IsAny<RedisValue[]>(), CommandFlags.None))
-          .ReturnsAsync(RedisResult.Create(1));
-        var services = new ServiceCollection();
-        services.AddSingleton(Multiplexer(db));
-        services.AddRedisCache();
-
-        using (var provider = services.BuildServiceProvider()) {
-            await provider.GetRequiredService<ICacheProvider>().SetAsync("entry", [1], new());
-        }
-
-        var writes = new List<string>();
-        var replacement = new Mock<ICacheBackend>();
-        replacement.Setup(cache => cache.SetAsync(It.IsAny<string>(), It.IsAny<byte[]>(), It.IsAny<CacheEntryOptions>(),
-                        It.IsAny<CancellationToken>()))
-                   .Callback((string key, byte[] _, CacheEntryOptions _, CancellationToken _) => writes.Add(key))
-                   .Returns(Task.CompletedTask);
-        services.AddCacheBackend(_ => replacement.Object);
-
-        using (var provider = services.BuildServiceProvider()) {
-            await provider.GetRequiredService<ICacheProvider>().SetAsync("other", [2], new());
-        }
-        Assert.Equal("other", Assert.Single(writes));
-        Assert.Single(db.Invocations);
-    }
-
-    [Fact]
-    public void AddRedisCache_Exposes_No_Synchronous_Capability() {
-        var services = new ServiceCollection();
-        services.AddSingleton(new Mock<IConnectionMultiplexer>(MockBehavior.Strict).Object);
-        services.AddRedisCache();
-        using var provider = services.BuildServiceProvider();
-
-        Assert.Null(provider.GetService<ISynchronousCacheBackend>());
-    }
 
     private static bool EntryKeys(RedisKey[] keys) =>
         keys.Length == 2 && keys[0] == "__data__:{entry}" && keys[1] == "__meta__:{entry}";

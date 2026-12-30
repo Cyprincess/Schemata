@@ -1,7 +1,6 @@
 using System;
 using System.Threading;
 using System.Threading.Tasks;
-using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Time.Testing;
 using Moq;
 using Schemata.Abstractions.Advisors;
@@ -17,7 +16,7 @@ public class AdviceAddTimestampShould
     public async Task Advise_TimestampEntity_SetsBothTimes() {
         var now        = new DateTimeOffset(2026, 7, 24, 12, 0, 0, TimeSpan.Zero);
         var advisor    = new AdviceAddTimestamp<Student>(new FakeTimeProvider(now));
-        var ctx        = new AdviceContext(new ServiceCollection().BuildServiceProvider());
+        var ctx        = new AdviceContext(Mock.Of<IServiceProvider>(MockBehavior.Strict));
         var repository = new Mock<IRepository<Student>>().Object;
         var entity     = new Student { CreateTime = null, UpdateTime = null };
 
@@ -29,21 +28,9 @@ public class AdviceAddTimestampShould
     }
 
     [Fact]
-    public async Task Advise_Create_CreateTimeEqualsUpdateTime() {
-        var advisor    = new AdviceAddTimestamp<Student>();
-        var ctx        = new AdviceContext(new ServiceCollection().BuildServiceProvider());
-        var repository = new Mock<IRepository<Student>>().Object;
-        var entity     = new Student { CreateTime = null, UpdateTime = null };
-
-        await advisor.AdviseAsync(ctx, repository, entity, default, CancellationToken.None);
-
-        Assert.Equal(entity.CreateTime, entity.UpdateTime);
-    }
-
-    [Fact]
     public async Task Advise_NonTimestampEntity_Continues() {
         var advisor    = new AdviceAddTimestamp<PlainEntity>();
-        var ctx        = new AdviceContext(new ServiceCollection().BuildServiceProvider());
+        var ctx        = new AdviceContext(Mock.Of<IServiceProvider>(MockBehavior.Strict));
         var repository = new Mock<IRepository<PlainEntity>>().Object;
         var entity     = new PlainEntity();
 

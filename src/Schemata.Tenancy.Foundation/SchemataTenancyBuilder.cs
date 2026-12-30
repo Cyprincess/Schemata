@@ -1,6 +1,7 @@
 using System;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
+using Schemata.Abstractions.Entities;
 using Schemata.Entity.Repository;
 using Schemata.Entity.Repository.Advisors;
 using Schemata.Tenancy.Foundation.Repository;
@@ -43,7 +44,7 @@ public sealed class SchemataTenancyBuilder<TTenant>
         ArgumentNullException.ThrowIfNull(configure);
 
         Services.TryAddSingleton(TenantRepositoryBinding.Host);
-        Services.TryAddSingleton<OriginalStateTrackingMarker>();
+        Services.TryAddSingleton<IOriginalStateCapturePolicy, TenantOriginalStateCapturePolicy>();
         Services.TryAddScoped(typeof(IOriginalStateReader<>), typeof(DefaultOriginalStateReader<>));
         Services.TryAddEnumerable(ServiceDescriptor.Scoped(typeof(IRepositoryAddAdvisor<>), typeof(AdviceAddTenant<>)));
         Services.TryAddEnumerable(ServiceDescriptor.Scoped(typeof(IRepositoryBuildQueryAdvisor<>), typeof(AdviceBuildQueryTenant<>)));
@@ -59,5 +60,10 @@ public sealed class SchemataTenancyBuilder<TTenant>
             configure(new(services, uid));
         }));
         return this;
+    }
+
+    private sealed class TenantOriginalStateCapturePolicy : IOriginalStateCapturePolicy
+    {
+        public bool ShouldCapture(Type entityType) => typeof(ITenant).IsAssignableFrom(entityType);
     }
 }

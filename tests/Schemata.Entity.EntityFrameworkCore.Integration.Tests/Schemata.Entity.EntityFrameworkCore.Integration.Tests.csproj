@@ -16,7 +16,6 @@
     <ProjectReference Include="..\..\src\Schemata.Entity.EntityFrameworkCore\Schemata.Entity.EntityFrameworkCore.csproj" />
     <ProjectReference Include="..\..\src\Schemata.Caching.Memory\Schemata.Caching.Memory.csproj" />
     <ProjectReference Include="..\..\src\Schemata.Entity.Cache\Schemata.Entity.Cache.csproj" />
-    <ProjectReference Include="..\..\src\Schemata.Event.Skeleton\Schemata.Event.Skeleton.csproj" />
   </ItemGroup>
 
 </Project>

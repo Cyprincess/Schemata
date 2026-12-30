@@ -2,35 +2,11 @@
 
 Commit a batch of Student writes together. Use the Student application from [Getting Started](getting-started.md), with its EF Core repository and application-owned name advisor.
 
-## Register a scoped unit of work
-
-In `Program.cs`, append `.WithUnitOfWork<AppDbContext>()` to the existing repository registration. Keep the Student name advisor registration:
-
-```csharp
-using Microsoft.AspNetCore.Builder;
-using Microsoft.EntityFrameworkCore;
-using Microsoft.Extensions.DependencyInjection;
-using Microsoft.Extensions.DependencyInjection.Extensions;
-using Schemata.Entity.EntityFrameworkCore;
-using Schemata.Entity.Repository.Advisors;
-
-schema.ConfigureServices(services => {
-    services.AddRepository<Student, EfCoreRepository<AppDbContext, Student>>()
-        .UseEntityFrameworkCore<AppDbContext>(
-            (_, options) => options.UseSqlite("Data Source=app.db"))
-        .WithUnitOfWork<AppDbContext>();
-
-    services.TryAddEnumerable(
-        ServiceDescriptor.Scoped<IRepositoryAddAdvisor<Student>, AdviceAddStudentName>());
-    services.AddTransient<EnrollmentService>();
-});
-```
-
-`WithUnitOfWork` makes the typed unit injectable. A repository can also create a caller-owned unit with `Begin()` or open an implicit one when it stages a standalone write, without this registration.
-
 ## Enlist and commit
 
-Add `EnrollmentService.cs`. Resolve this service once per operation scope: the injected unit of work is one-shot.
+Keep the existing Student repository and name advisor registrations. Add `services.AddTransient<EnrollmentService>();` to their `ConfigureServices` callback in `Program.cs`.
+
+Add `EnrollmentService.cs` and resolve it from a fresh operation scope for each batch:
 
 ```csharp
 using System;
@@ -39,13 +15,11 @@ using System.Threading;
 using System.Threading.Tasks;
 using Schemata.Entity.Repository;
 
-public sealed class EnrollmentService(
-    IRepository<Student> students,
-    IUnitOfWork<AppDbContext> unit)
+public sealed class EnrollmentService(IRepository<Student> students)
 {
     public async Task EnrollBatchAsync(IEnumerable<string> names, CancellationToken ct = default)
     {
-        students.Join(unit);
+        await using var unit = students.Begin();
 
         foreach (var name in names)
         {
@@ -59,11 +33,11 @@ public sealed class EnrollmentService(
 }
 ```
 
-Join every participating repository to the same unit before using it. They must share a compatible provider, context type and source binding. After `Join`, call `unit.CommitAsync()`, not the repository's `CommitAsync()`. An `Applied` result means this call staged a write; it still needs a successful commit. If staging fails and the scope ends without a commit, disposal attempts rollback.
+`Begin()` enlists the Student repository and returns a unit owned by the caller. To write through another repository in the same transaction, call its `Join(unit)` before staging changes. Both repositories must use a compatible provider, context type and source binding. Use separate units for separate sources; this API does not coordinate distributed transactions.
+
+Commit through `unit.CommitAsync()`. `Applied` means the write was staged, so it is not yet durable. If staging fails, disposing the unfinished unit attempts rollback. After the caller-owned unit completes, use fresh repositories for the next operation.
 
 ## Choose ownership for the next operation
-
-For an explicit transaction without injection, use `await using var unit = students.Begin()` and commit through `unit`. Both `Begin` and `Join` leave the repository enlisted; use a fresh repository for work after completion. The scoped unit also requires a new scope for its next transaction.
 
 For a standalone write, omit `Begin` and `Join`, stage the write, and call `students.CommitAsync()`. If the call succeeds, the repository reopens for reads and starts a fresh implicit unit on its next write. A thrown commit does not mean the database rolled back. Inspect [completion evidence](../documents/repository/unit-of-work.md#iunitofwork-interface) before considering a retry.
 

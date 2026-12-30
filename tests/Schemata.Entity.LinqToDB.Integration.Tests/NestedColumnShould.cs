@@ -30,7 +30,7 @@ public class NestedColumnShould : IAsyncLifetime
     #endregion
 
     private static NestedThing Sample(Guid uid) {
-        return new() {
+        var entity = new NestedThing {
             Uid       = uid,
             Name      = $"nestedThings/{uid:n}",
             Map       = new() {
@@ -39,9 +39,11 @@ public class NestedColumnShould : IAsyncLifetime
                 ["gamma"] = ["three"],
             },
             SimpleMap = new() { ["key"] = "value" },
-            Tags      = ["a", "b"],
             Transient = ["never-persisted"],
+            Converted = new() { ["tag"] = "written" },
         };
+        entity.SetTags(["a", "b"]);
+        return entity;
     }
 
     private static async Task<NestedThing> RoundTripAsync(IntegrationFixture fixture, NestedThing entity) {
@@ -103,6 +105,17 @@ public class NestedColumnShould : IAsyncLifetime
 
         Assert.Equal("value", loaded.SimpleMap?["key"]);
         Assert.Equal(new() { "a", "b" }, loaded.Tags);
+        Assert.Equal("written", loaded.Converted?["tag"]);
+        Assert.Null(loaded.Transient);
+
+        using var scope = _fixture.ServiceProvider.CreateScope();
+        var connection = scope.ServiceProvider.GetRequiredService<TestDataConnection>();
+        var columns = connection.Query<string>("SELECT name FROM pragma_table_info('NestedThings')").ToArray();
+        Assert.DoesNotContain("Computed", columns);
+        Assert.DoesNotContain("Transient", columns);
+        Assert.Contains("Map", columns);
+        Assert.Contains("Tags", columns);
+        Assert.Equal("map:{\"tag\":\"written\"}", connection.Execute<string>($"SELECT \"Converted\" FROM \"NestedThings\" WHERE \"Name\" = 'nestedThings/{uid:n}'"));
     }
 
     [Fact]

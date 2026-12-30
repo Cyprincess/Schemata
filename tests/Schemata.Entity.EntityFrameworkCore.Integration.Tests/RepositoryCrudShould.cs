@@ -206,7 +206,7 @@ public class RepositoryCrudShould : IAsyncLifetime
     }
 
     [Fact]
-    public async Task Add_DuplicateKey_ThrowsAlreadyExists() {
+    public async Task Commit_With_Duplicate_Key_Throws_Already_Exists() {
         var uid = Guid.NewGuid();
         {
             var (repository, scope) = _fixture.CreateScopeWithRepository();
@@ -221,12 +221,10 @@ public class RepositoryCrudShould : IAsyncLifetime
         {
             var (repository, scope) = _fixture.CreateScopeWithRepository();
             using (scope) {
-                await Assert.ThrowsAsync<AlreadyExistsException>(() => repository.AddAsync(
-                                                                     new() {
-                                                                         Uid      = uid,
-                                                                         FullName = "Duplicate",
-                                                                         Name     = "duplicate",
-                                                                     }));
+                Assert.Equal(MutationResult.Applied, await repository.AddAsync(new() {
+                    Uid = uid, FullName = "Duplicate", Name = "duplicate",
+                }));
+                await Assert.ThrowsAsync<AlreadyExistsException>(() => repository.CommitAsync());
             }
         }
     }

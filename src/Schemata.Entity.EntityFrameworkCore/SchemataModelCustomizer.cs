@@ -34,12 +34,17 @@ public sealed class SchemataModelCustomizer : ModelCustomizer
     public override void Customize(ModelBuilder modelBuilder, DbContext context) {
         base.Customize(modelBuilder, context);
 
+        var hasStringCollection = false;
         foreach (var entity in modelBuilder.Model.GetEntityTypes()) {
-            ApplyConventions(modelBuilder, entity);
+            hasStringCollection |= ApplyConventions(modelBuilder, entity);
+        }
+
+        if (hasStringCollection && context.Database.ProviderName == SqliteJsonCollection.Provider) {
+            SqliteJsonCollection.Configure(modelBuilder);
         }
     }
 
-    private static void ApplyConventions(ModelBuilder modelBuilder, IMutableEntityType entity) {
+    private static bool ApplyConventions(ModelBuilder modelBuilder, IMutableEntityType entity) {
         var clrType = entity.ClrType;
 
         if (clrType.GetCustomAttribute<PrimaryKeyAttribute>(true) is { } key) {
@@ -51,9 +56,23 @@ public sealed class SchemataModelCustomizer : ModelCustomizer
             if (index.Filter is not null) builder.HasFilter(index.Filter);
         }
 
+        var hasStringCollection = false;
         foreach (var property in AppDomainTypeCache.GetProperties(clrType).Values) {
-            TryConfigureJsonConverter(modelBuilder, clrType, property);
+            hasStringCollection |= TryConfigureJsonConverter(modelBuilder, entity, property);
         }
+
+        if (hasStringCollection) {
+            return true;
+        }
+
+        foreach (var mapped in entity.GetProperties()) {
+            if (JsonColumnTypes.IsStringCollection(mapped.ClrType)
+             && mapped.GetValueConverter()?.GetType() == typeof(EfCoreJsonValueConverter<>).MakeGenericType(mapped.ClrType)) {
+                return true;
+            }
+        }
+
+        return false;
     }
 
     /// <summary>
@@ -72,50 +91,37 @@ public sealed class SchemataModelCustomizer : ModelCustomizer
         }
     }
 
-    private static void TryConfigureJsonConverter(
+    private static bool TryConfigureJsonConverter(
         ModelBuilder modelBuilder,
-        Type         entityClrType,
+        IMutableEntityType entity,
         PropertyInfo property) {
         var declared = property.PropertyType;
+        var column = property.IsDefined(typeof(ColumnAttribute));
+        if (!JsonColumnTypes.IsSupported(declared) && !(column && IsNestedValueShape(declared))) return false;
 
-        // Conventions run after the application's OnModelCreating, so the effective model
-        // already reflects [NotMapped] and Ignore() exclusions and any application conversion.
-        // Excluded members must not be resurrected through Property(name).
-        var entityType = modelBuilder.Model.FindEntityType(entityClrType);
-        if (property.GetCustomAttribute<NotMappedAttribute>() is not null
-            || entityType?.IsIgnored(property.Name) == true) {
-            return;
-        }
-
-        var metadata = entityType?.FindProperty(property.Name);
-        if (!JsonColumnTypes.IsSupported(declared)
-            && !IsDeclaredNestedValueColumn(property, declared)) {
-            return;
+        var metadata = entity.FindProperty(property.Name);
+        if (entity.IsIgnored(property.Name)
+         || metadata is null && (property.IsDefined(typeof(NotMappedAttribute))
+            || !column && (property.GetMethod is not { IsPublic: true, IsStatic: false }
+                        || property.SetMethod is null
+                        || property.GetIndexParameters().Length != 0))) {
+            return false;
         }
 
         // Conventions run after the application's OnModelCreating, so an application-configured
         // conversion is the explicit contract for this member across every JSON-eligible shape;
         // the automatic JSON conversion never replaces it or its comparer.
         if (metadata?.GetValueConverter() is not null) {
-            return;
+            return false;
         }
 
         var converterType = typeof(EfCoreJsonValueConverter<>).MakeGenericType(declared);
 
-        modelBuilder.Entity(entityClrType)
+        modelBuilder.Entity(entity.ClrType)
                     .Property(property.Name)
                     .HasConversion(converterType)
                     .Metadata.SetValueComparer(JsonValueComparers.Create(declared));
-    }
-
-    /// <summary>
-    ///     A property with an explicit <c>[Column]</c> declaration carries an explicit persistence
-    ///     contract even outside the automatic JSON eligibility set. The JSON fallback applies only
-    ///     to nested dictionary / collection shapes, so scalar shapes (including nullable and
-    ///     native provider scalars) and binary arrays keep their existing mappings.
-    /// </summary>
-    private static bool IsDeclaredNestedValueColumn(PropertyInfo property, Type declared) {
-        return property.GetCustomAttribute<ColumnAttribute>() is not null && IsNestedValueShape(declared);
+        return JsonColumnTypes.IsStringCollection(declared);
     }
 
     private static bool IsNestedValueShape(Type type) {

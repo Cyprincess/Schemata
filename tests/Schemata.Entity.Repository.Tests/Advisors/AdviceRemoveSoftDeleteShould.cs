@@ -1,7 +1,6 @@
 using System;
 using System.Threading;
 using System.Threading.Tasks;
-using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Time.Testing;
 using Moq;
 using Schemata.Abstractions.Advisors;
@@ -17,7 +16,7 @@ public class AdviceRemoveSoftDeleteShould
     public async Task Advise_SoftDeleteEntity_SetsDeleteTimeAndReturnsHandle() {
         var now     = new DateTimeOffset(2026, 7, 24, 12, 0, 0, TimeSpan.Zero);
         var advisor = new AdviceRemoveSoftDelete<Student>(new FakeTimeProvider(now));
-        var ctx     = new AdviceContext(new ServiceCollection().BuildServiceProvider());
+        var ctx     = new AdviceContext(Mock.Of<IServiceProvider>(MockBehavior.Strict));
         var mock    = new Mock<IRepository<Student>>();
         mock.Setup(r => r.UpdateAsync(It.IsAny<Student>(), It.IsAny<CancellationToken>(), It.IsAny<MutationOptions>()))
             .ReturnsAsync(MutationResult.Applied);
@@ -33,7 +32,7 @@ public class AdviceRemoveSoftDeleteShould
     [Fact]
     public async Task Advise_NonSoftDeleteEntity_Continues() {
         var advisor    = new AdviceRemoveSoftDelete<PlainEntity>();
-        var ctx        = new AdviceContext(new ServiceCollection().BuildServiceProvider());
+        var ctx        = new AdviceContext(Mock.Of<IServiceProvider>(MockBehavior.Strict));
         var repository = new Mock<IRepository<PlainEntity>>().Object;
         var entity     = new PlainEntity();
 
@@ -45,7 +44,7 @@ public class AdviceRemoveSoftDeleteShould
     [Fact]
     public async Task Advise_IgnoreSoftDelete_ContinuesWithoutSoftDelete() {
         var advisor    = new AdviceRemoveSoftDelete<Student>();
-        var ctx        = new AdviceContext(new ServiceCollection().BuildServiceProvider());
+        var ctx        = new AdviceContext(Mock.Of<IServiceProvider>(MockBehavior.Strict));
         var repository = new Mock<IRepository<Student>>().Object;
         var entity     = new Student { DeleteTime = null };
 

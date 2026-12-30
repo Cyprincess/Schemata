@@ -2,7 +2,6 @@ using System;
 using System.Linq;
 using System.Text;
 using System.Threading.Tasks;
-using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Time.Testing;
 using Schemata.Caching.Memory;
 using Schemata.Caching.Skeleton;
@@ -142,7 +141,7 @@ public class MemoryCacheProviderShould
     }
 
     [Fact]
-    public async Task Concurrent_Remove_And_Refresh_Leave_The_Entry_Removed_Or_Original() {
+    public async Task Concurrent_Remove_And_Refresh_Cannot_Resurrect_An_Entry() {
         using var provider = CreateProvider();
         await provider.SetAsync("k", Bytes("value"), new() { SlidingExpiration = TimeSpan.FromSeconds(60) });
         var start = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -160,8 +159,7 @@ public class MemoryCacheProviderShould
         start.SetResult();
         await Task.WhenAll(refreshes.Concat(removes)).WaitAsync(TimeSpan.FromSeconds(30));
 
-        var survivor = await provider.GetAsync("k");
-        Assert.True(survivor is null || survivor.AsSpan().SequenceEqual(Bytes("value")));
+        Assert.Null(await provider.GetAsync("k"));
     }
 
     [Fact]
@@ -313,44 +311,39 @@ public class MemoryCacheProviderShould
     }
 
     [Fact]
-    public void Host_Registration_Does_Not_Expose_The_Backend_Synchronous_Capability() {
-        var services = new ServiceCollection();
-        services.AddMemoryCacheProvider();
-        using var provider = services.BuildServiceProvider();
+    public async Task SizeLimit_Rejects_Writes_That_Exceed_PerEntry_Or_Total_Capacity() {
+        const int limit = 32;
+        using var provider = new MemoryCacheBackend(sizeLimit: limit);
 
-        Assert.NotNull(provider.GetRequiredService<ICacheProvider>());
-        Assert.Null(provider.GetService<ISynchronousCacheBackend>());
-    }
+        var first = Bytes("first---");
+        var second = Bytes("second--");
+        var third = Bytes("third---");
+        await provider.SetAsync("item-0", first, NewOptions());
+        await provider.SetAsync("item-1", second, NewOptions());
+        await provider.SetAsync("item-2", third, NewOptions());
+        Assert.Equal(first, await provider.GetAsync("item-0"));
+        Assert.Equal(second, await provider.GetAsync("item-1"));
+        Assert.Equal(third, await provider.GetAsync("item-2"));
 
-    [Fact]
-    public async Task SizeLimit_Rejects_Oversized_Entries_And_Compacts_Within_Limit() {
-        using var provider = new MemoryCacheBackend(sizeLimit: 32);
-
-        // An entry whose byte length exceeds SizeLimit cannot be retained.
-        await provider.SetAsync("oversized", new byte[40], NewOptions());
-        Assert.Null(await provider.GetAsync("oversized"));
-
-        // Inserting more than 32 bytes triggers background compaction in MemoryCache.
-        for (var i = 0; i < 8; i++) {
+        for (var i = 3; i < 8; i++) {
             await provider.SetAsync("item-" + i, new byte[8], NewOptions());
         }
 
-        var deadline = DateTime.UtcNow.AddSeconds(5);
-        int surviving;
-        do {
-            surviving = 0;
-            for (var i = 0; i < 8; i++) {
-                if (await provider.GetAsync("item-" + i) is not null) {
-                    surviving++;
-                }
-            }
-            if (surviving <= 4) {
-                break;
-            }
-            await Task.Delay(10);
-        } while (DateTime.UtcNow < deadline);
+        var retainedBytes = 0;
+        for (var i = 0; i < 8; i++) {
+            retainedBytes += (await provider.GetAsync("item-" + i))?.Length ?? 0;
+        }
+        Assert.True(retainedBytes <= limit, $"Retained {retainedBytes} bytes with a {limit}-byte limit.");
 
-        Assert.InRange(surviving, 1, 4);
+        await provider.SetAsync("oversized", new byte[40], NewOptions());
+        Assert.Null(await provider.GetAsync("oversized"));
+
+        using var conditional = new MemoryCacheBackend(sizeLimit: limit);
+        var full = new byte[limit];
+        Assert.True(await conditional.TryAddAsync("full", full, NewOptions()));
+        Assert.Equal(full, await conditional.GetAsync("full"));
+        Assert.False(await conditional.TryAddAsync("over-capacity", [1], NewOptions()));
+        Assert.Null(await conditional.GetAsync("over-capacity"));
 
         using var boundedCollections = new MemoryCacheBackend(sizeLimit: 16);
         await boundedCollections.CollectionAddAsync("col", "12345678", NewOptions());

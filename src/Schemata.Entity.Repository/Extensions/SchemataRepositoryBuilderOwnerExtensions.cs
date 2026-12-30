@@ -16,8 +16,7 @@ public static class SchemataRepositoryBuilderOwnerExtensions
     ///     Registers ownership query and mutation policy. Hosts should register a real
     ///     <see cref="IOwnerResolver{TEntity}" /> or configure
     ///     <see cref="SchemataOwnerOptions.OnNullOwner" /> away from
-    ///     <see cref="OnNullOwnerPolicy.Reject" />. Reference format and existence validation stay
-    ///     installed by the repository defaults, independent of this opt-in.
+    ///     <see cref="OnNullOwnerPolicy.Reject" />. Reference validation remains application-owned.
     /// </summary>
     /// <param name="builder">The repository builder.</param>
     /// <returns>The same builder for chaining.</returns>

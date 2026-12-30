@@ -1,9 +1,7 @@
 <Project Sdk="Microsoft.NET.Sdk">
 
   <ItemGroup>
-    <PackageReference Include="Microsoft.EntityFrameworkCore.Abstractions" />
-    <PackageReference Include="Microsoft.Extensions.DependencyInjection" />
-    <PackageReference Include="Moq" />
+    <Compile Include="..\Shared\EntityCache\Student.cs" Link="Fixtures\Student.cs" />
   </ItemGroup>
 
   <ItemGroup>

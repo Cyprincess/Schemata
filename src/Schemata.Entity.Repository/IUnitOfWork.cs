@@ -21,8 +21,8 @@ namespace Schemata.Entity.Repository;
 ///     save or commit has been entered, an exception without explicit no-commit evidence leaves an
 ///     unknown outcome: commit and rollback sinks stay suppressed, and later disposal does not run
 ///     rollback sinks. A successful commit is recorded before commit sinks and fallible cleanup.
-///     Cleanup failures retain the original commit failure first, followed by rollback and disposal
-///     failures in that order; after a successful commit, sink failures precede disposal failures.
+///     All sinks for a confirmed outcome run even if one fails. Failures are retained in causal
+///     order, starting with the operation failure and followed by rollback, eligible sinks, and disposal.
 /// </remarks>
 public interface IUnitOfWork : IAsyncDisposable, IDisposable
 {

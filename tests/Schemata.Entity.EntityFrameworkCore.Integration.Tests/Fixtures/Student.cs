@@ -11,6 +11,16 @@ public class Student : IIdentifier, ICanonicalName, IConcurrency, ISoftDelete, I
     public string? FullName { get; set; }
     public int     Age      { get; set; }
     public int     Grade    { get; set; }
+    public string[]? Members { get; set; }
+    public string? BinaryName { get; set; }
+
+    public string? SecondBinaryName { get; set; }
+
+    public string? TrimmedName { get; set; }
+
+    public string? ConvertedName { get; set; }
+    public int? Score { get; set; }
+    public int ConvertedScore { get; set; }
 
     #region ICanonicalName Members
 

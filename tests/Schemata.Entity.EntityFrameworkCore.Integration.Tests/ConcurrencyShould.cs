@@ -56,9 +56,12 @@ public class ConcurrencyShould : IAsyncLifetime
 
         var (repoA, scopeA) = _fixture.CreateScopeWithRepository();
         var (repoB, scopeB) = _fixture.CreateScopeWithRepository();
+        var rolledBack = false;
 
         using (scopeA)
         using (scopeB) {
+            await using var loser = repoB.Begin();
+            loser.AddRollbackSink(() => rolledBack = true);
             var entityA = await LoadAsync(repoA, id);
             var entityB = await LoadAsync(repoB, id);
 
@@ -73,9 +76,10 @@ public class ConcurrencyShould : IAsyncLifetime
 
             await repoA.CommitAsync();
 
-            await Assert.ThrowsAsync<AbortedException>(() => repoB.CommitAsync());
+            await Assert.ThrowsAsync<AbortedException>(() => loser.CommitAsync());
         }
 
+        Assert.True(rolledBack);
         {
             var (repository, scope) = _fixture.CreateScopeWithRepository();
             using (scope) {
@@ -83,6 +87,34 @@ public class ConcurrencyShould : IAsyncLifetime
                 Assert.NotNull(entity);
                 Assert.Equal("winner", entity.FullName);
             }
+        }
+    }
+
+    [Fact]
+    public async Task Stale_Snapshot_Cannot_Write_A_Different_Field_After_The_Winner_Commits() {
+        var id = await SeedAsync("disjoint-stale");
+
+        var (first, firstScope) = _fixture.CreateScopeWithRepository();
+        var (second, secondScope) = _fixture.CreateScopeWithRepository();
+        using (firstScope)
+        using (secondScope) {
+            var winner = Assert.IsType<Student>(await LoadAsync(first, id));
+            var loser = Assert.IsType<Student>(await LoadAsync(second, id));
+
+            winner.FullName = "winner";
+            await first.UpdateAsync(winner);
+            await first.CommitAsync();
+
+            loser.Score = 42;
+            await second.UpdateAsync(loser);
+            await Assert.ThrowsAsync<AbortedException>(() => second.CommitAsync());
+        }
+
+        var (repository, scope) = _fixture.CreateScopeWithRepository();
+        using (scope) {
+            var persisted = Assert.IsType<Student>(await LoadAsync(repository, id));
+            Assert.Equal("winner", persisted.FullName);
+            Assert.Null(persisted.Score);
         }
     }
 

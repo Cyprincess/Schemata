@@ -109,20 +109,17 @@ public sealed class LinqToDbUnitOfWork<TContext> : IUnitOfWork<TContext>, IRepos
         }
 
         var transaction = _transaction;
-        if (transaction is null) {
-            _completion = Completion.Committed;
-            return;
-        }
-
         try {
-            try {
-                await transaction.CommitAsync(ct);
-            } catch (Exception ex) when (DatabaseErrorClassifier.IsUniqueConstraintViolation(ex)) {
-                throw new AlreadyExistsException(innerException: ex);
-            } catch (Exception ex) when (DatabaseErrorClassifier.IsTransientConflict(ex)) {
-                throw new AbortedException(innerException: ex);
+            if (transaction is not null) {
+                try {
+                    await transaction.CommitAsync(ct);
+                } catch (Exception ex) when (DatabaseErrorClassifier.IsUniqueConstraintViolation(ex)) {
+                    throw new AlreadyExistsException(innerException: ex);
+                } catch (Exception ex) when (DatabaseErrorClassifier.IsTransientConflict(ex)) {
+                    throw new AbortedException(innerException: ex);
+                }
             }
-        } catch (Exception ex) {
+        } catch (Exception ex) when (transaction is not null) {
             _completion = Completion.Unknown;
             List<Exception> failures = [ex];
 
@@ -154,20 +151,19 @@ public sealed class LinqToDbUnitOfWork<TContext> : IUnitOfWork<TContext>, IRepos
         _completion = Completion.Committed;
 
         List<Exception>? errors = null;
-        if (_committed is not null) {
-            foreach (var (_, sink) in _committed) {
+        if (_committed is { } committed) {
+            _committed = null;
+            foreach (var (_, sink) in committed) {
                 try {
                     await sink(ct);
                 } catch (Exception ex) {
                     (errors ??= []).Add(ex);
                 }
             }
-
-            _committed.Clear();
         }
 
         try {
-            await transaction.DisposeAsync();
+            if (transaction is not null) await transaction.DisposeAsync();
         } catch (Exception ex) {
             (errors ??= []).Add(ex);
         }
@@ -187,20 +183,13 @@ public sealed class LinqToDbUnitOfWork<TContext> : IUnitOfWork<TContext>, IRepos
         }
 
         var transaction = _transaction;
-        if (transaction is not null) {
-            await transaction.RollbackAsync(ct);
-        }
-
-        _completion = Completion.RolledBack;
+        _completion = Completion.Unknown;
         List<Exception>? errors = null;
-        if (_rollback is not null) {
-            try {
-                foreach (var reset in _rollback) {
-                    reset();
-                }
-            } catch (Exception ex) {
-                errors = [ex];
-            }
+        try {
+            if (transaction is not null) await transaction.RollbackAsync(ct);
+            PublishRollback(ref errors);
+        } catch (Exception ex) {
+            (errors ??= []).Add(ex);
         }
 
         if (transaction is not null) {
@@ -220,6 +209,17 @@ public sealed class LinqToDbUnitOfWork<TContext> : IUnitOfWork<TContext>, IRepos
         }
     }
 
+    private void PublishRollback(ref List<Exception>? errors) {
+        _completion = Completion.RolledBack;
+        if (_rollback is not { } rollback) return;
+
+        _rollback = null;
+        foreach (var reset in rollback) {
+            try { reset(); }
+            catch (Exception error) { (errors ??= []).Add(error); }
+        }
+    }
+
     public void Dispose() {
         if (_disposed) return;
 
@@ -228,8 +228,7 @@ public sealed class LinqToDbUnitOfWork<TContext> : IUnitOfWork<TContext>, IRepos
             _completion = Completion.Unknown;
             try {
                 _transaction?.Rollback();
-                _completion = Completion.RolledBack;
-                if (_rollback is not null) foreach (var reset in _rollback) reset();
+                PublishRollback(ref errors);
             } catch (Exception error) {
                 (errors ??= []).Add(error);
             }
@@ -256,8 +255,7 @@ public sealed class LinqToDbUnitOfWork<TContext> : IUnitOfWork<TContext>, IRepos
             _completion = Completion.Unknown;
             try {
                 if (_transaction is not null) await _transaction.RollbackAsync(CancellationToken.None);
-                _completion = Completion.RolledBack;
-                if (_rollback is not null) foreach (var reset in _rollback) reset();
+                PublishRollback(ref errors);
             } catch (Exception error) {
                 (errors ??= []).Add(error);
             }

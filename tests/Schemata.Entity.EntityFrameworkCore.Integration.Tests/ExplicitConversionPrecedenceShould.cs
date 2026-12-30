@@ -69,7 +69,10 @@ public class ExplicitConversionPrecedenceShould : IAsyncLifetime
             var ledger = new Ledger {
                 Uid  = Guid.NewGuid(),
                 Tags = new() { ["b"] = "2", ["a"] = "1" },
+                Groups = new() { ["group"] = ["one"] },
+                Ignored = ["not stored"],
             };
+            ledger.SetLabels(["private-setter"]);
             db.Ledgers.Add(ledger);
             await db.SaveChangesAsync();
             uid = ledger.Uid;
@@ -94,6 +97,14 @@ public class ExplicitConversionPrecedenceShould : IAsyncLifetime
             Assert.NotNull(found.Tags);
             Assert.Equal("1", found.Tags!["a"]);
             Assert.Equal("2", found.Tags!["b"]);
+            Assert.Equal(["private-setter"], found.Labels);
+            Assert.Equal(["one"], found.Groups!["group"]);
+            var columns = await db.Database.SqlQueryRaw<string>(
+                "SELECT name AS Value FROM pragma_table_info('Ledgers')").ToListAsync();
+            Assert.DoesNotContain("Computed", columns);
+            Assert.DoesNotContain("Ignored", columns);
+            Assert.Contains("Labels", columns);
+            Assert.Contains("Groups", columns);
 
             // The consumer representation is what reached the store.
             var raw = await db.Database.SqlQuery<string>($"SELECT Tags AS \"Value\" FROM Ledgers WHERE Uid = {uid}").SingleAsync();
@@ -102,17 +113,32 @@ public class ExplicitConversionPrecedenceShould : IAsyncLifetime
     }
 
     [Fact]
-    public void AutomaticJsonConversion_StillApplies_WithoutConsumerConversion() {
-        using var scope = _root!.CreateScope();
-        var       db    = scope.ServiceProvider.GetRequiredService<ConversionDbContext>();
+    public async Task AutomaticJsonConversion_Persists_Default_Shapes_And_Tracks_InPlace_Changes() {
+        var root = _root!;
+        var uid = Guid.NewGuid();
+        using (var scope = root.CreateScope()) {
+            var db = scope.ServiceProvider.GetRequiredService<ConversionDbContext>();
+            var ledger = new Ledger { Uid = uid, Other = new() { ["counts"] = [1, 2] } };
+            ledger.SetLabels(["initial"]);
+            db.Ledgers.Add(ledger);
+            await db.SaveChangesAsync();
 
-        var labels = db.Model.FindEntityType(typeof(Ledger))!.FindProperty(nameof(Ledger.Labels))!;
-        Assert.Equal(typeof(EfCoreJsonValueConverter<>), labels.GetValueConverter()!.GetType().GetGenericTypeDefinition());
-        Assert.NotNull(labels.GetValueComparer());
+            ledger.Labels!.Add("second");
+            ledger.Other["counts"][0] = 9;
+            await db.SaveChangesAsync();
+        }
 
-        var other = db.Model.FindEntityType(typeof(Ledger))!.FindProperty(nameof(Ledger.Other))!;
-        Assert.Equal(typeof(EfCoreJsonValueConverter<>), other.GetValueConverter()!.GetType().GetGenericTypeDefinition());
-        Assert.NotNull(other.GetValueComparer());
+        using var readScope = root.CreateScope();
+        var reader = readScope.ServiceProvider.GetRequiredService<ConversionDbContext>();
+        var found = await reader.Ledgers.FindAsync(uid);
+        Assert.NotNull(found);
+        Assert.Equal(["initial", "second"], found.Labels);
+        Assert.Equal([9, 2], found.Other?["counts"]);
+
+        var labelCount = await reader.Database.SqlQuery<int>($"SELECT json_array_length(Labels) AS \"Value\" FROM Ledgers WHERE Uid = {uid}").SingleAsync();
+        Assert.Equal(2, labelCount);
+        var firstCount = await reader.Database.SqlQuery<int>($"SELECT json_extract(Other, '$.counts[0]') AS \"Value\" FROM Ledgers WHERE Uid = {uid}").SingleAsync();
+        Assert.Equal(9, firstCount);
     }
 
     [Fact]
@@ -154,7 +180,12 @@ public class ExplicitConversionPrecedenceShould : IAsyncLifetime
     public sealed class Ledger
     {
         public Dictionary<string, string?>?  Tags  { get; set; }
-        public List<string>?                Labels { get; set; }
+        public List<string>?                Labels { get; private set; }
+        public List<string> Computed => ["derived"];
+        [NotMapped]
+        public List<string>? Ignored { get; set; }
+
+        public void SetLabels(List<string> labels) => Labels = labels;
 
         [Column]
         public Dictionary<string, List<string>>? Groups { get; set; }

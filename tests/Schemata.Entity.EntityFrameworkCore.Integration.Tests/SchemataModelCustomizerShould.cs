@@ -182,13 +182,22 @@ public class SchemataModelCustomizerShould : IAsyncLifetime
     }
 
     [Fact]
-    public void JsonConverter_OnByteArray_UsesNativeBinaryMapping() {
-        using var scope = _root!.CreateScope();
-        var       db    = scope.ServiceProvider.GetRequiredService<CustomizerDbContext>();
+    public async Task ByteArray_Persists_As_Native_Binary_And_Reloads_Exactly() {
+        var root = _root!;
+        var uid = Guid.NewGuid();
+        byte[] payload = [0, 128, 255];
+        using (var scope = root.CreateScope()) {
+            var db = scope.ServiceProvider.GetRequiredService<CustomizerDbContext>();
+            db.Books.Add(new Book { Uid = uid, Payload = payload });
+            await db.SaveChangesAsync();
+        }
 
-        var property = db.Model.FindEntityType(typeof(Book))!.FindProperty(nameof(Book.Payload));
-        Assert.NotNull(property);
-        Assert.Null(property.GetValueConverter());
+        using var readScope = root.CreateScope();
+        var reader = readScope.ServiceProvider.GetRequiredService<CustomizerDbContext>();
+        Assert.Equal(payload, (await reader.Books.FindAsync(uid))?.Payload);
+
+        var format = await reader.Database.SqlQuery<string>($"SELECT typeof(Payload) AS \"Value\" FROM Books WHERE Uid = {uid}").SingleAsync();
+        Assert.Equal("blob", format);
     }
 
     [Fact]
@@ -216,6 +225,62 @@ public class SchemataModelCustomizerShould : IAsyncLifetime
         var rootKey = FindIndex(root.GetIndexes(), nameof(ShadowedRow.Key));
         Assert.True(rootKey.IsUnique);
         Assert.Null(rootKey.GetFilter());
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Derived_Filtered_Unique_Indexes_Reject_Only_A_Duplicate_In_The_Same_Partition(bool host) {
+        var selected = host ? (Guid?)null : Guid.NewGuid();
+        var other = Guid.NewGuid();
+        var first = Guid.NewGuid();
+        var neighbor = Guid.NewGuid();
+        var duplicate = Guid.NewGuid();
+
+        using (var write = _root!.CreateScope()) {
+            var db = write.ServiceProvider.GetRequiredService<CustomizerDbContext>();
+            db.ShadowedTenantRows.AddRange(
+                new ShadowedTenantRow { Uid = first, Name = "first", Key = "same", TenantUid = selected },
+                new ShadowedTenantRow { Uid = neighbor, Name = "other", Key = "same", TenantUid = other });
+            await db.SaveChangesAsync();
+
+            db.ShadowedTenantRows.Add(new() { Uid = duplicate, Name = "duplicate", Key = "same", TenantUid = selected });
+            await Assert.ThrowsAsync<DbUpdateException>(() => db.SaveChangesAsync());
+        }
+
+        using var read = _root!.CreateScope();
+        var reader = read.ServiceProvider.GetRequiredService<CustomizerDbContext>();
+        var stored = await reader.ShadowedTenantRows.Where(row => row.Key == "same").ToListAsync();
+        Assert.Equal(2, stored.Count);
+        Assert.Equal(first, Assert.Single(stored, row => row.TenantUid == selected).Uid);
+        Assert.Equal(neighbor, Assert.Single(stored, row => row.TenantUid == other).Uid);
+    }
+
+    [Fact]
+    public async Task Derived_Nonunique_Index_Admits_Duplicate_Keys_In_Host_And_Tenant_Partitions() {
+        const string key = "shared-request";
+        var partitions = new (Guid? TenantUid, Guid[] Uids)[] {
+            (null, [Guid.NewGuid(), Guid.NewGuid()]),
+            (Guid.NewGuid(), [Guid.NewGuid(), Guid.NewGuid()]),
+        };
+
+        foreach (var (tenantUid, uids) in partitions) {
+            foreach (var uid in uids) {
+                using var write = _root!.CreateScope();
+                var db = write.ServiceProvider.GetRequiredService<CustomizerDbContext>();
+                db.NonUniqueTenantRows.Add(new() { Uid = uid, Key = key, TenantUid = tenantUid, Name = uid.ToString("n") });
+                await db.SaveChangesAsync();
+            }
+        }
+
+        using var read = _root!.CreateScope();
+        var reader = read.ServiceProvider.GetRequiredService<CustomizerDbContext>();
+        foreach (var (tenantUid, uids) in partitions) {
+            var stored = await reader.NonUniqueTenantRows
+                .Where(row => row.Key == key && row.TenantUid == tenantUid)
+                .Select(row => row.Uid).ToListAsync();
+            Assert.Equal(uids.Order(), stored.Order());
+        }
     }
 
     private static Microsoft.EntityFrameworkCore.Metadata.IIndex FindIndex(IEnumerable<Microsoft.EntityFrameworkCore.Metadata.IIndex> indexes, params string[] properties) {
@@ -280,6 +345,14 @@ public class SchemataModelCustomizerShould : IAsyncLifetime
 
     #endregion
 
+    [Table("NonUniqueTenantRows")]
+    [Index(nameof(Key), Filter = "TenantUid IS NULL")]
+    [Index(nameof(TenantUid), nameof(Key), Filter = "TenantUid IS NOT NULL")]
+    public sealed class NonUniqueTenantRow : ShadowedRow
+    {
+        public Guid? TenantUid { get; set; }
+    }
+
     #region Nested type: CustomizerDbContext
 
     public sealed class CustomizerDbContext : DbContext
@@ -290,10 +363,12 @@ public class SchemataModelCustomizerShould : IAsyncLifetime
 
         public DbSet<ShadowedRow>       ShadowedRows       { get; set; } = null!;
         public DbSet<ShadowedTenantRow> ShadowedTenantRows { get; set; } = null!;
+        public DbSet<NonUniqueTenantRow> NonUniqueTenantRows { get; set; } = null!;
 
         protected override void OnModelCreating(ModelBuilder modelBuilder) {
             modelBuilder.Entity<Book>().HasKey(b => b.Uid);
             modelBuilder.Entity<ShadowedTenantRow>().HasBaseType((Type?)null);
+            modelBuilder.Entity<NonUniqueTenantRow>().HasBaseType((Type?)null);
         }
     }
 

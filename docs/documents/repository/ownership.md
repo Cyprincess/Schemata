@@ -69,7 +69,7 @@ services.AddRepository<Student, EfCoreRepository<AppDbContext, Student>>()
 
 `UseOwner()` registers `SchemataOwnerOptions`, `AdviceBuildQueryOwner<>` and `AdviceAddOwner<>`. Registrations use `TryAddEnumerable`. Reference validation is application-owned: `[ResourceReference]` is declarative metadata and the framework performs no write-time type or existence checks.
 
-You must also register a concrete `IOwnerResolver<TEntity>`. A typical implementation reads the current principal from `IHttpContextAccessor`:
+Register a concrete `IOwnerResolver<TEntity>` to scope ordinary operations. When neither resolver supplies an owner, `OnNullOwner` applies. A typical implementation reads the current principal from `IHttpContextAccessor`:
 
 ```csharp
 using Microsoft.AspNetCore.Http;
@@ -131,6 +131,7 @@ layer or directly.
 
 - **Custom `OnNullOwner` policy**: configure `SchemataOwnerOptions.OnNullOwner` to `AllowAll` for background jobs that run without a principal.
 - **Per-entity resolver**: register `IOwnerResolver<MyEntity>` with a closed-generic registration to override the open-generic fallback for a specific entity type.
+- **Authorized operation owner**: the advisors consult a resolver keyed by `SchemataOwnerOptions.OperationResolverKey` before the unkeyed resolver. The [Push subscription manager](../push/subscriptions.md#ownership-and-projection) supplies the delegated owner through this key for the selected entity during management. The unkeyed resolver retains its role outside those operations.
 
 ## Design motivation
 

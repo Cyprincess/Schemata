@@ -14,9 +14,10 @@ stays provider-agnostic.
 | `LinqToDbRepository<TContext,TEntity>` | `src/Schemata.Entity.LinqToDB/LinqToDbRepository.cs`                       |
 | `LinqToDbUnitOfWork<TContext>`         | `src/Schemata.Entity.LinqToDB/LinqToDbUnitOfWork.cs`                       |
 | `AddRepository` extension              | `src/Schemata.Entity.Repository/Extensions/ServiceCollectionExtensions.cs` |
-| EF Core source registration | `src/Schemata.Entity.EntityFrameworkCore/SchemataRepositoryBuilderExtensions.cs` |
-| LinqToDB source registration | `src/Schemata.Entity.LinqToDB/SchemataRepositoryBuilderExtensions.cs` |
+| EF Core source registration | `src/Schemata.Entity.EntityFrameworkCore/EfCoreRepositoryBuilderExtensions.cs` |
+| LinqToDB source registration | `src/Schemata.Entity.LinqToDB/LinqToDbRepositoryBuilderExtensions.cs` |
 | Binding identity | `src/Schemata.Entity.Repository/RepositoryBinding.cs` |
+| Predicate preparation | `src/Schemata.Entity.Repository/IExpressionPredicateProvider.cs`, `src/Schemata.Entity.Repository/RelationalPredicate.cs` |
 
 ## Registration
 
@@ -229,6 +230,39 @@ Both repository providers share plan parsing in
 `null`; malformed plan data and invalid cardinalities fail explicitly. Database errors and cancellation
 propagate, and neither provider falls back to `CountAsync` or `LongCountAsync`.
 
+## Predicate preparation
+
+The optional `IExpressionPredicateProvider<TEntity>` capability belongs to the active repository.
+`Prepare<T>(predicate, projection)` checks the predicate against the mapping and dialect of that
+repository and attempts native translation without reading rows. Omit the projection for a predicate
+on `TEntity`; otherwise supply the projection used by the query. Execute the returned predicate,
+which may contain explicit null checks. A `null` result means the provider could not establish
+equivalence. General `IRepository<TEntity>` implementations do not expose this capability by default.
+
+The built-in providers admit mapped scalar comparisons only where the store representation preserves
+the CLR comparison. They check native integer and Boolean storage, and require exact native types
+for `Guid` and full timestamp precision for `DateTime` and `DateTimeOffset`. SQL Server `decimal`
+equality requires mapped precision from 1 to 28 and scale from 0 to that precision. Two columns
+must have matching facets; a literal must fit the column's range and scale without rounding.
+Mapped string null tests can be prepared. EF Core also prepares
+ordinal equality and inequality for unconverted SQLite `TEXT` with the mapped `BINARY` collation
+(the SQLite default). LINQ to DB applies `COLLATE BINARY` explicitly for supported SQLite text
+mappings, overriding column collations such as `NOCASE`. Case, trailing spaces, and nulls remain
+distinct as in CLR equality. LINQ to DB requires direct assignment of stored text on materialization.
+It declines SQLite text mappings with read conversions, constructor-bound values, or custom
+materialization that could change the comparison. Unproved string mappings, pattern predicates,
+converted columns, and predicates using custom operators stay unprepared.
+
+`PrepareCollectionMember(collection, value)` prepares ordinal string membership for a directly mapped
+JSON collection. Both bridges support SQLite JSON text columns using their Schemata JSON converter.
+The prepared predicate binds the value as a parameter, compares individual decoded text elements, and
+can be combined with other filters before paging. A different mapping or an unsupported dialect
+returns `null`.
+
+A custom repository can implement the capability and return the expression it can execute with
+equivalent selection. See [Pushdown and residual evaluation](../expressions/pushdown.md) for how
+consumers handle a rejection.
+
 ## Query cache keys
 
 Both providers implement `IQueryCacheKeyProvider`. `GetQueryCacheKey` derives the key from the command
@@ -263,6 +297,20 @@ To add a provider, inherit from `RepositoryBase<TEntity>` and implement its abst
 (`AsQueryable`, `AddAsync`, `UpdateAsync`, `RemoveAsync`, `CreateUnitOfWork`, `AttachContext`,
 `DisposeContext`, and the query executors). Satisfying `IRepository<TEntity>` also
 satisfies the non-generic `IRepository` surface that infrastructure code depends on.
+
+Override `RepositoryBase<TEntity>.AsDetachedQuery<TResult>(IQueryable<TResult> query)` if the
+provider tracks materialized entities. Return a query that preserves selection and projection
+while materializing without tracking. The base implementation returns the query unchanged,
+which suits providers without a tracker, including LinqToDB. EF Core applies `AsNoTracking()`
+to an outer projection so the hook also accepts value-type projections.
+
+`AdviceQueryCache` uses the hook before executing a cacheable miss. This keeps a shared cache fill
+from publishing a stale tracked instance. A cache hit returns the cached result without executing
+the query; a read that bypasses the cache does not use this hook through the cache advisor.
+Infrastructure can also opt in for standalone snapshots: the repository-backed Scheduling store
+uses it for execution lookups outside a unit of work, with the query cache disabled. The store
+leaves joined lookups on the normal transaction path. The hook does not change ordinary repository
+reads, open a separate transaction, or select a different data source.
 
 ## Caveats
 

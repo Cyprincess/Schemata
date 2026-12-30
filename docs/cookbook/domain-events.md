@@ -7,7 +7,7 @@ Publish a `StudentEnrolled` notification after the Student resource create commi
 ## Prerequisites
 
 - The Student CRUD API, including its resource naming advisor, from [Getting started](../guides/getting-started.md).
-- The `StudentEnrolled` event, handler, in-process event bus, and audit storage from the [Event bus guide](../guides/event-bus.md). Remove the temporary `/event-check` endpoint for this exercise.
+- The `StudentEnrolled` event, handler, and local static in-process event bus from the [Event bus guide](../guides/event-bus.md). Remove the temporary `/event-check` endpoint for this exercise.
 
 ## Step 1: Prepare a post-commit callback
 
@@ -56,7 +56,7 @@ The resource mutation stages the write, then prepares and enlists the callback. 
 
 ## Step 3: Verify through the create endpoint
 
-Create a Student and inspect the handler log and audit table:
+Create a Student and inspect the handler log:
 
 ```http
 POST /v1/students
@@ -65,17 +65,17 @@ Content-Type: application/json
 {"full_name":"Alice","age":20}
 ```
 
-Expect an enrollment log and a succeeded event audit row before the successful request returns. Send a create that is rejected before persistence and check that it produces no enrollment notification. A failure reported after commit may still leave the Student row present.
+Expect an enrollment log before the successful request returns. Send a create that is rejected before persistence (or rolled back) and check that it writes no row and produces no enrollment notification. If publication throws after the database transaction commits, the error propagates to the caller while the committed Student row remains durable.
 
 ## Step 4: Enable buffered aggregate events (optional)
 
-For a domain model that already implements `IHasPendingEvents`, add `Schemata.Entity.Event` and call `UseEvent()` on the `AddRepository<...>()` builder. The built-in committed advisor handles that buffer on resource mutations; do not also register this recipe's manual advisor for the same notification. `AggregateBase` from `Schemata.Domain.Skeleton` is an optional base that supplies buffering through `Raise(IEvent)` and `DequeuePendingEvents()`.
+For a domain model that already implements `IHasPendingEvents`, add `Schemata.Entity.Event` and call `UseEvent()` on the `AddRepository<...>()` builder. The built-in `AdviceCommittedPendingEvents` advisor publishes that buffer on committed resource mutations. Use it instead of this recipe's manual advisor for the same notification. `AggregateBase` from `Schemata.Domain.Skeleton` is an optional base that supplies buffering through `Raise(IEvent)` and `DequeuePendingEvents()`.
 
 ## Common pitfalls
 
 - **Publishing from a pre-commit advisor.** A subscriber could act before the business write succeeds. Capture and enlist a callback instead.
 - **Retrying the create when publication fails.** The business data can already be committed. Retry decisions must distinguish a failed commit from post-commit delivery failure.
-- **Treating audit as an outbox.** Audit rows record observed activity. If eventual delivery is required across process or broker failure, implement a durable delivery mechanism and make handlers idempotent.
+- **Assuming commit guarantees delivery.** A process can stop after the Student write commits and before the notification reaches a handler or broker. If eventual delivery is required, implement durable application-owned recovery. See [pending event caveats](../documents/entity/pending-events.md#caveats).
 
 ## See also
 

@@ -32,7 +32,7 @@ public sealed class EfCoreUnitOfWork<TContext> : IUnitOfWork<TContext>, IReposit
     private readonly RepositoryBinding                                   _binding;
     private readonly IsolationLevel?                                     _isolationLevel;
     private readonly string?                                             _factoryIdentity;
-    private readonly OriginalStateTrackingMarker?                       _tracking;
+    private readonly IOriginalStateCapturePolicy?                       _originals;
     private          EfCoreOriginalTracker?                              _originalTracker;
     private          IDbContextTransaction?                              _transaction;
     private          IsolationLevel?                                     _activeIsolationLevel;
@@ -64,7 +64,7 @@ public sealed class EfCoreUnitOfWork<TContext> : IUnitOfWork<TContext>, IReposit
         _binding         = sp.GetService<RepositoryBinding>() ?? RepositoryBinding.Default;
         _isolationLevel  = isolationLevel;
         _factoryIdentity = factory is IRepositorySourceIdentity identity ? identity.TryGetIdentity(_binding) : null;
-        _tracking        = sp.GetService<OriginalStateTrackingMarker>();
+        _originals       = sp.GetService<IOriginalStateCapturePolicy>();
     }
 
     #region IUnitOfWork<TContext> Members
@@ -122,16 +122,14 @@ public sealed class EfCoreUnitOfWork<TContext> : IUnitOfWork<TContext>, IReposit
 
     internal EfCoreOriginalTracker? OriginalTracker => _originalTracker;
 
-    internal void AttachOriginalTracking(TContext context) => _originalTracker ??= new(context);
-
-    internal void ReleaseOriginalTracking() {
+    private void ReleaseOriginalTracking() {
         _originalTracker?.Dispose();
         _originalTracker = null;
     }
 
     private TContext SetContext(TContext context, string sourceKey) {
-        if (_tracking is not null) {
-            AttachOriginalTracking(context);
+        if (_originals is not null) {
+            _originalTracker ??= new(context, _originals);
         }
 
         _sourceKey = sourceKey;
@@ -240,24 +238,13 @@ public sealed class EfCoreUnitOfWork<TContext> : IUnitOfWork<TContext>, IReposit
             throw new InvalidOperationException("Unit of work already completed.");
         }
 
-        if (_context is null) {
-            _completion = Completion.Committed;
-            return;
-        }
-
-        var saveEntered       = false;
-        var confirmedRollback = false;
+        var saveEntered = false;
+        var commitEntered = false;
+        var transaction = _transaction;
         try {
-            try {
-                // Rotate concurrency stamps at the true write boundary: repositories stage the
-                // caller's stamp as the original value, and the new stamp is generated here, just
-                // before the save. Only properties the model configures as Guid concurrency tokens
-                // rotate; no interface member is assumed.
-                RotateConcurrencyTokens(_context);
+            if (_context is { } context) {
+                RotateConcurrencyTokens(context);
 
-                // Value projections run once the generated stamps are final and before the save
-                // observes them. Their failures have confirmed no-write evidence because the
-                // provider save has not been entered.
                 if (_preparations is not null) {
                     foreach (var preparation in _preparations) {
                         preparation();
@@ -267,52 +254,54 @@ public sealed class EfCoreUnitOfWork<TContext> : IUnitOfWork<TContext>, IReposit
                 }
 
                 saveEntered = true;
-                await _context.SaveChangesAsync(ct);
-                if (_transaction is not null) {
-                    await _transaction.CommitAsync(ct);
+                await context.SaveChangesAsync(ct);
+                if (transaction is not null) {
+                    commitEntered = true;
+                    await transaction.CommitAsync(ct);
                 }
-            } catch (Exception ex) when (DatabaseErrorClassifier.IsUniqueConstraintViolation(ex)) {
-                confirmedRollback = true;
-                throw CreateAlreadyExistsException(ex);
-            } catch (Exception ex) when (DatabaseErrorClassifier.IsTransientConflict(ex)) {
-                throw new AbortedException(innerException: ex);
             }
         } catch (Exception ex) {
-            // Restoring the caller-visible stamp does not assert a database rollback: a lost
-            // acknowledgement can follow a durable save. Rollback sinks require explicit evidence.
-            RestoreConcurrencyTokens();
+            _completion = Completion.Unknown;
+            var unique = DatabaseErrorClassifier.IsUniqueConstraintViolation(ex);
+            // An implicit save can already be durable when an entryless exception is reported.
+            var rejectedWrite = saveEntered && !commitEntered && ex is DbUpdateConcurrencyException { Entries.Count: > 0 };
+            var failure = unique ? CreateAlreadyExistsException(ex) : CreateConcurrencyException(ex, rejectedWrite);
+            if (ReferenceEquals(failure, ex) && DatabaseErrorClassifier.IsTransientConflict(ex)) {
+                failure = new AbortedException(innerException: ex);
+            }
 
-            var rolledBack = !saveEntered || confirmedRollback || ex is DbUpdateConcurrencyException;
-            _completion = rolledBack ? Completion.RolledBack : Completion.Unknown;
+            List<Exception>? failures = [failure];
+            try {
+                RestoreConcurrencyTokens();
+            } catch (Exception restore) {
+                failures.Add(restore);
+            }
 
-            var failure = CreateConcurrencyException(ex);
-            List<Exception> failures = [failure];
-            if (_transaction is not null) {
+            if (transaction is not null) {
                 try {
-                    await _transaction.RollbackAsync(CancellationToken.None);
-                } catch (Exception cleanup) {
-                    failures.Add(cleanup);
+                    await transaction.RollbackAsync(CancellationToken.None);
+                    if (!commitEntered) PublishRollback(ref failures);
+                } catch (Exception rollback) {
+                    (failures ??= []).Add(rollback);
                 }
 
                 try {
-                    await _transaction.DisposeAsync();
+                    await transaction.DisposeAsync();
                 } catch (Exception cleanup) {
-                    failures.Add(cleanup);
+                    (failures ??= []).Add(cleanup);
                 }
 
                 _transaction          = null;
                 _activeIsolationLevel = null;
-            }
-
-            if (rolledBack && _rollback is not null) {
-                foreach (var reset in _rollback) reset();
+            } else if (!saveEntered || unique || rejectedWrite) {
+                PublishRollback(ref failures);
             }
 
             _committed?.Clear();
             _preparations?.Clear();
             _rollback?.Clear();
 
-            if (failures.Count > 1) {
+            if (failures is { Count: > 1 }) {
                 throw new AggregateException(failures);
             }
 
@@ -328,16 +317,15 @@ public sealed class EfCoreUnitOfWork<TContext> : IUnitOfWork<TContext>, IReposit
 
         // Post-commit: the database stays committed and the mutation never replays, whatever sinks do.
         List<Exception>? errors = null;
-        if (_committed is not null) {
-            foreach (var (_, sink) in _committed) {
+        if (_committed is { } committed) {
+            _committed = null;
+            foreach (var (_, sink) in committed) {
                 try {
                     await sink(ct);
                 } catch (Exception ex) {
                     (errors ??= []).Add(ex);
                 }
             }
-
-            _committed.Clear();
         }
 
         if (_transaction is not null) {
@@ -370,17 +358,22 @@ public sealed class EfCoreUnitOfWork<TContext> : IUnitOfWork<TContext>, IReposit
         return requested ?? IsolationLevel.Unspecified;
     }
 
-    private static Exception CreateConcurrencyException(Exception exception) {
+    private static Exception CreateConcurrencyException(Exception exception, bool rejectedWrite) {
         if (exception is not DbUpdateConcurrencyException concurrency) {
             return exception;
         }
 
         if (concurrency.Entries.Count == 1) {
             var entity = concurrency.Entries[0].Entity;
-            return SchemataResourceErrors.Aborted(entity.GetType(), (entity as ICanonicalName)?.CanonicalName);
+            var name = (entity as ICanonicalName)?.CanonicalName;
+            return rejectedWrite
+                ? SchemataResourceErrors.ConditionalWriteConflict(entity.GetType(), name)
+                : SchemataResourceErrors.Aborted(entity.GetType(), name);
         }
 
-        return new AbortedException();
+        return rejectedWrite
+            ? SchemataResourceErrors.ConditionalWriteConflict()
+            : new AbortedException(innerException: concurrency);
     }
 
     private void RotateConcurrencyTokens(TContext context) {
@@ -444,18 +437,13 @@ public sealed class EfCoreUnitOfWork<TContext> : IUnitOfWork<TContext>, IReposit
             return;
         }
 
-        if (_transaction is not null) {
-            await _transaction.RollbackAsync(ct);
-        }
-
-        _completion = Completion.RolledBack;
+        _completion = Completion.Unknown;
         List<Exception>? errors = null;
-        if (_rollback is not null) {
-            try {
-                foreach (var reset in _rollback) reset();
-            } catch (Exception ex) {
-                errors = [ex];
-            }
+        try {
+            if (_transaction is not null) await _transaction.RollbackAsync(ct);
+            PublishRollback(ref errors);
+        } catch (Exception ex) {
+            (errors ??= []).Add(ex);
         }
 
         if (_transaction is not null) {
@@ -470,10 +458,22 @@ public sealed class EfCoreUnitOfWork<TContext> : IUnitOfWork<TContext>, IReposit
         }
 
         _committed?.Clear();
+        _preparations?.Clear();
         _rollback?.Clear();
 
         if (errors is not null) {
             throw errors.Count == 1 ? errors.First() : new AggregateException(errors);
+        }
+    }
+
+    private void PublishRollback(ref List<Exception>? errors) {
+        _completion = Completion.RolledBack;
+        if (_rollback is not { } rollback) return;
+
+        _rollback = null;
+        foreach (var reset in rollback) {
+            try { reset(); }
+            catch (Exception error) { (errors ??= []).Add(error); }
         }
     }
 
@@ -487,12 +487,7 @@ public sealed class EfCoreUnitOfWork<TContext> : IUnitOfWork<TContext>, IReposit
             _completion = Completion.Unknown;
             try {
                 _transaction?.Rollback();
-                _completion = Completion.RolledBack;
-                if (_rollback is not null) {
-                    foreach (var reset in _rollback) {
-                        reset();
-                    }
-                }
+                PublishRollback(ref errors);
             } catch (Exception error) {
                 (errors ??= []).Add(error);
             }
@@ -544,12 +539,7 @@ public sealed class EfCoreUnitOfWork<TContext> : IUnitOfWork<TContext>, IReposit
                     await _transaction.RollbackAsync(CancellationToken.None);
                 }
 
-                _completion = Completion.RolledBack;
-                if (_rollback is not null) {
-                    foreach (var reset in _rollback) {
-                        reset();
-                    }
-                }
+                PublishRollback(ref errors);
             } catch (Exception error) {
                 (errors ??= []).Add(error);
             }

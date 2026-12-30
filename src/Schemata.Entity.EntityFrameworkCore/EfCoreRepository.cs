@@ -1,18 +1,26 @@
 using System;
+using System.Collections.Concurrent;
+using System.Collections.Frozen;
+using System.Collections.Generic;
 using System.Data;
+using System.Data.Common;
 using System.Linq;
 using System.Linq.Expressions;
-using System.Data.Common;
+using System.Reflection;
 using System.Runtime.CompilerServices;
 using System.Threading;
 using System.Threading.Tasks;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Infrastructure;
+using Microsoft.EntityFrameworkCore.Metadata;
 using Microsoft.Extensions.DependencyInjection;
 using Schemata.Abstractions.Advisors;
 using Schemata.Abstractions.Entities;
 using Schemata.Advice;
+using Schemata.Entity.EntityFrameworkCore.Conversions;
 using Schemata.Entity.Repository;
 using Schemata.Entity.Repository.Advisors;
+using Schemata.Entity.Repository.Conversions;
 
 namespace Schemata.Entity.EntityFrameworkCore;
 
@@ -23,14 +31,22 @@ namespace Schemata.Entity.EntityFrameworkCore;
 /// <typeparam name="TEntity">The entity type managed by this repository.</typeparam>
 public class EfCoreRepository<TContext, TEntity>
     : RepositoryBase<TEntity>, IQueryCacheKeyProvider, IRepositorySource,
-      IEfCoreOriginalStateRepository<TEntity>, IOriginalStateSource<TEntity>
+      IEfCoreOriginalStateRepository<TEntity>, IOriginalStateSource<TEntity>, IExpressionPredicateProvider<TEntity>
     where TContext : DbContext
     where TEntity : class
 {
+    private static readonly ConditionalWeakTable<IModel, ConcurrentDictionary<(string? Provider, Type Entity), FrozenDictionary<MemberInfo, RelationalPredicate.Column>>> PushableColumnsCache = new();
+
+    private static readonly MethodInfo AsNoTrackingMethod = typeof(EntityFrameworkQueryableExtensions)
+       .GetMethods(BindingFlags.Public | BindingFlags.Static)
+       .Single(static method => method.Name == nameof(EntityFrameworkQueryableExtensions.AsNoTracking)
+                              && method.GetGenericArguments().Length == 1
+                              && method.GetParameters().Length == 1);
+
     private readonly IDbContextFactory<TContext>        _factory;
     private readonly RepositoryBinding                  _binding;
     private readonly string?                            _factoryIdentity;
-    private readonly bool                               _trackTenantOriginals;
+    private readonly IOriginalStateCapturePolicy?        _originals;
 
     private TContext?                   _context;
     private EfCoreUnitOfWork<TContext>? _unitOfWork;
@@ -45,8 +61,7 @@ public class EfCoreRepository<TContext, TEntity>
         _factory              = factory;
         _binding              = sp.GetService<RepositoryBinding>() ?? RepositoryBinding.Default;
         _factoryIdentity      = factory is IRepositorySourceIdentity identity ? identity.TryGetIdentity(_binding) : null;
-        _trackTenantOriginals = typeof(ITenant).IsAssignableFrom(typeof(TEntity))
-                             && sp.GetService<OriginalStateTrackingMarker>() is not null;
+        _originals            = sp.GetService<IOriginalStateCapturePolicy>();
     }
 
     /// <summary>
@@ -68,12 +83,12 @@ public class EfCoreRepository<TContext, TEntity>
 
     private TContext CreateOwnedContext() {
         var context = _factory.CreateDbContext();
-        if (!_trackTenantOriginals) {
+        if (_originals is null) {
             return context;
         }
 
         try {
-            _ownedTracker = new(context);
+            _ownedTracker = new(context, _originals);
             return context;
         } catch {
             context.Dispose();
@@ -82,6 +97,152 @@ public class EfCoreRepository<TContext, TEntity>
     }
 
     protected override IQueryable<TEntity> AsQueryable() { return DbSet.AsQueryable(); }
+
+    Expression<Func<T, bool>>? IExpressionPredicateProvider<TEntity>.Prepare<T>(
+        Expression<Func<T, bool>> predicate, Expression<Func<TEntity, T>>? projection
+    ) {
+        var database = Context.Database;
+        if (!database.IsRelational()) return null;
+
+        var columns = GetPushableColumns(Context, Context.Model, database.ProviderName);
+        if (columns is null) return null;
+
+        var parameterizeText = false;
+        var prepared = RelationalPredicate.Prepare(predicate, projection, FindColumn);
+        if (prepared is null) return null;
+
+        return parameterizeText
+            ? SqliteTextParameters.Instance.VisitAndConvert(prepared, nameof(IExpressionPredicateProvider<TEntity>.Prepare))
+            : prepared;
+
+        RelationalPredicate.Column? FindColumn(MemberInfo member) {
+            if (!columns.TryGetValue(member, out var column)) return null;
+            parameterizeText |= column.CompareOrdinalText;
+            return column;
+        }
+    }
+
+    private static FrozenDictionary<MemberInfo, RelationalPredicate.Column>? GetPushableColumns(
+        DbContext context,
+        IModel    model,
+        string?   providerName
+    ) {
+        var byType = PushableColumnsCache.GetOrCreateValue(model);
+        return byType.GetOrAdd((providerName, typeof(TEntity)), key => BuildPushableColumns(context, model, key.Provider));
+    }
+
+    private static FrozenDictionary<MemberInfo, RelationalPredicate.Column> BuildPushableColumns(
+        DbContext context,
+        IModel    model,
+        string?   providerName
+    ) {
+        var entity = model.FindEntityType(typeof(TEntity));
+        if (entity is null) {
+            return FrozenDictionary<MemberInfo, RelationalPredicate.Column>.Empty;
+        }
+
+        var map             = new Dictionary<MemberInfo, RelationalPredicate.Column>();
+        var hasDerivedTypes = entity.GetDerivedTypes().Any();
+        var designModel     = (IModel?)null;
+        var modelCollation  = (string?)null;
+
+        foreach (var property in entity.GetProperties()) {
+            var member = property.PropertyInfo ?? (MemberInfo?)property.FieldInfo;
+            if (member is null) continue;
+
+            var mapping = property.GetRelationalTypeMapping();
+            if (mapping.Converter is not null) continue;
+
+            var store    = mapping.StoreTypeNameBase.ToUpperInvariant();
+            var type     = Nullable.GetUnderlyingType(property.ClrType) ?? property.ClrType;
+            var integral = RelationalPredicate.IsIntegral(type) || type.IsEnum && RelationalPredicate.IsIntegral(Enum.GetUnderlyingType(type));
+            var comparable = providerName switch {
+                "Microsoft.EntityFrameworkCore.Sqlite" => (integral || type == typeof(bool))
+                    && (store is "INTEGER" or "INT" or "BIGINT" or "SMALLINT" or "TINYINT"),
+                "Microsoft.EntityFrameworkCore.SqlServer" => integral && (store is "BIGINT" or "INT" or "SMALLINT" or "TINYINT")
+                    || type == typeof(bool) && store == "BIT"
+                    || type == typeof(Guid) && store == "UNIQUEIDENTIFIER"
+                    || type == typeof(DateTime) && (mapping.StoreType.ToUpperInvariant() is "DATETIME2" or "DATETIME2(7)")
+                        && (mapping.Precision ?? 7) == 7
+                    || type == typeof(DateTimeOffset) && (mapping.StoreType.ToUpperInvariant() is "DATETIMEOFFSET" or "DATETIMEOFFSET(7)")
+                        && (mapping.Precision ?? 7) == 7
+                    || type == typeof(decimal) && (store is "DECIMAL" or "NUMERIC")
+                        && mapping.Precision.HasValue && mapping.Scale.HasValue,
+                "Npgsql.EntityFrameworkCore.PostgreSQL" => integral && (store is "BIGINT" or "INTEGER" or "SMALLINT")
+                    || type == typeof(bool) && store == "BOOLEAN"
+                    || type == typeof(Guid) && store == "UUID",
+                "Pomelo.EntityFrameworkCore.MySql" or "MySql.EntityFrameworkCore" =>
+                    integral && (store is "BIGINT" or "INT" or "INTEGER" or "SMALLINT" or "TINYINT" or "MEDIUMINT"),
+                _ => false,
+            };
+
+            var ordinalText = false;
+            if (type == typeof(string) && store == "TEXT"
+             && providerName == "Microsoft.EntityFrameworkCore.Sqlite"
+             && (property.FieldInfo is not { } field || field == member
+                 || field.DeclaringType == member.DeclaringType && field.Name == $"<{member.Name}>k__BackingField")
+             && (member is not PropertyInfo { GetMethod: { IsVirtual: true, IsFinal: false } }
+                 || !hasDerivedTypes)) {
+                designModel ??= context.GetService<IDesignTimeModel>().Model;
+                modelCollation ??= designModel.GetCollation() ?? "BINARY";
+                var declared = designModel.FindEntityType(typeof(TEntity))?.FindProperty(member.Name);
+                ordinalText = declared is not null
+                    && (declared.GetCollation() ?? modelCollation)
+                        .Equals("BINARY", StringComparison.OrdinalIgnoreCase);
+            }
+
+            var column = new RelationalPredicate.Column(property.IsNullable, comparable, mapping.Precision ?? 0, mapping.Scale ?? 0, ordinalText);
+            map[member] = column;
+            if (property.PropertyInfo is not null && property.FieldInfo is not null) {
+                map[property.FieldInfo] = column;
+            }
+        }
+
+        return map.ToFrozenDictionary();
+    }
+
+    Expression<Func<TEntity, bool>>? IExpressionPredicateProvider<TEntity>.PrepareCollectionMember(
+        Expression<Func<TEntity, object?>> collection, string value
+    ) {
+        if (JsonColumnTypes.FindStringCollection(collection, value) is not { } member
+         || Context.Database.ProviderName != SqliteJsonCollection.Provider
+         || Context.Model.FindDbFunction(SqliteJsonCollection.EachMethod) is null
+         || Context.Model.FindEntityType(typeof(TEntity))?.FindProperty(member.Member.Name) is not { } property
+         || (property.PropertyInfo ?? (MemberInfo?)property.FieldInfo)?.HasSameMetadataDefinitionAs(member.Member) != true) {
+            return null;
+        }
+
+        var mapping = property.GetRelationalTypeMapping();
+        if (!mapping.StoreTypeNameBase.Equals("TEXT", StringComparison.OrdinalIgnoreCase)
+         || mapping.Converter?.GetType() != typeof(EfCoreJsonValueConverter<>).MakeGenericType(member.Type)) return null;
+
+        var name = property.Name;
+        return row => SqliteJsonCollection.Each(EF.Property<string>(row, name))
+            .Any(entry => entry.Kind == "text" && EF.Functions.Collate(entry.Value, "BINARY") == value);
+    }
+
+    private sealed class SqliteTextParameters : ExpressionVisitor
+    {
+        internal static readonly SqliteTextParameters Instance = new();
+
+        protected override Expression VisitConstant(ConstantExpression node) {
+            if (node.Value is not string text || node.Type != typeof(string)) return node;
+
+            // SQLite SQL text cannot contain an embedded NUL; captured values bind as parameters.
+            Expression<Func<string>> parameter = () => text;
+            return parameter.Body;
+        }
+    }
+
+    /// <inheritdoc />
+    public override IQueryable<TResult> AsDetachedQuery<TResult>(IQueryable<TResult> query) {
+        if (typeof(TResult).IsValueType || typeof(TResult) == typeof(string)) {
+            return query;
+        }
+
+        return query.Provider.CreateQuery<TResult>(
+            Expression.Call(AsNoTrackingMethod.MakeGenericMethod(typeof(TResult)), query.Expression));
+    }
 
     public override async Task<MutationResult> AddAsync(TEntity entity, CancellationToken ct = default, MutationOptions options = default) {
         ct.ThrowIfCancellationRequested();
@@ -300,10 +461,6 @@ public class EfCoreRepository<TContext, TEntity>
             _context = ef.Context;
         }
 
-        if (_trackTenantOriginals) {
-            ef.AttachOriginalTracking(_context);
-        }
-
         _unitOfWork = ef;
     }
 
@@ -328,12 +485,11 @@ public class EfCoreRepository<TContext, TEntity>
     private void ReleaseOriginalTracking() {
         _ownedTracker?.Dispose();
         _ownedTracker = null;
-        _unitOfWork?.ReleaseOriginalTracking();
         _unitOfWork = null;
     }
 
     IQueryable<TEntity>? IEfCoreOriginalStateRepository<TEntity>.FindAdmission(TEntity entity) {
-        return _context is not null && _trackTenantOriginals
+        return _context is not null
             ? (_unitOfWork?.OriginalTracker ?? _ownedTracker)?.FindAdmission(Context, entity)
             : null;
     }

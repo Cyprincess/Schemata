@@ -3,16 +3,18 @@ using System.Collections.Generic;
 using System.Linq;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.ChangeTracking;
-using Schemata.Abstractions.Entities;
+using Schemata.Entity.Repository;
 
 namespace Schemata.Entity.EntityFrameworkCore;
 
 internal sealed class EfCoreOriginalTracker : IDisposable
 {
     private readonly ChangeTracker _tracker;
+    private readonly IOriginalStateCapturePolicy _policy;
     private readonly Dictionary<object, (PropertyValues Values, object? Query)> _admissions = new(ReferenceEqualityComparer.Instance);
 
-    public EfCoreOriginalTracker(DbContext context) {
+    public EfCoreOriginalTracker(DbContext context, IOriginalStateCapturePolicy policy) {
+        _policy = policy;
         _tracker = context.ChangeTracker;
         _tracker.Tracked += OnTracked;
         _tracker.StateChanged += OnStateChanged;
@@ -61,7 +63,7 @@ internal sealed class EfCoreOriginalTracker : IDisposable
     }
 
     private void Capture(EntityEntry entry) {
-        if (entry.Entity is ITenant) {
+        if (_policy.ShouldCapture(entry.Metadata.ClrType)) {
             _admissions[entry.Entity] = (entry.CurrentValues.Clone(), null);
         }
     }

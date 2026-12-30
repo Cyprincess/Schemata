@@ -71,13 +71,19 @@ public class RepositoryTransactionShould : IAsyncLifetime
     }
 
     [Fact]
-    public async Task CommitAsync_NoOperations_IsNoOp() {
+    public async Task Empty_Commit_Leaves_The_Repository_Usable_For_Its_First_Write() {
         var (repository, scope) = _fixture.CreateScopeWithRepository();
         using (scope) {
-            // An empty repository scope commits successfully.
-            var exception = await Record.ExceptionAsync(() => repository.CommitAsync());
+            await repository.CommitAsync();
+            Assert.Equal(0, await repository.CountAsync(q => q));
+            await repository.AddAsync(new() { Name = "after-empty-commit", FullName = "First write" });
+            await repository.CommitAsync();
+        }
 
-            Assert.Null(exception);
+        var (reader, readScope) = _fixture.CreateScopeWithRepository();
+        using (readScope) {
+            var stored = await reader.FirstOrDefaultAsync(q => q.Where(row => row.Name == "after-empty-commit"));
+            Assert.Equal("First write", stored?.FullName);
         }
     }
 }

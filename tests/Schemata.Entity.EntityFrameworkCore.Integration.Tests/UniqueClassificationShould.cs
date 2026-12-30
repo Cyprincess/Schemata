@@ -74,16 +74,19 @@ public class UniqueClassificationShould : IAsyncLifetime
         ]);
 
         var ex = await Assert.ThrowsAsync<AlreadyExistsException>(() => repository.CommitAsync());
-        Assert.IsType<DbUpdateException>(ex.InnerException);
-
-        // The provider confirms which row it stopped at: an exposed identity — if any — must be
-        // one of the two candidates' canonical names, never an unrelated guess. An ambiguous
-        // multi-entry report exposes no identity at all (see UniqueIdentityPolicyShould).
-        var info = ex.Details?.OfType<Abstractions.Errors.ResourceInfoDetail>().FirstOrDefault();
-        if (info is not null) {
-            Assert.NotNull(info.ResourceName);
-            Assert.Contains(info.ResourceName, new[] { $"courses/{uid:n}", $"courses/{other:n}" });
+        var cause = Assert.IsType<DbUpdateException>(ex.InnerException);
+        var identities = (ex.Details ?? []).OfType<Abstractions.Errors.ResourceInfoDetail>();
+        if (cause.Entries.Count == 1) {
+            var candidate = Assert.IsType<Course>(cause.Entries[0].Entity);
+            Assert.Contains(candidate.Uid, new[] { uid, other });
+            Assert.Equal($"courses/{candidate.Uid:n}", Assert.Single(identities).ResourceName);
+        } else {
+            Assert.Empty(identities);
         }
+
+        await using var observerScope = _fixture.ServiceProvider.CreateAsyncScope();
+        var observer = observerScope.ServiceProvider.GetRequiredService<IRepository<Course>>();
+        Assert.Equal(0, await observer.CountAsync(q => q.Where(row => row.Title == "ef-bulk-dup")));
     }
 
     [Fact]

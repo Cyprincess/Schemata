@@ -1,7 +1,6 @@
 using System;
 using System.Threading;
 using System.Threading.Tasks;
-using Microsoft.Extensions.DependencyInjection;
 using Moq;
 using Schemata.Abstractions.Advisors;
 using Schemata.Entity.Repository.Advisors;
@@ -15,9 +14,9 @@ public class AdviceAddSoftDeleteShould
     [Fact]
     public async Task Advise_SoftDeleteEntity_ClearsDeleteTime() {
         var advisor    = new AdviceAddSoftDelete<Student>();
-        var ctx        = new AdviceContext(new ServiceCollection().BuildServiceProvider());
+        var ctx        = new AdviceContext(Mock.Of<IServiceProvider>(MockBehavior.Strict));
         var repository = new Mock<IRepository<Student>>().Object;
-        var entity     = new Student { DeleteTime = DateTime.UtcNow };
+        var entity     = new Student { DeleteTime = new DateTime(2026, 7, 24, 12, 0, 0, DateTimeKind.Utc) };
 
         var result = await advisor.AdviseAsync(ctx, repository, entity, default, CancellationToken.None);
 
@@ -28,7 +27,7 @@ public class AdviceAddSoftDeleteShould
     [Fact]
     public async Task Advise_NonSoftDeleteEntity_Continues() {
         var advisor    = new AdviceAddSoftDelete<PlainEntity>();
-        var ctx        = new AdviceContext(new ServiceCollection().BuildServiceProvider());
+        var ctx        = new AdviceContext(Mock.Of<IServiceProvider>(MockBehavior.Strict));
         var repository = new Mock<IRepository<PlainEntity>>().Object;
         var entity     = new PlainEntity();
 
@@ -40,9 +39,9 @@ public class AdviceAddSoftDeleteShould
     [Fact]
     public async Task Advise_IgnoreSoftDelete_DoesNotClearDeleteTime() {
         var advisor    = new AdviceAddSoftDelete<Student>();
-        var ctx        = new AdviceContext(new ServiceCollection().BuildServiceProvider());
+        var ctx        = new AdviceContext(Mock.Of<IServiceProvider>(MockBehavior.Strict));
         var repository = new Mock<IRepository<Student>>().Object;
-        var existing   = DateTime.UtcNow;
+        var existing   = new DateTime(2026, 7, 24, 12, 0, 0, DateTimeKind.Utc);
         var entity     = new Student { DeleteTime = existing };
 
         var result = await advisor.AdviseAsync(

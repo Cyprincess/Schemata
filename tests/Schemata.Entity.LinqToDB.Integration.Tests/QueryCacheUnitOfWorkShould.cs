@@ -24,10 +24,7 @@ public class QueryCacheUnitOfWorkShould : IAsyncLifetime
     public async Task AddQueryRollback_DoesNotLeavePhantomCacheEntry() {
         var (repository, scope) = _fixture.CreateScopeWithRepository();
         using (scope) {
-            await repository.AddAsync(
-                new() { Uid = Guid.NewGuid(), Name = "Pending", FullName = "Pending" },
-                default,
-                new MutationOptions(IgnoreUniqueness: true));
+            await repository.AddAsync(new() { Uid = Guid.NewGuid(), Name = "Pending", FullName = "Pending" });
 
             Assert.NotNull(await repository.FirstOrDefaultAsync<Student>(null));
         }
@@ -43,10 +40,7 @@ public class QueryCacheUnitOfWorkShould : IAsyncLifetime
     public async Task CommitThenQuery_PopulatesAndServesCache() {
         var (repository, scope) = _fixture.CreateScopeWithRepository();
         using (scope) {
-            await repository.AddAsync(
-                new() { Uid = Guid.NewGuid(), Name = "Committed", FullName = "Committed" },
-                default,
-                new MutationOptions(IgnoreUniqueness: true));
+            await repository.AddAsync(new() { Uid = Guid.NewGuid(), Name = "Committed", FullName = "Committed" });
             await repository.CommitAsync();
         }
 
@@ -99,11 +93,13 @@ public class QueryCacheUnitOfWorkShould : IAsyncLifetime
 
         using var memory = new LinqToDbRepository<TestDataConnection, Student>(
             services, () => new(new DataOptions().UseSQLite("Data Source=:memory:").UseMappingSchema(schema)));
-        Assert.Null(memory.GetQueryCacheKey(Enumerable.Empty<Student>().AsQueryable()));
+        using var memoryQuery = new TestDataConnection(new DataOptions().UseSQLite("Data Source=:memory:").UseMappingSchema(schema));
+        Assert.Null(memory.GetQueryCacheKey(memoryQuery.Students.Where(student => student.Age > 20)));
 
         using var named = new LinqToDbRepository<TestDataConnection, Student>(
             services, () => new(new DataOptions().UseSQLite("Data Source=namedmem;Mode=Memory").UseMappingSchema(schema)));
-        Assert.Null(named.GetQueryCacheKey(Enumerable.Empty<Student>().AsQueryable()));
+        using var namedQuery = new TestDataConnection(new DataOptions().UseSQLite("Data Source=namedmem;Mode=Memory").UseMappingSchema(schema));
+        Assert.Null(named.GetQueryCacheKey(namedQuery.Students.Where(student => student.Age > 20)));
     }
 
     [Trait("Layer", "Integration")]

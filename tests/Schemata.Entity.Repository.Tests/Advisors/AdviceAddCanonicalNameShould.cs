@@ -1,7 +1,6 @@
 using System;
 using System.Threading;
 using System.Threading.Tasks;
-using Microsoft.Extensions.DependencyInjection;
 using Moq;
 using Schemata.Abstractions.Advisors;
 using Schemata.Entity.Repository.Advisors;
@@ -15,9 +14,9 @@ public class AdviceAddCanonicalNameShould
     [Fact]
     public async Task Advise_EntityWithCanonicalNameAndPattern_SetsCanonicalName() {
         var advisor    = new AdviceAddCanonicalName<Student>();
-        var ctx        = new AdviceContext(new ServiceCollection().BuildServiceProvider());
+        var ctx        = new AdviceContext(Mock.Of<IServiceProvider>(MockBehavior.Strict));
         var repository = new Mock<IRepository<Student>>().Object;
-        var entity     = new Student { Uid = Guid.NewGuid(), Name = "alice" };
+        var entity     = new Student { Name = "alice" };
 
         var result = await advisor.AdviseAsync(ctx, repository, entity, default, CancellationToken.None);
 
@@ -28,7 +27,7 @@ public class AdviceAddCanonicalNameShould
     [Fact]
     public async Task Advise_EntityWithoutCanonicalNameInterface_Continues() {
         var advisor    = new AdviceAddCanonicalName<PlainEntity>();
-        var ctx        = new AdviceContext(new ServiceCollection().BuildServiceProvider());
+        var ctx        = new AdviceContext(Mock.Of<IServiceProvider>(MockBehavior.Strict));
         var repository = new Mock<IRepository<PlainEntity>>().Object;
         var entity     = new PlainEntity();
 
@@ -37,16 +36,18 @@ public class AdviceAddCanonicalNameShould
         Assert.Equal(AdviseResult.Continue, result);
     }
 
-    [Fact]
-    public async Task Advise_EntityWithNoPattern_DoesNotSetCanonicalName() {
+    [Theory]
+    [InlineData(null)]
+    [InlineData("custom/test")]
+    public async Task Advise_EntityWithNoPattern_LeavesCanonicalNameUnchanged(string? canonicalName) {
         var advisor    = new AdviceAddCanonicalName<NoPatternEntity>();
-        var ctx        = new AdviceContext(new ServiceCollection().BuildServiceProvider());
+        var ctx        = new AdviceContext(Mock.Of<IServiceProvider>(MockBehavior.Strict));
         var repository = new Mock<IRepository<NoPatternEntity>>().Object;
-        var entity     = new NoPatternEntity { Name = "test", CanonicalName = null };
+        var entity     = new NoPatternEntity { Name = "test", CanonicalName = canonicalName };
 
         var result = await advisor.AdviseAsync(ctx, repository, entity, default, CancellationToken.None);
 
         Assert.Equal(AdviseResult.Continue, result);
-        Assert.Null(entity.CanonicalName);
+        Assert.Equal(canonicalName, entity.CanonicalName);
     }
 }

@@ -1,6 +1,7 @@
 using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
+using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Options;
 using Schemata.Abstractions.Advisors;
 using Schemata.Abstractions.Entities;
@@ -32,14 +33,20 @@ public sealed class AdviceBuildQueryOwner<TEntity> : IRepositoryBuildQueryAdviso
     where TEntity : class
 {
     private readonly IOptions<SchemataOwnerOptions> _options;
-    private readonly IOwnerResolver<TEntity>        _resolver;
+    private readonly IOwnerResolver<TEntity>?       _resolver;
+    private readonly IOwnerResolver<TEntity>?       _operationResolver;
 
     /// <summary>
     ///     Initializes a new instance of the <see cref="AdviceBuildQueryOwner{TEntity}" /> class.
     /// </summary>
-    public AdviceBuildQueryOwner(IOwnerResolver<TEntity> resolver, IOptions<SchemataOwnerOptions> options) {
+    public AdviceBuildQueryOwner(
+        IOptions<SchemataOwnerOptions> options,
+        IOwnerResolver<TEntity>? resolver = null,
+        [FromKeyedServices(SchemataOwnerOptions.OperationResolverKey)] IOwnerResolver<TEntity>? operationResolver = null
+    ) {
+        _options = options;
         _resolver = resolver;
-        _options  = options;
+        _operationResolver = operationResolver;
     }
 
     #region IRepositoryBuildQueryAdvisor<TEntity> Members
@@ -59,7 +66,10 @@ public sealed class AdviceBuildQueryOwner<TEntity> : IRepositoryBuildQueryAdviso
             return AdviseResult.Continue;
         }
 
-        var owner = await _resolver.ResolveAsync(ct);
+        var owner = _operationResolver is null ? null : await _operationResolver.ResolveAsync(ct);
+        if (string.IsNullOrEmpty(owner) && _resolver is not null) {
+            owner = await _resolver.ResolveAsync(ct);
+        }
         if (!string.IsNullOrEmpty(owner)) {
             container.ApplyModification(q => q.OfType<IOwnable>().Where(e => e.Owner == owner).OfType<TEntity>());
             return AdviseResult.Continue;

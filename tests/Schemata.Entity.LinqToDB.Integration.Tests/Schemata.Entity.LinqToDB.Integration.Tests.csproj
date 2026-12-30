@@ -17,8 +17,7 @@
     <ProjectReference Include="..\..\src\Schemata.Caching.Skeleton\Schemata.Caching.Skeleton.csproj" />
     <ProjectReference Include="..\..\src\Schemata.Entity.Cache\Schemata.Entity.Cache.csproj" />
     <ProjectReference Include="..\..\src\Schemata.Entity.LinqToDB\Schemata.Entity.LinqToDB.csproj" />
-    <ProjectReference Include="..\..\src\Schemata.Resource.Foundation\Schemata.Resource.Foundation.csproj" />
-    <ProjectReference Include="..\..\src\Schemata.Resource.Skeleton\Schemata.Resource.Skeleton.csproj" />
+    <Compile Include="..\Shared\LinqToDbCommitFaultFixture.cs" Link="Fixtures\LinqToDbCommitFaultFixture.cs" />
   </ItemGroup>
 
 </Project>

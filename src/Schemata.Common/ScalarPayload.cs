@@ -25,8 +25,8 @@ public sealed class ScalarPayloadConverter : JsonConverter<ScalarPayload>
             || !Enum.TryParse<ScalarKind>(label.GetString(), true, out var kind)
             || !value.TryGetProperty("value", out var payload)) throw new JsonException("Invalid typed value.");
         if (kind != ScalarKind.Object) {
-            if (payload.ValueKind != JsonValueKind.String) throw new JsonException("A scalar payload must be a canonical string.");
-            var restored = ScalarValue.Parse(kind, payload.GetString()!);
+            if (payload.ValueKind != JsonValueKind.String || payload.GetString() is not { } raw) throw new JsonException("A scalar payload must be a canonical string.");
+            var restored = ScalarValue.Parse(kind, raw);
             return kind == ScalarKind.Enum ? new ScalarPayload(restored, kind) : restored;
         }
         if (payload.ValueKind == JsonValueKind.Array) {

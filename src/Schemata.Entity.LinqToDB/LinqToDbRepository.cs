@@ -1,9 +1,12 @@
 using System;
+using System.Collections.Concurrent;
+using System.Collections.Frozen;
 using System.Collections.Generic;
 using System.ComponentModel.DataAnnotations.Schema;
 using System.Data;
-using System.Linq;
 using System.Globalization;
+using System.Linq;
+using System.Linq.Expressions;
 using System.Reflection;
 using System.Runtime.CompilerServices;
 using System.Threading;
@@ -13,6 +16,10 @@ using LinqToDB;
 using LinqToDB.Async;
 using LinqToDB.Concurrency;
 using LinqToDB.Data;
+using LinqToDB.Interceptors;
+using LinqToDB.Internal.Interceptors;
+using MappingSchema = LinqToDB.Mapping.MappingSchema;
+using EntityDescriptor = LinqToDB.Mapping.EntityDescriptor;
 using Microsoft.Extensions.DependencyInjection;
 using Schemata.Abstractions.Advisors;
 using Schemata.Abstractions.Entities;
@@ -21,7 +28,9 @@ using Schemata.Advice;
 using Schemata.Common.Errors;
 using Schemata.Entity.Repository;
 using Schemata.Entity.Repository.Advisors;
+using Schemata.Entity.Repository.Conversions;
 using Schemata.Entity.Repository.Estimation;
+using ConversionType = LinqToDB.Mapping.ConversionType;
 
 namespace Schemata.Entity.LinqToDB;
 
@@ -37,10 +46,18 @@ namespace Schemata.Entity.LinqToDB;
 /// </remarks>
 /// <typeparam name="TContext">The <see cref="DataConnection" /> type.</typeparam>
 /// <typeparam name="TEntity">The entity type managed by this repository.</typeparam>
-public class LinqToDbRepository<TContext, TEntity> : RepositoryBase<TEntity>, IQueryCacheKeyProvider, IRepositorySource
+public class LinqToDbRepository<TContext, TEntity> : RepositoryBase<TEntity>, IQueryCacheKeyProvider, IRepositorySource,
+    IExpressionPredicateProvider<TEntity>
     where TContext : DataConnection
     where TEntity : class
 {
+    private sealed record PushableMetadata(
+        bool                                                    DirectTextReads,
+        FrozenDictionary<MemberInfo, RelationalPredicate.Column> Columns
+    );
+
+    private static readonly ConditionalWeakTable<MappingSchema, ConcurrentDictionary<(EstimateProvider Dialect, Type Entity), PushableMetadata>> PushableColumnsCache = new();
+
     private readonly Func<TContext>    _factory;
     private readonly RepositoryBinding _binding;
     private readonly bool              _hasIdentityProvider;
@@ -83,6 +100,158 @@ public class LinqToDbRepository<TContext, TEntity> : RepositoryBase<TEntity>, IQ
     public virtual string TableName { get; }
 
     protected override IQueryable<TEntity> AsQueryable() { return Context.GetTable<TEntity>().TableName(TableName).AsQueryable(); }
+
+    Expression<Func<T, bool>>? IExpressionPredicateProvider<TEntity>.Prepare<T>(
+        Expression<Func<T, bool>> predicate, Expression<Func<TEntity, T>>? projection
+    ) {
+        var context = Context;
+        var dialect = EstimateQueries.GetProvider(context.DataProvider.Name);
+        var hasInterceptors = context is IInterceptable<IEntityBindingInterceptor> { Interceptor: not null }
+                           || context is IInterceptable<IEntityServiceInterceptor> { Interceptor: not null };
+
+        var metadata = context.Options.ConnectionOptions.OnEntityDescriptorCreated is { } onCreated
+            ? BuildPushableColumns(context.MappingSchema, context.MappingSchema.GetEntityDescriptor(typeof(TEntity), onCreated), dialect)
+            : PushableColumnsCache
+                .GetOrCreateValue(context.MappingSchema)
+                .GetOrAdd((dialect, typeof(TEntity)), key => BuildPushableColumns(
+                    context.MappingSchema,
+                    context.MappingSchema.GetEntityDescriptor(typeof(TEntity), null),
+                    key.Dialect));
+
+        var compareOrdinalText = false;
+        var prepared = RelationalPredicate.Prepare(predicate, projection, FindColumn);
+        if (prepared is null) return null;
+
+        return compareOrdinalText
+            ? SqliteTextComparison.Instance.VisitAndConvert(prepared, nameof(IExpressionPredicateProvider<TEntity>.Prepare))
+            : prepared;
+
+        RelationalPredicate.Column? FindColumn(MemberInfo member) {
+            if (!metadata.Columns.TryGetValue(member, out var column)) return null;
+            if (column.CompareOrdinalText && (hasInterceptors || !metadata.DirectTextReads)) return null;
+            compareOrdinalText |= column.CompareOrdinalText;
+            return column;
+        }
+    }
+
+    private static PushableMetadata BuildPushableColumns(
+        MappingSchema    schema,
+        EntityDescriptor mapping,
+        EstimateProvider dialect
+    ) {
+        var directTextReads = dialect != EstimateProvider.Sqlite || (
+            schema.GetDefaultValue(typeof(string)) is null
+            && schema.GetConvertExpression(typeof(string), typeof(string), checkNull: false, createDefault: false, conversionType: ConversionType.FromDatabase) is null
+            && typeof(TEntity).GetConstructor(Type.EmptyTypes) is not null
+            && mapping.InheritanceMapping.Count == 0 && mapping.InheritanceRoot is null && !mapping.HasCalculatedMembers
+            && mapping.Columns.All(static mapped => mapped.SkipOnEntityFetch
+                || mapped.MemberName == mapped.MemberInfo.Name && mapped.StorageInfo == mapped.MemberInfo
+                && (mapped.MemberInfo is FieldInfo { IsInitOnly: false }
+                    || mapped.MemberInfo is PropertyInfo { SetMethod: { } setter }
+                    && setter.IsDefined(typeof(CompilerGeneratedAttribute)))));
+
+        var columns = new Dictionary<MemberInfo, RelationalPredicate.Column>();
+        foreach (var column in mapping.Columns) {
+            if (column.ValueConverter is not null || column.SkipOnEntityFetch) continue;
+            var data = column.GetDbDataType(true);
+            var store = column.DbType?.ToUpperInvariant();
+            var type = Nullable.GetUnderlyingType(column.MemberType) ?? column.MemberType;
+            var integral = RelationalPredicate.IsIntegral(type) && data.DataType is DataType.SByte or DataType.Byte
+                or DataType.Int16 or DataType.UInt16 or DataType.Int32 or DataType.UInt32 or DataType.Int64;
+            var boolean = type == typeof(bool) && data.DataType == DataType.Boolean;
+            var guid = type == typeof(Guid) && data.DataType == DataType.Guid;
+            var comparable = dialect switch {
+                EstimateProvider.Sqlite => (integral || boolean)
+                    && (store is null or "INTEGER" or "INT" or "BIGINT" or "SMALLINT" or "TINYINT" or "BIT"),
+                EstimateProvider.SqlServer => integral && (store is null or "BIGINT" or "INT" or "SMALLINT" or "TINYINT")
+                    || boolean && (store is null or "BIT")
+                    || guid && (store is null or "UNIQUEIDENTIFIER")
+                    || type == typeof(DateTime) && data.DataType == DataType.DateTime2
+                        && (store is null or "DATETIME2" or "DATETIME2(7)") && (column.Precision ?? 7) == 7
+                    || type == typeof(DateTimeOffset) && data.DataType == DataType.DateTimeOffset
+                        && (store is null or "DATETIMEOFFSET" or "DATETIMEOFFSET(7)") && (column.Precision ?? 7) == 7
+                    || type == typeof(decimal) && data.DataType == DataType.Decimal && (store is null or "DECIMAL" or "NUMERIC")
+                        && column.Precision.HasValue && column.Scale.HasValue,
+                EstimateProvider.PostgreSql => integral && (store is null or "BIGINT" or "INTEGER" or "SMALLINT")
+                    || boolean && (store is null or "BOOLEAN")
+                    || guid && (store is null or "UUID"),
+                EstimateProvider.MySql => integral && (store is null or "BIGINT" or "INT" or "INTEGER" or "SMALLINT" or "TINYINT" or "MEDIUMINT"),
+                _ => false,
+            };
+
+            var ordinalText = dialect == EstimateProvider.Sqlite
+                && type == typeof(string)
+                && data.DataType is DataType.NVarChar or DataType.VarChar or DataType.NText or DataType.Text
+                && store is null or "TEXT" or "TEXT COLLATE BINARY" or "TEXT COLLATE NOCASE" or "TEXT COLLATE RTRIM"
+                && schema.GetConvertExpression(type, type, checkNull: false, createDefault: false, conversionType: ConversionType.ToDatabase) is null
+                && schema.GetConvertExpression(data, data.WithSystemType(typeof(DataParameter)), createDefault: false,
+                    conversionType: ConversionType.ToDatabase) is null;
+
+            columns[column.MemberInfo] = new(column.CanBeNull, comparable, column.Precision ?? 0, column.Scale ?? 0, ordinalText);
+        }
+
+        return new(directTextReads, columns.ToFrozenDictionary());
+    }
+
+    Expression<Func<TEntity, bool>>? IExpressionPredicateProvider<TEntity>.PrepareCollectionMember(
+        Expression<Func<TEntity, object?>> collection, string value
+    ) {
+        if (JsonColumnTypes.FindStringCollection(collection, value) is not { } member) return null;
+        var context = Context;
+        if (EstimateQueries.GetProvider(context.DataProvider.Name) != EstimateProvider.Sqlite) return null;
+
+        var mapping = context.MappingSchema.GetEntityDescriptor(typeof(TEntity), context.Options.ConnectionOptions.OnEntityDescriptorCreated);
+        var column = mapping.Columns.FirstOrDefault(candidate => candidate.MemberInfo.HasSameMetadataDefinitionAs(member.Member));
+        if (column is null || column.SkipOnEntityFetch
+         || column.ValueConverter?.GetType() != typeof(LinqToDbJsonConverter<>).MakeGenericType(member.Type)
+         || column.GetDbDataType(true).DataType is not (DataType.Text or DataType.NText or DataType.VarChar or DataType.NVarChar)) return null;
+
+        Expression<Func<string>> parameter = () => value;
+        var match = Expression.Call(SqliteCollectionContainsMethod, member, parameter.Body);
+        return Expression.Lambda<Func<TEntity, bool>>(match, collection.Parameters);
+    }
+
+    private static readonly MethodInfo SqliteCollectionContainsMethod = ((Func<object?, string, bool>)SqliteCollectionContains).Method;
+
+    [Sql.Expression("EXISTS (SELECT 1 FROM json_each({0}) AS member WHERE member.type = 'text' AND member.value COLLATE BINARY = {1})",
+        ServerSideOnly = true, IsPredicate = true)]
+    private static bool SqliteCollectionContains(object? collection, string value) =>
+        throw new InvalidOperationException("SQLite collection membership requires native SQL translation.");
+    private sealed class SqliteTextComparison : ExpressionVisitor
+    {
+        internal static readonly SqliteTextComparison Instance = new();
+
+        private static readonly MethodInfo BinaryCollation = ((Func<string?, string?>)CollateBinary).Method;
+
+        protected override Expression VisitBinary(BinaryExpression node) {
+            if (node.NodeType is not (ExpressionType.Equal or ExpressionType.NotEqual) || node.Left.Type != typeof(string)
+             || node.Left is ConstantExpression { Value: null } || node.Right is ConstantExpression { Value: null }) {
+                return base.VisitBinary(node);
+            }
+
+            var left = BindText(node.Left);
+            var right = BindText(node.Right);
+            if (node.Left is ConstantExpression) {
+                right = Expression.Call(BinaryCollation, right);
+            } else {
+                left = Expression.Call(BinaryCollation, left);
+            }
+
+            return node.Update(left, node.Conversion, right);
+        }
+
+        private static Expression BindText(Expression operand) {
+            if (operand is not ConstantExpression { Value: string text }) return operand;
+
+            // SQL source cannot contain an embedded NUL; a captured value binds as a parameter.
+            Expression<Func<string>> parameter = () => text;
+            return parameter.Body;
+        }
+
+        [Sql.Expression("{0} COLLATE BINARY", ServerSideOnly = true)]
+        private static string? CollateBinary(string? value) =>
+            throw new InvalidOperationException("SQLite collation requires native SQL translation.");
+    }
 
     public override async Task<MutationResult> AddAsync(TEntity entity, CancellationToken ct = default, MutationOptions options = default) {
         ct.ThrowIfCancellationRequested();
@@ -179,7 +348,7 @@ public class LinqToDbRepository<TContext, TEntity> : RepositoryBase<TEntity>, IQ
             }
 
             if (rows == 0) {
-                throw SchemataResourceErrors.Aborted<TEntity>((entity as ICanonicalName)?.CanonicalName);
+                throw SchemataResourceErrors.ConditionalWriteConflict(typeof(TEntity), (entity as ICanonicalName)?.CanonicalName);
             }
         } else {
             try {
@@ -222,7 +391,7 @@ public class LinqToDbRepository<TContext, TEntity> : RepositoryBase<TEntity>, IQ
             }
 
             if (rows == 0) {
-                throw SchemataResourceErrors.Aborted<TEntity>((entity as ICanonicalName)?.CanonicalName);
+                throw SchemataResourceErrors.ConditionalWriteConflict(typeof(TEntity), (entity as ICanonicalName)?.CanonicalName);
             }
         } else {
             try {

@@ -62,13 +62,15 @@ callbacks (pending events, report schedule sync), `Domain` for sinks enlisted di
 owners. The sink registrations are required members of the contract, so every compliant
 `IUnitOfWork` implementation carries commit and rollback semantics.
 
-A successful provider save or commit records committed completion before commit sinks and fallible
-cleanup run. LinqToDB invokes the ordered commit sinks before disposing its transaction. A failure
+A successful provider save or commit records committed completion before ordered commit sinks and
+fallible cleanup. LinqToDB invokes the ordered commit sinks before disposing its transaction. A failure
 after provider save or commit entry has an unknown outcome unless the provider supplies explicit
 no-commit evidence. Unknown completion restores EF caller-visible concurrency stamps, suppresses
 committed advisors and rollback sinks, and prevents disposal from publishing a rollback. EF
 pre-save preparation failures, recognized EF unique violations, EF concurrency rejections, and
-explicit successful rollbacks publish confirmed rollback evidence instead. LinqToDB treats an
+explicit successful rollbacks publish confirmed rollback evidence instead. For an implicit EF
+save, a concurrency exception must identify rejected entries to establish no commit. An exception
+from an acknowledgement after an implicit save can leave the write durable. LinqToDB treats an
 exception from transaction commit as unknown even when a cleanup rollback returns successfully.
 
 Exception aggregation preserves outcome evidence and cleanup order. A commit failure comes first,
@@ -90,28 +92,30 @@ Repository transaction entry points preserve commit ownership:
   returns it. The caller owns the returned unit of work: commit or roll it back explicitly, and
   dispose it. A requested isolation level is passed to the provider before the first query or
   write. EF Core's non-relational path rejects explicit isolation with `NotSupportedException`.
-- `IRepository.Join(uow)` enlists the repository in a unit of work resolved separately (typically
-  from the DI scope), letting several repositories share one transaction.
+- `IRepository.Join(uow)` enlists another repository in the same unit of work. The repositories
+  must have compatible provider, context type, source and tenant bindings. Use separate units
+  for separate sources; `Join` does not provide distributed transactions.
 - `IResourceMutation<TEntity>` accepts an optional unit of work: with one, the mutation joins and
   only stages; without one, the mutation begins, commits, and disposes its own transaction.
 
 ```csharp
+using System;
 using System.Threading;
 using System.Threading.Tasks;
 using Schemata.Entity.Repository;
 
-public sealed class EnrollmentService(
-    IRepository<Student>      students,
-    IRepository<Course>       courses,
-    IUnitOfWork<AppDbContext> uow)
+public sealed class EnrollmentService(IRepository<Student> students, IRepository<Course> courses)
 {
     public async Task EnrollAsync(Student student, Course course, CancellationToken ct)
     {
-        students.Join(uow);
+        await using var uow = students.Begin();
         courses.Join(uow);
 
-        await students.AddAsync(student, ct);
-        await courses.AddAsync(course, ct);
+        if (await students.AddAsync(student, ct) != MutationResult.Applied ||
+            await courses.AddAsync(course, ct) != MutationResult.Applied)
+        {
+            throw new InvalidOperationException("The enrollment did not stage both writes.");
+        }
 
         await uow.CommitAsync(ct);
     }
@@ -151,9 +155,10 @@ Two post-commit extension points exist, with different owners:
   package's `AdviceCommittedEvictCache<TEntity>` uses it to publish a new entity-type cache
   generation. A commit with no writes never fires it.
 - `IResourceMutationCommittedAdvisor<TEntity>` runs on the resource-mutation path: after a mutation
-  stages successfully, `ResourceMutation<TEntity>` calls `Prepare(entity, operation)` and enlists
-  the returned callback at the `CommitOrders.Resource` segment. `Prepare` must be side-effect free;
-  the callback runs after the transaction commits.
+  stages successfully, `ResourceMutation<TEntity>` prepares and enlists
+  the returned callback at the `CommitOrders.Resource` segment. `Prepare(entity, operation)` can
+  retain operation data for the callback and performs no external effects. The returned callback
+  runs after the transaction commits, in the same ordering as other commit sinks.
 
 The repository registers its completion sink when it enlists and checks whether it staged a write
 when that sink runs. Repository-segment sinks precede resource-segment callbacks, including when

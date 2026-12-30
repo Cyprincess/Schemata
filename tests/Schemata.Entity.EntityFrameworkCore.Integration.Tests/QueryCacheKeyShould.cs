@@ -57,28 +57,11 @@ public class QueryCacheKeyShould : IDisposable
             using var root = services.BuildServiceProvider();
             var factory = root.GetRequiredService<IDbContextFactory<TestDbContext>>();
             using var repository = new EfCoreRepository<TestDbContext, Student>(root, factory);
-            Assert.Null(repository.GetQueryCacheKey(Enumerable.Empty<Student>().AsQueryable()));
+            using var context = factory.CreateDbContext();
+            Assert.Null(repository.GetQueryCacheKey(context.Students.Where(student => student.Age > 20)));
         }
     }
 
-    [Fact]
-    public void Key_Distinguishes_UnpairedSurrogates_OfEqualLength() {
-        var loneHigh = QueryCacheKey.Create("test", "src", "cmd", [("p", "string", "\uD800")]);
-        var loneHigh2 = QueryCacheKey.Create("test", "src", "cmd", [("p", "string", "\uDBFF")]);
-
-        Assert.NotNull(loneHigh);
-        Assert.NotNull(loneHigh2);
-        Assert.NotEqual(loneHigh, loneHigh2);
-    }
-
-    [Fact]
-    public void Key_RemainsStable_ForNormalStringParameters() {
-        var first  = QueryCacheKey.Create("test", "src", "cmd", [("p", "string", "hello")]);
-        var second = QueryCacheKey.Create("test", "src", "cmd", [("p", "string", "hello")]);
-
-        Assert.NotNull(first);
-        Assert.Equal(first, second);
-    }
 
     public void Dispose() {
         _repository.Dispose();

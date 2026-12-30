@@ -32,7 +32,7 @@ public static class AdviceResultCache
 ///     </para>
 ///     <para>
 ///         Registered by
-///         <see cref="Microsoft.AspNetCore.Builder.SchemataRepositoryBuilderExtensions.UseQueryCache" />;
+///         <see cref="Microsoft.AspNetCore.Builder.CacheRepositoryBuilderExtensions.UseQueryCache" />;
 ///         not auto-registered.
 ///     </para>
 ///     <para>

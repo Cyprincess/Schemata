@@ -1,14 +1,17 @@
 using System;
+using System.Collections.Generic;
+using System.Data;
 using System.Data.Common;
+using System.Linq;
+using System.Runtime.CompilerServices;
 using System.Threading;
 using System.Threading.Tasks;
-using Microsoft.Extensions.DependencyInjection;
 using Moq;
 using Moq.Protected;
+using Schemata.Abstractions.Advisors;
 using Schemata.Entity.Repository.Estimation;
 using Schemata.Entity.Repository.Tests.Fixtures;
 using Xunit;
-using Schemata.Entity.Repository;
 
 namespace Schemata.Entity.Repository.Tests;
 
@@ -70,12 +73,14 @@ public class QueryPlanEstimateShould
     [InlineData(true)]
     public async Task Estimate_CancelledDuringShowplan_RestoresSession(bool duringEnable) {
         using var cancellation = new CancellationTokenSource();
-        var command = CreateModeCommand(out var connection);
-        var enabled = false;
+        var connection = new Mock<DbConnection>();
+        var command = CreateModeCommand();
+        var steps = new List<string>();
         command.Setup(item => item.ExecuteNonQueryAsync(It.IsAny<CancellationToken>()))
             .Returns((CancellationToken token) => {
+                steps.Add(command.Object.CommandText);
                 if (command.Object.CommandText == "SET SHOWPLAN_XML ON") {
-                    enabled = true;
+                    Assert.Equal(cancellation.Token, token);
                     if (duringEnable) {
                         cancellation.Cancel();
                         token.ThrowIfCancellationRequested();
@@ -83,24 +88,28 @@ public class QueryPlanEstimateShould
                 } else {
                     Assert.False(token.CanBeCanceled);
                     Assert.InRange(command.Object.CommandTimeout, 1, 30);
-                    enabled = false;
                 }
                 return Task.FromResult(0);
             });
 
-        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => QueryPlanEstimate.EstimateSqlServerAsync(
+        var error = await Assert.ThrowsAnyAsync<OperationCanceledException>(() => QueryPlanEstimate.EstimateSqlServerAsync(
             connection.Object, 0, token => {
+                steps.Add("read plan");
                 cancellation.Cancel();
                 return Task.FromCanceled<string>(token);
             }, ExecuteMode(command.Object), cancellation.Token));
 
-        Assert.False(enabled);
+        Assert.Equal(cancellation.Token, error.CancellationToken);
+        Assert.Equal(duringEnable
+            ? ["SET SHOWPLAN_XML ON", "SET SHOWPLAN_XML OFF"]
+            : new[] { "SET SHOWPLAN_XML ON", "read plan", "SET SHOWPLAN_XML OFF" }, steps);
         connection.Verify(item => item.CloseAsync(), Times.Never);
     }
 
     [Fact]
     public async Task Estimate_RestorationFails_ClosesConnectionAndPreservesBothFailures() {
-        var command = CreateModeCommand(out var connection);
+        var connection = new Mock<DbConnection>();
+        var command = CreateModeCommand();
         var original = new InvalidOperationException("plan failed");
         var restoration = new InvalidOperationException("restore failed");
         command.Setup(item => item.ExecuteNonQueryAsync(It.IsAny<CancellationToken>()))
@@ -115,26 +124,45 @@ public class QueryPlanEstimateShould
         connection.Verify(item => item.CloseAsync(), Times.Once);
     }
 
-    [Fact]
-    public async Task Estimate_SqlServerSuccess_RestoresModeAndRetainsTransaction() {
-        var command = CreateModeCommand(out var connection);
-        var transaction = new Mock<DbTransaction>().Object;
-        command.Object.Transaction = transaction;
-        var enabled = false;
-        command.Setup(item => item.ExecuteNonQueryAsync(It.IsAny<CancellationToken>()))
+    [Theory]
+    [InlineData(12, 12)]
+    [InlineData(48, 30)]
+    public async Task Estimate_SqlServerSuccess_RestoresModeAndRetainsTransaction(int commandTimeout, int restoreTimeout) {
+        const string sql = "SELECT value FROM records WHERE value = @value";
+        var connection = new Mock<DbConnection>();
+        var enable = CreateModeCommand();
+        var restore = CreateModeCommand();
+        var commands = new Queue<DbCommand>([enable.Object, restore.Object]);
+        connection.Protected().Setup<DbCommand>("CreateDbCommand").Returns(commands.Dequeue);
+        var select = new Mock<DbCommand>();
+        select.SetupAllProperties();
+        select.Protected().SetupGet<DbConnection>("DbConnection").Returns(connection.Object);
+        var transaction = Mock.Of<DbTransaction>();
+        select.Object.Transaction = transaction;
+        select.Object.CommandTimeout = commandTimeout;
+        select.Object.CommandText = sql;
+        var steps = new List<string>();
+        foreach (var (mode, timeout) in new[] { (enable, commandTimeout), (restore, restoreTimeout) }) {
+            mode.Setup(item => item.ExecuteNonQueryAsync(It.IsAny<CancellationToken>()))
+                .Returns(() => {
+                    Assert.Same(transaction, mode.Object.Transaction);
+                    Assert.Equal(timeout, mode.Object.CommandTimeout);
+                    steps.Add(mode.Object.CommandText);
+                    return Task.FromResult(0);
+                });
+        }
+        select.Setup(item => item.ExecuteScalarAsync(It.IsAny<CancellationToken>()))
             .Returns(() => {
-                Assert.Same(transaction, command.Object.Transaction);
-                enabled = command.Object.CommandText == "SET SHOWPLAN_XML ON";
-                return Task.FromResult(0);
+                steps.Add(select.Object.CommandText);
+                return Task.FromResult<object?>(SqlServerPlan);
             });
 
-        var rows = await QueryPlanEstimate.EstimateSqlServerAsync(connection.Object, 12, _ => {
-            Assert.True(enabled);
-            return Task.FromResult(SqlServerPlan);
-        }, ExecuteMode(command.Object));
+        var rows = await QueryPlanEstimate.EstimateAsync(select.Object, QueryEstimateProvider.SqlServer);
 
         Assert.Equal(4, rows);
-        Assert.False(enabled);
+        Assert.Equal(["SET SHOWPLAN_XML ON", sql, "SET SHOWPLAN_XML OFF"], steps);
+        Assert.Equal(sql, select.Object.CommandText);
+        connection.Verify(item => item.CloseAsync(), Times.Never);
     }
 
     [Fact]
@@ -142,7 +170,11 @@ public class QueryPlanEstimateShould
         var command = new Mock<DbCommand>();
         command.SetupProperty(item => item.CommandText, "SELECT value FROM records WHERE value = @value");
         var original = new InvalidOperationException("database unavailable");
-        command.Setup(item => item.ExecuteScalarAsync(It.IsAny<CancellationToken>())).ThrowsAsync(original);
+        command.Setup(item => item.ExecuteScalarAsync(It.IsAny<CancellationToken>()))
+            .Returns(() => {
+                Assert.Equal("EXPLAIN (FORMAT JSON) SELECT value FROM records WHERE value = @value", command.Object.CommandText);
+                return Task.FromException<object?>(original);
+            });
 
         var error = await Assert.ThrowsAsync<InvalidOperationException>(() => QueryPlanEstimate.EstimateAsync(command.Object, QueryEstimateProvider.PostgreSql));
 
@@ -160,27 +192,24 @@ public class QueryPlanEstimateShould
         command.VerifyNoOtherCalls();
     }
 
-    [Fact]
-    public async Task Estimate_BaseUnsupported_DoesNotCount() {
-        using var services = new ServiceCollection().BuildServiceProvider();
-        var repository = new Mock<RepositoryBase<PlainEntity>>(services) { CallBase = true };
-        repository.Setup(item => item.LongCountAsync<PlainEntity>(null, It.IsAny<CancellationToken>(), It.IsAny<QueryOptions>()))
-            .Throws(new InvalidOperationException("Exact count must not execute."));
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Estimate_Without_Provider_Support_Does_Not_Execute_A_Query_And_Honors_Cancellation(bool useBase) {
+        await using IRepository<PlainEntity> repository = useBase
+            ? new RepositoryWithoutEstimate(Mock.Of<IServiceProvider>(MockBehavior.Strict))
+            : new InterfaceOnlyRepository();
 
-        Assert.Null(await repository.Object.EstimateCountAsync<PlainEntity>(null));
-        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => repository.Object.EstimateCountAsync<PlainEntity>(null, new(true)).AsTask());
-        repository.Verify(item => item.LongCountAsync<PlainEntity>(null, It.IsAny<CancellationToken>(), It.IsAny<QueryOptions>()), Times.Never);
-    }
+        static IQueryable<PlainEntity> Query(IQueryable<PlainEntity> rows) =>
+            throw new InvalidOperationException("The unsupported estimate must not apply the query.");
 
-    [Fact]
-    public async Task Estimate_InterfaceDefaultUnsupported_DoesNotCount() {
-        var repository = new Mock<IRepository<PlainEntity>> { CallBase = true };
-        repository.Setup(item => item.LongCountAsync<PlainEntity>(null, It.IsAny<CancellationToken>(), It.IsAny<QueryOptions>()))
-            .Throws(new InvalidOperationException("Exact count must not execute."));
+        Assert.Null(await repository.EstimateCountAsync(Query));
 
-        Assert.Null(await repository.Object.EstimateCountAsync<PlainEntity>(null));
-        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => repository.Object.EstimateCountAsync<PlainEntity>(null, new(true)).AsTask());
-        repository.Verify(item => item.LongCountAsync<PlainEntity>(null, It.IsAny<CancellationToken>(), It.IsAny<QueryOptions>()), Times.Never);
+        using var cancellation = new CancellationTokenSource();
+        cancellation.Cancel();
+        var error = await Assert.ThrowsAnyAsync<OperationCanceledException>(() =>
+            repository.EstimateCountAsync(Query, cancellation.Token).AsTask());
+        Assert.Equal(cancellation.Token, error.CancellationToken);
     }
 
     [Fact]
@@ -193,12 +222,58 @@ public class QueryPlanEstimateShould
         command.Verify(item => item.ExecuteScalarAsync(It.IsAny<CancellationToken>()), Times.Never);
     }
 
-    private static Mock<DbCommand> CreateModeCommand(out Mock<DbConnection> connection) {
+    private static Mock<DbCommand> CreateModeCommand() {
         var command = new Mock<DbCommand>();
         command.SetupAllProperties();
-        connection = new();
-        connection.Protected().Setup<DbCommand>("CreateDbCommand").Returns(command.Object);
         return command;
+    }
+
+    private sealed class RepositoryWithoutEstimate(IServiceProvider services) : RepositoryBase<PlainEntity>(services)
+    {
+        public override Task<MutationResult> AddAsync(PlainEntity entity, CancellationToken ct, MutationOptions options) => throw new NotSupportedException();
+        public override Task<MutationResult> UpdateAsync(PlainEntity entity, CancellationToken ct, MutationOptions options) => throw new NotSupportedException();
+        public override Task<MutationResult> RemoveAsync(PlainEntity entity, CancellationToken ct, MutationOptions options) => throw new NotSupportedException();
+
+        protected override IQueryable<PlainEntity> AsQueryable() => throw new NotSupportedException();
+        protected override ConfiguredCancelableAsyncEnumerable<TResult> AsAsyncEnumerable<TResult>(IQueryable<TResult> query, CancellationToken ct) => throw new NotSupportedException();
+        protected override Task<TResult?> FirstOrDefaultAsync<TResult>(IQueryable<TResult> query, CancellationToken ct)
+            where TResult : default => throw new NotSupportedException();
+        protected override Task<TResult?> SingleOrDefaultAsync<TResult>(IQueryable<TResult> query, CancellationToken ct)
+            where TResult : default => throw new NotSupportedException();
+        protected override Task<bool> AnyAsync<TResult>(IQueryable<TResult> query, CancellationToken ct) => throw new NotSupportedException();
+        protected override Task<int> CountAsync<TResult>(IQueryable<TResult> query, CancellationToken ct) => throw new NotSupportedException();
+        protected override Task<long> LongCountAsync<TResult>(IQueryable<TResult> query, CancellationToken ct) => throw new NotSupportedException();
+        protected override IUnitOfWork CreateUnitOfWork(IsolationLevel? isolationLevel) => throw new NotSupportedException();
+        protected override void AttachContext(IUnitOfWork uow) => throw new NotSupportedException();
+        protected override void DisposeContext() { }
+    }
+
+    private sealed class InterfaceOnlyRepository : IRepository<PlainEntity>
+    {
+        public AdviceContext AdviceContext => throw new NotSupportedException();
+        public IUnitOfWork Begin(IsolationLevel? isolationLevel) => throw new NotSupportedException();
+        public void Join(IUnitOfWork uow) => throw new NotSupportedException();
+        public Task CommitAsync(CancellationToken ct) => throw new NotSupportedException();
+
+        public IAsyncEnumerable<TResult> ListAsync<TResult>(Func<IQueryable<PlainEntity>, IQueryable<TResult>>? predicate, CancellationToken ct, QueryOptions options) => throw new NotSupportedException();
+        public ValueTask<PlainEntity?> GetAsync(PlainEntity? entity, CancellationToken ct, QueryOptions options) => throw new NotSupportedException();
+        public ValueTask<TResult?> GetAsync<TResult>(PlainEntity? entity, CancellationToken ct, QueryOptions options) => throw new NotSupportedException();
+        public ValueTask<PlainEntity?> FindAsync(object[] keys, CancellationToken ct, QueryOptions options) => throw new NotSupportedException();
+        public ValueTask<TResult?> FindAsync<TResult>(object[] keys, CancellationToken ct, QueryOptions options) => throw new NotSupportedException();
+        public ValueTask<TResult?> FirstOrDefaultAsync<TResult>(Func<IQueryable<PlainEntity>, IQueryable<TResult>>? predicate, CancellationToken ct, QueryOptions options) => throw new NotSupportedException();
+        public ValueTask<TResult?> SingleOrDefaultAsync<TResult>(Func<IQueryable<PlainEntity>, IQueryable<TResult>>? predicate, CancellationToken ct, QueryOptions options) => throw new NotSupportedException();
+        public ValueTask<bool> AnyAsync<TResult>(Func<IQueryable<PlainEntity>, IQueryable<TResult>>? predicate, CancellationToken ct, QueryOptions options) => throw new NotSupportedException();
+        public ValueTask<int> CountAsync<TResult>(Func<IQueryable<PlainEntity>, IQueryable<TResult>>? predicate, CancellationToken ct, QueryOptions options) => throw new NotSupportedException();
+        public ValueTask<long> LongCountAsync<TResult>(Func<IQueryable<PlainEntity>, IQueryable<TResult>>? predicate, CancellationToken ct, QueryOptions options) => throw new NotSupportedException();
+
+        public Task<MutationResult> AddAsync(PlainEntity entity, CancellationToken ct, MutationOptions options) => throw new NotSupportedException();
+        public Task AddRangeAsync(IEnumerable<PlainEntity> entities, CancellationToken ct, MutationOptions options) => throw new NotSupportedException();
+        public Task<MutationResult> UpdateAsync(PlainEntity entity, CancellationToken ct, MutationOptions options) => throw new NotSupportedException();
+        public Task<MutationResult> RemoveAsync(PlainEntity entity, CancellationToken ct, MutationOptions options) => throw new NotSupportedException();
+        public Task RemoveRangeAsync(IEnumerable<PlainEntity> entities, CancellationToken ct, MutationOptions options) => throw new NotSupportedException();
+
+        public void Dispose() { }
+        public ValueTask DisposeAsync() => ValueTask.CompletedTask;
     }
 
     private const string SqlServerPlan = """

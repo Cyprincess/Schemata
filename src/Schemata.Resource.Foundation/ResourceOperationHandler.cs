@@ -133,7 +133,7 @@ public sealed partial class ResourceOperationHandler<TEntity, TRequest, TDetail,
 
     private async Task ValidateCreateDryRunAsync(AdviceContext ctx, TEntity entity, CancellationToken ct) {
         var registered = ctx.ServiceProvider.GetServices<IRepositoryAddAdvisor<TEntity>>().ToList();
-        var advisors   = new List<IRepositoryAddAdvisor<TEntity>>(registered.Count + 3);
+        var advisors   = new List<IRepositoryAddAdvisor<TEntity>>(registered.Count + 2);
         advisors.AddRange(registered);
 
         if (!registered.OfType<AdviceAddCanonicalName<TEntity>>().Any()) {
@@ -144,9 +144,6 @@ public sealed partial class ResourceOperationHandler<TEntity, TRequest, TDetail,
             advisors.Add(new AdviceAddValidation<TEntity>());
         }
 
-        if (!registered.OfType<AdviceAddUniqueness<TEntity>>().Any()) {
-            advisors.Add(new AdviceAddUniqueness<TEntity>());
-        }
 
         var options = default(MutationOptions);
         foreach (var advisor in advisors.OrderBy(static a => a.Order)) {

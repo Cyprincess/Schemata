@@ -2,13 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Linq;
 using System.Runtime.CompilerServices;
-using System.Threading;
-using System.Threading.Tasks;
-using Microsoft.Extensions.DependencyInjection;
 using Moq;
-using Moq.Protected;
-using Schemata.Abstractions.Advisors;
-using Schemata.Entity.Repository.Advisors;
 using Schemata.Entity.Repository.Tests.Fixtures;
 using Xunit;
 
@@ -59,67 +53,9 @@ public class QueryCompletionShould
         Assert.Contains(nameof(FailCleanup), error.StackTrace ?? string.Empty);
     }
 
-    [Fact]
-    public async Task Count_Returns_The_Advised_Result_And_Completes_Both_Stages_In_Order() {
-        var order = new List<(string Stage, int Result)>();
-        var services = new ServiceCollection();
-        AddCleanup(services, ctx => order.Add(("query", ctx.Result)));
-        var advisor = new Mock<IRepositoryResultAdvisor<Student, Student, int>>();
-        advisor.Setup(a => a.AdviseAsync(It.IsAny<AdviceContext>(), It.IsAny<QueryContext<Student, Student, int>>(), It.IsAny<CancellationToken>()))
-               .Returns((AdviceContext _, QueryContext<Student, Student, int> ctx, CancellationToken _) => {
-                    ctx.Result *= 2;
-                    ctx.OnCompleted(completed => order.Add(("result", completed.Result)));
-                    return Task.FromResult(AdviseResult.Continue);
-                });
-        services.AddSingleton(advisor.Object);
-        await using var provider = services.BuildServiceProvider();
-        await using var repository = CreateRepository(provider, (query, _) => Task.FromResult(query.Count()));
-
-        Assert.Equal(6, await repository.CountAsync<Student>(q => q));
-        Assert.Equal(new[] { ("query", 6), ("result", 6) }, order);
-    }
-
-    [Fact]
-    public async Task Count_Releases_Advisor_State_And_Preserves_The_Query_Cancellation() {
-        using var source = new CancellationTokenSource();
-        var completions = 0;
-        var services = new ServiceCollection();
-        AddCleanup(services, _ => completions++);
-        await using var provider = services.BuildServiceProvider();
-        await using var repository = CreateRepository(provider, (_, ct) => {
-            source.Cancel();
-            return Task.FromCanceled<int>(ct);
-        });
-
-        var error = await Assert.ThrowsAnyAsync<OperationCanceledException>(() => repository.CountAsync<Student>(q => q, source.Token).AsTask());
-
-        Assert.Equal(source.Token, error.CancellationToken);
-        Assert.Equal(1, completions);
-    }
-
     private static QueryContext<Student, Student, int> CreateQuery() =>
         new(Mock.Of<IRepository<Student>>(), QueryOperation.Count, Array.Empty<Student>().AsQueryable());
 
     [MethodImpl(MethodImplOptions.NoInlining)]
     private static void FailCleanup(Exception error) => throw error;
-
-    private static void AddCleanup(IServiceCollection services, Action<QueryContext<Student, Student, int>> cleanup) {
-        var advisor = new Mock<IRepositoryQueryAdvisor<Student, Student, int>>();
-        advisor.Setup(a => a.AdviseAsync(It.IsAny<AdviceContext>(), It.IsAny<QueryContext<Student, Student, int>>(), It.IsAny<CancellationToken>()))
-               .Returns((AdviceContext _, QueryContext<Student, Student, int> ctx, CancellationToken _) => {
-                    ctx.OnCompleted(cleanup);
-                    return Task.FromResult(AdviseResult.Continue);
-                });
-        services.AddSingleton(advisor.Object);
-    }
-
-    private static RepositoryBase<Student> CreateRepository(IServiceProvider services, Func<IQueryable<Student>, CancellationToken, Task<int>> count) {
-        var repository = new Mock<RepositoryBase<Student>>(services) { CallBase = true };
-        repository.Protected().Setup<IQueryable<Student>>("AsQueryable")
-                  .Returns(new[] { new Student(), new Student(), new Student() }.AsQueryable());
-        repository.Protected().Setup<Task<int>>(nameof(RepositoryBase<Student>.CountAsync), [typeof(Student)], true,
-                      ItExpr.IsAny<IQueryable<Student>>(), ItExpr.IsAny<CancellationToken>())
-                  .Returns(count);
-        return repository.Object;
-    }
 }

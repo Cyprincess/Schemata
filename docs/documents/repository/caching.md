@@ -8,7 +8,7 @@ protocol and supported query forms.
 
 | Item                        | Path                                                                          |
 | --------------------------- | ----------------------------------------------------------------------------- |
-| `UseQueryCache` extension   | `src/Schemata.Entity.Cache/Extensions/SchemataRepositoryBuilderExtensions.cs` |
+| `UseQueryCache` extension   | `src/Schemata.Entity.Cache/Extensions/CacheRepositoryBuilderExtensions.cs` |
 | Cache advisors              | `src/Schemata.Entity.Cache/Advisors/`                                         |
 | `SchemataQueryCacheOptions` | `src/Schemata.Entity.Cache/SchemataQueryCacheOptions.cs`                      |
 | `ICacheProvider`            | `src/Schemata.Caching.Skeleton/ICacheProvider.cs`                             |

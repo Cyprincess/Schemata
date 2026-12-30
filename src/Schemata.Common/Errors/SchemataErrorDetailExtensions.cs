@@ -73,14 +73,15 @@ public static class SchemataErrorDetailExtensions
 
     private static TDetail FindOrAdd<TDetail>(SchemataException exception, Func<TDetail> factory)
         where TDetail : class, IErrorDetail {
-        foreach (var detail in exception.Details!) {
+        var details = exception.Details ??= [];
+        foreach (var detail in details) {
             if (detail is TDetail existing) {
                 return existing;
             }
         }
 
         var created = factory();
-        exception.Details.Add(created);
+        details.Add(created);
         return created;
     }
 }

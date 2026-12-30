@@ -533,8 +533,6 @@ public class UnitOfWorkShould : IAsyncLifetime
             services.AddRepository<TenantedRow, EfCoreRepository<TenantedTestDbContext, TenantedRow>>();
 
             await using var root = services.BuildServiceProvider();
-            Assert.Null(root.GetService<OriginalStateTrackingMarker>());
-            Assert.Null(root.GetService<IOriginalStateReader<TenantedRow>>());
 
             await using (var initScope = root.CreateAsyncScope()) {
                 await using var initDb = await initScope.ServiceProvider
@@ -543,9 +541,6 @@ public class UnitOfWorkShould : IAsyncLifetime
             }
 
             await using var scope = root.CreateAsyncScope();
-            Assert.Null(scope.ServiceProvider.GetService<OriginalStateTrackingMarker>());
-            Assert.Null(scope.ServiceProvider.GetService<IOriginalStateReader<TenantedRow>>());
-
             await using var repo = scope.ServiceProvider.GetRequiredService<IRepository<TenantedRow>>();
             await using var uow  = repo.Begin();
             var row = new TenantedRow { Name = "non-tenancy-tenanted-row", TenantUid = Guid.NewGuid() };
@@ -563,17 +558,17 @@ public class UnitOfWorkShould : IAsyncLifetime
 
     [Trait("Layer", "Integration")]
     [Fact]
-    public async Task Pooled_DbContext_Reattaches_OriginalTracking_Across_Consecutive_Leases() {
+    public async Task Pooled_DbContext_Tracks_Selected_NonTenant_Rows_Without_Leaking_Prior_Admissions() {
         var path = Path.Combine(Path.GetTempPath(), $"schemata-ef-pool-{Guid.NewGuid():n}.db");
         try {
             var services = new ServiceCollection();
-            services.AddSingleton<OriginalStateTrackingMarker>();
+            services.AddSingleton<IOriginalStateCapturePolicy, PlainRowsOnly>();
             services.AddPooledDbContextFactory<TenantedTestDbContext>(
                 opts => opts.UseSqlite($"Data Source={path};Pooling=False")
                             .ReplaceService<IModelCustomizer, SchemataModelCustomizer>(),
                 poolSize: 1);
-            services.AddRepository<TenantedRow, EfCoreRepository<TenantedTestDbContext, TenantedRow>>();
-            services.AddScoped<IOriginalStateReader<TenantedRow>, EfCoreOriginalStateReader<TenantedRow>>();
+            services.AddRepository<PlainRow, EfCoreRepository<TenantedTestDbContext, PlainRow>>();
+            services.AddScoped<IOriginalStateReader<PlainRow>, EfCoreOriginalStateReader<PlainRow>>();
 
             await using var root = services.BuildServiceProvider();
             await using (var initScope = root.CreateAsyncScope()) {
@@ -582,39 +577,38 @@ public class UnitOfWorkShould : IAsyncLifetime
                 await initDb.Database.EnsureCreatedAsync();
             }
 
-            var tenantA = Guid.NewGuid();
-            var tenantB = Guid.NewGuid();
             TenantedTestDbContext physicalDb1;
-            var row1 = new TenantedRow { Name = "lease-1", TenantUid = tenantA };
+            var row1 = new PlainRow { Name = "lease-1" };
             await using (var lease1 = root.CreateAsyncScope()) {
-                await using var repo = lease1.ServiceProvider.GetRequiredService<IRepository<TenantedRow>>();
-                var reader           = lease1.ServiceProvider.GetRequiredService<IOriginalStateReader<TenantedRow>>();
+                await using var repo = lease1.ServiceProvider.GetRequiredService<IRepository<PlainRow>>();
+                var reader           = lease1.ServiceProvider.GetRequiredService<IOriginalStateReader<PlainRow>>();
                 await using var uow  = repo.Begin();
                 await repo.AddAsync(row1);
                 physicalDb1 = ((IUnitOfWork<TenantedTestDbContext>)uow).Context;
-                var original = await reader.ReadOriginalAsync(repo, row1, x => x.TenantUid);
+                row1.Name = "changed";
+                var original = await reader.ReadOriginalAsync(repo, row1, x => x.Name);
                 Assert.True(original.Found);
-                Assert.Equal(tenantA, original.Value);
+                Assert.Equal("lease-1", original.Value);
                 await uow.RollbackAsync();
             }
 
             // Lease #2 reuses the exact pooled DbContext instance whose ChangeTracker events were reset.
-            var row2 = new TenantedRow { Name = "lease-2", TenantUid = tenantB };
+            var row2 = new PlainRow { Name = "lease-2" };
             await using (var lease2 = root.CreateAsyncScope()) {
-                await using var repo = lease2.ServiceProvider.GetRequiredService<IRepository<TenantedRow>>();
-                var reader           = lease2.ServiceProvider.GetRequiredService<IOriginalStateReader<TenantedRow>>();
+                await using var repo = lease2.ServiceProvider.GetRequiredService<IRepository<PlainRow>>();
+                var reader           = lease2.ServiceProvider.GetRequiredService<IOriginalStateReader<PlainRow>>();
                 await using var uow = new EfCoreUnitOfWork<TenantedTestDbContext>(
                     lease2.ServiceProvider.GetRequiredService<IDbContextFactory<TenantedTestDbContext>>(), lease2.ServiceProvider);
                 var physicalDb2 = await uow.EnsureContextAsync();
                 Assert.Same(physicalDb1, physicalDb2);
 
                 await physicalDb2.AddAsync(row2);
-                row2.TenantUid = null;
+                row2.Name = "changed again";
                 repo.Join(uow);
-                Assert.False((await reader.ReadOriginalAsync(repo, row1, x => x.TenantUid)).Found);
-                var original = await reader.ReadOriginalAsync(repo, row2, x => x.TenantUid);
+                Assert.False((await reader.ReadOriginalAsync(repo, row1, x => x.Name)).Found);
+                var original = await reader.ReadOriginalAsync(repo, row2, x => x.Name);
                 Assert.True(original.Found);
-                Assert.Equal(tenantB, original.Value);
+                Assert.Equal("lease-2", original.Value);
                 await uow.CommitAsync();
             }
         } finally {
@@ -1156,9 +1150,22 @@ public class UnitOfWorkShould : IAsyncLifetime
         public string? Name { get; set; }
     }
 
+    [Schemata.Abstractions.Entities.PrimaryKey(nameof(Uid))]
+    public sealed class PlainRow : IIdentifier
+    {
+        public Guid Uid { get; set; }
+        public string? Name { get; set; }
+    }
+
+    private sealed class PlainRowsOnly : IOriginalStateCapturePolicy
+    {
+        public bool ShouldCapture(Type entityType) => entityType == typeof(PlainRow);
+    }
+
     public sealed class TenantedTestDbContext(DbContextOptions<TenantedTestDbContext> options) : DbContext(options)
     {
         public DbSet<TenantedRow> TenantedRows => Set<TenantedRow>();
+        public DbSet<PlainRow> PlainRows => Set<PlainRow>();
     }
 
     public sealed class CreationCounter
