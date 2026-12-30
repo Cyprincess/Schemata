@@ -1,6 +1,6 @@
 # Event bus
 
-Publish a typed event in process and observe its handler and audit row. Start with the EF Core [Student application](getting-started.md).
+Publish a typed event in process to a local static handler inside a restored message scope. Start with an ASP.NET Core host (for example, the [Student application](getting-started.md) or a minimal `UseSchemata` host).
 
 ## Add the package
 
@@ -13,9 +13,11 @@ dotnet add package --prerelease Schemata.Event.Foundation
 Add these types to the application:
 
 ```csharp
+using System.Collections.Generic;
 using System.Threading;
 using System.Threading.Tasks;
 using Microsoft.Extensions.Logging;
+using Schemata.Abstractions.Advisors;
 using Schemata.Event.Skeleton;
 
 public sealed record StudentEnrolled(string StudentName, int Age) : IEvent;
@@ -23,7 +25,8 @@ public sealed record StudentEnrolled(string StudentName, int Age) : IEvent;
 public sealed class StudentEnrolledHandler(ILogger<StudentEnrolledHandler> logger)
     : IEventHandler<StudentEnrolled>
 {
-    public Task HandleAsync(StudentEnrolled message, CancellationToken ct = default)
+    public Task HandleAsync(StudentEnrolled message, IReadOnlyList<EventSubscriptionMatch> matches,
+        AdviceContext advice, CancellationToken ct = default)
     {
         logger.LogInformation("Student enrolled: {Name}, age {Age}", message.StudentName, message.Age);
         return Task.CompletedTask;
@@ -31,83 +34,21 @@ public sealed class StudentEnrolledHandler(ILogger<StudentEnrolledHandler> logge
 }
 ```
 
-## Prepare audit storage
+## Configure the local static bus
 
-Add these sets to the existing `AppDbContext`:
-
-```csharp
-using Microsoft.EntityFrameworkCore;
-using Schemata.Event.Skeleton.Entities;
-
-// Inside AppDbContext.
-public DbSet<SchemataEvent> Events => Set<SchemataEvent>();
-public DbSet<SchemataEventSubscription> EventSubscriptions => Set<SchemataEventSubscription>();
-```
-
-Use a fresh SQLite database with the guide's `EnsureCreatedAsync` step. The subscription table can remain empty for in-process dispatch, but it must exist.
-
-Add an advisor to name new audit rows independently of the event wire name:
+Inside the `UseSchemata` callback, enable the in-process producer and register the handler:
 
 ```csharp
-using System;
-using System.Threading;
-using System.Threading.Tasks;
-using Schemata.Abstractions.Advisors;
-using Schemata.Entity.Repository;
-using Schemata.Entity.Repository.Advisors;
-using Schemata.Event.Skeleton.Entities;
-
-public sealed class EventAuditNameAdvisor : IRepositoryAddAdvisor<SchemataEvent>
-{
-    public int Order => 0;
-
-    public Task<AdviseResult> AdviseAsync(
-        AdviceContext context,
-        IRepository<SchemataEvent> repository,
-        SchemataEvent entity,
-        MutationOptions options,
-        CancellationToken ct)
-    {
-        if (string.IsNullOrWhiteSpace(entity.Name))
-        {
-            entity.Name = Guid.NewGuid().ToString("N");
-        }
-
-        return Task.FromResult(AdviseResult.Continue);
-    }
-}
-```
-
-## Configure the in-process bus
-
-Inside the existing `UseSchemata` callback, register the event and its persistence:
-
-```csharp
-using Microsoft.AspNetCore.Builder;
-using Microsoft.Extensions.DependencyInjection;
-using Microsoft.Extensions.DependencyInjection.Extensions;
-using Schemata.Entity.EntityFrameworkCore;
-using Schemata.Entity.Repository.Advisors;
-using Schemata.Event.Skeleton.Entities;
-
 schema.UseEvent()
-      .RegisterEvent<StudentEnrolled>("students/student-enrolled")
       .UseProducer(p => p.UseInProcess())
       .UseHandler<StudentEnrolled, StudentEnrolledHandler>();
-
-schema.ConfigureServices(services => {
-    services.AddRepository<SchemataEvent, EfCoreRepository<AppDbContext, SchemataEvent>>();
-    services.AddRepository<SchemataEventSubscription, EfCoreRepository<AppDbContext, SchemataEventSubscription>>();
-    services.TryAddEnumerable(ServiceDescriptor.Scoped<
-        IRepositoryAddAdvisor<SchemataEvent>, EventAuditNameAdvisor>());
-});
 ```
 
-The in-process producer also registers the local dispatch context. The handler is scoped and the wire name stays stable if the CLR type's name changes.
+Local static-only dispatch routes directly by the event object's runtime type inside a restored message scope, bypassing wire registration and persisted subscription tables.
 
 ## Verify
 
-For a local check, add a temporary POST endpoint before `app.Run()`, after database initialization:
+For a local check, add a temporary POST endpoint before `app.Run()`:
 
 ```csharp
 using Microsoft.AspNetCore.Builder;
@@ -122,7 +63,16 @@ app.MapPost("/event-check", async (HttpContext http) => {
 });
 ```
 
-Send `POST /event-check`. Expect the Information-level handler log for Alice before the response and an audit row with `EventType = "students/student-enrolled"` and `State = Succeeded`. Remove the development endpoint after checking. This exercise publishes a notification only; it does not create a Student row.
+Send `POST /event-check`. Expect the Information-level handler log for Alice before the `204 No Content` response returns. Remove the development endpoint after checking. This exercise publishes an in-process notification with no persistence side effects.
+
+## Optional repository-backed subscriptions
+
+To match stored subscriptions, register a stable wire name with
+`RegisterEvent<StudentEnrolled>("students/student-enrolled")`, call `UseRepositorySubscriptions()` on the
+`EventBuilder`, and opt the target scope into matching with `MatchDynamic(kind)`. Map
+`Schemata.Event.Foundation.Entities.SchemataEventSubscription` with your repository provider and
+supply an application add advisor that assigns each subscription's resource `Name`. A static
+handler can ignore the `matches` argument; `advice.ServiceProvider` is the restored consumption scope.
 
 ## Next steps
 
@@ -132,3 +82,4 @@ Use the [domain events recipe](../cookbook/domain-events.md) to publish when a S
 
 - [Event reference](../documents/event/overview.md)
 - [Event dispatch pipeline](../documents/event/dispatch-pipeline.md)
+- [Event providers](../documents/event/providers.md)

@@ -1,0 +1,18 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <ItemGroup>
+    <PackageReference Include="Moq" />
+    <PackageReference Include="Microsoft.EntityFrameworkCore.Sqlite" />
+    <PackageReference Include="SQLitePCLRaw.bundle_e_sqlite3" />
+    <Compile Include="..\Shared\EventDeadlineRunner.cs" Link="Fixtures\EventDeadlineRunner.cs" />
+    <Compile Include="..\Shared\TenantEventFixture.cs" Link="Fixtures\TenantEventFixture.cs" />
+    <Compile Include="..\Schemata.Tenancy.Foundation.Integration.Tests\Fixtures\TenantCatalogDatabase.cs" Link="Fixtures\TenantCatalogDatabase.cs" />
+    <Compile Include="..\Schemata.Dispatch.RabbitMq.Integration.Tests\Fixtures\BrokerPair.cs" Link="Fixtures\BrokerPair.cs" />
+    <ProjectReference Include="..\..\src\Schemata.Dispatch.RabbitMq\Schemata.Dispatch.RabbitMq.csproj" />
+    <ProjectReference Include="..\..\src\Schemata.Entity.EntityFrameworkCore\Schemata.Entity.EntityFrameworkCore.csproj" />
+    <ProjectReference Include="..\..\src\Schemata.Event.Foundation\Schemata.Event.Foundation.csproj" />
+    <ProjectReference Include="..\..\src\Schemata.Event.RabbitMq\Schemata.Event.RabbitMq.csproj" />
+    <ProjectReference Include="..\..\src\Schemata.Tenancy.Dispatch\Schemata.Tenancy.Dispatch.csproj" />
+  </ItemGroup>
+
+</Project>

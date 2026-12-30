@@ -6,15 +6,13 @@ using Microsoft.Extensions.Options;
 using Schemata.Abstractions;
 using Schemata.Core;
 using Schemata.Core.Features;
-using Schemata.Event.Foundation.Runtime;
-using Schemata.Event.Foundation.Observers;
-using Schemata.Event.Skeleton;
 using Schemata.Dispatch;
-using Schemata.Dispatch.Runtime;
+using Schemata.Event.Foundation.Runtime;
+using Schemata.Event.Skeleton;
 
 namespace Schemata.Event.Foundation.Features;
 
-/// <summary>Feature that wires the event subsystem: type registry and lifecycle observers.</summary>
+/// <summary>Feature that wires the core event subsystem: dispatch scopes, type registry, and consumption.</summary>
 [DependsOn<SchemataJsonSerializerFeature>]
 public sealed class SchemataEventFeature : FeatureBase
 {
@@ -30,13 +28,9 @@ public sealed class SchemataEventFeature : FeatureBase
         IConfiguration      configuration,
         IWebHostEnvironment environment
     ) {
+        services.AddDispatch();
         services.AddOptions<EventTypeRegistryConfiguration>();
-        services.AddSchemataMessageScopeRoot();
-        services.TryAddSingleton<IMessageExecutionScopeFactory, MessageExecutionScopeFactory>();
-        services.TryAddSingleton<IMessageExecutionScopeRunner, MessageExecutionScopeRunner>();
-
         services.TryAddSingleton<IEventTypeRegistry>(sp => EventTypeRegistryActivator.Build(sp.GetRequiredService<IOptions<EventTypeRegistryConfiguration>>()));
-
-        services.TryAddEnumerable(ServiceDescriptor.Scoped<IEventLifecycleObserver, SchemataEventAuditObserver>());
+        services.TryAddSingleton<EventConsumer>();
     }
 }

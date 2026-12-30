@@ -8,11 +8,12 @@ using Schemata.Abstractions;
 using Schemata.Abstractions.Errors;
 using Schemata.Abstractions.Exceptions;
 using Schemata.Entity.Repository;
-using Schemata.Event.Skeleton.Entities;
+using Schemata.Event.Foundation.Entities;
+using Schemata.Event.Skeleton;
+using Schemata.Flow.Skeleton;
 using Schemata.Flow.Skeleton.Models;
 using Schemata.Flow.Skeleton.Observers;
 using Schemata.Flow.Skeleton.Runtime;
-using Schemata.Flow.Skeleton;
 
 namespace Schemata.Flow.Event.Handlers;
 
@@ -39,7 +40,6 @@ public sealed class FlowEventCatchHandler : IFlowCatchHandler
         LocalizedMessageFormatter.Register(FlowResources.ResourceManager);
     }
 
-
     #region IFlowCatchHandler Members
 
     public bool Handles(FlowCatchKind kind) {
@@ -47,23 +47,12 @@ public sealed class FlowEventCatchHandler : IFlowCatchHandler
     }
 
     public async ValueTask ArmAsync(FlowTransitionContext context, CancellationToken ct = default) {
-        if (context.UnitOfWork is not { } unitOfWork) {
-            throw new FailedPreconditionException(
-                FlowResources.FLOW_EVENT_SUBSCRIPTION_REQUIRES_UNIT_OF_WORK,
-                new Dictionary<string, string?> { ["token"] = context.Token.CanonicalName });
-        }
-
         if (context.Definition is not { } definition) {
             return;
         }
 
-        var token = context.Token;
-        var processName = context.Snapshot.Process.CanonicalName
-            ?? throw new InvalidOperationException("Process canonical name is required.");
-        var services = context.Execution.Services;
-        var subscriptions = services.GetRequiredService<IRepository<SchemataEventSubscription>>();
-        var mutations = services.GetRequiredService<IResourceMutation<SchemataEventSubscription>>();
-        subscriptions.Join(unitOfWork);
+        var token    = context.Token;
+        var removals = new List<(string ElementName, IEventDefinition EventDef, string? HostName)>();
 
         // PreviousWaitingAtName is the only source for the waiting element being left, so its
         // subscription can be removed when the token moved off it.
@@ -71,7 +60,7 @@ public sealed class FlowEventCatchHandler : IFlowCatchHandler
          && context.PreviousWaitingAtName != token.WaitingAtName) {
             var oldElement = definition.AllElements.FirstOrDefault(e => e.Name == context.PreviousWaitingAtName);
             foreach (var (elementName, eventDef) in ResolveCatchEventDefinitions(oldElement, definition)) {
-                await RemoveOwnedSubscriptionAsync(subscriptions, mutations, context, processName, elementName, eventDef, null, unitOfWork, ct);
+                removals.Add((elementName, eventDef, null));
             }
         }
 
@@ -87,85 +76,78 @@ public sealed class FlowEventCatchHandler : IFlowCatchHandler
         if (leftHost
          && definition.AllElements.FirstOrDefault(e => e.Name == previousState) is Activity previousHost) {
             foreach (var (elementName, eventDef) in ResolveBoundaryCatchEventDefinitions(previousHost, definition)) {
-                await RemoveOwnedSubscriptionAsync(subscriptions, mutations, context, processName, elementName, eventDef, previousHost.Name, unitOfWork, ct);
+                removals.Add((elementName, eventDef, previousHost.Name));
             }
         }
 
+        var upserts = new List<(string ElementName, IEventDefinition EventDef)>();
         if (!string.IsNullOrEmpty(token.WaitingAtName)) {
             var newElement = definition.AllElements.FirstOrDefault(e => e.Name == token.WaitingAtName);
             foreach (var (elementName, eventDef) in ResolveCatchEventDefinitions(newElement, definition)) {
-                await UpsertAsync(subscriptions, mutations, processName, elementName, eventDef, token.CanonicalName, unitOfWork, ct);
+                upserts.Add((elementName, eventDef));
             }
+        } else if (string.Equals(token.Status, "Active", StringComparison.Ordinal)
+                && definition.AllElements.FirstOrDefault(e => e.Name == token.StateName) is Activity host) {
+            // An active token parked on a host activity has no waiting element, but its boundary
+            // message/signal catches are live: arm them so inbound events can be routed here.
+            foreach (var (elementName, eventDef) in ResolveBoundaryCatchEventDefinitions(host, definition)) {
+                upserts.Add((elementName, eventDef));
+            }
+        }
 
+        if (removals.Count == 0 && upserts.Count == 0) {
             return;
         }
 
-        // An active token parked on a host activity has no waiting element, but its boundary
-        // message/signal catches are live: arm them so inbound events can be routed here.
-        if (string.Equals(token.Status, "Active", StringComparison.Ordinal)
-         && definition.AllElements.FirstOrDefault(e => e.Name == token.StateName) is Activity host) {
-            foreach (var (elementName, eventDef) in ResolveBoundaryCatchEventDefinitions(host, definition)) {
-                await UpsertAsync(subscriptions, mutations, processName, elementName, eventDef, token.CanonicalName, unitOfWork, ct);
-            }
+        if (context.UnitOfWork is not { } unitOfWork) {
+            throw new FailedPreconditionException(
+                FlowResources.FLOW_EVENT_SUBSCRIPTION_REQUIRES_UNIT_OF_WORK,
+                new Dictionary<string, string?> { ["token"] = context.Token.CanonicalName });
+        }
+
+        var processName = context.Snapshot.Process.CanonicalName
+            ?? throw new InvalidOperationException("Process canonical name is required.");
+        var services = context.Execution.Services;
+
+        // Require both dynamic matching source and subscription storage only when maintaining waits.
+        _ = services.GetRequiredService<IEventSubscriptionSource>();
+        var subscriptions = services.GetRequiredService<IRepository<SchemataEventSubscription>>();
+        var mutations     = services.GetRequiredService<IResourceMutation<SchemataEventSubscription>>();
+        subscriptions.Join(unitOfWork);
+
+        foreach (var (elementName, eventDef, hostName) in removals) {
+            await RemoveOwnedSubscriptionAsync(subscriptions, mutations, context, processName, elementName, eventDef, hostName, unitOfWork, ct);
+        }
+
+        foreach (var (elementName, eventDef) in upserts) {
+            await UpsertAsync(subscriptions, mutations, processName, elementName, eventDef, token.CanonicalName, unitOfWork, ct);
         }
     }
 
     #endregion
 
     private async Task UpsertAsync(
-        IRepository<SchemataEventSubscription> subscriptions,
+        IRepository<SchemataEventSubscription>       subscriptions,
         IResourceMutation<SchemataEventSubscription> mutations,
-        string            processName,
-        string            elementName,
-        IEventDefinition  eventDef,
-        string            tokenCanonical,
-        IUnitOfWork       unitOfWork,
-        CancellationToken ct
+        string                                       processName,
+        string                                       elementName,
+        IEventDefinition                             eventDef,
+        string                                       tokenCanonical,
+        IUnitOfWork                                  unitOfWork,
+        CancellationToken                            ct
     ) {
-        // Messages correlate to one token; signals stay process-level broadcasts.
-        var subscriptionToken = eventDef is Message ? tokenCanonical : null;
-        await UpsertSubscriptionAsync(
-            subscriptions, mutations,
-            SubscriptionId(processName, elementName, subscriptionToken),
-            eventDef.Name,
-            eventDef is Message ? processName : null,
-            processName,
-            subscriptionToken,
-            unitOfWork,
-            ct);
-    }
-
-    private async Task RemoveSubscriptionAsync(IRepository<SchemataEventSubscription> subscriptions,
-        IResourceMutation<SchemataEventSubscription> mutations, string subscriptionId, IUnitOfWork unitOfWork, CancellationToken ct) {
-        var existing = await FindSubscriptionAsync(subscriptions, _staged.GetValueOrDefault(unitOfWork), subscriptionId, ct);
-        if (existing is null) return;
-
-        if (await mutations.DeleteAsync(existing, unitOfWork, ct: ct) != MutationResult.Applied) {
-            throw new FailedPreconditionException();
-        }
-
-        Stage(unitOfWork, subscriptionId, null);
-    }
-
-    private async Task UpsertSubscriptionAsync(
-        IRepository<SchemataEventSubscription> subscriptions,
-        IResourceMutation<SchemataEventSubscription> mutations,
-        string            subscriptionId,
-        string            eventType,
-        string?           correlationKey,
-        string            target,
-        string?           token,
-        IUnitOfWork       unitOfWork,
-        CancellationToken ct
-    ) {
+        var token = eventDef is Message ? tokenCanonical : null;
+        var subscriptionId = SubscriptionId(processName, elementName, token);
         var existing = await FindSubscriptionAsync(subscriptions, _staged.GetValueOrDefault(unitOfWork), subscriptionId, ct);
         if (existing is null) {
             var created = new SchemataEventSubscription {
-                SubscriptionId = subscriptionId,
-                EventType      = eventType,
-                CorrelationKey = correlationKey,
-                Target         = target,
-                Token          = token,
+                SubscriptionId    = subscriptionId,
+                Kind              = FlowConstants.EventSubscriptions.Kind,
+                Element           = elementName,
+                EventType         = eventDef.Name,
+                Target            = processName,
+                Token             = token,
+                CorrelationFilter = CreateFilter(processName, token),
             };
             if (await mutations.CreateAsync(created, unitOfWork, ct) != MutationResult.Applied) {
                 throw new FailedPreconditionException();
@@ -175,19 +157,65 @@ public sealed class FlowEventCatchHandler : IFlowCatchHandler
             return;
         }
 
-        if (existing.EventType == eventType && existing.CorrelationKey == correlationKey
-         && existing.Target == target && existing.Token == token) {
+        var filter = existing.CorrelationFilter;
+        if (token is not null && !HasMessageFilter(filter, processName, token)) {
+            filter = CreateFilter(processName, token);
+        }
+        if (existing.Kind == FlowConstants.EventSubscriptions.Kind && existing.Element == elementName
+         && existing.EventType == eventDef.Name && existing.Target == processName && existing.Token == token
+         && ReferenceEquals(existing.CorrelationFilter, filter)) {
             return;
         }
 
-        var previous = (existing.EventType, existing.CorrelationKey, existing.Target, existing.Token);
-        (existing.EventType, existing.CorrelationKey, existing.Target, existing.Token) = (eventType, correlationKey, target, token);
-        if (await mutations.UpdateAsync(existing, unitOfWork, ct: ct) != MutationResult.Applied) {
-            (existing.EventType, existing.CorrelationKey, existing.Target, existing.Token) = previous;
-            throw new FailedPreconditionException();
+        var previous = (existing.Kind, existing.Element, existing.EventType, existing.Target, existing.Token, existing.CorrelationFilter);
+        (existing.Kind, existing.Element, existing.EventType, existing.Target, existing.Token, existing.CorrelationFilter) =
+            (FlowConstants.EventSubscriptions.Kind, elementName, eventDef.Name, processName, token, filter);
+        try {
+            if (await mutations.UpdateAsync(existing, unitOfWork, ct: ct) != MutationResult.Applied) {
+                throw new FailedPreconditionException();
+            }
+        } catch {
+            (existing.Kind, existing.Element, existing.EventType, existing.Target, existing.Token, existing.CorrelationFilter) = previous;
+            throw;
         }
 
         Stage(unitOfWork, subscriptionId, existing);
+    }
+
+    private static Dictionary<string, string> CreateFilter(string process, string? token) {
+        var filter = new Dictionary<string, string>(StringComparer.Ordinal);
+        if (token is not null) {
+            filter.Add(FlowConstants.EventSubscriptions.ProcessKey, process);
+            filter.Add(FlowConstants.EventSubscriptions.TokenKey, token);
+        }
+        return filter;
+    }
+
+    private static bool HasMessageFilter(Dictionary<string, string>? filter, string process, string token) {
+        if (filter is not { Count: 2 }) return false;
+        foreach (var (key, value) in filter) {
+            if (key == FlowConstants.EventSubscriptions.ProcessKey && value == process) continue;
+            if (key == FlowConstants.EventSubscriptions.TokenKey && value == token) continue;
+            return false;
+        }
+        return true;
+    }
+
+    private async Task RemoveSubscriptionAsync(
+        IRepository<SchemataEventSubscription>       subscriptions,
+        IResourceMutation<SchemataEventSubscription> mutations,
+        string                                       subscriptionId,
+        IUnitOfWork                                  unitOfWork,
+        CancellationToken                            ct
+    ) {
+        var existing = await FindSubscriptionAsync(subscriptions, _staged.GetValueOrDefault(unitOfWork), subscriptionId, ct);
+        if (existing is null) return;
+
+        if (await mutations.DeleteAsync(existing, unitOfWork, ct: ct) != MutationResult.Applied) {
+            throw new FailedPreconditionException();
+        }
+
+        Stage(unitOfWork, subscriptionId, null);
     }
 
     private static ValueTask<SchemataEventSubscription?> FindSubscriptionAsync(
@@ -216,18 +244,19 @@ public sealed class FlowEventCatchHandler : IFlowCatchHandler
     }
 
     private static string SubscriptionId(string processName, string elementName, string? token) {
-        return $"flow:{processName}:{elementName}:{token ?? "broadcast"}";
+        return $"{FlowConstants.EventSubscriptions.Kind}:{processName}:{elementName}:{token ?? "broadcast"}";
     }
+
     private async Task RemoveOwnedSubscriptionAsync(
-        IRepository<SchemataEventSubscription> subscriptions,
+        IRepository<SchemataEventSubscription>       subscriptions,
         IResourceMutation<SchemataEventSubscription> mutations,
-        FlowTransitionContext context,
-        string            processName,
-        string            elementName,
-        IEventDefinition  eventDef,
-        string?           hostName,
-        IUnitOfWork       unitOfWork,
-        CancellationToken ct
+        FlowTransitionContext                        context,
+        string                                       processName,
+        string                                       elementName,
+        IEventDefinition                             eventDef,
+        string?                                      hostName,
+        IUnitOfWork                                  unitOfWork,
+        CancellationToken                            ct
     ) {
         // Identity must match UpsertAsync: messages are token-scoped, signals are the shared
         // process-level broadcast row, which survives until its last owning catch leaves.
@@ -263,8 +292,8 @@ public sealed class FlowEventCatchHandler : IFlowCatchHandler
              && other.WaitingAtName is { } waitingAt
              && definition.AllElements.FirstOrDefault(e => e.Name == waitingAt) is EventBasedGateway gateway
              && definition.AllFlows.Any(flow => flow.Source == gateway
-                                          && flow.Target is FlowEvent { Position: EventPosition.IntermediateCatch } outgoing
-                                          && outgoing.Name == elementName)) {
+                                             && flow.Target is FlowEvent { Position: EventPosition.IntermediateCatch } outgoing
+                                             && outgoing.Name == elementName)) {
                 return true;
             }
         }
@@ -272,14 +301,12 @@ public sealed class FlowEventCatchHandler : IFlowCatchHandler
         return false;
     }
 
-
     private static string? PreviousStateOf(FlowTransitionContext context) {
         return context.Snapshot.Transitions
                       .Where(transition => transition.Token == context.Token.CanonicalName)
                       .Select(transition => transition.Previous)
                       .FirstOrDefault();
     }
-
 
     private static IEnumerable<(string ElementName, IEventDefinition Definition)> ResolveBoundaryCatchEventDefinitions(
         Activity          host,

@@ -1,0 +1,15 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <ItemGroup>
+    <PackageReference Include="Microsoft.EntityFrameworkCore.Sqlite" />
+    <PackageReference Include="Moq" />
+    <PackageReference Include="SQLitePCLRaw.bundle_e_sqlite3" />
+    <Compile Include="..\Shared\EventDeadlineRunner.cs" Link="Fixtures\EventDeadlineRunner.cs" />
+    <Compile Include="..\Shared\TenantEventFixture.cs" Link="Fixtures\TenantEventFixture.cs" />
+    <Compile Include="..\Schemata.Tenancy.Foundation.Integration.Tests\Fixtures\TenantCatalogDatabase.cs" Link="Fixtures\TenantCatalogDatabase.cs" />
+    <ProjectReference Include="..\..\src\Schemata.Entity.EntityFrameworkCore\Schemata.Entity.EntityFrameworkCore.csproj" />
+    <ProjectReference Include="..\..\src\Schemata.Event.RabbitMq\Schemata.Event.RabbitMq.csproj" />
+    <ProjectReference Include="..\..\src\Schemata.Tenancy.Dispatch\Schemata.Tenancy.Dispatch.csproj" />
+  </ItemGroup>
+
+</Project>

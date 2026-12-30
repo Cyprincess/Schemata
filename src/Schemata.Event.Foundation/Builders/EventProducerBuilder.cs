@@ -14,11 +14,12 @@ public sealed class EventProducerBuilder
     /// <summary>The underlying service collection the builder writes to.</summary>
     public IServiceCollection Services { get; }
 
-    /// <summary>Registers the in-process <see cref="IEventBus"/> implementation.</summary>
-    /// <summary>Registers the in-process <see cref="IEventBus"/> implementation.</summary>
+    /// <summary>Registers the unified <see cref="IEventBus"/> and in-process <see cref="IEventTransport"/>.</summary>
     public EventProducerBuilder UseInProcess() {
-        Services.TryAddScoped<IEventBus, InProcessEventBus>();
-        Services.TryAddScoped<IEventDispatchContext, EventDispatchContext>();
+        Services.TryAddScoped<IEventBus, EventBus>();
+        Services.TryAddScoped<IEventTransport>(sp => new InProcessEventTransport(
+            sp.GetRequiredService<EventConsumer>(),
+            sp.GetService<LocalEventConsumptionScope>()?.Scope));
         return this;
     }
 }

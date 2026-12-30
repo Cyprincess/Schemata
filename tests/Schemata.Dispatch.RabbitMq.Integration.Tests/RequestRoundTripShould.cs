@@ -56,6 +56,13 @@ public sealed class RequestRoundTripShould
         workerServices.AddSingleton<IMessageContextPropagator>(new WorkerScopePropagator(trail));
         workerServices.AddScoped<IRequestPipelineAdvisor<ProbeRequest, string>, ValidationTrailAdvisor>();
         workerServices.AddScoped<IRequestHandler<ProbeRequest, string>, WorkerProbeHandler>();
+        var workerBuilder = new SchemataBuilder(new ConfigurationBuilder().Build(), null!);
+        workerBuilder.UseEvent()
+                     .RegisterEvent<ProbeObserved>("probe.v1.observed")
+                     .UseProducer(producer => producer.UseInProcess())
+                     .UseConsumer(consumer => consumer.UseInProcess())
+                     .UseHandler<ProbeObserved, WorkerEventHandler>();
+        workerBuilder.Invoke(workerServices);
 
         await using var clientRoot = clientServices.BuildServiceProvider(new ServiceProviderOptions { ValidateScopes = true });
         await using var workerRoot = workerServices.BuildServiceProvider(new ServiceProviderOptions { ValidateScopes = true });
@@ -73,7 +80,7 @@ public sealed class RequestRoundTripShould
             var firstTag = Assert.Single(broker.Requests).DeliveryTag;
             Assert.Equal(firstTag, await broker.WaitForAckAsync(firstTag, TestDeadline, ct));
             Assert.Empty(broker.Rejections);
-            Assert.Equal(["restore", "validate", "handle", "dispose"], trail);
+            Assert.Equal(["restore", "validate", "handle", "restore", "event:scope-a", "dispose"], trail);
 
             // Switch context in the same host (second scope -> scope-b).
             trail.Clear();
@@ -94,7 +101,7 @@ public sealed class RequestRoundTripShould
                 releaseAck.TrySetResult();
                 await delivery.WaitAsync(ct);
                 Assert.Equal(secondTag, await matchingAck);
-                Assert.Equal(["restore", "validate", "handle", "dispose"], trail);
+                Assert.Equal(["restore", "validate", "handle", "restore", "event:scope-b", "dispose"], trail);
                 Assert.Equal([firstTag, secondTag], broker.Acknowledgements);
                 Assert.Empty(broker.Rejections);
             } finally {
@@ -581,22 +588,24 @@ public sealed class RequestRoundTripShould
         }
     }
 
-    private sealed class WorkerProbeHandler(ScopedContextState state, RecordingDisposable disposable, List<string> trail)
+    private sealed class WorkerProbeHandler(ScopedContextState state, RecordingDisposable disposable, List<string> trail, IEventBus bus)
         : IRequestHandler<ProbeRequest, string>
     {
-        public Task<string> HandleAsync(ProbeRequest request, AdviceContext context, CancellationToken ct = default) {
+        public async Task<string> HandleAsync(ProbeRequest request, AdviceContext context, CancellationToken ct = default) {
             _ = disposable;
             trail.Add("handle");
-            return Task.FromResult(state.Value);
+            await bus.PublishAsync(new ProbeObserved(), ct);
+            return state.Value;
         }
     }
 
     private sealed record ProbeObserved : IEvent;
 
-    private sealed class WorkerEventHandler(List<string> trail, ScopedContextState state) : IEventHandler<ProbeObserved>
+    private sealed class WorkerEventHandler(List<string> trail) : IEventHandler<ProbeObserved>
     {
-        public Task HandleAsync(ProbeObserved @event, CancellationToken ct = default) {
-            trail.Add($"event:{state.Value}");
+        public Task HandleAsync(ProbeObserved @event, IReadOnlyList<EventSubscriptionMatch> matches,
+            AdviceContext advice, CancellationToken ct = default) {
+            trail.Add($"event:{advice.ServiceProvider.GetRequiredService<ScopedContextState>().Value}");
             return Task.CompletedTask;
         }
     }

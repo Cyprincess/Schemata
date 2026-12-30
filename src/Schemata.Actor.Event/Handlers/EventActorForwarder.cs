@@ -1,7 +1,7 @@
-using System;
 using System.Collections.Generic;
 using System.Threading;
 using System.Threading.Tasks;
+using Schemata.Abstractions.Advisors;
 using Schemata.Actor.Skeleton;
 using Schemata.Event.Skeleton;
 using Schemata.Dispatch;
@@ -18,17 +18,15 @@ namespace Schemata.Actor.Event.Handlers;
 /// </summary>
 public sealed class EventActorForwarder<TEvent>(
     IEnumerable<IEventActorRoute<TEvent>> routes,
-    IActorSystem                          actors,
-    IServiceProvider                      services
+    IActorSystem                          actors
 ) : IEventHandler<TEvent>
     where TEvent : IEvent
 {
     #region IEventHandler<TEvent> Members
 
-    public async Task HandleAsync(TEvent @event, CancellationToken ct = default) {
-        // Captured from this handler's own resolution scope, i.e. the event's consumption scope,
-        // so ambient state restored on the actor's turn matches what was in effect when the event
-        // was handled - not whatever happened to be ambient when it was originally published.
+    public async Task HandleAsync(TEvent @event, IReadOnlyList<EventSubscriptionMatch> matches, AdviceContext advice,
+        CancellationToken ct = default) {
+        var services = advice.ServiceProvider;
         var context = MessageContexts.Capture(services);
 
         foreach (var route in routes) {

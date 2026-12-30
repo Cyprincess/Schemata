@@ -1,5 +1,5 @@
 using Microsoft.EntityFrameworkCore;
-using Schemata.Event.Skeleton.Entities;
+using Schemata.Event.Foundation.Entities;
 using Schemata.Flow.Skeleton.Entities;
 using Schemata.Scheduling.Skeleton.Entities;
 

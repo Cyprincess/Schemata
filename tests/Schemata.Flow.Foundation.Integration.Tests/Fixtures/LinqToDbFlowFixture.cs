@@ -12,7 +12,7 @@ using Microsoft.Extensions.DependencyInjection.Extensions;
 using Moq;
 using Schemata.Entity.LinqToDB;
 using Schemata.Entity.Repository;
-using Schemata.Event.Skeleton.Entities;
+using Schemata.Event.Foundation.Entities;
 using Schemata.Flow.Skeleton.Entities;
 using Schemata.Flow.Skeleton.Observers;
 using Schemata.Flow.Skeleton.Runtime;

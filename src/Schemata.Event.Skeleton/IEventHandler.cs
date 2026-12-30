@@ -1,5 +1,7 @@
+using System.Collections.Generic;
 using System.Threading;
 using System.Threading.Tasks;
+using Schemata.Abstractions.Advisors;
 
 namespace Schemata.Event.Skeleton;
 
@@ -7,6 +9,7 @@ namespace Schemata.Event.Skeleton;
 public interface IEventHandler<in TEvent>
     where TEvent : IEvent
 {
-    /// <summary>Processes <paramref name="event" />.</summary>
-    Task HandleAsync(TEvent @event, CancellationToken ct = default);
+    /// <summary>Processes the event with this consumption's match projection and execution scope.</summary>
+    Task HandleAsync(TEvent @event, IReadOnlyList<EventSubscriptionMatch> matches,
+        AdviceContext advice, CancellationToken ct = default);
 }

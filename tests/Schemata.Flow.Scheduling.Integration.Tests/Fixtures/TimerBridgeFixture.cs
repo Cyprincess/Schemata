@@ -17,7 +17,7 @@ using Schemata.Core.Features;
 using Schemata.Entity.EntityFrameworkCore;
 using Schemata.Entity.Repository;
 using Schemata.Entity.Repository.Advisors;
-using Schemata.Event.Skeleton.Entities;
+using Schemata.Event.Foundation.Entities;
 using Schemata.Event.Foundation.Runtime;
 using Schemata.Event.Skeleton;
 using Schemata.Flow.Bpmn;
@@ -106,6 +106,7 @@ public sealed class TimerBridgeFixture : IAsyncLifetime
                return ValueTask.CompletedTask;
            });
         services.AddSingleton(spy.Object);
+        services.AddScoped<IEventSubscriptionSource, RepositoryEventSubscriptionSource>();
         services.AddScoped<IFlowCatchHandler, FlowEventCatchHandler>();
         ConfigureAfterFlow?.Invoke(services);
 

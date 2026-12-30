@@ -28,4 +28,13 @@ public static class EventSourceContract
               + "so the framework can capture an optimistic-snapshot timestamp for consumers.");
         }
     }
+
+    /// <summary>
+    ///     Validates <paramref name="sourceEntity" /> and captures its immutable
+    ///     <see cref="EventSourceSnapshot" />.
+    /// </summary>
+    public static EventSourceSnapshot Capture(object sourceEntity) {
+        Ensure(sourceEntity);
+        return new(((ICanonicalName)sourceEntity).CanonicalName, ((IConcurrency)sourceEntity).Timestamp);
+    }
 }

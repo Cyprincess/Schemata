@@ -22,7 +22,7 @@ using Schemata.Core;
 using Schemata.Dispatch.RabbitMq.Integration.Tests.Fixtures;
 using Schemata.Entity.EntityFrameworkCore;
 using Schemata.Entity.Repository;
-using Schemata.Event.Skeleton.Entities;
+using Schemata.Event.Foundation.Entities;
 using Schemata.Flow.Bpmn;
 using Schemata.Flow.Foundation;
 using Schemata.Flow.Foundation.Commands;

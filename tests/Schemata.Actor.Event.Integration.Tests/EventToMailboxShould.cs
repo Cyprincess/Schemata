@@ -145,7 +145,7 @@ public class EventToMailboxShould
 
     private sealed class Observer<TEvent>(List<TEvent> received) : IEventHandler<TEvent> where TEvent : IEvent
     {
-        public Task HandleAsync(TEvent @event, CancellationToken ct = default) {
+        public Task HandleAsync(TEvent @event, IReadOnlyList<EventSubscriptionMatch> matches, AdviceContext advice, CancellationToken ct = default) {
             received.Add(@event);
             return Task.CompletedTask;
         }

@@ -1,0 +1,55 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <ItemGroup>
+    <PackageReference Include="Microsoft.EntityFrameworkCore.Sqlite" />
+    <PackageReference Include="Moq" />
+    <PackageReference Include="SQLitePCLRaw.bundle_e_sqlite3" />
+    <Compile Include="..\Shared\FlowTestCreation.cs" Link="FlowTestCreation.cs" />
+    <Compile Include="..\Shared\TwoWriterRendezvous.cs" Link="Fixtures\TwoWriterRendezvous.cs" />
+    <Compile Include="..\Schemata.Dispatch.RabbitMq.Integration.Tests\Fixtures\BrokerPair.cs" Link="Fixtures\BrokerPair.cs" />
+    <ProjectReference Include="..\..\src\Schemata.Dispatch.RabbitMq\Schemata.Dispatch.RabbitMq.csproj" />
+    <Compile Include="..\Schemata.Flow.Foundation.Integration.Tests\Fixtures\BranchWriteProcess.cs;
+                      ..\Schemata.Flow.Foundation.Integration.Tests\Fixtures\CompensationProcess.cs;
+                      ..\Schemata.Flow.Foundation.Integration.Tests\Fixtures\CompensationReloadProcess.cs;
+                      ..\Schemata.Flow.Foundation.Integration.Tests\Fixtures\CompensationTerminalProcess.cs;
+                      ..\Schemata.Flow.Foundation.Integration.Tests\Fixtures\ConditionProcess.cs;
+                      ..\Schemata.Flow.Foundation.Integration.Tests\Fixtures\EfCoreFlowFixture.cs;
+                      ..\Schemata.Flow.Foundation.Integration.Tests\Fixtures\FailingSavePreparationProcess.cs;
+                      ..\Schemata.Flow.Foundation.Integration.Tests\Fixtures\FailingTaskProcess.cs;
+                      ..\Schemata.Flow.Foundation.Integration.Tests\Fixtures\FlowFixtureServices.cs;
+                      ..\Schemata.Flow.Foundation.Integration.Tests\Fixtures\FlowResourceTypeRegistration.cs;
+                      ..\Schemata.Flow.Foundation.Integration.Tests\Fixtures\IdempotencyProcess.cs;
+                      ..\Schemata.Flow.Foundation.Integration.Tests\Fixtures\IFlowIntegrationFixture.cs;
+                      ..\Schemata.Flow.Foundation.Integration.Tests\Fixtures\LinqToDbFlowFixture.cs;
+                      ..\Schemata.Flow.Foundation.Integration.Tests\Fixtures\Order.cs;
+                      ..\Schemata.Flow.Foundation.Integration.Tests\Fixtures\OwnedOrder.cs;
+                      ..\Schemata.Flow.Foundation.Integration.Tests\Fixtures\PersistTaskMutationProcess.cs;
+                      ..\Schemata.Flow.Foundation.Integration.Tests\Fixtures\ProjectionProcess.cs;
+                      ..\Schemata.Flow.Foundation.Integration.Tests\Fixtures\StampCaptureObserver.cs;
+                      ..\Schemata.Flow.Foundation.Integration.Tests\Fixtures\TenantFlowDbContext.cs;
+                      ..\Schemata.Flow.Foundation.Integration.Tests\Fixtures\TenantFlowEntities.cs;
+                      ..\Schemata.Flow.Foundation.Integration.Tests\Fixtures\TestDataConnection.cs;
+                      ..\Schemata.Flow.Foundation.Integration.Tests\Fixtures\TestDbContext.cs;
+                      ..\Schemata.Flow.Foundation.Integration.Tests\Fixtures\SignalBroadcastProcess.cs;
+                      ..\Schemata.Flow.Foundation.Integration.Tests\Fixtures\TenantFlowFixture.cs;
+                      ..\Schemata.Flow.Foundation.Integration.Tests\Fixtures\TestUser.cs;
+                      ..\Schemata.Flow.Foundation.Integration.Tests\Fixtures\BridgeDefinitionHelpers.cs;
+                      ..\Schemata.Flow.Scheduling.Integration.Tests\Fixtures\BpmnDirectTimerBridgeProcess.cs;
+                      ..\Shared\FlowVersionDefinitions.cs"
+             Link="Fixtures\%(Filename)%(Extension)" />
+    <ProjectReference Include="..\..\src\Schemata.Actor.Event\Schemata.Actor.Event.csproj" />
+    <ProjectReference Include="..\..\src\Schemata.Entity.EntityFrameworkCore\Schemata.Entity.EntityFrameworkCore.csproj" />
+    <ProjectReference Include="..\..\src\Schemata.Entity.LinqToDB\Schemata.Entity.LinqToDB.csproj" />
+    <ProjectReference Include="..\..\src\Schemata.Flow.Bpmn\Schemata.Flow.Bpmn.csproj" />
+    <ProjectReference Include="..\..\src\Schemata.Flow.Event\Schemata.Flow.Event.csproj" />
+    <ProjectReference Include="..\..\src\Schemata.Flow.StateMachine\Schemata.Flow.StateMachine.csproj" />
+    <ProjectReference Include="..\..\src\Schemata.Scheduling.Skeleton\Schemata.Scheduling.Skeleton.csproj" />
+    <ProjectReference Include="..\..\src\Schemata.Tenancy.Dispatch\Schemata.Tenancy.Dispatch.csproj" />
+    <ProjectReference Include="..\..\src\Schemata.Tenancy.Foundation\Schemata.Tenancy.Foundation.csproj" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\..\src\Schemata.Security.Foundation\Schemata.Security.Foundation.csproj" />
+  </ItemGroup>
+
+</Project>

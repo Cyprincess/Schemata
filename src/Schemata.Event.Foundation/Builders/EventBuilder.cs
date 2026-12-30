@@ -17,12 +17,11 @@ public sealed class EventBuilder
     public IServiceCollection Services { get; }
 
     /// <summary>
-    ///     Registers an event/request type with the wire name that publishers and consumers
-    ///     use to route the payload. Names form a distributed contract - see
-    ///     <see cref="IEventTypeRegistry" /> for the design rationale. Unregistered types
-    ///     throw on publish.
+    ///     Registers a closed, instantiable <see cref="IEvent" /> type with the stable wire name
+    ///     that publishers, dynamic matching, and broker consumers use.
     /// </summary>
-    public EventBuilder RegisterEvent<TEvent>(string name) {
+    public EventBuilder RegisterEvent<TEvent>(string name)
+        where TEvent : IEvent {
         Services.AddSingleton<IPostConfigureOptions<EventTypeRegistryConfiguration>>(new RegisterEventConfiguration(typeof(TEvent), name));
         return this;
     }
@@ -34,10 +33,14 @@ public sealed class EventBuilder
         return this;
     }
 
-    /// <summary>Configures the consumer side of the event bus via an <see cref="EventConsumerBuilder"/>.</summary>
+    /// <summary>
+    ///     Configures one consumer scope via an <see cref="EventConsumerBuilder"/>, freezing its
+    ///     dynamic subscription kinds when <paramref name="configure"/> returns.
+    /// </summary>
     public EventBuilder UseConsumer(Action<EventConsumerBuilder>? configure = null) {
         var builder = new EventConsumerBuilder(Services);
         configure?.Invoke(builder);
+        builder.Build();
         return this;
     }
 

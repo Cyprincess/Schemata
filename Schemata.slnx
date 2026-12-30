@@ -137,8 +137,9 @@
     <Project Path="tests/Schemata.Entity.LinqToDB.Integration.Tests/Schemata.Entity.LinqToDB.Integration.Tests.csproj" />
     <Project Path="tests/Schemata.Entity.Repository.Integration.Tests/Schemata.Entity.Repository.Integration.Tests.csproj" />
     <Project Path="tests/Schemata.Entity.Repository.Tests/Schemata.Entity.Repository.Tests.csproj" />
+    <Project Path="tests/Schemata.Event.Foundation.Integration.Tests/Schemata.Event.Foundation.Integration.Tests.csproj" />
     <Project Path="tests/Schemata.Event.Foundation.Tests/Schemata.Event.Foundation.Tests.csproj" />
-    <Project Path="tests/Schemata.Event.Integration.Tests/Schemata.Event.Integration.Tests.csproj" />
+    <Project Path="tests/Schemata.Event.RabbitMq.Integration.Tests/Schemata.Event.RabbitMq.Integration.Tests.csproj" />
     <Project Path="tests/Schemata.Expressions.Aip.Integration.Tests/Schemata.Expressions.Aip.Integration.Tests.csproj" />
     <Project Path="tests/Schemata.Expressions.Aip.Tests/Schemata.Expressions.Aip.Tests.csproj" />
     <Project Path="tests/Schemata.Expressions.Cel.Integration.Tests/Schemata.Expressions.Cel.Integration.Tests.csproj" />
@@ -151,6 +152,8 @@
     <Project Path="tests/Schemata.Flow.Actor.Integration.Tests/Schemata.Flow.Actor.Integration.Tests.csproj" />
     <Project Path="tests/Schemata.Flow.Bpmn.Integration.Tests/Schemata.Flow.Bpmn.Integration.Tests.csproj" />
     <Project Path="tests/Schemata.Flow.Bpmn.Tests/Schemata.Flow.Bpmn.Tests.csproj" />
+    <Project Path="tests/Schemata.Flow.Event.Integration.Tests/Schemata.Flow.Event.Integration.Tests.csproj" />
+    <Project Path="tests/Schemata.Flow.Event.Tests/Schemata.Flow.Event.Tests.csproj" />
     <Project Path="tests/Schemata.Flow.Foundation.Integration.Tests/Schemata.Flow.Foundation.Integration.Tests.csproj" />
     <Project Path="tests/Schemata.Flow.Foundation.Tests/Schemata.Flow.Foundation.Tests.csproj" />
     <Project Path="tests/Schemata.Flow.Grpc.Integration.Tests/Schemata.Flow.Grpc.Integration.Tests.csproj" />

@@ -1,71 +1,72 @@
 using System;
 using System.Collections.Generic;
-using Schemata.Event.Skeleton.Entities;
+using System.Collections.ObjectModel;
 
 namespace Schemata.Event.Skeleton;
 
 /// <summary>
-///     Per-dispatch context carrying the event alongside the wire-format type, serialized body,
-///     correlation identifier, business correlation metadata, audit record, and the handler outcome
-///     (result or exception).
+///     Immutable per-dispatch context carrying the event, stable contract name, event identity,
+///     business correlation metadata, optional source snapshot, and lazy payload representation.
 /// </summary>
-public class EventContext
+public sealed class EventContext
 {
-    /// <summary>
-    ///     Creates a new <see cref="EventContext" /> for an <see cref="IEvent" /> being published or
-    ///     consumed.
-    /// </summary>
-    /// <param name="event">The event instance.</param>
-    /// <param name="eventType">
-    ///     The wire-format event type name (the value registered via
-    ///     <see cref="IEventTypeRegistry" />), <em>not</em> the CLR <see cref="Type.FullName" />.
-    /// </param>
-    public EventContext(IEvent @event, string eventType) {
-        Event     = @event;
-        EventType = eventType;
+    private static readonly IReadOnlyDictionary<string, string> EmptyCorrelation =
+        new ReadOnlyDictionary<string, string>(new Dictionary<string, string>(StringComparer.Ordinal));
+
+    private readonly Func<ReadOnlyMemory<byte>> _payload;
+    private          ReadOnlyMemory<byte>       _cachedPayload;
+    private          bool                       _hasPayload;
+
+    /// <summary>Initializes an immutable <see cref="EventContext" />.</summary>
+    /// <param name="event">The event instance, or <see langword="null" /> only for a rejected delivery without a decoded event.</param>
+    /// <param name="eventType">The registered stable event name, or <see langword="null" /> for an unnamed local static event.</param>
+    /// <param name="eventId">Unique identifier for this event publication, or <see langword="null" /> only for a rejected delivery without an identity.</param>
+    /// <param name="correlation">Ordinal business correlation metadata traveling with the event.</param>
+    /// <param name="source">Optional optimistic snapshot captured from an originating business entity.</param>
+    /// <param name="payload">Delegate supplying the UTF-8 payload bytes on first read.</param>
+    public EventContext(
+        IEvent?                              @event,
+        string?                              eventType,
+        string?                              eventId,
+        IReadOnlyDictionary<string, string>? correlation,
+        EventSourceSnapshot?                 source,
+        Func<ReadOnlyMemory<byte>>           payload
+    ) {
+        ArgumentNullException.ThrowIfNull(payload);
+
+        Event       = @event;
+        EventType   = eventType;
+        EventId     = eventId;
+        Correlation = correlation is { Count: > 0 } ? correlation : EmptyCorrelation;
+        Source      = source;
+        _payload    = payload;
     }
 
-    /// <summary>The dispatched event instance.</summary>
-    public IEvent Event { get; }
+    /// <summary>The dispatched event instance, or <see langword="null" /> for an undecodable rejected delivery.</summary>
+    public IEvent? Event { get; }
+
+    /// <summary>Stable wire-format event name when registered, or <see langword="null" /> for an unnamed local static event.</summary>
+    public string? EventType { get; }
+
+    /// <summary>Unique identity generated per publication (or supplied by the broker message).</summary>
+    public string? EventId { get; }
+
+    /// <summary>Business correlation metadata supplied by the publisher with ordinal key lookup.</summary>
+    public IReadOnlyDictionary<string, string> Correlation { get; }
+
+    /// <summary>Optional optimistic snapshot captured from the originating source entity.</summary>
+    public EventSourceSnapshot? Source { get; }
 
     /// <summary>
-    ///     Wire-format event type name (the value registered via
-    ///     <see cref="IEventTypeRegistry" />).  Doubles as the routing key for
-    ///     transport bridges (e.g. RabbitMQ) and as the persisted
-    ///     <see cref="SchemataEvent.EventType" /> on the audit record.
+    ///     Returns the UTF-8 payload bytes for this event, invoking the underlying serializer or
+    ///     reader at most once and caching the result for the lifetime of this context.
     /// </summary>
-    public string EventType { get; }
+    public ReadOnlyMemory<byte> GetPayload() {
+        if (!_hasPayload) {
+            _cachedPayload = _payload();
+            _hasPayload    = true;
+        }
 
-    /// <summary>Serialized event body for audit and transport bridges.</summary>
-    public string? Payload { get; set; }
-
-    /// <summary>Correlation identifier for tracking the dispatch end-to-end.</summary>
-    public string? CorrelationId { get; set; }
-
-    /// <summary>
-    ///     Optional business correlation metadata supplied by the publisher (order id, case id).
-    ///     Subscriptions carrying a <see cref="SchemataEventSubscription.CorrelationFilter" /> match
-    ///     only when every filtered pair is present here; unfiltered subscriptions match regardless.
-    /// </summary>
-    public IReadOnlyDictionary<string, string>? Correlation { get; set; }
-
-    /// <summary>Audit record attached by an <see cref="IEventLifecycleObserver" /> during publish.</summary>
-    public SchemataEvent? Record { get; set; }
-
-    /// <summary>
-    ///     Optional originating business entity attached by
-    ///     <see cref="IEventBus.PublishAsync{TEvent}(TEvent, object, System.Threading.CancellationToken)" />.
-    ///     The audit observer captures its
-    ///     <see cref="Schemata.Abstractions.Entities.ICanonicalName.CanonicalName" /> and
-    ///     <see cref="Schemata.Abstractions.Entities.IConcurrency.Timestamp" /> into the
-    ///     persisted <see cref="SchemataEvent" /> row so consumers can compare the current source
-    ///     state with the publish snapshot.
-    /// </summary>
-    public object? Source { get; set; }
-
-    /// <summary>Handler outcome (request response or publish acknowledgement).</summary>
-    public object? Result { get; set; }
-
-    /// <summary>Exception thrown by the handler, if any.</summary>
-    public Exception? Exception { get; set; }
+        return _cachedPayload;
+    }
 }
