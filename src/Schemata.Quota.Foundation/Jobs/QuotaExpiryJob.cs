@@ -1,8 +1,8 @@
 using System;
 using System.Threading;
 using System.Threading.Tasks;
-using Schemata.Quota.Skeleton;
 using Schemata.Abstractions.Advisors;
+using Schemata.Quota.Skeleton;
 using Schemata.Scheduling.Skeleton;
 using Schemata.Scheduling.Skeleton.Attributes;
 
@@ -11,7 +11,7 @@ namespace Schemata.Quota.Foundation.Jobs;
 [ScheduledJob(QuotaConstants.Jobs.Expiry)]
 public sealed class QuotaExpiryJob(IQuotaAccounting accounting) : IScheduledJob
 {
-    public Task ExecuteAsync(JobContext context, AdviceContext advice, CancellationToken ct) {
+    public Task ExecuteAsync(JobContext context, AdviceContext parent, CancellationToken ct) {
         var targeted = context.Variables.TryGetValue(QuotaConstants.Jobs.ReservationUidVariable, out var uid);
         if (context.Variables.TryGetValue(QuotaConstants.Jobs.SweepVariable, out var sweep)) {
             if (targeted || !string.Equals(sweep, "true", StringComparison.Ordinal)) {

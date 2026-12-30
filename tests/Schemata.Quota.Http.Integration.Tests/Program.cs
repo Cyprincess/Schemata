@@ -15,7 +15,8 @@ using Schemata.Quota.Skeleton;
 using Schemata.Quota.Skeleton.Entities;
 
 var builder = WebApplication.CreateBuilder(new WebApplicationOptions { Args = args });
-var connectionString = $"Data Source=quota-http-{Guid.NewGuid():n};Mode=Memory;Cache=Shared;Default Timeout=30";
+var connectionString = builder.Configuration["SqliteConnectionString"]
+                    ?? $"Data Source=quota-http-{Guid.NewGuid():n};Mode=Memory;Cache=Shared;Default Timeout=30";
 using var connection = new SqliteConnection(connectionString);
 connection.Open();
 
@@ -35,6 +36,8 @@ builder.Services.AddRepository<SchemataQuotaReservation, EfCoreRepository<QuotaT
 builder.Services.AddRepository<SchemataQuotaReservationItem, EfCoreRepository<QuotaTransportDbContext, SchemataQuotaReservationItem>>();
 builder.Services.AddRepository<SchemataQuotaLedgerEntry, EfCoreRepository<QuotaTransportDbContext, SchemataQuotaLedgerEntry>>();
 var namedScheme = string.Equals(builder.Environment.EnvironmentName, "NamedScheme", StringComparison.Ordinal);
+var jsonRegistration = builder.Configuration["Test:QuotaJson"];
+if (jsonRegistration == "before") QuotaHttpJsonCompositionShould.ConfigureJson(builder.Services);
 builder.UseSchemata(schema => {
     schema.UseSecurity(options => options.PermissionClaimType = "permission");
     schema.UseAuthentication(
@@ -61,8 +64,11 @@ builder.UseSchemata(schema => {
     }
 });
 
+if (jsonRegistration == "after") QuotaHttpJsonCompositionShould.ConfigureJson(builder.Services);
+
 var app = builder.Build();
-using (var scope = app.Services.CreateScope()) {
+if (builder.Configuration["Test:DispatchClient"] != "true") {
+    using var scope = app.Services.CreateScope();
     var factory = scope.ServiceProvider.GetRequiredService<IDbContextFactory<QuotaTransportDbContext>>();
     await using var database = await factory.CreateDbContextAsync();
     await database.Database.EnsureCreatedAsync();

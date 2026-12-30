@@ -2,7 +2,6 @@ using System;
 using System.Collections.Generic;
 using System.Linq;
 using System.Security.Claims;
-using System.Text.RegularExpressions;
 using System.Threading;
 using System.Threading.Tasks;
 using Microsoft.Extensions.DependencyInjection;
@@ -47,6 +46,8 @@ internal static class QuotaAuthorizationRegistration
 
     private static void AddAuthorization<TEntity, TRequest, TResponse>(IServiceCollection services)
         where TRequest : IRequest<TResponse>, IRequestPrincipal {
+        var operation = QuotaControlAuthorizationAdvisor<TEntity, TRequest, TResponse>.PolicyFor();
+        services.TryAddKeyedSingleton<string>((typeof(TEntity), operation), operation);
         services.TryAddScoped<IAccessProvider<TEntity, TRequest>, QuotaDefaultAccessProvider<TEntity, TRequest>>();
         services.TryAddEnumerable(ServiceDescriptor.Scoped(
             typeof(IRequestPipelineAdvisor<TRequest, TResponse>),
@@ -79,7 +80,7 @@ internal sealed class QuotaControlAuthorizationAdvisor<TEntity, TRequest, TRespo
         RequestHandlerContinuation<TResponse> next,
         CancellationToken ct = default
     ) {
-        var policyPermission = PolicyFor(typeof(TRequest));
+        var policyPermission = PolicyFor();
         var entity = typeof(TEntity);
         if (AnonymousAccess.IsAnonymous(entity, policyPermission)) {
             return await next(ct);
@@ -118,28 +119,11 @@ internal sealed class QuotaControlAuthorizationAdvisor<TEntity, TRequest, TRespo
         throw Denied(entity, name, permission);
     }
 
-    private string ResolvePermission(Type entity, string policyPermission) {
-        if (resolver is null) {
-            return policyPermission;
-        }
+    private string ResolvePermission(Type entity, string policyPermission) =>
+        resolver?.Resolve(policyPermission, entity) ?? policyPermission;
 
-        var resolved = resolver.Resolve(policyPermission, entity);
-        return string.Equals(resolved, DefaultEntityPermission(entity, policyPermission), StringComparison.Ordinal)
-            ? policyPermission
-            : resolved;
-    }
-
-    private static string DefaultEntityPermission(Type entity, string operation) {
-        return $"{ToKebabCase(entity.Name)}.{ToKebabCase(operation)}";
-    }
-
-    private static string ToKebabCase(string input) {
-        var step1 = Regex.Replace(input, @"([\p{Lu}]+)([\p{Lu}][\p{Ll}])", "$1-$2");
-        var step2 = Regex.Replace(step1, @"([\p{Ll}\d])([\p{Lu}])", "$1-$2");
-        return Regex.Replace(step2, @"[-\s_]+", "-").ToLowerInvariant();
-    }
-
-    private static string PolicyFor(Type requestType) {
+    internal static string PolicyFor() {
+        var requestType = typeof(TRequest);
         if (requestType == typeof(ReserveQuotaControlRequest)) return QuotaPolicies.Reserve;
         if (requestType == typeof(CommitQuotaControlRequest)) return QuotaPolicies.Commit;
         if (requestType == typeof(ReleaseQuotaControlRequest)) return QuotaPolicies.Release;

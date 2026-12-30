@@ -10,9 +10,10 @@ using Schemata.Quota.Skeleton.Entities;
 
 namespace Schemata.Quota.Foundation.Runtime;
 
-public sealed class QuotaReservationSettlement(IQuotaStore store, IServiceProvider services, TimeProvider time)
+public sealed class QuotaReservationSettlement(IServiceProvider services, TimeProvider time)
 {
     public async Task<QuotaReservationView?> SettleAsync(
+        IQuotaStore store,
         Guid reservationUid,
         QuotaSettlementKind kind,
         CancellationToken ct,
@@ -40,7 +41,7 @@ public sealed class QuotaReservationSettlement(IQuotaStore store, IServiceProvid
     }
 
     internal async Task<int> ExpireBatchAsync(
-        IReadOnlyList<SchemataQuotaReservation> batch, DateTimeOffset now, QuotaAccountChanges changes, CancellationToken ct
+        IQuotaStore store, IReadOnlyList<SchemataQuotaReservation> batch, DateTimeOffset now, QuotaAccountChanges changes, CancellationToken ct
     ) {
         var pending = batch.Where(reservation => reservation.State == QuotaReservationState.Pending).ToList();
         if (pending.Count == 0) return 0;

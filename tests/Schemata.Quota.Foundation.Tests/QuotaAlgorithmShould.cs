@@ -6,7 +6,7 @@ using Schemata.Quota.Skeleton;
 using Schemata.Quota.Skeleton.Entities;
 using Xunit;
 
-namespace Schemata.Quota.Tests;
+namespace Schemata.Quota.Foundation.Tests;
 
 public class QuotaAlgorithmShould
 {

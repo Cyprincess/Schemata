@@ -180,8 +180,8 @@
     <Project Path="tests/Schemata.Push.WebPush.Tests/Schemata.Push.WebPush.Tests.csproj" />
     <Project Path="tests/Schemata.Push.Http.Integration.Tests/Schemata.Push.Http.Integration.Tests.csproj" />
     <Project Path="tests/Schemata.Push.Grpc.Integration.Tests/Schemata.Push.Grpc.Integration.Tests.csproj" />
-    <Project Path="tests/Schemata.Quota.Tests/Schemata.Quota.Tests.csproj" />
-    <Project Path="tests/Schemata.Quota.Integration.Tests/Schemata.Quota.Integration.Tests.csproj" />
+    <Project Path="tests/Schemata.Quota.Foundation.Tests/Schemata.Quota.Foundation.Tests.csproj" />
+    <Project Path="tests/Schemata.Quota.Foundation.Integration.Tests/Schemata.Quota.Foundation.Integration.Tests.csproj" />
     <Project Path="tests/Schemata.Quota.Grpc.Integration.Tests/Schemata.Quota.Grpc.Integration.Tests.csproj" />
     <Project Path="tests/Schemata.Quota.Http.Integration.Tests/Schemata.Quota.Http.Integration.Tests.csproj" />
     <Project Path="tests/Schemata.Report.Actor.Tests/Schemata.Report.Actor.Tests.csproj" />

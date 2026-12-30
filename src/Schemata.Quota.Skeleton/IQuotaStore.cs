@@ -8,6 +8,9 @@ using Schemata.Quota.Skeleton.Entities;
 
 namespace Schemata.Quota.Skeleton;
 
+/// <remarks>
+///     Register stores that retain enlisted repositories as transient so each accounting operation has its own session.
+/// </remarks>
 public interface IQuotaStore
 {
     IUnitOfWork Begin(IsolationLevel isolationLevel);

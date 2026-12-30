@@ -21,6 +21,14 @@ The reservation key is `(Scope, Subject, OperationId)`. The fingerprint covers s
 
 A matching replay returns the stored reservation's current state and current persisted account views, without charging again. A mismatched fingerprint for the same key reports `AlreadyExists`. A concurrency error from an overlapping first insert can still reach the caller; the reserve path does not automatically retry a lost race.
 
+## Policy identity
+
+`SchemataQuotaAccount.PolicyFingerprint` records the policy definition used to initialize
+the account. Reusing the same account key with a different policy fingerprint fails with
+`FAILED_PRECONDITION`, including for a new operation ID. Choose a new policy version for a
+different definition. [Remote policy admission](transports.md#activation-and-trust-boundary)
+is a separate opt-in pipeline advisor on `ReserveQuotaControlRequest` that runs before accounting.
+
 ## Transactions and concurrency
 
 Standalone reserve and settlement own a serializable unit of work. Enlisted calls join the supplied unit of work without changing its isolation level. The repository store joins all five repositories, uses the loaded account and reservation concurrency stamps, and requires an applied result for writes that return a mutation outcome. Item and ledger inserts use `AddRangeAsync`, which does not expose per-row outcomes. Avoid advisors that suppress writes to these records.
@@ -39,7 +47,15 @@ The ledger is append-only through this API. Its rows include a UID, reservation 
 
 Reserve checks up to 32 due pending rows for the same scope and subject, prioritizing an expired reservation with the same operation ID. `SweepExpiredAsync` uses independent transactions to process due reservations across scopes in batches, without a remote endpoint. These recovery paths work without Scheduling.
 
-With Scheduling active, a newly accepted reservation with an expiration adds a post-commit sink that enqueues a one-shot expiry job. A rollback creates no trigger. The job targets the reservation by UID; a separately configured job can opt into a sweep using `sweep=true` instead of `reservation_uid`. Configure a durable Scheduling execution store for restart recovery. If scheduling fails after commit, the reservation can already exist; use lazy expiry or an explicit sweep to recover it.
+With Scheduling active, a newly accepted reservation with an expiration registers a `CommitOrders.Domain`
+post-commit sink that resolves `IScheduler` inside the callback and submits `QuotaExpiryJob` through the
+execution-side trigger using the current scope's `AdviceContext`, without selecting a public
+transport again. Rollbacks, replays, and missing-expiry
+reservations do not resolve the scheduler or create triggers. When no scheduler is installed, the commit
+sink returns cleanly. The job targets the reservation by UID; a separately configured job can opt into a
+sweep using `sweep=true` instead of `reservation_uid`. Configure a durable Scheduling execution store for
+restart recovery. If scheduling fails after commit, the reservation remains committed without charging again
+or triggering a compensating sweep; use lazy expiry or an explicit sweep to recover it.
 
 ## Caveats
 

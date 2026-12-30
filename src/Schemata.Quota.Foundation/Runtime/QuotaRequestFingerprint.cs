@@ -14,12 +14,7 @@ internal static class QuotaRequestFingerprint
             writer.Write(scope.Value);
             writer.Write(subject.Value);
             foreach (var charge in charges) {
-                writer.Write(charge.Policy.Name);
-                writer.Write(charge.Policy.Version);
-                writer.Write(charge.Policy.Algorithm);
-                writer.Write(charge.Policy.Limit);
-                writer.Write(charge.Policy.Period.Ticks);
-                writer.Write(charge.Policy.Burst);
+                WritePolicy(writer, charge.Policy);
                 writer.Write(charge.Metric.Value);
                 writer.Write(charge.Amount);
             }
@@ -28,6 +23,27 @@ internal static class QuotaRequestFingerprint
             if (expiresAt is { } expiry) writer.Write(expiry.UtcTicks);
         }
 
-        return Convert.ToHexString(SHA256.HashData(stream.ToArray()));
+        return Hash(stream);
     }
+
+    internal static string ComputePolicy(QuotaPolicy policy) {
+        using var stream = new MemoryStream();
+        using (var writer = new BinaryWriter(stream, System.Text.Encoding.UTF8, true)) {
+            WritePolicy(writer, policy);
+        }
+
+        return Hash(stream);
+    }
+
+    private static void WritePolicy(BinaryWriter writer, QuotaPolicy policy) {
+        writer.Write(policy.Name);
+        writer.Write(policy.Version);
+        writer.Write(policy.Algorithm);
+        writer.Write(policy.Limit);
+        writer.Write(policy.Period.Ticks);
+        writer.Write(policy.Burst);
+    }
+
+    private static string Hash(MemoryStream stream) =>
+        Convert.ToHexString(SHA256.HashData(stream.GetBuffer().AsSpan(0, (int)stream.Length)));
 }

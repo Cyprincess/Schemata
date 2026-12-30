@@ -2,17 +2,22 @@ using System;
 using System.Collections.Generic;
 using System.Data;
 using System.Linq;
+using System.Threading;
 using System.Threading.Tasks;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Time.Testing;
+using Moq;
+using Schemata.Abstractions.Advisors;
 using Schemata.Abstractions.Exceptions;
 using Schemata.Entity.Repository;
 using Schemata.Quota.Foundation.Jobs;
-using Schemata.Quota.Integration.Tests.Fixtures;
+using Schemata.Quota.Foundation.Integration.Tests.Fixtures;
 using Schemata.Quota.Skeleton;
 using Schemata.Scheduling.Skeleton;
+using Schemata.Scheduling.Skeleton.Entities;
 using Xunit;
 
-namespace Schemata.Quota.Integration.Tests;
+namespace Schemata.Quota.Foundation.Integration.Tests;
 
 [Trait("Category", "Integration")]
 public class QuotaExpiryShould
@@ -238,45 +243,118 @@ public class QuotaExpiryShould
         fixture.Clock.Advance(TimeSpan.FromSeconds(21));
 
         using var scope = fixture.CreateScope();
+        var advice = new Schemata.Abstractions.Advisors.AdviceContext(scope.ServiceProvider);
         var job = new QuotaExpiryJob(scope.ServiceProvider.GetRequiredService<IQuotaAccounting>());
-        await Assert.ThrowsAsync<InvalidOperationException>(async () => await job.ExecuteAsync(new(), new global::Schemata.Abstractions.Advisors.AdviceContext(new global::Microsoft.Extensions.DependencyInjection.ServiceCollection().BuildServiceProvider()), default));
+        await Assert.ThrowsAsync<InvalidOperationException>(async () => await job.ExecuteAsync(new(), advice, default));
         var context = new JobContext { Variables = new Dictionary<string, string?> {
             [QuotaConstants.Jobs.ReservationUidVariable] = Guid.Empty.ToString(),
         } };
-        await Assert.ThrowsAsync<InvalidOperationException>(async () => await job.ExecuteAsync(context, new global::Schemata.Abstractions.Advisors.AdviceContext(new global::Microsoft.Extensions.DependencyInjection.ServiceCollection().BuildServiceProvider()), default));
+        await Assert.ThrowsAsync<InvalidOperationException>(async () => await job.ExecuteAsync(context, advice, default));
         Assert.Empty(await fixture.LedgerAsync());
 
         await job.ExecuteAsync(new() { Variables = new Dictionary<string, string?> {
             [QuotaConstants.Jobs.ReservationUidVariable] = targeted.Uid.ToString(),
-        } }, new global::Schemata.Abstractions.Advisors.AdviceContext(new global::Microsoft.Extensions.DependencyInjection.ServiceCollection().BuildServiceProvider()), default);
+        } }, advice, default);
         Assert.Equal(targeted.Uid, Assert.Single(await fixture.LedgerAsync()).ReservationUid);
         Assert.Equal(QuotaReservationState.Pending, (await fixture.ReservationAsync(untouched.Uid))?.State);
 
         await job.ExecuteAsync(new() { Variables = new Dictionary<string, string?> {
             [QuotaConstants.Jobs.SweepVariable] = "true",
-        } }, new global::Schemata.Abstractions.Advisors.AdviceContext(new global::Microsoft.Extensions.DependencyInjection.ServiceCollection().BuildServiceProvider()), default);
+        } }, advice, default);
         Assert.Equal(QuotaReservationState.Expired, (await fixture.ReservationAsync(untouched.Uid))?.State);
         Assert.Equal(2, (await fixture.LedgerAsync()).Count);
     }
 
     [Fact]
     public async Task Recover_Expiry_Through_A_Real_Scheduler_Trigger() {
-        await using var fixture = new QuotaProviderFixture(QuotaProvider.EntityFrameworkCore, scheduling: true);
+        var completion = new TaskCompletionSource<JobContext>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var observer = new Mock<IJobLifecycleObserver>();
+        observer.Setup(value => value.OnSucceededAsync(It.IsAny<SchemataJob>(), It.IsAny<JobContext>(), It.IsAny<CancellationToken>()))
+                .Returns((SchemataJob _, JobContext context, CancellationToken _) => {
+                    completion.TrySetResult(context);
+                    return Task.CompletedTask;
+                });
+        observer.Setup(value => value.OnFailedAsync(It.IsAny<SchemataJob>(), It.IsAny<JobContext>(), It.IsAny<Exception>(), It.IsAny<CancellationToken>()))
+                .Returns((SchemataJob _, JobContext _, Exception failure, CancellationToken _) => {
+                    completion.TrySetException(failure);
+                    return Task.CompletedTask;
+                });
+        var time = new FakeTimeProvider();
+        await using var fixture = new QuotaProviderFixture(QuotaProvider.EntityFrameworkCore, scheduling: true,
+            configure: services => services.AddSingleton(observer.Object).AddSingleton<TimeProvider>(time));
         await fixture.InitializeAsync();
         var reserved = await fixture.ReserveAsync(QuotaProviderFixture.Request("scheduled", limit: 1,
-            algorithm: QuotaConstants.Algorithms.Concurrency, expiresAt: fixture.Clock.GetUtcNow().AddMilliseconds(250)));
-        fixture.Clock.Advance(TimeSpan.FromMinutes(1));
+            algorithm: QuotaConstants.Algorithms.Concurrency, expiresAt: time.GetUtcNow().AddMilliseconds(250)));
+        time.Advance(TimeSpan.FromMinutes(1));
 
-        var deadline = DateTime.UtcNow.AddSeconds(15);
-        Schemata.Quota.Skeleton.Entities.SchemataQuotaReservation? reservation;
-        do {
-            await Task.Delay(25);
-            reservation = await fixture.ReservationAsync(reserved.Uid);
-        } while (reservation?.State == QuotaReservationState.Pending && DateTime.UtcNow < deadline);
+        var completed = await completion.Task.WaitAsync(TimeSpan.FromSeconds(15));
 
-        Assert.Equal(QuotaReservationState.Expired, reservation?.State);
+        Assert.Equal(reserved.Uid.ToString("n"), completed.Variables[QuotaConstants.Jobs.ReservationUidVariable]);
+        Assert.Equal(QuotaReservationState.Expired, (await fixture.ReservationAsync(reserved.Uid))?.State);
         Assert.Equal(0, Assert.Single(await fixture.AccountsAsync()).Reserved);
-        Assert.Equal(QuotaSettlementKind.Expire, Assert.Single(await fixture.LedgerAsync()).Kind);
+        var ledger = Assert.Single(await fixture.LedgerAsync());
+        Assert.Equal(reserved.Uid, ledger.ReservationUid);
+        Assert.Equal(QuotaSettlementKind.Expire, ledger.Kind);
+    }
+
+    [Theory]
+    [MemberData(nameof(Providers))]
+    [Trait("Layer", "Integration")]
+    public async Task Schedule_Expiry_Only_After_Commit_With_Exact_Due_Time_Uid_No_Replay_And_Preserved_Reservation_On_Sink_Failure(
+        QuotaProvider provider
+    ) {
+        var triggers   = new List<JobContext>();
+        var failNext   = false;
+        var scheduler  = new Mock<IScheduler>(MockBehavior.Strict);
+        scheduler.Setup(s => s.TriggerAsync<QuotaExpiryJob>(
+                     It.IsAny<JobContext>(), It.IsAny<AdviceContext>(), It.IsAny<CancellationToken>()))
+                 .Returns((JobContext context, AdviceContext _, CancellationToken _) => {
+                     triggers.Add(context);
+                     if (failNext) {
+                         failNext = false;
+                         throw new InvalidOperationException("scheduler sink failed");
+                     }
+
+                     return Task.FromResult(new SchemataJobExecution { State = ExecutionState.Pending });
+                 });
+
+        await using var fixture = new QuotaProviderFixture(provider, configure: services => services.AddSingleton(scheduler.Object));
+        await fixture.InitializeAsync();
+        var expiry = fixture.Clock.GetUtcNow().AddMinutes(5);
+
+        // 1. Rolled-back borrowed transaction never resolves or triggers the scheduler.
+        using (var scope = fixture.CreateScope()) {
+            var store      = scope.ServiceProvider.GetRequiredService<IQuotaStore>();
+            var accounting = scope.ServiceProvider.GetRequiredService<IQuotaAccounting>();
+            await using var tx = store.Begin(IsolationLevel.Serializable);
+            await accounting.ReserveAsync(QuotaProviderFixture.Request("rolled-back", expiresAt: expiry), tx);
+            Assert.Empty(triggers);
+            await tx.RollbackAsync();
+        }
+        Assert.Empty(triggers);
+        Assert.Null(await fixture.ReservationAsync("rolled-back"));
+
+        // 2. Committed reservation triggers once AFTER commit with exact UTC due time and persisted UID.
+        var request  = QuotaProviderFixture.Request("committed", expiresAt: expiry);
+        var reserved = await fixture.ReserveAsync(request);
+        var trigger  = Assert.Single(triggers);
+        Assert.Equal(expiry.UtcDateTime, trigger.StartTime);
+        Assert.Equal(reserved.Uid.ToString("n"), trigger.Variables[QuotaConstants.Jobs.ReservationUidVariable]);
+
+        // 3. Idempotent replay does NOT schedule a duplicate expiry trigger.
+        var replay = await fixture.ReserveAsync(request);
+        Assert.Equal(reserved.Uid, replay.Uid);
+        Assert.Single(triggers);
+
+        // 4. Deferred failure inside the commit sink surfaces without undoing the persisted reservation.
+        failNext = true;
+        var failingRequest = QuotaProviderFixture.Request("sink-failure", expiresAt: expiry);
+        await Assert.ThrowsAsync<InvalidOperationException>(() => fixture.ReserveAsync(failingRequest).AsTask());
+        var persisted = await fixture.ReservationAsync("sink-failure");
+        Assert.NotNull(persisted);
+        Assert.Equal(QuotaReservationState.Pending, persisted.State);
+        Assert.Equal(2, triggers.Count);
+        Assert.Equal(persisted.Uid.ToString("n"), triggers[1].Variables[QuotaConstants.Jobs.ReservationUidVariable]);
     }
 
     [Theory]

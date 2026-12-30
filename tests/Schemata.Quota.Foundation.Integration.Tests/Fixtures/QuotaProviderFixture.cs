@@ -30,7 +30,7 @@ using Xunit;
 using IndexAttribute = Schemata.Abstractions.Entities.IndexAttribute;
 using TableAttribute = System.ComponentModel.DataAnnotations.Schema.TableAttribute;
 
-namespace Schemata.Quota.Integration.Tests.Fixtures;
+namespace Schemata.Quota.Foundation.Integration.Tests.Fixtures;
 
 public enum QuotaProvider
 {
@@ -40,7 +40,7 @@ public enum QuotaProvider
 
 public sealed class QuotaProviderFixture : IAsyncLifetime
 {
-    private readonly string _path = $"{Guid.NewGuid():n}.db";
+    private readonly string _path = Path.Combine(Path.GetTempPath(), $"schemata-quota-{Guid.NewGuid():n}.db");
     private readonly bool _scheduling;
     private readonly bool _contended;
     private readonly Action<IServiceCollection>? _configure;
@@ -81,7 +81,7 @@ public sealed class QuotaProviderFixture : IAsyncLifetime
         }
 
         if (_contended) {
-            services.AddScoped<IQuotaStore>(provider => new ContendedQuotaStore(
+            services.AddTransient<IQuotaStore>(provider => new ContendedQuotaStore(
                 new RepositoryQuotaStore(
                     provider.GetRequiredService<IRepository<SchemataQuotaAccount>>(),
                     provider.GetRequiredService<IRepository<SchemataQuotaSegment>>(),
@@ -112,8 +112,7 @@ public sealed class QuotaProviderFixture : IAsyncLifetime
             await _root.DisposeAsync();
         }
 
-        SqliteConnection.ClearAllPools();
-        if (File.Exists(_path)) File.Delete(_path);
+        File.Delete(_path);
     }
 
     public IServiceScope CreateScope() {

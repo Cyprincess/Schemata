@@ -2,6 +2,14 @@ namespace Schemata.Quota.Skeleton;
 
 public static class QuotaConstants
 {
+    public static class Contracts
+    {
+        public const string Reserve = "quota.v1.reserve";
+        public const string Commit = "quota.v1.commit";
+        public const string Release = "quota.v1.release";
+        public const string ListLedger = "quota.v1.list-ledger";
+    }
+
     public static class Algorithms
     {
         public const string FixedWindow = "fixed-window";

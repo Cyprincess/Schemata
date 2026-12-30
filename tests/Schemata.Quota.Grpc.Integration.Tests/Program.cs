@@ -15,7 +15,8 @@ using Schemata.Quota.Skeleton;
 using Schemata.Quota.Skeleton.Entities;
 
 var builder = WebApplication.CreateBuilder(new WebApplicationOptions { Args = args });
-var connectionString = $"Data Source=quota-grpc-{Guid.NewGuid():n};Mode=Memory;Cache=Shared;Default Timeout=30";
+var connectionString = builder.Configuration["SqliteConnectionString"]
+                    ?? $"Data Source=quota-grpc-{Guid.NewGuid():n};Mode=Memory;Cache=Shared;Default Timeout=30";
 using var connection = new SqliteConnection(connectionString);
 connection.Open();
 
@@ -35,6 +36,7 @@ builder.Services.AddRepository<SchemataQuotaReservation, EfCoreRepository<QuotaT
 builder.Services.AddRepository<SchemataQuotaReservationItem, EfCoreRepository<QuotaTransportDbContext, SchemataQuotaReservationItem>>();
 builder.Services.AddRepository<SchemataQuotaLedgerEntry, EfCoreRepository<QuotaTransportDbContext, SchemataQuotaLedgerEntry>>();
 var namedScheme = string.Equals(builder.Environment.EnvironmentName, "NamedScheme", StringComparison.Ordinal);
+var standaloneGrpc = builder.Environment.EnvironmentName == "StandaloneGrpc";
 builder.UseSchemata(schema => {
     schema.UseSecurity(options => options.PermissionClaimType = "permission");
     schema.UseAuthentication(
@@ -53,7 +55,14 @@ builder.UseSchemata(schema => {
             options.DefaultChallengeScheme = defaultScheme;
         },
         null);
-    var quota = schema.UseQuotaAccounting().MapHttp().MapGrpc();
+    var quota = schema.UseQuotaAccounting();
+    if (standaloneGrpc) {
+        schema.UseRouting();
+        schema.Services.AddGrpc();
+        schema.Services.AddSchemataQuotaGrpc();
+    } else {
+        quota.MapHttp().MapGrpc();
+    }
     if (namedScheme) {
         quota.WithAuthentication(QuotaGrpcAuthenticationHandler.SchemeName).WithAuthorization();
     } else if (!string.Equals(builder.Environment.EnvironmentName, "Unprotected", StringComparison.Ordinal)) {
@@ -62,7 +71,9 @@ builder.UseSchemata(schema => {
 });
 
 var app = builder.Build();
-using (var scope = app.Services.CreateScope()) {
+if (standaloneGrpc) app.MapSchemataQuotaGrpc();
+if (builder.Configuration["Test:DispatchClient"] != "true") {
+    using var scope = app.Services.CreateScope();
     var factory = scope.ServiceProvider.GetRequiredService<IDbContextFactory<QuotaTransportDbContext>>();
     await using var database = await factory.CreateDbContextAsync();
     await database.Database.EnsureCreatedAsync();

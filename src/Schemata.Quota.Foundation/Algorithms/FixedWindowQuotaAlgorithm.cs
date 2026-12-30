@@ -50,7 +50,7 @@ public sealed class FixedWindowQuotaAlgorithm : IQuotaAlgorithm
         var periods = elapsed.Ticks / policy.Period.Ticks;
         return new() {
             Uid = account.Uid, Scope = account.Scope, Subject = account.Subject, Metric = account.Metric,
-            PolicyName = account.PolicyName, PolicyVersion = account.PolicyVersion,
+            PolicyName = account.PolicyName, PolicyVersion = account.PolicyVersion, PolicyFingerprint = account.PolicyFingerprint,
             Available = policy.Limit, WindowStart = account.WindowStart.AddTicks(checked(periods * policy.Period.Ticks)),
             Timestamp = account.Timestamp, CreateTime = account.CreateTime, UpdateTime = account.UpdateTime,
         };

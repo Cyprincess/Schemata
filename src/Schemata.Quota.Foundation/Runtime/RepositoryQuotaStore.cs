@@ -211,9 +211,9 @@ public sealed class RepositoryQuotaStore(
         foreach (var item in reservationItems) {
             if (item.Uid == Guid.Empty) item.Uid = Guid.NewGuid();
             item.ReservationUid = reservation.Uid;
+            RequireApplied(await items.AddAsync(item, ct));
         }
 
-        if (reservationItems.Count > 0) await items.AddRangeAsync(reservationItems, ct);
         reservation.Items = reservationItems.ToList();
     }
 
@@ -223,8 +223,10 @@ public sealed class RepositoryQuotaStore(
     }
 
     public async Task AddLedgerEntriesAsync(IReadOnlyList<SchemataQuotaLedgerEntry> entries, CancellationToken ct) {
-        foreach (var entry in entries) if (entry.Uid == Guid.Empty) entry.Uid = Guid.NewGuid();
-        if (entries.Count > 0) await ledger.AddRangeAsync(entries, ct);
+        foreach (var entry in entries) {
+            if (entry.Uid == Guid.Empty) entry.Uid = Guid.NewGuid();
+            RequireApplied(await ledger.AddAsync(entry, ct));
+        }
     }
 
     private async ValueTask<SchemataQuotaReservation?> PopulateItemsAsync(
