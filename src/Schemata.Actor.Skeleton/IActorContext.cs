@@ -43,19 +43,23 @@ public interface IActorContext
     /// <returns>A reference to the newly spawned actor.</returns>
     Task<IActorRef> SpawnAsync(Props props);
 
-    /// <summary>Schedules <paramref name="message" /> for delivery to this same actor after <paramref name="delay" />.</summary>
+    /// <summary>
+    ///     Schedules <paramref name="message" /> for durable delivery to this same actor after
+    ///     <paramref name="delay" />, optionally repeating every <paramref name="period" />.
+    /// </summary>
     /// <remarks>
-    ///     Throws a clear exception when no <c>Actor.Scheduling</c> capability is installed —
+    ///     Throws a precondition error when no <c>Actor.Scheduling</c> capability is installed —
     ///     this method never fails silently or becomes a no-op.
     /// </remarks>
-    /// <param name="message">The message to redeliver to this actor.</param>
-    /// <param name="delay">The delay before redelivery.</param>
+    /// <param name="message">The registered reminder message to deliver to this actor.</param>
+    /// <param name="delay">The non-negative delay before the first delivery.</param>
     /// <param name="reminderName">Stable name within this actor's reminder slots.</param>
-    Task<ActorReminder> ScheduleAsync(IMessage message, TimeSpan delay, string reminderName);
+    /// <param name="period">Optional positive interval for recurring deliveries.</param>
+    Task<ActorReminder> ScheduleAsync(IMessage message, TimeSpan delay, string reminderName, TimeSpan? period = null);
 
-    void RegisterTimer(string name, Func<IActorContext, ValueTask> callback, TimeSpan dueTime, TimeSpan? period = null);
-
-    void CancelTimer(string name);
+    /// <summary>Cancels a durable named reminder previously scheduled for an actor.</summary>
+    /// <param name="reminder">The reminder slot to cancel.</param>
+    Task CancelReminderAsync(ActorReminder reminder);
 
     /// <summary>
     ///     Records <paramref name="response" /> as this turn's reply to its <c>Ask</c>. A no-op

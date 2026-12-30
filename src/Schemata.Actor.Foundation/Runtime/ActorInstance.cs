@@ -6,6 +6,7 @@ using System.Threading;
 using System.Threading.Channels;
 using System.Threading.Tasks;
 using Microsoft.Extensions.DependencyInjection;
+using Schemata.Abstractions.Exceptions;
 using Schemata.Actor.Skeleton;
 using Schemata.Actor.Skeleton.Entities;
 using Schemata.Dispatch;
@@ -44,9 +45,6 @@ internal sealed class ActorInstance<TActor> : IActorRef
     private readonly TimeProvider _clock;
     private int _work;
     private long _lastActivity;
-    private readonly Dictionary<string, TimerSlot> _timers = new(StringComparer.Ordinal);
-    private readonly List<Task> _retiredTimerWrites = [];
-    private long _timerGeneration;
 
     private IActor _actor;
     private int    _state = StateStarting;
@@ -119,6 +117,52 @@ internal sealed class ActorInstance<TActor> : IActorRef
             // A stale reference to a retired activation must fail explicitly: silently returning
             // success would lose the message without any observable disposition. Items already
             // accepted into the mailbox before the stop are the ones the drain disposes of.
+            await item.DisposeAsync();
+            throw new InvalidOperationException($"Actor '{Id}' has already stopped.");
+        } catch {
+            await item.DisposeAsync();
+            throw;
+        }
+    }
+
+    public async ValueTask<bool> TellReminderAsync(
+        IServiceProvider  services,
+        IMessage          message,
+        MessageContext    messageContext,
+        ActorReminderFire fire,
+        CancellationToken ct = default
+    ) {
+        ArgumentNullException.ThrowIfNull(services);
+        ArgumentNullException.ThrowIfNull(message);
+        ArgumentNullException.ThrowIfNull(messageContext);
+
+        _system.ThrowIfStopping();
+        var guard = services.GetService<IActorReminderDeliveryGuard>()
+                 ?? throw new FailedPreconditionException("Actor reminder delivery requires an IActorReminderDeliveryGuard.");
+        var context = BindContext(messageContext);
+        var item = Admit(new(Payload: message, Context: context) {
+            RequestType  = message.GetType(),
+            ReminderFire = fire,
+        });
+        try {
+            while (true) {
+                if (!await _writer.WaitToWriteAsync(ct)) {
+                    await item.DisposeAsync();
+                    throw new InvalidOperationException($"Actor '{Id}' has already stopped.");
+                }
+
+                var admission = await guard.TryAdmitAsync(fire, () => _writer.TryWrite(item), ct);
+                switch (admission) {
+                    case ActorReminderAdmission.Enqueued:
+                        return true;
+                    case ActorReminderAdmission.Stale:
+                        await item.DisposeAsync();
+                        return false;
+                    case ActorReminderAdmission.RetryWait:
+                        continue;
+                }
+            }
+        } catch (ChannelClosedException) {
             await item.DisposeAsync();
             throw new InvalidOperationException($"Actor '{Id}' has already stopped.");
         } catch {
@@ -208,75 +252,6 @@ internal sealed class ActorInstance<TActor> : IActorRef
         }
     }
 
-    internal void RegisterTimer(string name, Func<IActorContext, ValueTask> callback, TimeSpan dueTime, TimeSpan? period) {
-        ArgumentException.ThrowIfNullOrWhiteSpace(name);
-        ArgumentNullException.ThrowIfNull(callback);
-        lock (_lifecycle) {
-            if (!Accepting) throw new InvalidOperationException($"Actor '{Id}' is retiring.");
-            CancelTimer(name);
-            var slot = new TimerSlot(name, ++_timerGeneration, callback, period is not null);
-            slot.Timer = _clock.CreateTimer(_ => QueueTimer(slot), null, Timeout.InfiniteTimeSpan, Timeout.InfiniteTimeSpan);
-            _timers.Add(name, slot);
-            try { slot.Timer.Change(dueTime, period ?? Timeout.InfiniteTimeSpan); }
-            catch { _timers.Remove(name); slot.Timer.Dispose(); throw; }
-        }
-    }
-
-    internal void CancelTimer(string name) {
-        lock (_lifecycle) {
-            _retiredTimerWrites.RemoveAll(static task => task.IsCompletedSuccessfully);
-            if (!_timers.Remove(name, out var slot)) return;
-            slot.Timer?.Dispose();
-            if (slot.Write is { IsCompleted: false } pending) _retiredTimerWrites.Add(pending);
-        }
-    }
-
-    private void ClearTimers() {
-        lock (_lifecycle) {
-            _retiredTimerWrites.RemoveAll(static task => task.IsCompletedSuccessfully);
-            foreach (var slot in _timers.Values) {
-                slot.Timer?.Dispose();
-                if (slot.Write is { IsCompleted: false } pending) _retiredTimerWrites.Add(pending);
-            }
-            _timers.Clear();
-        }
-    }
-
-    private void QueueTimer(TimerSlot slot) {
-        lock (_lifecycle) {
-            if (!Accepting || !_timers.TryGetValue(slot.Name, out var current) || current != slot || slot.Pending) return;
-            slot.Pending = true;
-            var item = Admit(new(Payload: new TimerTick(slot.Name, slot.Generation), Context: _activationContext));
-            slot.Write = EnqueueTimerAsync(item);
-        }
-    }
-
-    private async Task EnqueueTimerAsync(MailboxItem item) {
-        try { await _writer.WriteAsync(item); }
-        catch (ChannelClosedException) { await item.DisposeAsync(); }
-    }
-
-    private Func<IActorContext, ValueTask>? TakeTimer(TimerTick tick) {
-        lock (_lifecycle) {
-            if (!_timers.TryGetValue(tick.Name, out var slot) || slot.Generation != tick.Generation) return null;
-            slot.Pending = false;
-            if (!slot.Periodic) { _timers.Remove(tick.Name); slot.Timer?.Dispose(); }
-            return slot.Callback;
-        }
-    }
-
-    private sealed record TimerTick(string Name, long Generation) : IMessage;
-    private sealed class TimerSlot(string name, long generation, Func<IActorContext, ValueTask> callback, bool periodic)
-    {
-        internal string Name { get; } = name;
-        internal long Generation { get; } = generation;
-        internal Func<IActorContext, ValueTask> Callback { get; } = callback;
-        internal bool Periodic { get; } = periodic;
-        internal ITimer? Timer;
-        internal Task? Write;
-        internal bool Pending;
-    }
-
     #endregion
 
     /// <summary>Requests this instance to stop: signals intent, then waits for the mailbox loop to drain and notify <see cref="IActor.OnStoppedAsync" />.</summary>
@@ -334,10 +309,6 @@ internal sealed class ActorInstance<TActor> : IActorRef
                     RequestStop();
                 }
             }
-            Task[] timerWrites;
-            lock (_lifecycle) timerWrites = _retiredTimerWrites.ToArray();
-            try { await Task.WhenAll(timerWrites); }
-            catch (Exception error) { (failures ??= []).Add(error); }
 
             Task cancellation;
             lock (_lifecycle) cancellation = _cancellationTask ??= _stoppingCts.CancelAsync();
@@ -388,8 +359,6 @@ internal sealed class ActorInstance<TActor> : IActorRef
 
     private async Task RunTurnAsync(MailboxItem item) {
         var envelope = item.Envelope;
-        var timerCallback = envelope.Payload is TimerTick tick ? TakeTimer(tick) : null;
-        if (envelope.Payload is TimerTick && timerCallback is null) return;
 
         // The caller's own give-up signal (Ask timeout/cancellation, once this item is already
         // executing) is linked alongside the actor-level Stopping signal, so a handler that
@@ -420,53 +389,58 @@ internal sealed class ActorInstance<TActor> : IActorRef
         }
         Exception? failure = null;
         try {
-            var context = new ActorTurnContext<TActor>(Id, scope.Services, stopping, envelope.Sender, this, envelope.CorrelationId);
-            context.Services.GetRequiredService<ActorTurnIdentity>().Bind(Id, _system);
+            var eligible = true;
+            if (envelope.ReminderFire is { } fire) {
+                var guard = scope.Services.GetService<IActorReminderDeliveryGuard>()
+                         ?? throw new FailedPreconditionException("Actor reminder delivery requires an IActorReminderDeliveryGuard.");
+                eligible = await guard.ShouldDeliverTurnAsync(fire, stopping);
+            }
 
-            try {
-                // Resolved from the turn's own scope, and only for an actor that opted in, so a
-                // missing IRepository<TActor> surfaces as this turn's own DI resolution
-                // failure (see ActorStateStore<TActor>) rather than a separate startup failure; an
-                // actor that never implements IPersistentActor, or a host that never calls
-                // UsePersistence(), never resolves this and never touches the table.
-                var stateStore = persistent is not null ? scope.Services.GetService<ActorStateStore<TActor>>() : null;
+            if (eligible) {
+                var context = new ActorTurnContext<TActor>(Id, scope.Services, stopping, envelope.Sender, this, envelope.CorrelationId);
+                context.Services.GetRequiredService<ActorTurnIdentity>().Bind(Id, _system);
 
-                if (stateStore is not null && !_stateLoaded) {
-                    var state = await stateStore.LoadAsync(Id, stopping);
-                    if (state is not null && persistent is { } persistentActor) {
-                        await persistentActor.LoadStateAsync(context, state, stopping);
+                try {
+                    // Resolved from the turn's own scope, and only for an actor that opted in, so a
+                    // missing IRepository<TActor> surfaces as this turn's own DI resolution
+                    // failure (see ActorStateStore<TActor>) rather than a separate startup failure; an
+                    // actor that never implements IPersistentActor, or a host that never calls
+                    // UsePersistence(), never resolves this and never touches the table.
+                    var stateStore = persistent is not null ? scope.Services.GetService<ActorStateStore<TActor>>() : null;
+
+                    if (stateStore is not null && !_stateLoaded) {
+                        var state = await stateStore.LoadAsync(Id, stopping);
+                        if (state is not null && persistent is { } persistentActor) {
+                            await persistentActor.LoadStateAsync(context, state, stopping);
+                        }
+
+                        _stateLoaded = true;
                     }
 
-                    _stateLoaded = true;
-                }
-
-                if (timerCallback is not null) {
-                    await timerCallback(context);
-                } else {
                     await _actor.OnReceiveAsync(context, envelope);
-                }
 
-                if (stateStore is not null && persistent is { } stateWriter) {
-                    // Save point precedes the reply commit below: a caller observing a successful
-                    // reply must be able to rely on the state that produced it already being
-                    // durable, and a save failure here falls through to the same catch as any
-                    // other turn failure - the reply is discarded and the Ask is faulted with the
-                    // save's own exception instead.
-                    var toSave = await stateWriter.SaveStateAsync(context);
-                    if (toSave is not null) {
-                        await stateStore.SaveAsync(Id, toSave, stopping);
+                    if (stateStore is not null && persistent is { } stateWriter) {
+                        // Save point precedes the reply commit below: a caller observing a successful
+                        // reply must be able to rely on the state that produced it already being
+                        // durable, and a save failure here falls through to the same catch as any
+                        // other turn failure - the reply is discarded and the Ask is faulted with the
+                        // save's own exception instead.
+                        var toSave = await stateWriter.SaveStateAsync(context);
+                        if (toSave is not null) {
+                            await stateStore.SaveAsync(Id, toSave, stopping);
+                        }
                     }
-                }
 
-                // Turn-end commit: whatever ReplyAsync/ReplyFaultAsync recorded during a turn that
-                // completed without throwing is what the caller actually receives - never before.
-                context.CommitReply();
-            } catch (Exception ex) {
-                // A turn that throws always faults its Ask with the original exception, even if it
-                // had already recorded a reply earlier in the same turn - a reply is provisional
-                // until the turn actually ends without throwing.
-                FaultPendingReply(envelope.CorrelationId, ex);
-                await HandleFailureAsync(context, ex);
+                    // Turn-end commit: whatever ReplyAsync/ReplyFaultAsync recorded during a turn that
+                    // completed without throwing is what the caller actually receives - never before.
+                    context.CommitReply();
+                } catch (Exception ex) {
+                    // A turn that throws always faults its Ask with the original exception, even if it
+                    // had already recorded a reply earlier in the same turn - a reply is provisional
+                    // until the turn actually ends without throwing.
+                    FaultPendingReply(envelope.CorrelationId, ex);
+                    await HandleFailureAsync(context, ex);
+                }
             }
         } catch (Exception error) {
             failure = error;
@@ -507,7 +481,6 @@ internal sealed class ActorInstance<TActor> : IActorRef
     }
 
     private async Task RestartAsync() {
-        ClearTimers();
         var replaced  = _actor;
         var candidate = CreateActor(_props);
         try {
@@ -541,19 +514,26 @@ internal sealed class ActorInstance<TActor> : IActorRef
         try {
             scope = await _turnScopeFactory.CreateAsync(_activationContext, CancellationToken.None);
         } catch (ObjectDisposedException) {
-            if (actor is IAsyncDisposable asyncDisposable) await asyncDisposable.DisposeAsync();
-            else ((IDisposable)actor).Dispose();
+            await ReleaseAsync(actor);
             return;
         }
-        Exception? failure = null;
-        try {
-            await scope.RestoreAsync(_activationContext);
-            if (actor is IAsyncDisposable asyncDisposable) await asyncDisposable.DisposeAsync();
-            else ((IDisposable)actor).Dispose();
-        } catch (Exception error) { failure = error; }
+
+        List<Exception>? failures = null;
+        try { await scope.RestoreAsync(_activationContext); }
+        catch (Exception error) { (failures ??= []).Add(error); }
+        try { await ReleaseAsync(actor); }
+        catch (Exception error) { (failures ??= []).Add(error); }
         try { await scope.DisposeAsync(); }
-        catch (Exception cleanup) { failure = failure is null ? cleanup : new AggregateException(failure, cleanup); }
-        if (failure is not null) ExceptionDispatchInfo.Capture(failure).Throw();
+        catch (Exception error) { (failures ??= []).Add(error); }
+
+        if (failures is { Count: 1 }) ExceptionDispatchInfo.Capture(failures[0]).Throw();
+        if (failures is not null) throw new AggregateException(failures);
+
+        static ValueTask ReleaseAsync(IActor activation) {
+            if (activation is IAsyncDisposable asynchronous) return asynchronous.DisposeAsync();
+            if (activation is IDisposable synchronous) synchronous.Dispose();
+            return ValueTask.CompletedTask;
+        }
     }
 
     private async Task<bool> StartActorAsync(IActor actor) {
@@ -603,7 +583,6 @@ internal sealed class ActorInstance<TActor> : IActorRef
     internal void RequestStop(bool graceful = false) {
         lock (_lifecycle) {
             if (State == StateRetired) return;
-            ClearTimers();
             if (graceful) {
                 if (Transition(StateStarting, StateGracefulStopping) || Transition(StateRunning, StateGracefulStopping)) {
                     _writer.TryComplete();

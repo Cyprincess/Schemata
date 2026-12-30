@@ -28,4 +28,7 @@ public sealed record Envelope(
 
     /// <summary>The response type declared by an Ask; null for a Tell.</summary>
     public Type? ResponseType { get; init; }
+
+    /// <summary>Scheduled reminder firing metadata for turn-entry validation, or <see langword="null" /> for ordinary messages.</summary>
+    public ActorReminderFire? ReminderFire { get; init; }
 }

@@ -3,13 +3,14 @@ using System.Collections.Generic;
 using System.Threading.Channels;
 using System.Threading.Tasks;
 using Schemata.Actor.Foundation.Runtime;
-using Schemata.Actor.Foundation.Tests.Fixtures;
 using Xunit;
 
 namespace Schemata.Actor.Foundation.Tests;
 
 public class MailboxLoopShould
 {
+    private sealed record Ping(string Text) : Schemata.Dispatch.IMessage;
+
     [Fact]
     public async Task RunAsync_DrainsEveryItemUntilTheChannelActuallyCompletes_EvenWhenTheWriterCompletesWhileHandlingOne() {
         var channel   = Channel.CreateBounded<MailboxItem>(new BoundedChannelOptions(4) { SingleReader = true });

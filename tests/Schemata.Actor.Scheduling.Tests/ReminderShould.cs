@@ -54,7 +54,7 @@ public sealed class ReminderShould
             var target    = new ActorId("recorder", "reminder-1");
             var payload   = new ReminderPayload("wake up");
 
-            await reminders.ScheduleAsync(target, payload, TimeSpan.FromMilliseconds(500), "welcome", CancellationToken.None);
+            await reminders.ScheduleAsync(target, payload, TimeSpan.FromMilliseconds(500), "welcome", ct: CancellationToken.None);
 
             var system = root.GetRequiredService<IActorSystem>();
             var actor  = await system.GetAsync(target);

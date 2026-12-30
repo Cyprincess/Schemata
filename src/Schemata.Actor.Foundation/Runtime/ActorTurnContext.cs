@@ -2,6 +2,7 @@ using System;
 using System.Threading;
 using System.Threading.Tasks;
 using Microsoft.Extensions.DependencyInjection;
+using Schemata.Abstractions.Exceptions;
 using Schemata.Actor.Skeleton;
 using Schemata.Actor.Skeleton.Entities;
 using Schemata.Dispatch;
@@ -32,20 +33,21 @@ internal sealed class ActorTurnContext<TActor>(
 
     public Task<IActorRef> SpawnAsync(Props props) => owner.SpawnChildAsync(props, Services);
 
-    public Task<ActorReminder> ScheduleAsync(IMessage message, TimeSpan delay, string reminderName) {
-        var reminders = Services.GetService<IActorReminders>();
-        if (reminders is null) {
-            throw new InvalidOperationException(
-                "IActorContext.ScheduleAsync requires the Actor.Scheduling capability: no IActorReminders is registered.");
-        }
+    public Task<ActorReminder> ScheduleAsync(IMessage message, TimeSpan delay, string reminderName, TimeSpan? period = null) {
+        var reminders = Services.GetService<IActorReminders>()
+                     ?? throw new FailedPreconditionException(
+                            "IActorContext.ScheduleAsync requires the Actor.Scheduling capability: no IActorReminders is registered.");
 
-        return reminders.ScheduleAsync(Self, message, delay, reminderName);
+        return reminders.ScheduleAsync(Self, message, delay, reminderName, period, Stopping);
     }
 
-    public void RegisterTimer(string name, Func<IActorContext, ValueTask> callback, TimeSpan dueTime, TimeSpan? period = null) =>
-        owner.RegisterTimer(name, callback, dueTime, period);
+    public Task CancelReminderAsync(ActorReminder reminder) {
+        var reminders = Services.GetService<IActorReminders>()
+                     ?? throw new FailedPreconditionException(
+                            "IActorContext.CancelReminderAsync requires the Actor.Scheduling capability: no IActorReminders is registered.");
 
-    public void CancelTimer(string name) => owner.CancelTimer(name);
+        return reminders.CancelAsync(reminder, Stopping);
+    }
 
     public ValueTask ReplyAsync<TResponse>(TResponse response, CancellationToken ct = default) {
         if (correlationId != Guid.Empty) {

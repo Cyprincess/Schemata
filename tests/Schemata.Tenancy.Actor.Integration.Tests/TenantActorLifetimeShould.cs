@@ -128,28 +128,6 @@ public sealed class TenantActorLifetimeShould
     }
 
     [Fact]
-    public async Task Ordinary_Runtime_Captures_Scoped_Propagators_Without_Root_Resolution() {
-        var captureProviders = new List<IServiceProvider>();
-        var propagation = new Mock<IMessageContextPropagator>();
-        propagation.Setup(value => value.Capture(It.IsAny<IDictionary<string, string?>>(), It.IsAny<IServiceProvider>()))
-            .Callback<IDictionary<string, string?>, IServiceProvider>((_, provider) => captureProviders.Add(provider));
-        var services = new ServiceCollection();
-        services.AddSchemataActor();
-        services.AddScoped(_ => propagation.Object);
-        services.AddSingleton<Schemata.Dispatch.IMessageExecutionScopeFactory, Schemata.Dispatch.Runtime.MessageExecutionScopeFactory>();
-        services.AddSingleton<Schemata.Dispatch.IMessageExecutionScopeRunner, Schemata.Dispatch.Runtime.MessageExecutionScopeRunner>();
-        await using var host = services.BuildServiceProvider(new ServiceProviderOptions { ValidateScopes = true });
-        var scopes = new Schemata.Dispatch.Runtime.MessageExecutionScopeFactory(host.GetRequiredService<IServiceScopeFactory>());
-        await using var system = new InProcessActorSystem<SchemataActor>(host, new ActorRegistry(), scopes, Options.Create(new SchemataActorOptions()));
-        await using var caller = host.CreateAsyncScope();
-        var reference = await system.SpawnAsync(new("probe", "host"), new(typeof(PlainProbeActor)));
-        await reference.AskAsync<Read, Guid?>(caller.ServiceProvider, new());
-        Assert.NotEmpty(captureProviders);
-        Assert.DoesNotContain(host, captureProviders);
-        await system.ShutdownAsync(default);
-    }
-
-    [Fact]
     public async Task Tenant_Reference_Uses_The_Caller_Turn_Not_The_Restored_Send_Scope() {
         var tenant = new TenantIdentity(Guid.NewGuid());
         var services = new ServiceCollection();
@@ -169,52 +147,6 @@ public sealed class TenantActorLifetimeShould
         Assert.Contains("cannot await an Ask to itself", error, StringComparison.Ordinal);
         Assert.Equal(0, probe.EnqueueCount);
         await system.ShutdownAsync(default);
-    }
-
-    [Fact]
-    public async Task Actor_Restore_Failure_Disposes_Created_Scope_And_Preserves_Cleanup_Failure() {
-        var entry = new InvalidOperationException("restore");
-        var cleanup = new InvalidOperationException("cleanup");
-        var resource = new Mock<IAsyncDisposable>();
-        resource.Setup(value => value.DisposeAsync()).Throws(cleanup);
-        var injectTurnFailure = false;
-        var propagator = new Mock<IMessageContextPropagator>();
-        propagator.Setup(value => value.RestoreAsync(It.IsAny<IReadOnlyDictionary<string, string?>>(), It.IsAny<IServiceProvider>(), It.IsAny<CancellationToken>()))
-            .Returns((IReadOnlyDictionary<string, string?> _, IServiceProvider target, CancellationToken _) => {
-                if (!injectTurnFailure) return ValueTask.CompletedTask;
-                injectTurnFailure = false;
-                target.GetRequiredService<IAsyncDisposable>();
-                return ValueTask.FromException(entry);
-            });
-        var scopes = new Mock<IMessageExecutionScopeFactory>();
-        var services = new ServiceCollection();
-        services.AddSchemataActor();
-        services.AddScoped(_ => resource.Object);
-        services.AddScoped(_ => propagator.Object);
-        services.AddSingleton(scopes.Object);
-        services.AddSingleton<IMessageExecutionScopeRunner, Schemata.Dispatch.Runtime.MessageExecutionScopeRunner>();
-        await using var root = services.BuildServiceProvider();
-        scopes.Setup(value => value.CreateAsync(It.IsAny<MessageContext?>(), It.IsAny<CancellationToken>()))
-            .Returns<MessageContext?, CancellationToken>((_, _) => ValueTask.FromResult(Scope(root, TenantIdentity.Host)));
-        var started = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        var actor = new Mock<IActor>();
-        actor.Setup(value => value.OnStartedAsync(It.IsAny<IActorContext>())).Returns(async () => {
-            started.TrySetResult();
-            await release.Task;
-        });
-        var system = new InProcessActorSystem<SchemataActor>(root, new ActorRegistry(), scopes.Object, Options.Create(new SchemataActorOptions()));
-        var reference = await system.SpawnAsync(new("probe", "entry"), new(typeof(ActorAdapter), [actor.Object]));
-        await started.Task.WaitAsync(TimeSpan.FromSeconds(30));
-        injectTurnFailure = true;
-        var ask = reference.AskAsync<Read, Guid?>(root, new()).AsTask();
-        release.SetResult();
-        var failure = await Assert.ThrowsAsync<AggregateException>(() => ask);
-        Assert.Contains(entry, failure.Flatten().InnerExceptions);
-        Assert.Contains(cleanup, failure.Flatten().InnerExceptions);
-        await system.ShutdownAsync(default);
-        actor.Verify(value => value.OnReceiveAsync(It.IsAny<IActorContext>(), It.IsAny<Envelope>()), Times.Never);
-        resource.Verify(value => value.DisposeAsync(), Times.Once);
     }
 
     [Fact]
@@ -239,14 +171,6 @@ public sealed class TenantActorLifetimeShould
         var reference = await system.SpawnAsync(tenant, Invocation(root, tenant), new("probe", "dispose"), new(typeof(ProbeActor), [new Probe()]));
         Assert.Equal(tenant.Uid, await reference.AskAsync<Read, Guid?>(root, new(), Context(tenant)));
         Assert.Equal(tenant.Uid, await disposed.Task);
-    }
-
-    public sealed class ActorAdapter(IActor inner) : IActor
-    {
-        public ValueTask OnStartedAsync(IActorContext context) => inner.OnStartedAsync(context);
-        public ValueTask OnStoppedAsync(IActorContext context) => inner.OnStoppedAsync(context);
-        public ValueTask<bool> OnFailedAsync(IActorContext context, Exception error) => inner.OnFailedAsync(context, error);
-        public ValueTask OnReceiveAsync(IActorContext context, Envelope envelope) => inner.OnReceiveAsync(context, envelope);
     }
 
     [Fact]
@@ -288,17 +212,12 @@ public sealed class TenantActorLifetimeShould
     }
 
     [Fact]
-    public async Task Timer_And_Shutdown_Restore_Each_Activation_Context_And_Reject_Cross_Reference() {
-        var callbacks = new List<(TimerCallback Callback, object? State)>();
-        var clock = new Mock<TimeProvider>();
-        clock.Setup(value => value.CreateTimer(It.IsAny<TimerCallback>(), It.IsAny<object?>(), It.IsAny<TimeSpan>(), It.IsAny<TimeSpan>()))
-            .Returns<TimerCallback, object?, TimeSpan, TimeSpan>((callback, state, _, _) => {
-                callbacks.Add((callback, state));
-                return Mock.Of<ITimer>();
-            });
+    public async Task Reminder_Turn_And_Shutdown_Restore_Each_Activation_Context_And_Reject_Cross_Reference() {
+        var guard    = new PassThroughReminderGuard();
         var services = new ServiceCollection();
         services.AddSchemataActor();
         services.AddSingleton<IMessageContextPropagator, TenantMessageContextPropagator>();
+        services.AddSingleton<IActorReminderDeliveryGuard>(guard);
         await using var root = services.BuildServiceProvider();
         var scopes = new Mock<IMessageExecutionScopeFactory>();
         scopes.Setup(value => value.CreateAsync(It.IsAny<MessageContext?>(), It.IsAny<CancellationToken>()))
@@ -306,10 +225,10 @@ public sealed class TenantActorLifetimeShould
                 return ValueTask.FromResult(Scope(root, context));
             });
         await using var system = new TenantActorSystem<SchemataActor>(root, new ActorRegistry(), scopes.Object,
-            Options.Create(new SchemataActorOptions()), clock.Object);
-        var a = new TenantIdentity(Guid.NewGuid());
-        var b = new TenantIdentity(Guid.NewGuid());
-        var first = new Probe();
+            Options.Create(new SchemataActorOptions()));
+        var a      = new TenantIdentity(Guid.NewGuid());
+        var b      = new TenantIdentity(Guid.NewGuid());
+        var first  = new Probe();
         var second = new Probe();
         var reference = await system.SpawnAsync(a, Invocation(root, a), new("probe", "same"), new(typeof(ProbeActor), [first]));
         Assert.Equal(a.Uid, await reference.AskAsync<Read, Guid?>(root, new(), Context(a)));
@@ -319,8 +238,15 @@ public sealed class TenantActorLifetimeShould
         var foreign = Context(b);
         await Assert.ThrowsAsync<InvalidOperationException>(() => reference.AskAsync<Read, Guid?>(root, new(), foreign).AsTask());
         await Assert.ThrowsAsync<InvalidOperationException>(() => reference.TellAsync(root, new Read(), foreign).AsTask());
+        await Assert.ThrowsAsync<InvalidOperationException>(() => reference.TellReminderAsync(
+            root, new NamedTick(), foreign, new(new(reference.Id, "tick"), "jobs/a", Guid.NewGuid())).AsTask());
         Assert.Equal(a.Uid, await reference.AskAsync<Read, Guid?>(root, new(), Context(a)));
-        foreach (var (callback, state) in callbacks) callback(state);
+
+        Assert.True(await reference.TellReminderAsync(
+            Invocation(root, a), new NamedTick(), Context(a), new(new(reference.Id, "tick"), "jobs/a", Guid.NewGuid())));
+        Assert.True(await other.TellReminderAsync(
+            Invocation(root, b), new NamedTick(), Context(b), new(new(other.Id, "tick"), "jobs/b", Guid.NewGuid())));
+
         Assert.Equal(a.Uid, await first.Tick.Task.WaitAsync(TimeSpan.FromSeconds(30)));
         Assert.Equal(b.Uid, await second.Tick.Task.WaitAsync(TimeSpan.FromSeconds(30)));
         await system.ShutdownAsync(default);
@@ -528,22 +454,29 @@ public sealed class TenantActorLifetimeShould
         }
     }
 
-    private sealed class PlainProbeActor : IActor
+    public sealed record NamedTick : IMessage;
+
+    private sealed class PassThroughReminderGuard : IActorReminderDeliveryGuard
     {
-        public ValueTask OnStartedAsync(IActorContext context) => ValueTask.CompletedTask;
-        public ValueTask OnStoppedAsync(IActorContext context) => ValueTask.CompletedTask;
-        public ValueTask<bool> OnFailedAsync(IActorContext context, Exception error) => ValueTask.FromResult(false);
-        public ValueTask OnReceiveAsync(IActorContext context, Envelope envelope) => context.ReplyAsync(Guid.Empty);
+        public ValueTask<ActorReminderAdmission> TryAdmitAsync(ActorReminderFire fire, Func<bool> tryEnqueue, CancellationToken ct = default) =>
+            ValueTask.FromResult(tryEnqueue() ? ActorReminderAdmission.Enqueued : ActorReminderAdmission.RetryWait);
+
+        public ValueTask<bool> ShouldDeliverTurnAsync(ActorReminderFire fire, CancellationToken ct = default) =>
+            ValueTask.FromResult(true);
     }
 
     public sealed class ProbeActor(Probe probe) : IActor
     {
-        public ValueTask OnStartedAsync(IActorContext context) {
-            context.RegisterTimer("tick", turn => { probe.Tick.TrySetResult(turn.Services.GetRequiredService<TenantIdentity>().Uid); return ValueTask.CompletedTask; }, TimeSpan.Zero);
-            return ValueTask.CompletedTask;
-        }
+        public ValueTask OnStartedAsync(IActorContext context) => ValueTask.CompletedTask;
         public ValueTask OnStoppedAsync(IActorContext context) { probe.Stopped.TrySetResult(context.Services.GetRequiredService<TenantIdentity>().Uid); return ValueTask.CompletedTask; }
         public ValueTask<bool> OnFailedAsync(IActorContext context, Exception error) => ValueTask.FromResult(false);
-        public ValueTask OnReceiveAsync(IActorContext context, Envelope envelope) => context.ReplyAsync(context.Services.GetRequiredService<TenantIdentity>().Uid);
+        public ValueTask OnReceiveAsync(IActorContext context, Envelope envelope) {
+            if (envelope.Payload is NamedTick) {
+                probe.Tick.TrySetResult(context.Services.GetRequiredService<TenantIdentity>().Uid);
+                return ValueTask.CompletedTask;
+            }
+
+            return context.ReplyAsync(context.Services.GetRequiredService<TenantIdentity>().Uid);
+        }
     }
 }

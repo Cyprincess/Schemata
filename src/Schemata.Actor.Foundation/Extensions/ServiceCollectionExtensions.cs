@@ -17,6 +17,8 @@ namespace Microsoft.Extensions.DependencyInjection;
 /// </summary>
 public static class ServiceCollectionExtensions
 {
+    private static readonly Type DefaultSystemKey = typeof(ScopedActorSystem<>);
+
     /// <summary>
     ///     Registers the actor runtime closed on the default persisted actor-state entity
     ///     <see cref="SchemataActor" />.
@@ -42,11 +44,20 @@ public static class ServiceCollectionExtensions
         services.AddOptions<SchemataActorOptions>();
 
         services.TryAddSingleton<IActorSystemFactory, InProcessActorSystemFactory<TActor>>();
-        services.TryAddSingleton<IActorSystem>(sp => sp.GetRequiredService<IActorSystemFactory>().Create(sp));
-        services.TryAddSingleton<IActorSystemLifetime>(sp =>
-            sp.GetRequiredService<IActorSystem>() is IActorSystemLifetime lifetime
-                ? lifetime
-                : throw new InvalidOperationException("The actor system does not expose its lifetime."));
+        services.TryAddKeyedSingleton<IActorSystem>(DefaultSystemKey, static (sp, _) => {
+            var system = sp.GetRequiredService<IActorSystemFactory>().Create(sp);
+            return system is IActorSystemLifetime
+                ? system
+                : throw new InvalidOperationException("The actor system does not expose its lifetime.");
+        });
+        services.TryAddScoped<IActorSystem>(static sp => {
+            var system = sp.GetService<IActorSystemLifetime>() switch {
+                null => sp.GetRequiredKeyedService<IActorSystem>(DefaultSystemKey),
+                IActorSystem actorSystem => actorSystem,
+                _ => throw new InvalidOperationException("An explicit IActorSystemLifetime that does not implement IActorSystem requires a separate IActorSystem registration."),
+            };
+            return new ScopedActorSystem<TActor>(system, sp);
+        });
         services.AddHostedService<ActorHostedService>();
 
         services.TryAddSingleton<IActorRegistry>(sp => {

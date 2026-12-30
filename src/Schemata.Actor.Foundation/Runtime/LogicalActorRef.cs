@@ -21,6 +21,17 @@ internal sealed class LogicalActorRef<TActor>(InProcessActorSystem<TActor> syste
         await activation.TellAsync(services, message, context ?? captured, ct);
     }
 
+    public async ValueTask<bool> TellReminderAsync(
+        IServiceProvider  services,
+        IMessage          message,
+        MessageContext    messageContext,
+        ActorReminderFire fire,
+        CancellationToken ct = default
+    ) {
+        var activation = await system.ResolveForSendAsync(services, Id, props, ct, messageContext);
+        return await activation.TellReminderAsync(services, message, messageContext, fire, ct);
+    }
+
     public async ValueTask<TResponse> AskAsync<TRequest, TResponse>(IServiceProvider services, TRequest request, MessageContext? context = null,
         TimeSpan? timeout = null, CancellationToken ct = default) where TRequest : IRequest<TResponse> {
         system.RejectSelfAsk(services, Id);

@@ -28,6 +28,23 @@ public interface IActorRef
         where T : IMessage;
 
     /// <summary>
+    ///     Delivers a scheduled reminder firing to the actor's bounded mailbox, rechecking the
+    ///     firing's persisted generation before enqueuing. Returns <see langword="true" /> if the
+    ///     reminder entered the mailbox and <see langword="false" /> if it was dropped as stale.
+    /// </summary>
+    /// <param name="services">The caller's current invocation provider.</param>
+    /// <param name="message">The decoded reminder payload.</param>
+    /// <param name="messageContext">The execution context to restore in the target turn's scope.</param>
+    /// <param name="fire">Value metadata identifying the scheduled reminder slot and generation.</param>
+    /// <param name="ct">A cancellation token covering mailbox admission.</param>
+    ValueTask<bool> TellReminderAsync(
+        IServiceProvider  services,
+        IMessage          message,
+        MessageContext    messageContext,
+        ActorReminderFire fire,
+        CancellationToken ct = default);
+
+    /// <summary>
     ///     Enqueues <paramref name="request" /> and awaits the single <typeparamref name="TResponse" />
     ///     produced by the actor's reply for this correlation.
     /// </summary>

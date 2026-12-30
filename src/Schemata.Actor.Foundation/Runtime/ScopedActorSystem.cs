@@ -6,7 +6,8 @@ using Schemata.Actor.Skeleton.Entities;
 
 namespace Schemata.Actor.Foundation.Runtime;
 
-internal sealed class ScopedActorSystem<TActor>(IActorSystem system, IServiceProvider invocation) : IActorSystem, IActorTurnLookup
+internal sealed class ScopedActorSystem<TActor>(IActorSystem system, IServiceProvider invocation)
+    : IActorSystem, IActorTurnLookup
     where TActor : SchemataActor, new()
 {
     public Task<IActorRef> SpawnAsync(ActorId id, Props props) => system.SpawnAsync(id, props);

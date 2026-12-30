@@ -116,7 +116,8 @@
   </Folder>
   <Folder Name="/tests/">
     <Project Path="tests/Schemata.Abstractions.Tests/Schemata.Abstractions.Tests.csproj" />
-    <Project Path="tests/Schemata.Actor.Event.Tests/Schemata.Actor.Event.Tests.csproj" />
+    <Project Path="tests/Schemata.Actor.Event.Integration.Tests/Schemata.Actor.Event.Integration.Tests.csproj" />
+    <Project Path="tests/Schemata.Actor.Foundation.Integration.Tests/Schemata.Actor.Foundation.Integration.Tests.csproj" />
     <Project Path="tests/Schemata.Actor.Foundation.Tests/Schemata.Actor.Foundation.Tests.csproj" />
     <Project Path="tests/Schemata.Actor.Scheduling.Tests/Schemata.Actor.Scheduling.Tests.csproj" />
     <Project Path="tests/Schemata.Advice.Generator.Integration.Tests/Schemata.Advice.Generator.Integration.Tests.csproj" />

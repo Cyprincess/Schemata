@@ -1,4 +1,4 @@
-#:project ../tests/Schemata.Actor.Foundation.Tests/Schemata.Actor.Foundation.Tests.csproj
+#:project ../tests/Schemata.Actor.Foundation.Integration.Tests/Schemata.Actor.Foundation.Integration.Tests.csproj
 
 using System;
 using System.Collections.Generic;
@@ -10,7 +10,7 @@ using System.Threading;
 using System.Threading.Tasks;
 using Microsoft.Extensions.DependencyInjection;
 using Schemata.Actor.Foundation.Runtime;
-using Schemata.Actor.Foundation.Tests.Fixtures;
+using Schemata.Actor.Foundation.Integration.Tests.Fixtures;
 using Schemata.Abstractions.Advisors;
 using Schemata.Dispatch;
 

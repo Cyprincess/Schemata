@@ -12,6 +12,7 @@ using Schemata.Actor.Skeleton;
 using Schemata.Actor.Skeleton.Entities;
 using Schemata.Dispatch;
 using Schemata.Dispatch.Runtime;
+using Schemata.Tenancy.Foundation;
 using Schemata.Tenancy.Skeleton;
 using Schemata.Tenancy.Skeleton.Tenancy;
 
@@ -95,13 +96,10 @@ public sealed class TenantActorSystem<TActor>(
         return await runner.RunAsync(context, (provider, _) => ValueTask.FromResult(MessageContexts.Capture(provider)));
     }
 
-    public Task StopAsync(TenantIdentity identity, IServiceProvider invocation, ActorId id) => WithRuntimeAsync(identity, async runtime => {
-        var context = await CaptureAsync(identity);
-        await _runner.RunAsync(context, async (_, token) => {
-            await runtime.StopAsync(id);
-            return true;
-        });
-    });
+    public Task StopAsync(TenantIdentity identity, IServiceProvider invocation, ActorId id) {
+        Validate(identity, invocation);
+        return WithRuntimeAsync(identity, runtime => runtime.StopAsync(id, invocation));
+    }
 
     public Task BeginShutdown() {
         lock (_gate) {
@@ -181,10 +179,25 @@ public sealed class TenantActorSystem<TActor>(
             Validate(context);
             return new ValueTask(system.WithRuntimeAsync(identity, async runtime => {
                 var inner = runtime.CreateReference(id, props, captured);
-                await runner.RunAsync(context, async (provider, token) => {
+                await runner.RunAsync(context, async (_, token) => {
                     await inner.TellAsync(services, message, context, token);
                     return true;
                 }, ct);
+            }));
+        }
+
+        public ValueTask<bool> TellReminderAsync(
+            IServiceProvider  services,
+            IMessage          message,
+            MessageContext    messageContext,
+            ActorReminderFire fire,
+            CancellationToken ct = default
+        ) {
+            Validate(messageContext);
+            return new ValueTask<bool>(system.WithRuntimeAsync(identity, runtime => {
+                var inner = runtime.CreateReference(id, props, captured);
+                return runner.RunAsync(messageContext, async (_, token) =>
+                    await inner.TellReminderAsync(services, message, messageContext, fire, token), ct).AsTask();
             }));
         }
 
@@ -193,9 +206,8 @@ public sealed class TenantActorSystem<TActor>(
             Validate(context);
             return new ValueTask<TResponse>(system.WithRuntimeAsync(identity, runtime => {
                 var inner = runtime.CreateReference(id, props, captured);
-                return runner.RunAsync(context, async (provider, token) => {
-                    return await inner.AskAsync<TRequest, TResponse>(services, request, context, timeout, token);
-                }, ct).AsTask();
+                return runner.RunAsync(context, async (_, token) =>
+                    await inner.AskAsync<TRequest, TResponse>(services, request, context, timeout, token), ct).AsTask();
             }));
         }
     }

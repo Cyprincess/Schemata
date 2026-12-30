@@ -198,7 +198,7 @@ public sealed class InProcessActorSystem<TActor> : IActorSystem, IActorSystemLif
         lock (_admission) {
             ThrowIfStopping();
             Lazy<ActorInstance<TActor>>? cell = null;
-            cell = new(() => CreateInstance(id, props, cell!, context));
+            cell = new(() => CreateInstance(id, props, cell ?? throw new InvalidOperationException("Actor cell was not initialized."), context));
             lazy = _instances.GetOrAdd(id, cell);
         }
         return Resolve(id, lazy);

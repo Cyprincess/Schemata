@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.Collections.Generic;
 using System.Linq;
 using System.Text.Json;
@@ -40,7 +40,7 @@ public sealed class ActorReminders<TJob, TExecution>(
     #region IActorReminders Members
 
     public async Task<ActorReminder> ScheduleAsync(
-        ActorId target, IMessage payload, TimeSpan delay, string reminderName, CancellationToken ct = default
+        ActorId target, IMessage payload, TimeSpan delay, string reminderName, TimeSpan? period = null, CancellationToken ct = default
     ) {
         ArgumentException.ThrowIfNullOrWhiteSpace(reminderName);
         var payloadType = payload.GetType();
