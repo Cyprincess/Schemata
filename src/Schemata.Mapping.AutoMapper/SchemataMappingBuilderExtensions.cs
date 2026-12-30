@@ -29,6 +29,15 @@ public static class SchemataMappingBuilderExtensions
 
             return new MapperConfiguration(mapper => { AutoMapperConfigurator.Configure(mapper, options.Value); }, logging);
         });
+        builder.Services.TryAddKeyedSingleton(typeof(SimpleMapper), (sp, _) => {
+            var options = sp.GetRequiredService<IOptions<SchemataMappingOptions>>();
+            var logging = sp.GetRequiredService<ILoggerFactory>();
+
+            return new MapperConfiguration(mapper => { AutoMapperConfigurator.Configure(mapper, options.Value, ignoreNulls: false); }, logging);
+        });
+        builder.Services.TryAddScoped<ISimpleMapper>(sp => new SimpleMapper(
+            sp.GetRequiredService<MapperConfiguration>(),
+            sp.GetRequiredKeyedService<MapperConfiguration>(typeof(SimpleMapper))));
 
         builder.Schemata.AddFeature<SchemataMappingFeature<SimpleMapper>>();
 

@@ -155,7 +155,7 @@
     <Project Path="tests/Schemata.Insight.Tests/Schemata.Insight.Tests.csproj" />
     <Project Path="tests/Schemata.Mapping.AutoMapper.Integration.Tests/Schemata.Mapping.AutoMapper.Integration.Tests.csproj" />
     <Project Path="tests/Schemata.Mapping.Mapster.Integration.Tests/Schemata.Mapping.Mapster.Integration.Tests.csproj" />
-    <Project Path="tests/Schemata.Mapping.Tests/Schemata.Mapping.Tests.csproj" />
+    <Project Path="tests/Schemata.Mapping.Skeleton.Tests/Schemata.Mapping.Skeleton.Tests.csproj" />
     <Project Path="tests/Schemata.Dispatch.Tests/Schemata.Dispatch.Tests.csproj" />
     <Project Path="tests/Schemata.Dispatch.RabbitMq.Tests/Schemata.Dispatch.RabbitMq.Tests.csproj" />
     <Project Path="tests/Schemata.Dispatch.RabbitMq.Integration.Tests/Schemata.Dispatch.RabbitMq.Integration.Tests.csproj" />

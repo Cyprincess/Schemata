@@ -11,12 +11,23 @@ namespace Schemata.Mapping.AutoMapper;
 public sealed class SimpleMapper : ISimpleMapper
 {
     private readonly IMapper _mapper;
+    private readonly IMapper _masked;
 
     /// <summary>
     ///     Initializes a new instance wrapping the given AutoMapper configuration.
     /// </summary>
     /// <param name="config">The AutoMapper configuration.</param>
-    public SimpleMapper(MapperConfiguration config) { _mapper = new Mapper(config); }
+    public SimpleMapper(MapperConfiguration config) : this(config, config) { }
+
+    /// <summary>
+    ///     Initializes a new instance with separate configurations for standard and masked projection.
+    /// </summary>
+    /// <param name="config">The AutoMapper configuration.</param>
+    /// <param name="masked">The AutoMapper configuration preserving explicit null values for field-masked projection.</param>
+    public SimpleMapper(MapperConfiguration config, MapperConfiguration masked) {
+        _mapper = new Mapper(config);
+        _masked = ReferenceEquals(config, masked) ? _mapper : new Mapper(masked);
+    }
 
     #region ISimpleMapper Members
 
@@ -34,7 +45,7 @@ public sealed class SimpleMapper : ISimpleMapper
             destination,
             fields,
             (s, d) => _mapper.Map(s, d),
-            s => _mapper.Map<TSource, TDestination>(s));
+            s => _masked.Map<TSource, TDestination>(s));
     }
 
     #endregion

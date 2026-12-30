@@ -1,7 +1,8 @@
+using System.Threading.Tasks;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.Extensions.DependencyInjection;
-using Schemata.Mapping.AutoMapper.Integration.Tests.Fixtures;
 using Schemata.Mapping.Skeleton;
+using Schemata.Mapping.TestSupport;
 using Xunit;
 
 namespace Schemata.Mapping.AutoMapper.Integration.Tests;
@@ -9,21 +10,21 @@ namespace Schemata.Mapping.AutoMapper.Integration.Tests;
 [Trait("Category", "Integration")]
 public class AutoMapperMergeShould
 {
-    private static ISimpleMapper CreateMapper() {
+    private static WebApplication CreateHost() {
         var builder = WebApplication.CreateBuilder();
         builder.UseSchemata(schema => {
             schema.UseAutoMapper()
                   .Map<Source, Destination>(map => { map.For(d => d.Sex).From(s => s.Sex.ToString()); });
         });
 
-        var app   = builder.Build();
-        var scope = app.Services.CreateScope();
-        return scope.ServiceProvider.GetRequiredService<ISimpleMapper>();
+        return builder.Build();
     }
 
     [Fact]
-    public void Merge_NullSourceMember_PreservesDestinationValue() {
-        var mapper = CreateMapper();
+    public async Task Merge_NullSourceMember_PreservesDestinationValue() {
+        await using var host = CreateHost();
+        using var scope = host.Services.CreateScope();
+        var mapper = scope.ServiceProvider.GetRequiredService<ISimpleMapper>();
 
         var source      = new Source { Age      = 31, Nickname = null };
         var destination = new Destination { Age = 1, Nickname  = "Kept" };
@@ -35,8 +36,10 @@ public class AutoMapperMergeShould
     }
 
     [Fact]
-    public void Merge_BlankSourceMember_PreservesDestinationValue() {
-        var mapper = CreateMapper();
+    public async Task Merge_BlankSourceMember_PreservesDestinationValue() {
+        await using var host = CreateHost();
+        using var scope = host.Services.CreateScope();
+        var mapper = scope.ServiceProvider.GetRequiredService<ISimpleMapper>();
 
         var source      = new Source { Age      = 31, Nickname = "   " };
         var destination = new Destination { Age = 1, Nickname  = "Kept" };
@@ -47,8 +50,10 @@ public class AutoMapperMergeShould
     }
 
     [Fact]
-    public void Merge_PopulatedSourceMember_Overwrites() {
-        var mapper = CreateMapper();
+    public async Task Merge_PopulatedSourceMember_Overwrites() {
+        await using var host = CreateHost();
+        using var scope = host.Services.CreateScope();
+        var mapper = scope.ServiceProvider.GetRequiredService<ISimpleMapper>();
 
         var source      = new Source { Nickname      = "New" };
         var destination = new Destination { Nickname = "Old" };
@@ -59,8 +64,10 @@ public class AutoMapperMergeShould
     }
 
     [Fact]
-    public void Merge_FieldList_StillClearsMaskedFields() {
-        var mapper = CreateMapper();
+    public async Task Merge_FieldList_StillClearsMaskedFields() {
+        await using var host = CreateHost();
+        using var scope = host.Services.CreateScope();
+        var mapper = scope.ServiceProvider.GetRequiredService<ISimpleMapper>();
 
         var source      = new Source { Nickname      = null };
         var destination = new Destination { Nickname = "Old" };
@@ -71,14 +78,17 @@ public class AutoMapperMergeShould
     }
 
     [Fact]
-    public void Map_NewInstance_CopiesNulls() {
-        var mapper = CreateMapper();
+    public async Task Map_NewInstance_Preserves_Initialized_Value_For_A_Null_Member() {
+        await using var host = CreateHost();
+        using var scope = host.Services.CreateScope();
+        var mapper = scope.ServiceProvider.GetRequiredService<ISimpleMapper>();
 
-        var source = new Source { Nickname = null };
+        var source = new Source { Age = 31, Nickname = null };
 
         var result = mapper.Map<Source, Destination>(source);
 
         Assert.NotNull(result);
-        Assert.Null(result.Nickname);
+        Assert.Equal("unset", result.Nickname);
+        Assert.Equal(31, result.Age);
     }
 }

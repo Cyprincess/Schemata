@@ -35,6 +35,14 @@ public static class SchemataMappingBuilderExtensions
 
             return config;
         });
+        builder.Services.TryAddKeyedSingleton<TypeAdapterConfig>(typeof(SimpleMapper), (sp, _) => {
+            var masked = sp.GetRequiredService<TypeAdapterConfig>().Clone();
+            masked.Default.IgnoreNullValues(false);
+            return masked;
+        });
+        builder.Services.TryAddScoped<ISimpleMapper>(sp => new SimpleMapper(
+            sp.GetRequiredService<TypeAdapterConfig>(),
+            sp.GetRequiredKeyedService<TypeAdapterConfig>(typeof(SimpleMapper))));
 
         builder.Schemata.AddFeature<SchemataMappingFeature<SimpleMapper>>();
 

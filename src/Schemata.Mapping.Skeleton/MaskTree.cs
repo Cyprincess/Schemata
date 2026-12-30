@@ -143,6 +143,7 @@ public sealed class MaskTree
             nextType = elementType;
         }
 
+        nextType = Nullable.GetUnderlyingType(nextType) ?? nextType;
         if (IsLeafType(nextType)) {
             throw new ArgumentException($"The field-mask path `{originalPath}` traverses a leaf field.", nameof(originalPath));
         }
@@ -159,7 +160,8 @@ public sealed class MaskTree
     }
 
     private static Type GetTraversalType(Type type) {
-        return TryGetEnumerableElement(type, out var elementType) ? elementType : type;
+        var traversal = TryGetEnumerableElement(type, out var elementType) ? elementType : type;
+        return Nullable.GetUnderlyingType(traversal) ?? traversal;
     }
 
     private static bool IsLeafType(Type type) {
@@ -180,8 +182,8 @@ public sealed class MaskTree
             return false;
         }
 
-        if (type.IsArray) {
-            elementType = type.GetElementType()!;
+        if (type.IsArray && type.GetElementType() is { } arrayElement) {
+            elementType = arrayElement;
             return true;
         }
 

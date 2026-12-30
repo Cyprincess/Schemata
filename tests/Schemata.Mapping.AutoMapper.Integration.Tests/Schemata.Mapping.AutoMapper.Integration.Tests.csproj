@@ -1,6 +1,7 @@
 <Project Sdk="Microsoft.NET.Sdk">
 
   <ItemGroup>
+    <Compile Include="..\Shared\MappingModels.cs" Link="Fixtures\MappingModels.cs" />
     <ProjectReference Include="..\..\src\Schemata.Mapping.AutoMapper\Schemata.Mapping.AutoMapper.csproj" />
   </ItemGroup>
 

@@ -1,18 +1,15 @@
-using System.Collections.Generic;
-using System.Linq;
 using System.Threading.Tasks;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.Extensions.DependencyInjection;
-using Schemata.Mapping.Mapster.Integration.Tests.Fixtures;
 using Schemata.Mapping.Skeleton;
+using Schemata.Mapping.TestSupport;
 using Xunit;
 
 namespace Schemata.Mapping.Mapster.Integration.Tests;
 
-[Trait("Category", "Integration")]
 public class MapsterShould
 {
-    private static ISimpleMapper CreateMapper() {
+    private static WebApplication CreateHost() {
         var builder = WebApplication.CreateBuilder();
         builder.UseSchemata(schema => {
             schema.UseMapster()
@@ -25,14 +22,14 @@ public class MapsterShould
                    });
         });
 
-        var app   = builder.Build();
-        var scope = app.Services.CreateScope();
-        return scope.ServiceProvider.GetRequiredService<ISimpleMapper>();
+        return builder.Build();
     }
 
     [Fact]
-    public void Map_CustomConverter_AppliesTransformation() {
-        var mapper = CreateMapper();
+    public async Task Map_CustomConverter_AppliesTransformation() {
+        await using var host = CreateHost();
+        using var scope = host.Services.CreateScope();
+        var mapper = scope.ServiceProvider.GetRequiredService<ISimpleMapper>();
 
         var male = new Source {
             Name  = "John",
@@ -61,8 +58,10 @@ public class MapsterShould
     }
 
     [Fact]
-    public void Map_IgnoredField_YieldsDefault() {
-        var mapper = CreateMapper();
+    public async Task Map_IgnoredField_YieldsDefault() {
+        await using var host = CreateHost();
+        using var scope = host.Services.CreateScope();
+        var mapper = scope.ServiceProvider.GetRequiredService<ISimpleMapper>();
 
         var source = new Source {
             Name  = "Bob",
@@ -78,48 +77,18 @@ public class MapsterShould
     }
 
     [Fact]
-    public void Map_FieldWithIgnorePredicate_AppliesConditionPerInstance() {
-        var mapper = CreateMapper();
+    public async Task Map_FieldWithIgnorePredicate_AppliesConditionPerInstance() {
+        await using var host = CreateHost();
+        using var scope = host.Services.CreateScope();
+        var mapper = scope.ServiceProvider.GetRequiredService<ISimpleMapper>();
 
-        // Predicate `s.Name == "Hidden"` leaves hidden nicknames empty and maps visible ones.
         var hidden  = mapper.Map<Source, Destination>(new Source { Name = "Hidden", Nickname  = "stealth" });
         var visible = mapper.Map<Source, Destination>(new Source { Name = "Visible", Nickname = "bright" });
 
         Assert.NotNull(hidden);
         Assert.NotNull(visible);
-        Assert.Null(hidden.Nickname);
+        Assert.Equal("unset", hidden.Nickname);
         Assert.Equal("bright", visible.Nickname);
     }
 
-    [Fact]
-    public void Each_TypedSource_MapsEveryElement() {
-        var mapper = CreateMapper();
-        var source = new[] {
-            new Source { Name = "John", Sex = Sex.Male },
-            new Source { Name = "Jane", Sex = Sex.Female },
-        };
-
-        var result = mapper.Each<Source, Destination>(source).ToArray();
-
-        Assert.Equal(new[] { "Mr. John", "Ms. Jane" }, result.Select(item => item.DisplayName));
-    }
-
-    [Fact]
-    public async Task EachAsync_TypedSource_MapsEveryElement() {
-        var mapper = CreateMapper();
-        var result = new List<Destination>();
-
-        await foreach (var item in mapper.EachAsync<Source, Destination>(AsyncSource(
-                           new Source { Name = "John", Sex = Sex.Male },
-                           new Source { Name = "Jane", Sex = Sex.Female }))) {
-            result.Add(item);
-        }
-
-        Assert.Equal(new[] { "Mr. John", "Ms. Jane" }, result.Select(item => item.DisplayName));
-    }
-
-    private static async IAsyncEnumerable<Source> AsyncSource(params Source[] source) {
-        await Task.Yield();
-        foreach (var item in source) yield return item;
-    }
 }

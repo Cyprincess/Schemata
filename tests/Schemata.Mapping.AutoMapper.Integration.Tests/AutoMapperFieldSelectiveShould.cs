@@ -1,9 +1,10 @@
 using System;
 using System.Collections.Generic;
+using System.Threading.Tasks;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.Extensions.DependencyInjection;
-using Schemata.Mapping.AutoMapper.Integration.Tests.Fixtures;
 using Schemata.Mapping.Skeleton;
+using Schemata.Mapping.TestSupport;
 using Xunit;
 
 namespace Schemata.Mapping.AutoMapper.Integration.Tests;
@@ -11,7 +12,7 @@ namespace Schemata.Mapping.AutoMapper.Integration.Tests;
 [Trait("Category", "Integration")]
 public class AutoMapperFieldSelectiveShould
 {
-    private static ISimpleMapper CreateMapper() {
+    private static WebApplication CreateHost() {
         var builder = WebApplication.CreateBuilder();
         builder.UseSchemata(schema => {
             schema.UseAutoMapper()
@@ -28,6 +29,7 @@ public class AutoMapperFieldSelectiveShould
                        map.For(d => d.Bio).From(s => s.Bio);
                        map.For(d => d.Locale).From(s => s.Locale);
                    })
+                  .Map<Coordinates, Coordinates>(map => map.For(d => d.Point).From(s => s.Point))
                   .Map<Source, Destination>(map => {
                        map.For(d => d.DisplayName)
                           .From(s => (s.Sex == Sex.Male ? "Mr." : "Ms.") + " " + s.Name);
@@ -36,14 +38,14 @@ public class AutoMapperFieldSelectiveShould
                    });
         });
 
-        var app   = builder.Build();
-        var scope = app.Services.CreateScope();
-        return scope.ServiceProvider.GetRequiredService<ISimpleMapper>();
+        return builder.Build();
     }
 
     [Fact]
-    public void Map_WithEmptyFieldList_LeavesEveryDestinationValueUnchanged() {
-        var mapper = CreateMapper();
+    public async Task Map_WithEmptyFieldList_LeavesEveryDestinationValueUnchanged() {
+        await using var host = CreateHost();
+        using var scope = host.Services.CreateScope();
+        var mapper = scope.ServiceProvider.GetRequiredService<ISimpleMapper>();
         var source = new Source {
             Name = "Alice", Age = 30, Grade = 10, Sex = Sex.Female,
             Profile = new() { DisplayName = "New", Bio = "New Bio", Locale = "fr" },
@@ -65,9 +67,38 @@ public class AutoMapperFieldSelectiveShould
         Assert.Equal("en", profile.Locale);
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Map_Updates_Selected_Nullable_Struct_Leaf_Without_Replacing_Its_Sibling(bool existing) {
+        await using var host = CreateHost();
+        using var scope = host.Services.CreateScope();
+        var mapper = scope.ServiceProvider.GetRequiredService<ISimpleMapper>();
+        var source = new Coordinates { Point = new Point { X = 7, Y = 8 } };
+        var destination = new Coordinates { Point = existing ? new Point { X = 1, Y = 2 } : null };
+
+        mapper.Map(source, destination, ["Point.X"]);
+
+        Assert.Equal(7, destination.Point?.X);
+        Assert.Equal(existing ? 2 : 0, destination.Point?.Y);
+    }
+
+    public sealed class Coordinates
+    {
+        public Point? Point { get; set; }
+    }
+
+    public struct Point
+    {
+        public int X { get; set; }
+        public int Y { get; set; }
+    }
+
     [Fact]
-    public void Map_WithFieldList_CopiesOnlyNamedFields() {
-        var mapper = CreateMapper();
+    public async Task Map_WithFieldList_CopiesOnlyNamedFields() {
+        await using var host = CreateHost();
+        using var scope = host.Services.CreateScope();
+        var mapper = scope.ServiceProvider.GetRequiredService<ISimpleMapper>();
 
         var source = new Source {
             Name  = "Alice",
@@ -92,8 +123,10 @@ public class AutoMapperFieldSelectiveShould
     }
 
     [Fact]
-    public void Map_WithFieldList_LeavesUnlistedFieldsUnchanged() {
-        var mapper = CreateMapper();
+    public async Task Map_WithFieldList_LeavesUnlistedFieldsUnchanged() {
+        await using var host = CreateHost();
+        using var scope = host.Services.CreateScope();
+        var mapper = scope.ServiceProvider.GetRequiredService<ISimpleMapper>();
 
         var source = new Source {
             Name  = "Bob",
@@ -118,8 +151,10 @@ public class AutoMapperFieldSelectiveShould
     }
 
     [Fact]
-    public void Map_WithNestedFieldList_CopiesOnlyNestedLeaf() {
-        var mapper = CreateMapper();
+    public async Task Map_WithNestedFieldList_CopiesOnlyNestedLeaf() {
+        await using var host = CreateHost();
+        using var scope = host.Services.CreateScope();
+        var mapper = scope.ServiceProvider.GetRequiredService<ISimpleMapper>();
 
         var source = new Source {
             Age = 30, Profile = new() { DisplayName = "New Name", Bio = "New Bio", Locale = "fr" },
@@ -139,8 +174,10 @@ public class AutoMapperFieldSelectiveShould
     }
 
     [Fact]
-    public void Map_WithNestedFieldList_NullTarget_PopulatesOnlyMaskedLeaf() {
-        var mapper = CreateMapper();
+    public async Task Map_WithNestedFieldList_NullTarget_PopulatesOnlyMaskedLeaf() {
+        await using var host = CreateHost();
+        using var scope = host.Services.CreateScope();
+        var mapper = scope.ServiceProvider.GetRequiredService<ISimpleMapper>();
 
         var source = new Source {
             Age = 30, Profile = new() { DisplayName = "New Name", Bio = "New Bio", Locale = "fr" },
@@ -159,8 +196,10 @@ public class AutoMapperFieldSelectiveShould
     }
 
     [Fact]
-    public void Map_WithNestedFieldList_ClearsMaskedNullLeaf() {
-        var mapper = CreateMapper();
+    public async Task Map_WithNestedFieldList_ClearsMaskedNullLeaf() {
+        await using var host = CreateHost();
+        using var scope = host.Services.CreateScope();
+        var mapper = scope.ServiceProvider.GetRequiredService<ISimpleMapper>();
 
         var source = new Source { Profile = new() { DisplayName = null, Bio = "New Bio", Locale = "fr" } };
 
@@ -177,8 +216,10 @@ public class AutoMapperFieldSelectiveShould
     }
 
     [Fact]
-    public void Map_WithFieldList_Keeps_Unmasked_Mutable_Object_Intact() {
-        var mapper = CreateMapper();
+    public async Task Map_WithFieldList_Keeps_Unmasked_Mutable_Object_Intact() {
+        await using var host = CreateHost();
+        using var scope = host.Services.CreateScope();
+        var mapper = scope.ServiceProvider.GetRequiredService<ISimpleMapper>();
 
         var source = new Source {
             Age      = 30,
@@ -197,8 +238,10 @@ public class AutoMapperFieldSelectiveShould
     }
 
     [Fact]
-    public void Map_WithFieldList_Keeps_The_Unmasked_Collection_Instance() {
-        var mapper = CreateMapper();
+    public async Task Map_WithFieldList_Keeps_The_Unmasked_Collection_Instance() {
+        await using var host = CreateHost();
+        using var scope = host.Services.CreateScope();
+        var mapper = scope.ServiceProvider.GetRequiredService<ISimpleMapper>();
 
         var source = new Source { Age = 30, Tags = new List<string> { "a", "b" } };
 
@@ -213,8 +256,10 @@ public class AutoMapperFieldSelectiveShould
     }
 
     [Fact]
-    public void Map_Whole_Field_Selection_Replaces_The_Nested_Object() {
-        var mapper = CreateMapper();
+    public async Task Map_Whole_Field_Selection_Replaces_The_Nested_Object() {
+        await using var host = CreateHost();
+        using var scope = host.Services.CreateScope();
+        var mapper = scope.ServiceProvider.GetRequiredService<ISimpleMapper>();
 
         var source = new Source { Address = new() { City = "New", Zip = "111" } };
 
@@ -230,8 +275,10 @@ public class AutoMapperFieldSelectiveShould
     }
 
     [Fact]
-    public void Map_Descendant_Selection_Keeps_The_Address_Instance_And_Siblings() {
-        var mapper = CreateMapper();
+    public async Task Map_Descendant_Selection_Keeps_The_Address_Instance_And_Siblings() {
+        await using var host = CreateHost();
+        using var scope = host.Services.CreateScope();
+        var mapper = scope.ServiceProvider.GetRequiredService<ISimpleMapper>();
 
         var source = new Source { Address = new() { City = "New", Zip = "111" } };
 
@@ -247,8 +294,10 @@ public class AutoMapperFieldSelectiveShould
     }
 
     [Fact]
-    public void Map_Descendant_Selection_Keeps_The_Subtree_When_The_Projection_Is_Null() {
-        var mapper = CreateMapper();
+    public async Task Map_Descendant_Selection_Keeps_The_Subtree_When_The_Projection_Is_Null() {
+        await using var host = CreateHost();
+        using var scope = host.Services.CreateScope();
+        var mapper = scope.ServiceProvider.GetRequiredService<ISimpleMapper>();
 
         var source = new Source { Age = 30 };
 
@@ -263,8 +312,10 @@ public class AutoMapperFieldSelectiveShould
     }
 
     [Fact]
-    public void Map_Renamed_Field_Listed_By_Its_Target_Name() {
-        var mapper = CreateMapper();
+    public async Task Map_Renamed_Field_Listed_By_Its_Target_Name() {
+        await using var host = CreateHost();
+        using var scope = host.Services.CreateScope();
+        var mapper = scope.ServiceProvider.GetRequiredService<ISimpleMapper>();
 
         var source      = new Source { Name = "Alice", Age = 30 };
         var destination = new Destination { Age = 99, Title = "Original", Nickname = "Kept" };
@@ -277,8 +328,10 @@ public class AutoMapperFieldSelectiveShould
     }
 
     [Fact]
-    public void Map_Renamed_Field_Keeps_Its_Value_When_Unmasked() {
-        var mapper = CreateMapper();
+    public async Task Map_Renamed_Field_Keeps_Its_Value_When_Unmasked() {
+        await using var host = CreateHost();
+        using var scope = host.Services.CreateScope();
+        var mapper = scope.ServiceProvider.GetRequiredService<ISimpleMapper>();
 
         var source      = new Source { Name = "Alice", Age = 30 };
         var destination = new Destination { Title = "Original", Nickname = "Kept" };

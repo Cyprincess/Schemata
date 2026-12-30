@@ -25,8 +25,7 @@ public static class SimpleMapperHelper
     /// <param name="destination">The destination object.</param>
     /// <param name="mask">The CLR field names or dot paths to update; all other fields retain their values.</param>
     /// <param name="mapAction">
-    ///     The engine's map-to-target action, invoked directly for the null, no-mask, and whole-mask
-    ///     paths where mapping the destination is safe.
+    ///     The engine's map-to-target action for a selected mask with a null source or destination.
     /// </param>
     /// <param name="project">
     ///     The engine's map-to-fresh-instance action, invoked once to produce the projected values
@@ -39,13 +38,13 @@ public static class SimpleMapperHelper
         Action<TSource, TDestination> mapAction,
         Func<TSource, TDestination>   project
     ) {
-        if (source is null || destination is null) {
-            mapAction(source, destination);
+        var tree = MaskTree.FromClr(typeof(TDestination), mask, false);
+        if (tree.Children.Count == 0) {
             return;
         }
 
-        var tree = MaskTree.FromClr(typeof(TDestination), mask, false);
-        if (tree.Children.Count == 0) {
+        if (source is null || destination is null) {
+            mapAction(source, destination);
             return;
         }
 
@@ -116,18 +115,13 @@ public static class SimpleMapperHelper
             if (stagedValue is null) continue;
 
             var current = node.Property.GetValue(target);
-            if (current is null) {
-                // A freshly created subtree carries only the selected members, so the projection's
-                // unselected members cannot leak onto the target.
-                var created = Activator.CreateInstance(node.Property.PropertyType)!;
-                ApplyMasked(stagedValue, created, node.Children);
-                node.Property.SetValue(target, created);
-                continue;
-            }
+            var subtree = current ?? Activator.CreateInstance(node.TraversalType)
+                ?? throw new InvalidOperationException($"Cannot construct the selected subtree '{node.TraversalType}'.");
+            ApplyMasked(stagedValue, subtree, node.Children);
 
-            // A descendant selection moves only the selected members; the target keeps its own
-            // instance and every unmasked member.
-            ApplyMasked(stagedValue, current, node.Children);
+            if (current is null || node.TraversalType.IsValueType) {
+                node.Property.SetValue(target, subtree);
+            }
         }
     }
 

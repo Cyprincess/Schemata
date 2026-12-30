@@ -1,7 +1,9 @@
+using System.Threading.Tasks;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.Extensions.DependencyInjection;
 using Schemata.Mapping.Mapster.Integration.Tests.Fixtures;
 using Schemata.Mapping.Skeleton;
+using Schemata.Mapping.TestSupport;
 using Xunit;
 
 namespace Schemata.Mapping.Mapster.Integration.Tests;
@@ -9,7 +11,7 @@ namespace Schemata.Mapping.Mapster.Integration.Tests;
 [Trait("Category", "Integration")]
 public class MapsterRecordTargetShould
 {
-    private static ISimpleMapper CreateMapper() {
+    private static WebApplication CreateHost() {
         var builder = WebApplication.CreateBuilder();
         builder.UseSchemata(schema => {
             schema.UseMapster()
@@ -17,9 +19,7 @@ public class MapsterRecordTargetShould
                   .Map<SourceProfile, DestinationProfile>();
         });
 
-        var app   = builder.Build();
-        var scope = app.Services.CreateScope();
-        return scope.ServiceProvider.GetRequiredService<ISimpleMapper>();
+        return builder.Build();
     }
 
     private static RecordDestination Existing() {
@@ -27,8 +27,10 @@ public class MapsterRecordTargetShould
     }
 
     [Fact]
-    public void MaskedRecordUpdate_PopulatedDecimal_PersistsAndKeepsUnmasked() {
-        var mapper      = CreateMapper();
+    public async Task MaskedRecordUpdate_PopulatedDecimal_PersistsAndKeepsUnmasked() {
+        await using var host = CreateHost();
+        using var scope = host.Services.CreateScope();
+        var mapper = scope.ServiceProvider.GetRequiredService<ISimpleMapper>();
         var source      = new RecordSource("ignored", 0.2m, 9, false, ["new"], "changed");
         var destination = Existing();
 
@@ -43,8 +45,10 @@ public class MapsterRecordTargetShould
     }
 
     [Fact]
-    public void MaskedRecordUpdate_PopulatedString_Persists() {
-        var mapper      = CreateMapper();
+    public async Task MaskedRecordUpdate_PopulatedString_Persists() {
+        await using var host = CreateHost();
+        using var scope = host.Services.CreateScope();
+        var mapper = scope.ServiceProvider.GetRequiredService<ISimpleMapper>();
         var source      = new RecordSource("Updated", 0.2m, 9, false, ["new"], "changed");
         var destination = Existing();
 
@@ -56,8 +60,10 @@ public class MapsterRecordTargetShould
     }
 
     [Fact]
-    public void MaskedRecordUpdate_PopulatedCollection_Persists() {
-        var mapper      = CreateMapper();
+    public async Task MaskedRecordUpdate_PopulatedCollection_Persists() {
+        await using var host = CreateHost();
+        using var scope = host.Services.CreateScope();
+        var mapper = scope.ServiceProvider.GetRequiredService<ISimpleMapper>();
         var source      = new RecordSource("ignored", 0.2m, 9, false, ["a", "b"], "changed");
         var destination = Existing();
 
@@ -69,8 +75,10 @@ public class MapsterRecordTargetShould
     }
 
     [Fact]
-    public void MaskedRecordUpdate_ExplicitFalse_ClearsMaskedField() {
-        var mapper      = CreateMapper();
+    public async Task MaskedRecordUpdate_ExplicitFalse_ClearsMaskedField() {
+        await using var host = CreateHost();
+        using var scope = host.Services.CreateScope();
+        var mapper = scope.ServiceProvider.GetRequiredService<ISimpleMapper>();
         var source      = new RecordSource("ignored", 0.2m, 9, false, ["new"], "changed");
         var destination = Existing();
 
@@ -81,8 +89,10 @@ public class MapsterRecordTargetShould
     }
 
     [Fact]
-    public void MaskedRecordUpdate_ExplicitZero_ClearsMaskedField() {
-        var mapper      = CreateMapper();
+    public async Task MaskedRecordUpdate_ExplicitZero_ClearsMaskedField() {
+        await using var host = CreateHost();
+        using var scope = host.Services.CreateScope();
+        var mapper = scope.ServiceProvider.GetRequiredService<ISimpleMapper>();
         var source      = new RecordSource("ignored", 0.2m, 0, false, ["new"], "changed");
         var destination = Existing();
 
@@ -94,8 +104,10 @@ public class MapsterRecordTargetShould
     }
 
     [Fact]
-    public void MaskedRecordUpdate_ExplicitNull_ClearsMaskedField() {
-        var mapper      = CreateMapper();
+    public async Task MaskedRecordUpdate_ExplicitNull_ClearsMaskedField() {
+        await using var host = CreateHost();
+        using var scope = host.Services.CreateScope();
+        var mapper = scope.ServiceProvider.GetRequiredService<ISimpleMapper>();
         var source      = new RecordSource(null, 0.2m, 9, false, ["new"], "changed");
         var destination = Existing();
 
@@ -107,8 +119,10 @@ public class MapsterRecordTargetShould
     }
 
     [Fact]
-    public void MaskedClassUpdate_PopulatedString_WritesOnlyTheMaskedMember() {
-        var mapper      = CreateMapper();
+    public async Task MaskedClassUpdate_PopulatedString_WritesOnlyTheMaskedMember() {
+        await using var host = CreateHost();
+        using var scope = host.Services.CreateScope();
+        var mapper = scope.ServiceProvider.GetRequiredService<ISimpleMapper>();
         var source      = new SourceProfile { DisplayName = "Updated", Bio = "new", Locale = "fr" };
         var destination = new DestinationProfile { DisplayName = "Original", Bio = "old", Locale = "en" };
 
@@ -120,8 +134,10 @@ public class MapsterRecordTargetShould
     }
 
     [Fact]
-    public void MaskedRecordUpdate_Every_Member_Replaces_The_Record_State() {
-        var mapper      = CreateMapper();
+    public async Task MaskedRecordUpdate_Every_Member_Replaces_The_Record_State() {
+        await using var host = CreateHost();
+        using var scope = host.Services.CreateScope();
+        var mapper = scope.ServiceProvider.GetRequiredService<ISimpleMapper>();
         var source      = new RecordSource("Updated", 0.2m, 9, false, ["a", "b"], "changed");
         var destination = Existing();
 

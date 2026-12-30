@@ -4,7 +4,7 @@ using System.Linq;
 using Schemata.Mapping.Skeleton;
 using Xunit;
 
-namespace Schemata.Mapping.Tests;
+namespace Schemata.Mapping.Skeleton.Tests;
 
 public class MaskTreeShould
 {
