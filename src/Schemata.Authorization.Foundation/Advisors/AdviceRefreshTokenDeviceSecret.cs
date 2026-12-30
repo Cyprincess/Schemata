@@ -107,29 +107,29 @@ public sealed class AdviceRefreshTokenDeviceSecret<TApp, TToken> : IRefreshToken
         // §3.4: invalid supplied secret is treated as absent. A valid bound secret is reused.
         if (!string.IsNullOrWhiteSpace(request.DeviceSecret)) {
             var existing = await _tokens.FindByReferenceIdAsync(request.DeviceSecret, ct);
-            if (existing is not null
+            if (existing?.ReferenceId is { } existingReference
                 && DeviceSecretBinding.IsUsable(existing, client, sid, device, grant, now)) {
                 grant.Family = existing.Family;
                 grant.FamilyEstablished = true;
                 exchange.DeviceSecret = new DeviceSecretIssuance(
-                    existing.ReferenceId!, existing.DeviceId, existing.Application, existing.SessionId,
+                    existingReference, existing.DeviceId, existing.Application, existing.SessionId,
                     existing.Family);
                 return AdviseResult.Continue;
             }
         }
 
         var live = await FindExistingAsync(client, sid, device, grant, now, ct);
-        if (live is not null) {
+        if (live?.ReferenceId is { } liveReference) {
             grant.Family = live.Family;
             grant.FamilyEstablished = true;
             exchange.DeviceSecret = new DeviceSecretIssuance(
-                live.ReferenceId!, live.DeviceId, live.Application, live.SessionId, live.Family);
+                liveReference, live.DeviceId, live.Application, live.SessionId, live.Family);
             return AdviseResult.Continue;
         }
 
-        var prepared = Prepare(source, device, sid, grant);
+        var (prepared, reference) = Prepare(source, device, sid, grant);
         exchange.DeviceSecret = new DeviceSecretIssuance(
-            prepared.ReferenceId!, device, source, sid, grant.Family, prepared);
+            reference, device, source, sid, grant.Family, prepared);
         return AdviseResult.Continue;
     }
     private async Task<TToken?> FindExistingAsync(
@@ -149,7 +149,7 @@ public sealed class AdviceRefreshTokenDeviceSecret<TApp, TToken> : IRefreshToken
         return null;
     }
 
-    private TToken Prepare(
+    private (TToken Token, string Reference) Prepare(
         string? sourceClientId, string? deviceId, string? sessionId, AuthorizationGrantContext grant) {
         var reference = Convert.ToHexString(System.Security.Cryptography.RandomNumberGenerator.GetBytes(32));
         var now       = _time.GetUtcNow().UtcDateTime;
@@ -159,7 +159,7 @@ public sealed class AdviceRefreshTokenDeviceSecret<TApp, TToken> : IRefreshToken
             sid    = sessionId,
             ts     = now,
         });
-        return new() {
+        TToken token = new() {
             Type        = TokenTypes.DeviceSecret,
             Status      = TokenStatuses.Valid,
             Format      = TokenFormats.Reference,
@@ -172,5 +172,6 @@ public sealed class AdviceRefreshTokenDeviceSecret<TApp, TToken> : IRefreshToken
             GrantContext = AuthorizationGrantContexts.Serialize(grant),
             ExpireTime  = now + _options.DeviceSecretLifetime,
         };
+        return (token, reference);
     }
 }

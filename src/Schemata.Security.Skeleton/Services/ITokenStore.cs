@@ -47,7 +47,7 @@ public interface ITokenStore<TToken> where TToken : SchemataToken, new()
     /// <summary>Stores <paramref name="value" /> under (parent, provider, key), creating the row when absent.</summary>
     Task SetAsync(string? parent, string provider, string key, string? value, TimeSpan? ttl, CancellationToken ct = default);
 
-    /// <summary>Removes the slot row under (parent, provider, key), when present.</summary>
+    /// <summary>Removes the slot under (parent, provider, key). Absence is idempotent; a rejected removal fails.</summary>
     Task RemoveAsync(string? parent, string provider, string key, CancellationToken ct = default);
 
     /// <summary>Finds a token by its opaque reference identifier; only the reference persists for opaque tokens.</summary>
@@ -92,6 +92,17 @@ public interface ITokenStore<TToken> where TToken : SchemataToken, new()
         bool create,
         CancellationToken ct = default,
         Func<IUnitOfWork, CancellationToken, Task>? beforeCommit = null);
+
+    /// <summary>
+    ///     Fences publication against concurrent changes to the code identified by
+    ///     <paramref name="authorizationCode" />. If the code is revoked, revokes the staged
+    ///     <paramref name="published" /> tokens and invalidates the accompanying family marker.
+    ///     Uses <paramref name="transaction" /> without committing it. A rejected write fails
+    ///     publication; stores that cannot enlist reject the operation without writing.
+    /// </summary>
+    Task EnlistAuthorizationCodePublicationAsync(
+        IUnitOfWork transaction, string authorizationCode, IReadOnlyCollection<TToken> published,
+        string? family, CancellationToken ct = default);
 
     /// <summary>Returns whether the refresh-family marker is active.</summary>
     Task<bool> IsFamilyActiveAsync(string family, CancellationToken ct = default);
@@ -165,7 +176,10 @@ public interface ITokenStore<TToken> where TToken : SchemataToken, new()
     /// <summary>Stages a new token row into a caller-owned unit of work.</summary>
     Task<TToken?> CreateAsync(TToken? token, IUnitOfWork transaction, CancellationToken ct = default);
 
-    /// <summary>Creates multiple token rows atomically in a single unit of work.</summary>
+    /// <summary>
+    ///     Creates token rows and runs the optional participant atomically. An empty batch
+    ///     with a participant opens a transaction for that participant's writes alone.
+    /// </summary>
     Task CreateRangeAsync(IReadOnlyCollection<TToken> tokens, CancellationToken ct = default,
         Func<IUnitOfWork, CancellationToken, Task>? beforeCommit = null);
 

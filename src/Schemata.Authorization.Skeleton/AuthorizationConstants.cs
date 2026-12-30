@@ -12,6 +12,27 @@ public static class AuthorizationConstants
     /// <summary>AIP-193 logical error domain for OAuth 2.0 and OpenID Connect protocol errors.</summary>
     public const string ErrorDomain = "schemata.oauth";
 
+    public static class Contracts
+    {
+        public const string OAuthFailure       = "authorization.oauth";
+        public const string Authorize          = "authorization.v1.authorize";
+        public const string Token              = "authorization.v1.token";
+        public const string CheckSession       = "authorization.v1.check-session";
+        public const string EndSession         = "authorization.v1.end-session";
+        public const string DeviceAuthorize    = "authorization.v1.device-authorize";
+        public const string Par                = "authorization.v1.par";
+        public const string Revoke             = "authorization.v1.revoke";
+        public const string InteractionApprove = "authorization.v1.interaction-approve";
+        public const string InteractionDeny    = "authorization.v1.interaction-deny";
+        public const string InteractionDetails = "authorization.v1.interaction-details";
+        public const string Introspect         = "authorization.v1.introspect";
+        public const string UserInfo           = "authorization.v1.user-info";
+        public const string Register           = "authorization.v1.register";
+        public const string RegisterRead       = "authorization.v1.register-read";
+        public const string RegisterReplace    = "authorization.v1.register-replace";
+        public const string RegisterDelete     = "authorization.v1.register-delete";
+    }
+
     #region Nested type: ApplicationTypes
 
     /// <summary>
@@ -234,6 +255,9 @@ public static class AuthorizationConstants
 
         /// <summary>Identifies a projected subject whose canonical value is kept in the mapping store.</summary>
         public const string PairwiseSubject     = "urn:schemata:authorization:pairwise-subject";
+
+        /// <summary>Verified access token subject retained for UserInfo while the principal uses its canonical subject.</summary>
+        public const string IssuedSubject       = "urn:schemata:authorization:issued-subject";
 
         /// <summary>
         ///     Space-joined resource indicators claim, per
@@ -634,18 +658,18 @@ public static class AuthorizationConstants
         /// <summary>
         ///     OpenID Connect discovery document endpoint path, per
         ///     <seealso href="https://openid.net/specs/openid-connect-discovery-1_0.html#ProviderConfig">OpenID Connect Discovery 1.0 §§4-4.1: OpenID Provider Configuration Request</seealso>
-        ///     . Prefixed by the issuer path when the issuer is not a root URI.
+        ///     .
         /// </summary>
         public const string Discovery = "/.well-known/openid-configuration";
 
         /// <summary>
         ///     OAuth 2.0 authorization server metadata endpoint path, per
         ///     <seealso href="https://www.rfc-editor.org/rfc/rfc8414.html#section-3.1">RFC 8414: OAuth 2.0 Authorization Server Metadata §3.1: Authorization Server Metadata Request</seealso>
-        ///     . The issuer path is appended after this prefix when the issuer is not a root URI.
+        ///     .
         /// </summary>
         public const string OAuthAuthorizationServer = "/.well-known/oauth-authorization-server";
 
-        /// <summary>JWKS (JSON Web Key Set) endpoint path. Prefixed by the issuer path when the issuer is not a root URI.</summary>
+        /// <summary>JWKS (JSON Web Key Set) endpoint path.</summary>
         public const string Jwks = "/.well-known/jwks";
 
         /// <summary>
@@ -806,6 +830,10 @@ public static class AuthorizationConstants
     /// </summary>
     public static class Headers
     {
+        public const string Authorization = "Authorization";
+
+        public const string WwwAuthenticate = "WWW-Authenticate";
+
         /// <summary>
         ///     HTTP request header field carrying the DPoP proof JWT, per
         ///     <seealso href="https://www.rfc-editor.org/rfc/rfc9449.html#section-4.1">
@@ -827,6 +855,17 @@ public static class AuthorizationConstants
         ///     .
         /// </summary>
         public const string DpopNonce = "DPoP-Nonce";
+    }
+
+    #endregion
+
+    #region Nested type: InteractionActions
+
+    /// <summary>Form actions for completing a pending interaction.</summary>
+    public static class InteractionActions
+    {
+        public const string Approve = "approve";
+        public const string Deny    = "deny";
     }
 
     #endregion

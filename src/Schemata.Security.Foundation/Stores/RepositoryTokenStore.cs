@@ -8,6 +8,7 @@ using System.Threading;
 using System.Threading.Tasks;
 using Microsoft.Extensions.DependencyInjection;
 using Schemata.Common.Errors;
+using Schemata.Abstractions.Errors;
 using Schemata.Abstractions.Exceptions;
 using Schemata.Entity.Repository;
 using Schemata.Security.Foundation.Internal;
@@ -205,7 +206,10 @@ public class RepositoryTokenStore<TToken> : ITokenStore<TToken>
             return;
         }
 
-        await repository.RemoveAsync(existing, ct);
+        if (await repository.RemoveAsync(existing, ct) != MutationResult.Applied) {
+            throw SchemataResourceErrors.PreconditionFailed<TToken>(existing.CanonicalName,
+                description: "A blocked slot removal vetoes the write.");
+        }
         await repository.CommitAsync(ct);
     }
 
@@ -332,7 +336,7 @@ public class RepositoryTokenStore<TToken> : ITokenStore<TToken>
                 predecessor.ReferenceId, Statuses.Valid, stamp, ct));
             if (unchanged) throw;
             return false;
-        } catch (AbortedException exception) when (SchemataTokenConflicts.IsConflict<TToken>(exception)) {
+        } catch (AbortedException exception) when (IsPublicationConflict(exception, predecessor.CanonicalName)) {
             return await ClassifyRotationAbortAsync(predecessor, stamp, ct);
         }
     }
@@ -351,10 +355,11 @@ public class RepositoryTokenStore<TToken> : ITokenStore<TToken>
         }
 
         Guid markerStamp = default;
+        TToken? marker = null;
         try {
             await using var uow = repository.Begin(IsolationLevel.Serializable);
             var availability = new TokenWriteGuard();
-            var marker = await FamilyAsync(repository, family, ct);
+            marker = await FamilyAsync(repository, family, ct);
             markerStamp = marker?.Timestamp ?? default;
             if (marker is null) {
                 if (!create) {
@@ -362,7 +367,6 @@ public class RepositoryTokenStore<TToken> : ITokenStore<TToken>
                     return false;
                 }
                 marker = new() {
-                    Name       = family,
                     Family     = family,
                     FamilyKey  = family,
                     Provider   = TokenTypes.Family,
@@ -396,36 +400,67 @@ public class RepositoryTokenStore<TToken> : ITokenStore<TToken>
                 var hadLiveToken = tokens.Any(token => token.Status != Statuses.Revoked);
                 await beforeCommit(uow, ct);
                 if (hadLiveToken && tokens.All(token => token.Status == Statuses.Revoked)) {
-                    var currentMarker = await FamilyAsync(repository, family, ct) ?? marker;
-                    if (currentMarker.Status != Statuses.FamilyInvalidated) {
-                        currentMarker.Status = Statuses.FamilyInvalidated;
-                        await UpdateMandatoryAsync(repository, currentMarker,
-                            "A blocked family-marker invalidation vetoes the publication.", ct);
-                    }
+                    // A newly staged marker is not yet queryable on deferred-write repositories.
+                    await InvalidatePublicationMarkerAsync(repository, await FamilyAsync(repository, family, ct) ?? marker, ct);
                 }
             }
             await uow.CommitAsync(ct);
             return true;
-        } catch (AbortedException exception) when (SchemataTokenConflicts.IsConflict<TToken>(exception)) {
-            var marker = await WithFreshStoreAsync(store => store.FamilyAsync(family, ct));
-            if (marker is null) {
+        } catch (AbortedException exception) when (IsPublicationConflict(exception, marker?.CanonicalName)) {
+            var current = await WithFreshStoreAsync(store => store.FamilyAsync(family, ct));
+            if (current is null) {
                 if (create) {
                     throw;
                 }
                 throw new InvalidOperationException(
                     $"The refresh-family publish for '{family}' aborted without a stored marker.");
             }
-            if (!create && marker.Status == Statuses.FamilyActive && marker.Timestamp == markerStamp) {
+            if (!create && current.Status == Statuses.FamilyActive && current.Timestamp == markerStamp) {
                 throw new InvalidOperationException(
                     $"The refresh-family publish CAS for '{family}' matched zero rows while the marker is unchanged.");
             }
             if (create) await WithFreshStoreAsync(store => store.InvalidateFamilyAsync(family, ct));
             return false;
         } catch (AlreadyExistsException) when (create) {
-            var marker = await WithFreshStoreAsync(store => store.FamilyAsync(family, ct));
-            if (marker is null) throw;
+            var current = await WithFreshStoreAsync(store => store.FamilyAsync(family, ct));
+            if (current is null) throw;
             await WithFreshStoreAsync(store => store.InvalidateFamilyAsync(family, ct));
             return false;
+        }
+    }
+
+    public async Task EnlistAuthorizationCodePublicationAsync(
+        IUnitOfWork transaction, string authorizationCode, IReadOnlyCollection<TToken> published,
+        string? family, CancellationToken ct = default) {
+        var repository = _services.GetRequiredService<IRepository<TToken>>();
+        repository.Join(transaction);
+        var code = await repository.SingleOrDefaultAsync(q => q.Where(t => t.ReferenceId == authorizationCode), ct);
+        if (code is null) {
+            return;
+        }
+
+        if (code.Status != Statuses.Revoked) {
+            // A conditional touch prevents a replay cascade from committing a stale token set.
+            await UpdateMandatoryAsync(repository, code, "A blocked code write vetoes the publication.", ct);
+            return;
+        }
+
+        foreach (var token in published) {
+            token.Status = Statuses.Revoked;
+            await UpdateMandatoryAsync(repository, token, "A blocked revocation write vetoes the publication.", ct);
+        }
+
+        if (family is not null && await FamilyAsync(repository, family, ct) is { } marker) {
+            await InvalidatePublicationMarkerAsync(repository, marker, ct);
+        }
+    }
+
+    private static async Task InvalidatePublicationMarkerAsync(
+        IRepository<TToken> repository, TToken marker, CancellationToken ct) {
+        if (marker.Status != Statuses.FamilyInvalidated) {
+            marker.Status = Statuses.FamilyInvalidated;
+            await UpdateMandatoryAsync(repository, marker,
+                "A blocked family-marker invalidation vetoes the publication.", ct);
         }
     }
 
@@ -435,20 +470,21 @@ public class RepositoryTokenStore<TToken> : ITokenStore<TToken>
         CancellationToken ct = default, Func<IUnitOfWork, CancellationToken, Task>? beforeCommit = null) {
         ct.ThrowIfCancellationRequested();
         await using var repository = _services.GetRequiredService<IRepository<TToken>>();
-        if (string.IsNullOrWhiteSpace(predecessor.Family) || successors.Count == 0) {
+        if (predecessor.Family is not { Length: > 0 } family || string.IsNullOrWhiteSpace(family) || successors.Count == 0) {
             return false;
         }
 
         var predecessorStamp = predecessor.Timestamp;
         Guid markerStamp = default;
+        TToken? marker = null;
         try {
             await using var uow = repository.Begin(IsolationLevel.Serializable);
             var availability = new TokenWriteGuard();
-            var marker = await FamilyAsync(repository, predecessor.Family, ct);
+            marker = await FamilyAsync(repository, family, ct);
             if (marker?.Status != Statuses.FamilyActive || predecessor.Status != Statuses.Valid) {
                 await uow.RollbackAsync(ct);
                 if (marker?.Status == Statuses.FamilyActive) {
-                    await WithFreshStoreAsync(store => store.InvalidateFamilyAsync(predecessor.Family!, ct));
+                    await WithFreshStoreAsync(store => store.InvalidateFamilyAsync(family, ct));
                 }
                 return false;
             }
@@ -468,11 +504,23 @@ public class RepositoryTokenStore<TToken> : ITokenStore<TToken>
             if (beforeCommit is not null) await beforeCommit(uow, ct);
             await uow.CommitAsync(ct);
             return true;
-        } catch (AbortedException exception) when (SchemataTokenConflicts.IsConflict<TToken>(exception)) {
+        } catch (AbortedException exception) when (IsPublicationConflict(exception, predecessor.CanonicalName, marker?.CanonicalName)) {
             return await WithFreshStoreAsync(store => store.ResolveRotationAbortAsync(
-                predecessor.Family!, predecessor.ReferenceId, markerStamp, predecessorStamp,
+                family, predecessor.ReferenceId, markerStamp, predecessorStamp,
                 successors, ct, beforeCommit));
         }
+    }
+
+    private static bool IsPublicationConflict(AbortedException error, string? first, string? second = null) {
+        if (!SchemataTokenConflicts.IsConflict<TToken>(error) || error.Details is not { } details) {
+            return false;
+        }
+        foreach (var detail in details) {
+            if (detail is ResourceInfoDetail { ResourceName: { Length: > 0 } name } && name != first && name != second) {
+                return false;
+            }
+        }
+        return true;
     }
 
     public async Task<bool> InvalidateFamilyAsync(string family, CancellationToken ct = default) {
@@ -909,9 +957,10 @@ public class RepositoryTokenStore<TToken> : ITokenStore<TToken>
 
         var rows = await ListParticipantRowsAsync(subject, sessionId, ct);
         return rows.Select(row => row.Application)
+                   .OfType<string>()
                    .Where(application => !string.IsNullOrWhiteSpace(application))
                    .Distinct(StringComparer.Ordinal)
-                   .ToArray()!;
+                   .ToArray();
     }
 
     public async Task<long> RetireParticipantsAsync(
@@ -1083,11 +1132,11 @@ public class RepositoryTokenStore<TToken> : ITokenStore<TToken>
         ct.ThrowIfCancellationRequested();
         ArgumentNullException.ThrowIfNull(tokens);
 
-        if (tokens.Count == 0) {
+        if (tokens.Count == 0 && beforeCommit is null) {
             return;
         }
 
-        // The writes and their participant share one caller-owned transaction on a fresh repository,
+        // The writes and their participant share one transaction on a fresh repository,
         // so consecutive store calls in the same scope never meet a completed unit of work.
         await using var repository = _services.GetRequiredService<IRepository<TToken>>();
         await using var transaction = repository.Begin(IsolationLevel.Serializable);

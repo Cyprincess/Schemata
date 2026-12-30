@@ -6,6 +6,7 @@ using System.Threading;
 using System.Threading.Tasks;
 using Microsoft.Extensions.DependencyInjection;
 using Schemata.Abstractions.Entities;
+using Schemata.Common.Errors;
 using Schemata.Entity.Repository;
 using Schemata.Security.Skeleton.Entities;
 using Schemata.Security.Skeleton.Services;
@@ -89,13 +90,13 @@ public class SecurityStore<TSecurity> : ISecurityStore<TSecurity>
         }
 
         if (beforeCommit is null) {
-            await _mutation.CreateAsync(security, null, ct);
+            EnsureApplied(await _mutation.CreateAsync(security, null, ct), security);
             return security;
         }
 
         await using var repository = _services.GetRequiredService<IRepository<TSecurity>>();
         await using var transaction = repository.Begin();
-        await _mutation.CreateAsync(security, transaction, ct);
+        EnsureApplied(await _mutation.CreateAsync(security, transaction, ct), security);
         await beforeCommit(transaction, ct);
         await transaction.CommitAsync(ct);
 
@@ -110,7 +111,7 @@ public class SecurityStore<TSecurity> : ISecurityStore<TSecurity>
         }
 
         ArgumentNullException.ThrowIfNull(transaction);
-        await _mutation.CreateAsync(security, transaction, ct);
+        EnsureApplied(await _mutation.CreateAsync(security, transaction, ct), security);
         return security;
     }
 
@@ -123,13 +124,13 @@ public class SecurityStore<TSecurity> : ISecurityStore<TSecurity>
         }
 
         if (beforeCommit is null) {
-            await _mutation.UpdateAsync(security, null, Operations.Update, ct);
+            EnsureApplied(await _mutation.UpdateAsync(security, null, Operations.Update, ct), security);
             return;
         }
 
         await using var repository = _services.GetRequiredService<IRepository<TSecurity>>();
         await using var transaction = repository.Begin();
-        await _mutation.UpdateAsync(security, transaction, Operations.Update, ct);
+        EnsureApplied(await _mutation.UpdateAsync(security, transaction, Operations.Update, ct), security);
         await beforeCommit(transaction, ct);
         await transaction.CommitAsync(ct);
     }
@@ -141,8 +142,15 @@ public class SecurityStore<TSecurity> : ISecurityStore<TSecurity>
             return;
         }
 
-        await _mutation.DeleteAsync(security, null, Operations.Delete, ct);
+        EnsureApplied(await _mutation.DeleteAsync(security, null, Operations.Delete, ct), security);
     }
 
     #endregion
+
+    private static void EnsureApplied(MutationResult result, TSecurity security) {
+        if (result != MutationResult.Applied) {
+            throw SchemataResourceErrors.PreconditionFailed<TSecurity>(security.CanonicalName,
+                description: "A blocked security mutation vetoes the write.");
+        }
+    }
 }

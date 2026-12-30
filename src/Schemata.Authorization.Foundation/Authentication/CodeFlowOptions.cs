@@ -42,7 +42,10 @@ public sealed class CodeFlowOptions
     /// <summary>Requires a nonce when the response_type includes <c>id_token</c>.</summary>
     public bool RequireNonce { get; set; } = true;
 
-    /// <summary>Ensures the response_mode is safe for the given response_type (e.g., no fragmented tokens in form_post).</summary>
+    /// <summary>
+    ///     Ensures the selected <c>response_mode</c> does not return tokens in a query string
+    ///     (for example, requires <c>fragment</c> or <c>form_post</c> for hybrid token responses).
+    /// </summary>
     public bool RequireResponseModeSafety { get; set; } = true;
 
     /// <summary>Disables PKCE enforcement.</summary>

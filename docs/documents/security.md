@@ -60,12 +60,15 @@ After a Resource instance lookup finds no row, including when entitlement filter
 
 `SchemataSecurityFeature` registers `IPermissionResolver`, `IPermissionMatcher`, `IAccessProvider<,>`, and `IEntitlementProvider<,>` with `TryAddScoped`.
 
-`DefaultPermissionResolver` makes a kebab-case permission from the CLR entity type name and operation. `DefaultPermissionMatcher` reads `SchemataSecurityOptions.PermissionClaimType`, which defaults to `role`. It supports exact matches and one whole-segment wildcard in a claim with the same number of dot-separated segments; the first segment cannot be a wildcard for permissions with more than two segments.
+`DefaultPermissionResolver` uses a domain's registered permission for the exact `(entity type, operation)` pair. When the pair has no registration, it makes a kebab-case permission from the CLR entity type name and operation.
+
+`DefaultPermissionMatcher` reads `SchemataSecurityOptions.PermissionClaimType`, which defaults to `role`. It supports exact matches and one whole-segment wildcard in a claim with the same number of dot-separated segments; the first segment cannot be a wildcard for permissions with more than two segments.
 
 ## Extension points
 
-Replace the resolver or matcher to customize the default coarse and instance permission policy. Register a closed
-`IAccessProvider<TEntity, TPayload>` to customize access decisions for one payload type, or replace the open generic to
+Replace the resolver or matcher to customize the default coarse and instance permission policy. When a domain
+checks a resolved permission with the matcher, it passes the name returned by the resolver unchanged.
+Register a closed `IAccessProvider<TEntity, TPayload>` to customize access decisions for one payload type, or replace the open generic to
 change the default. An entitlement provider returns a predicate or `null`; domain request stages compose the predicate
 into the query container. The second provider type argument is the operation payload, such as `ListRequest` for Resource List.
 
@@ -101,10 +104,9 @@ before `UseSecurity()` to obtain material from an external key source. The gener
 an unpersisted row carrying the material and its `Kid`.
 
 Call `RotateAsync(parent, usage, algorithm, ct)` for either `SecurityConstants.Usages.Signing` or
-`SecurityConstants.Usages.Encryption`. The service captures the current `valid` row's `Uid` and
-`Timestamp`, generates the successor, and commits it as `staged` through `ISecurityStore.CreateAsync`.
-Consumer add advisors therefore supply its resource `Name`. A staged signing key appears in JWKS but
-cannot sign or validate tokens. A staged encryption key cannot encrypt or decrypt tokens.
+`SecurityConstants.Usages.Encryption`. The service captures each current `valid` row's `Uid` and
+`Timestamp` in that algorithm slot, generates the successor, and commits it as `staged` through
+`ISecurityStore.CreateAsync`. Consumer add advisors supply its resource `Name`.
 
 After the staged commit, one serializable repository transaction activates the successor and retires
 the predecessor. The service compares the active row with the captured `Uid` and `Timestamp`, then
@@ -113,14 +115,36 @@ activation aborts with `AbortedException`. On activation failure the service att
 candidate that is still staged. A successful swap records `ActivationTime` on the successor and
 `RetirementTime` on the predecessor. A non-applied update fails the swap before commit.
 
-`SchemataSecurityOptions.RetiredKeyRetention` defaults to seven days. Retired signing and encryption
-rows verify and decrypt until `RetirementTime + RetiredKeyRetention`; the boundary instant itself is
-expired. A null `RetirementTime` has no retention boundary. JWKS can publish asymmetric signing and
-encryption rows that are staged, valid, or retained after retirement. Expired retired and revoked
-rows are ineligible. Key selection resolves rows per operation, so revocation takes effect on the
-next operation. An eligible symmetric signing key makes Schemata return an empty `keys` array;
-symmetric encryption keys are omitted without suppressing other entries. [RFC 7517 §9.2](https://www.rfc-editor.org/rfc/rfc7517.html#section-9.2)
-requires protecting symmetric and private key material; the empty-set behavior is Schemata's policy.
+`SchemataSecurityOptions.RetiredKeyRetention` defaults to fourteen days and is configurable.
+Retained signing keys can verify old signatures, and retained encryption keys can decrypt old
+ciphertext. Retention ends at `RetirementTime + RetiredKeyRetention`, excluding the boundary
+instant. A retired row with no `RetirementTime` has no retention cutoff. Row selection runs
+per operation, so cached key material does not extend a row's eligibility.
+
+| Key state | Signing and verification | Encryption and decryption | Public JWKS |
+| --- | --- | --- | --- |
+| `staged` | Neither | Neither | Eligible signing public keys only |
+| `valid`, within its effective window | Sign and verify | Encrypt and decrypt | Eligible signing and encryption public keys |
+| `retired`, within retention | Verify | Decrypt | Eligible signing public keys only |
+| `retired`, past retention, or `revoked` | Neither | Neither | Omitted |
+
+A valid row becomes active at `ActivationTime` and stops being active at `RetirementTime`.
+An unset timestamp leaves that side of the window open. Issuer token creation, signing
+algorithm discovery, and new request-object encryption availability use this window.
+Staged signing keys can be published within their effective window. A retained signing key can
+remain public after retirement if its activation time has been reached or is unset. A public
+encryption entry requires an active row with usable inline asymmetric private key material;
+the retired key can still decrypt without being advertised for new requests. JWKS omits symmetric keys individually and emits
+only the public components of eligible asymmetric keys, as required by
+[OIDC Discovery §3](https://openid.net/specs/openid-connect-discovery-1_0.html#ProviderMetadata)
+and [RFC 7517 §9.2](https://www.rfc-editor.org/rfc/rfc7517.html#section-9.2).
+
+JWKS advertises `Cache-Control: max-age` bounded by five minutes, the configured retention
+interval, and the time until the earliest scheduled retirement among its published encryption keys.
+The endpoint requires revalidation once the cached response is stale. Clients should refresh
+the set when they encounter an unfamiliar signing `kid`. To give clients time to refresh
+before a manual signing cutover, publish the staged key at least one cache lifetime ahead of
+the transition.
 
 Set `RotationInterval` and add one entry per slot to `Rotations` to configure periodic rotation:
 
@@ -147,10 +171,11 @@ schema.UseSecurity(options => {
 });
 ```
 
-Security.Foundation registers `SecurityKeyRotationJob<TSecurity>` and adds its periodic registration
-to `SchemataSchedulingOptions` when the interval and at least one slot are present. The Scheduling
-feature materializes and executes that registration. Each fire calls the same rotation service for
-every configured slot.
+With an interval and at least one slot, Security supplies a periodic default for
+`SecurityKeyRotationJob<TSecurity>` after ordinary scheduling configuration. A known-only
+registration keeps its lease and retry settings. An explicit schedule for that type takes
+precedence. Install [Scheduling and its execution store](scheduling/overview.md#startup) to execute
+the registration. Each fire calls the rotation service for every configured slot.
 
 ## Token slots and write outcomes
 
@@ -159,6 +184,17 @@ every configured slot.
 indexes on `(Parent, Provider, Key)` and on resource `Name`.
 `FindByNameAsync` addresses the resource name, not the slot key. Cache-backed slots return `Key`
 without generating `Name` and do not run repository advisors.
+
+`AddTokenStores<TToken>()` defaults the unkeyed `ITokenStore<TToken>` to the repository store
+and the `nonce`, `jti`, and `rate-slot` roles to the cache store. Hosts can register an explicit
+store for any of those roles before or after the defaults. Unknown keys remain unregistered.
+
+`ITokenStore<TToken>.EnlistAuthorizationCodePublicationAsync` rechecks the code in the selected
+store's publication unit of work. A revoked code causes the staged tokens to commit as revoked
+and its accompanying family marker to commit as invalidated. A live or redeemed code is written
+conditionally to coordinate with concurrent revocation. Replacement stores must enlist these
+writes in the supplied transaction or reject participation without committing any changes. The
+cache store serves slots only.
 
 Transitions the repository store reports as successful — redemption, rotation, family publication
 and invalidation, revocation — require every dependent write to return `MutationResult.Applied`.
@@ -171,7 +207,7 @@ are not a substitute for the store's coordination and do not establish a databas
 
 The contracts and indexes are in `src/Schemata.Security.Skeleton/Entities/SchemataSecurity.cs`,
 `src/Schemata.Security.Skeleton/Entities/SchemataToken.cs`, and
-`src/Schemata.Security.Skeleton/Services/ISecurityStore.cs`. The executable store behavior is in
+`src/Schemata.Security.Skeleton/Services/{ISecurityStore,ITokenStore}.cs`. The executable store behavior is in
 `src/Schemata.Security.Foundation/Stores/{SecurityStore,RepositoryTokenStore,CacheTokenStore}.cs`.
 
 ## See also

@@ -1,13 +1,7 @@
-using System;
-using System.Net.Http;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
-using Schemata.Authorization.Foundation.Advisors;
-using Schemata.Authorization.Skeleton.Advisors;
-using Schemata.Authorization.Foundation.Extensions;
 using Schemata.Authorization.Foundation.Handlers;
 using Schemata.Authorization.Foundation.Queries;
-using Schemata.Authorization.Foundation.Services;
 using Schemata.Authorization.Skeleton;
 using Schemata.Authorization.Skeleton.Entities;
 using Schemata.Dispatch;
@@ -49,7 +43,6 @@ public sealed class DynamicRegistrationFeature<TApp, TSecurity, TToken> : IAutho
     public int Order => DynamicRegistrationFeature.DefaultOrder;
 
     public void ConfigureServices(IServiceCollection services, SchemataOptions schemata, Configurators configurators) {
-        services.EnableCapability(schemata, AuthorizationCapabilities.Register);
         services.TryAddScoped<RegisterEndpoint, RegisterHandler<TApp, TSecurity, TToken>>();
         services.TryAddScoped<
             IRequestHandler<RegisterEndpointQuery, RegistrationResponse>,
@@ -57,10 +50,6 @@ public sealed class DynamicRegistrationFeature<TApp, TSecurity, TToken> : IAutho
         services.TryAddScoped<
             IRequestHandler<RegisterReadQuery, RegistrationResponse?>,
             EndpointDispatchHandler<RegisterReadQuery, RegisterEndpoint, RegistrationResponse?>>();
-        services.AddHttpClient(nameof(RegistrationMetadataMapper))
-                .ConfigureHttpClient(client => client.Timeout = TimeSpan.FromSeconds(10))
-                .ConfigurePrimaryHttpMessageHandler(() => new SocketsHttpHandler { AllowAutoRedirect = false });
-        services.TryAddEnumerable(ServiceDescriptor.Scoped<IDiscoveryAdvisor, AdviceDiscoveryRegistration>());
     }
 
     #endregion

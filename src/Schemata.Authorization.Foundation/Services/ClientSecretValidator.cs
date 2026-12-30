@@ -28,11 +28,12 @@ internal static class ClientSecretValidator
         ISecretVerifier          verifier,
         SchemataApplication      app,
         string?                  secret,
-        CancellationToken        ct
+        CancellationToken        ct,
+        int                      failureCode = 400
     ) where TSecurity : SchemataSecurity {
         if (string.IsNullOrWhiteSpace(secret)) {
             if (app.IsConfidential) {
-                throw new OAuthException(OAuthErrors.InvalidClient, AuthorizationResources.CLIENT_SECRET_REQUIRED);
+                throw new OAuthException(OAuthErrors.InvalidClient, AuthorizationResources.CLIENT_SECRET_REQUIRED, code: failureCode);
             }
 
             return;
@@ -52,7 +53,7 @@ internal static class ClientSecretValidator
         }
 
         if (newest is null || !await verifier.VerifyAsync(newest, secret, ct)) {
-            throw new OAuthException(OAuthErrors.InvalidClient, AuthorizationResources.INVALID_CLIENT_CREDENTIALS);
+            throw new OAuthException(OAuthErrors.InvalidClient, AuthorizationResources.INVALID_CLIENT_CREDENTIALS, code: failureCode);
         }
     }
 }

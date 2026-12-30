@@ -10,7 +10,7 @@ using Schemata.Abstractions.Advisors;
 namespace Schemata.Authorization.Foundation.Queries;
 
 public sealed record UserInfoEndpointQuery(
-    ClaimsPrincipal Principal
+    ClaimsPrincipal? Principal
 ) : IQuery<AuthorizationResult>, IEndpointRequest<UserInfoEndpoint, AuthorizationResult>, IRequestPrincipal
 {
     [JsonIgnore]

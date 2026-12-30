@@ -5,13 +5,16 @@ using System.Threading;
 using System.Threading.Tasks;
 using Microsoft.Extensions.DependencyInjection;
 using Schemata.Abstractions;
-using Schemata.Abstractions.Exceptions;
+using Schemata.Abstractions.Advisors;
+using Schemata.Authorization.Skeleton.Exceptions;
 using Schemata.Authorization.Skeleton;
 using Schemata.Authorization.Skeleton.Entities;
 using Schemata.Authorization.Skeleton.Managers;
 using Schemata.Scheduling.Skeleton;
+using Schemata.Scheduling.Skeleton.Entities;
 using Schemata.Security.Skeleton.Entities;
 using Schemata.Security.Skeleton.Services;
+using static Schemata.Authorization.Skeleton.AuthorizationConstants;
 
 namespace Schemata.Authorization.Foundation.Services;
 
@@ -47,14 +50,15 @@ public static class BackChannelLogoutService
 }
 
 /// <summary>
-///     Performs OIDC Back-Channel Logout per
+///     Queues signed OIDC Back-Channel Logout notifications per
 ///     <seealso href="https://openid.net/specs/openid-connect-backchannel-1_0.html">OpenID Connect Back-Channel Logout 1.0</seealso>.
 ///     Discovers session clients from stored participation facts, resolves per-RP subject
 ///     identifiers (pairwise when the pairwise flow feature is installed), and triggers one
 ///     <see cref="BackChannelLogoutJob{TSecurity}" /> per relying party through <see cref="IScheduler" />
 ///     carrying the recipient facts; the job signs the logout token at execution time.
-///     <c>UseScheduling()</c> must be configured at host bootstrap; when the scheduler is absent,
-///     <c>DispatchAsync</c> raises <c>FAILED_PRECONDITION</c> before any notification is attempted.
+///     Waits for outstanding executions before a validated RP return.
+///     Clients that negotiate ID Token encryption require an application notifier that supports
+///     encrypted Logout Tokens.
 /// </summary>
 /// <typeparam name="TApp">The application entity type.</typeparam>
 /// <typeparam name="TSubjectMapping">The pairwise subject-mapping entity type.</typeparam>
@@ -63,15 +67,19 @@ public static class BackChannelLogoutService
 public sealed class BackChannelLogoutService<TApp, TSubjectMapping, TSecurity, TToken>(
     IApplicationManager<TApp> apps,
     ITokenStore<TToken>       tokens,
-    IServiceProvider          services
-) : ILogoutNotifier
+    IServiceProvider          services,
+    TimeProvider?             time = null
+) : ILogoutNotifier, IBackChannelLogoutCapability
     where TApp : SchemataApplication, new()
     where TSubjectMapping : SchemataSubjectMapping, new()
     where TSecurity : SchemataSecurity, new()
     where TToken : SchemataToken, new()
 {
-    static BackChannelLogoutService() {
-        AuthorizationLocalization.EnsureRegistered();
+    private static readonly TimeSpan CompletionTimeout = TimeSpan.FromSeconds(30);
+
+    public ValueTask<BackChannelLogoutSupport> GetSupportAsync(CancellationToken ct = default) {
+        var available = services.GetService<IScheduler>() is not null;
+        return ValueTask.FromResult(new BackChannelLogoutSupport(available, available));
     }
 
     public async Task<LogoutNotificationSnapshot> PrepareAsync(
@@ -79,30 +87,53 @@ public sealed class BackChannelLogoutService<TApp, TSubjectMapping, TSecurity, T
         if (string.IsNullOrWhiteSpace(subject) && string.IsNullOrWhiteSpace(session)) {
             return new([], []);
         }
+
+        if (services.GetService<IScheduler>() is null) {
+            return new([], []);
+        }
+
         var clients = await LogoutSessionHelper.GetSessionClientsAsync(tokens, subject, session, ct);
-        var messages = new List<BackChannelLogoutMessage>();
+        List<(TApp App, string Uri)>? recipients = null;
         await foreach (var app in apps.ListAsync(
                            q => q.Where(a => a.BackChannelLogoutUri != null
                                           && a.CanonicalName != null
                                           && clients.Contains(a.CanonicalName)), ct)) {
-            if (app.BackChannelLogoutSessionRequired && string.IsNullOrWhiteSpace(session)) continue;
-            var translator = services.GetService<PairwiseSubjectTranslator<TApp, TSubjectMapping>>();
-            var sub = translator is not null && !string.IsNullOrWhiteSpace(subject)
+            if (app.BackChannelLogoutUri is not { } uri
+             || !string.IsNullOrWhiteSpace(app.IdTokenEncryptedResponseAlg)
+             || (app.BackChannelLogoutSessionRequired && string.IsNullOrWhiteSpace(session))) {
+                continue;
+            }
+
+            (recipients ??= []).Add((app, uri));
+        }
+
+        if (recipients is null) return new([], []);
+
+        // Pairwise projection may open another query on the same connection as the recipient reader.
+        var translator = string.IsNullOrWhiteSpace(subject)
+            ? null
+            : services.GetService<PairwiseSubjectTranslator<TApp, TSubjectMapping>>();
+        var messages = new BackChannelLogoutMessage[recipients.Count];
+        for (var i = 0; i < messages.Length; i++) {
+            var (app, uri) = recipients[i];
+            var sub = translator is not null && subject is not null
                 ? await translator.EnsureMappingAsync(app, subject, ct)
                 : subject;
-            messages.Add(new(app.BackChannelLogoutUri!, app.ClientId, sub, session, app.IdTokenSignedResponseAlg));
+            messages[i] = new(uri, app.ClientId, sub, session,
+                TokenService<TSecurity>.ResolveIdTokenSigningAlgorithm(app.IdTokenSignedResponseAlg));
         }
+
         return new([], messages);
     }
 
-    public async Task DispatchAsync(LogoutNotificationSnapshot snapshot, CancellationToken ct = default) {
+    public async Task DispatchAsync(LogoutNotificationSnapshot snapshot, AdviceContext parent, CancellationToken ct = default) {
+        ArgumentNullException.ThrowIfNull(parent);
         if (snapshot.BackChannelMessages.Count == 0) return;
-        var scheduler = services.GetService<IScheduler>();
-        if (scheduler is null) {
-            throw new FailedPreconditionException(AuthorizationResources.BACK_CHANNEL_LOGOUT_REQUIRES_SCHEDULING);
-        }
+        if (parent.ServiceProvider.GetService<IScheduler>() is not { } scheduler) return;
+
+        List<string?>? pending = null;
         foreach (var message in snapshot.BackChannelMessages) {
-            await scheduler.TriggerAsync<BackChannelLogoutJob<TSecurity>>(new() {
+            var execution = await scheduler.TriggerAsync<BackChannelLogoutJob<TSecurity>>(new() {
                 Variables = new Dictionary<string, string?> {
                     [BackChannelLogoutService.VariableKeys.Uri]              = message.Uri,
                     [BackChannelLogoutService.VariableKeys.Audience]         = message.Audience,
@@ -110,7 +141,36 @@ public sealed class BackChannelLogoutService<TApp, TSubjectMapping, TSecurity, T
                     [BackChannelLogoutService.VariableKeys.SessionId]        = message.SessionId,
                     [BackChannelLogoutService.VariableKeys.SigningAlgorithm] = message.SigningAlgorithm,
                 },
-            }, ct);
+            }, parent, ct);
+            if (execution.State.IsTerminal()) {
+                if (execution.State != ExecutionState.Succeeded) {
+                    throw new OAuthException(OAuthErrors.ServerError, SchemataResources.INTERNAL, code: 500);
+                }
+            } else if (snapshot.PostLogoutRedirectUri is not null) {
+                (pending ??= []).Add(execution.CanonicalName ?? execution.Name);
+            }
+        }
+
+        if (pending is null) return;
+
+        var operations = parent.ServiceProvider.GetRequiredService<IOperationService>();
+        using var timeout = new CancellationTokenSource(CompletionTimeout, time ?? TimeProvider.System);
+        using var wait = CancellationTokenSource.CreateLinkedTokenSource(ct, timeout.Token);
+        try {
+            foreach (var name in pending) {
+                if (string.IsNullOrWhiteSpace(name)) {
+                    throw new InvalidOperationException("Back-channel logout execution has no name to observe.");
+                }
+
+                var operation = await operations.WaitAsync(name, parent, wait.Token);
+                wait.Token.ThrowIfCancellationRequested();
+                if (operation is not { Done: true, Error: null, Response: not null }) {
+                    throw new InvalidOperationException($"Back-channel logout execution '{name}' did not succeed: "
+                        + (operation.Error?.Message ?? "completion is unconfirmed"));
+                }
+            }
+        } catch (OperationCanceledException ex) when (timeout.IsCancellationRequested && !ct.IsCancellationRequested) {
+            throw new TimeoutException("Back-channel logout did not reach a confirmed outcome before the redirect deadline.", ex);
         }
     }
 }

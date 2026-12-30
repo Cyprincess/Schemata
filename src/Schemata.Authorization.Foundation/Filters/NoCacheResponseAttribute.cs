@@ -16,11 +16,11 @@ namespace Schemata.Authorization.Foundation.Filters;
 ///     . Preserves any <c>Content-Security-Policy</c> header already set by the host.
 /// </summary>
 [AttributeUsage(AttributeTargets.Class)]
-public sealed class NoCacheResponseAttribute : Attribute, IResultFilter
+public sealed class NoCacheResponseAttribute : Attribute, IAlwaysRunResultFilter
 {
     private static readonly AuthorizationResponseHeaderOptions Defaults = new();
 
-    #region IResultFilter Members
+    #region IAlwaysRunResultFilter Members
 
     public void OnResultExecuting(ResultExecutingContext context) {
         var headers = context.HttpContext.Response.Headers;

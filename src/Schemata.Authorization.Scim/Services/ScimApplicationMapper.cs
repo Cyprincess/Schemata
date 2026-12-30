@@ -28,6 +28,19 @@ internal sealed record ScimApplicationInput(
 /// <summary>Maps between SCIM camelCase metadata and the native registration contract.</summary>
 public static class ScimApplicationMapper
 {
+    private const string NativeSha256CertificateThumbprint = "x5t#S256";
+
+    private static readonly HashSet<string> PublicNativeJwkFields = ScimApplicationSchema.PublicJwkAttributes
+        .Select(attribute => attribute.Name == ScimApplicationSchema.Sha256CertificateThumbprint
+            ? NativeSha256CertificateThumbprint : attribute.Name)
+        .ToHashSet(StringComparer.Ordinal);
+
+    private static readonly Dictionary<string, string> NativeJwkNames = ScimApplicationSchema.JwkAttributes
+        .ToDictionary(attribute => attribute.Name,
+            attribute => attribute.Name == ScimApplicationSchema.Sha256CertificateThumbprint
+                ? NativeSha256CertificateThumbprint : attribute.Name,
+            StringComparer.OrdinalIgnoreCase);
+
     internal static ScimApplicationInput Read(JsonObject body, JsonSerializerOptions serializerOptions) {
         try {
             var metadata = new JsonObject();
@@ -41,7 +54,27 @@ public static class ScimApplicationMapper
                     if (value is not JsonArray keys) {
                         throw Invalid();
                     }
-                    metadata["jwks"] = new JsonObject { ["keys"] = keys.DeepClone() };
+                    var nativeKeys = new JsonArray();
+                    foreach (var node in keys) {
+                        if (node is not JsonObject key) {
+                            throw Invalid();
+                        }
+
+                        var native = new JsonObject();
+                        foreach (var (field, data) in key) {
+                            if (NativeJwkNames.TryGetValue(field, out var nameInJwk)) {
+                                if (native.ContainsKey(nameInJwk)) {
+                                    throw Invalid();
+                                }
+
+                                native[nameInJwk] = data?.DeepClone();
+                            }
+                        }
+
+                        nativeKeys.Add(native);
+                    }
+
+                    metadata["jwks"] = new JsonObject { ["keys"] = nativeKeys };
                     continue;
                 }
 
@@ -67,7 +100,8 @@ public static class ScimApplicationMapper
                 }
                 permissions = node is null
                     ? null
-                    : ((JsonArray)node).Select(value => value?.GetValue<string>() ?? throw Invalid()).ToList();
+                    : ((JsonArray)node).Select(value => value?.GetValue<string>() ?? throw Invalid())
+                                       .Distinct(StringComparer.Ordinal).ToList();
                 if (permissions?.Any(string.IsNullOrWhiteSpace) == true) {
                     throw Invalid();
                 }
@@ -97,7 +131,12 @@ public static class ScimApplicationMapper
 
             if (property.Name == "jwks") {
                 if (property.Value.TryGetProperty("keys", out var keys)) {
-                    attributes["jwks"] = keys.Clone();
+                    attributes["jwks"] = JsonSerializer.SerializeToElement(keys.EnumerateArray().Select(key =>
+                        key.EnumerateObject()
+                           .Where(field => PublicNativeJwkFields.Contains(field.Name))
+                           .ToDictionary(field => field.Name == NativeSha256CertificateThumbprint
+                               ? ScimApplicationSchema.Sha256CertificateThumbprint : field.Name,
+                               field => field.Value, StringComparer.Ordinal)));
                 }
                 continue;
             }

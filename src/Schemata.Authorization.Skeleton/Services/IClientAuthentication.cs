@@ -1,3 +1,4 @@
+using System;
 using System.Collections.Generic;
 using System.Threading;
 using System.Threading.Tasks;
@@ -26,6 +27,9 @@ public interface IClientAuthentication<TApplication>
     ///     .
     /// </summary>
     string Method { get; }
+
+    /// <summary>Request header fields consumed by this method when probing or authenticating.</summary>
+    IReadOnlyCollection<string> HeaderNames => Array.Empty<string>();
 
     /// <summary>Attempts to authenticate a client from the given request parameters.</summary>
     Task<TApplication?> AuthenticateAsync(

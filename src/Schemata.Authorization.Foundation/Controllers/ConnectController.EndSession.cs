@@ -20,16 +20,11 @@ public partial class ConnectController
     }
 
     private async Task<IActionResult> HandleEndSession(EndSessionRequest request, CancellationToken ct) {
+        var browser    = BrowserSessionHost.ReadFrom(HttpContext);
+        var hostTicket = await BrowserSessionHost.ReadHostTicketAsync(HttpContext, ct);
         var result = await dispatcher.SendAsync<EndSessionEndpointRequest, AuthorizationResult>(
-            new(request, HttpContext.User), ct);
+            new(request, HttpContext.User, browser, hostTicket), ct);
 
-        // The built-in logout completion reports an empty successful outcome (content with no
-        // data) when neither a post-logout redirect nor a front-channel page applies; the
-        // shared adapter's content branch would otherwise serialize that null.
-        if (result.Status == AuthorizationStatus.Content && result.Data is null) {
-            return NoContent();
-        }
-
-        return await MapResult(result, ct);
+        return await MapResult(result, ct, emptyAsNoContent: true);
     }
 }

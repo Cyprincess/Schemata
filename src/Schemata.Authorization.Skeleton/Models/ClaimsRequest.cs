@@ -190,11 +190,11 @@ public sealed class ClaimsRequest
         if (element.TryGetProperty("values", out var values) && values.ValueKind == JsonValueKind.Array) {
             var list = new List<string>();
             foreach (var item in values.EnumerateArray()) {
-                if (item.ValueKind != JsonValueKind.String) {
+                if (item.ValueKind != JsonValueKind.String || item.GetString() is not { } itemValue) {
                     throw new InvalidOperationException("The values member must be an array of strings.");
                 }
 
-                list.Add(item.GetString()!);
+                list.Add(itemValue);
             }
 
             spec.Values = list;

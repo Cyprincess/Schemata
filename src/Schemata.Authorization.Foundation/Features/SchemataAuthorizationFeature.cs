@@ -13,7 +13,7 @@ using Microsoft.Extensions.DependencyInjection.Extensions;
 using Microsoft.Extensions.Options;
 using Schemata.Authorization.Foundation.Advisors;
 using Schemata.Authorization.Foundation.Authentication;
-using Schemata.Authorization.Foundation.Extensions;
+using Schemata.Authorization.Foundation.Controllers;
 using Schemata.Authorization.Foundation.Handlers;
 using Schemata.Authorization.Foundation.Services;
 using Schemata.Authorization.Skeleton;
@@ -26,6 +26,7 @@ using Schemata.Security.Skeleton;
 using Schemata.Security.Skeleton.Entities;
 using Schemata.Transport.Http.Features;
 using static Schemata.Abstractions.SchemataConstants;
+using static Schemata.Authorization.Skeleton.AuthorizationConstants;
 
 namespace Schemata.Authorization.Foundation.Features;
 
@@ -36,12 +37,16 @@ namespace Schemata.Authorization.Foundation.Features;
 /// </summary>
 [DependsOn<SchemataAuthenticationFeature>]
 [DependsOn<SchemataTransportHttpFeature>]
+[DependsOn<SchemataWellKnownFeature>]
+[DependsOn<AuthorizationPreflightFeature>]
 public sealed class SchemataAuthorizationFeature<TApp, TAuth, TScope, TSubjectMapping> : FeatureBase
     where TApp : SchemataApplication, new()
     where TAuth : SchemataAuthorization, new()
     where TScope : SchemataScope
     where TSubjectMapping : SchemataSubjectMapping, new()
 {
+    private FeatureBase? _closed;
+
     public override int Priority => SchemataAuthorizationOrders.Feature;
 
     public override void ConfigureServices(
@@ -81,8 +86,25 @@ public sealed class SchemataAuthorizationFeature<TApp, TAuth, TScope, TSubjectMa
             throw new InvalidOperationException($"Unable to instantiate {closedType.FullName}.");
         }
 
-        schemata.AddFeature(closedType, closed);
+        _closed = closed;
         closed.ConfigureServices(services, schemata, configurators, configuration, environment);
+    }
+
+    public override void ConfigureApplication(
+        IApplicationBuilder app,
+        IConfiguration configuration,
+        IWebHostEnvironment environment
+    ) {
+        _closed?.ConfigureApplication(app, configuration, environment);
+    }
+
+    public override void ConfigureEndpoints(
+        IApplicationBuilder app,
+        IEndpointRouteBuilder endpoints,
+        IConfiguration configuration,
+        IWebHostEnvironment environment
+    ) {
+        _closed?.ConfigureEndpoints(app, endpoints, configuration, environment);
     }
 }
 
@@ -90,19 +112,11 @@ public sealed class SchemataAuthorizationFeature<TApp, TAuth, TScope, TSubjectMa
 ///     Configures the Schemata Authorization server: options validation, managers,
 ///     authentication schemes, claim advisors, the discovery handler, the OAuth
 ///     model binder, and delegates to registered <see cref="IAuthorizationFlowFeature" />s.
-///     Maps the OIDC/OAuth authorization-server metadata and JWKS endpoints at the paths the
-///     configured issuer derives, per
-///     <seealso href="https://openid.net/specs/openid-connect-discovery-1_0.html#ProviderConfig">
-///         OpenID Connect Discovery 1.0 §§4-4.1: OpenID Provider Configuration Request
-///     </seealso>
-///     and
-///     <seealso href="https://www.rfc-editor.org/rfc/rfc8414.html#section-3.1">
-///         RFC 8414: OAuth 2.0 Authorization Server Metadata §3.1: Authorization Server Metadata Request
-///     </seealso>
-///     .
+///     Supplies server metadata and JWKS handlers to <see cref="SchemataWellKnownFeature" />.
 /// </summary>
 [DependsOn<SchemataAuthenticationFeature>]
 [DependsOn<SchemataTransportHttpFeature>]
+[DependsOn<SchemataWellKnownFeature>]
 public sealed class SchemataAuthorizationFeature<TApp, TAuth, TScope, TSubjectMapping, TSecurity, TToken> : FeatureBase
     where TApp : SchemataApplication, new()
     where TAuth : SchemataAuthorization, new()
@@ -123,7 +137,6 @@ public sealed class SchemataAuthorizationFeature<TApp, TAuth, TScope, TSubjectMa
         AuthorizationLocalization.EnsureRegistered();
         var configure = configurators.PopOrDefault<SchemataAuthorizationOptions>();
 
-        services.GetOrAddAuthorizationCapabilities(schemata);
         services.AddSchemataAuthorizationOptions(configure);
         services.AddSchemataAuthorizationFlows(schemata, configurators);
         services.AddSchemataApplicationPart<SchemataAuthorizationFeature<TApp, TAuth, TScope, TSubjectMapping, TSecurity, TToken>>();
@@ -132,51 +145,52 @@ public sealed class SchemataAuthorizationFeature<TApp, TAuth, TScope, TSubjectMa
         services.TryAddSingleton<IGrantSubjectClassifier, DefaultGrantSubjectClassifier>();
     }
 
-    public override void ConfigureEndpoints(
-        IApplicationBuilder   app,
-        IEndpointRouteBuilder endpoints,
-        IConfiguration        configuration,
-        IWebHostEnvironment   environment
+    public override void ConfigureApplication(
+        IApplicationBuilder app,
+        IConfiguration configuration,
+        IWebHostEnvironment environment
     ) {
-        var server = app.ApplicationServices.GetRequiredService<IOptions<SchemataAuthorizationOptions>>().Value;
-        if (server.Issuer is null) {
+        var services = app.ApplicationServices;
+        var server = services.GetRequiredService<IOptions<SchemataAuthorizationOptions>>().Value;
+        if (server.Issuer is not { } issuerValue) {
             throw new InvalidOperationException(string.Format(AuthorizationResources.GetResourceString(AuthorizationResources.NOT_CONFIGURED), nameof(server.Issuer)));
         }
 
-        var issuerValue = server.Issuer;
-        var issuer      = new Uri(issuerValue, UriKind.Absolute);
+        var issuer     = CanonicalIssuer.Validate(issuerValue);
+        var issuerPath = CanonicalIssuer.Path(issuer);
+        var wellKnown  = services.GetRequiredService<WellKnownOptions>();
 
-        // OIDC Discovery §4.2 and RFC 8414 §3.1 share one composer; OIDC additionally
-        // requires ID-token signing metadata.
+        void MapDefault(string prefix, string path, Delegate handler) {
+            var routePrefix = $"{prefix}/.well-known/";
+            var suffix      = path[routePrefix.Length..];
+            if (!wellKnown.Contains(prefix, suffix)) {
+                wellKnown.Map(prefix, suffix, handler);
+            }
+        }
+
         async Task<IResult> Discover(
             DiscoveryHandler<TScope, TSecurity> handler,
             HttpContext                         http,
             bool                                oidc,
             CancellationToken                   ct
         ) {
-            var result = await handler.GetDiscoveryDocumentAsync(
-                             issuerValue, oidc, new(http.RequestServices), ct);
+            var result = await handler.GetDiscoveryDocumentAsync(issuerValue, oidc, new(http.RequestServices), ct);
             return Results.Json(result.Data);
         }
 
-        var oidc = (DiscoveryHandler<TScope, TSecurity> handler, HttpContext http, CancellationToken ct) =>
-                       Discover(handler, http, true, ct);
-        var oauth = (DiscoveryHandler<TScope, TSecurity> handler, HttpContext http, CancellationToken ct) =>
-                        Discover(handler, http, false, ct);
-
-        var jwks = async (JwksHandler<TSecurity> handler, CancellationToken ct) => {
-            var result = await handler.ExecuteAsync(ct);
-            return Results.Json(result.Data);
-        };
-
-        // The OIDC metadata profile requires an authorize endpoint; the OAuth profile and JWKS
-        // stand alone.
-        if (app.ApplicationServices.GetRequiredService<AuthorizationCapabilityRegistry>()
-               .Has(AuthorizationCapabilities.Authorize)) {
-            endpoints.MapGet(CanonicalIssuer.OpenIdConfiguration(issuer), oidc).AllowAnonymous();
+        // The OIDC metadata profile requires an authorize endpoint.
+        if (ConnectControllerConvention.HasAction(services.GetRequiredService<IServiceProviderIsService>(),
+            nameof(ConnectController.AuthorizeGet))) {
+            MapDefault(issuerPath, CanonicalIssuer.OpenIdConfiguration(issuer), (DiscoveryHandler<TScope, TSecurity> handler, HttpContext http, CancellationToken ct) =>
+                Discover(handler, http, true, ct));
         }
-        endpoints.MapGet(CanonicalIssuer.OAuthAuthorizationServer(issuer), oauth).AllowAnonymous();
-        endpoints.MapGet(CanonicalIssuer.Jwks(issuer), jwks).AllowAnonymous();
+        MapDefault(string.Empty, CanonicalIssuer.OAuthAuthorizationServer(issuer), (DiscoveryHandler<TScope, TSecurity> handler, HttpContext http, CancellationToken ct) =>
+            Discover(handler, http, false, ct));
+        MapDefault(issuerPath, CanonicalIssuer.Jwks(issuer), async (JwksHandler<TSecurity> handler, HttpContext http, CancellationToken ct) => {
+            var (result, maxAge) = await handler.GetDocumentAsync(ct);
+            http.Response.Headers.CacheControl = FormattableString.Invariant($"max-age={maxAge}, must-revalidate");
+            return Results.Json(result.Data);
+        });
     }
 }
 

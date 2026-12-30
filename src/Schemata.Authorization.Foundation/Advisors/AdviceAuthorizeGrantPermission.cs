@@ -15,13 +15,13 @@ namespace Schemata.Authorization.Foundation.Advisors;
 public static class AdviceAuthorizeGrantPermission
 {
     /// <summary>The default advisor ordering value.</summary>
-    public const int DefaultOrder = AdviceAuthorizeResponseMode.DefaultOrder + 10_000_000;
+    public const int DefaultOrder = AdviceAuthorizeEndpointPermission.DefaultOrder + 20_000_000;
 }
 
 /// <summary>
-///     Checks the grant permissions the requested <c>response_type</c> actually needs:
-///     <c>code</c> requires <c>g:authorization_code</c>; <c>token</c> / <c>id_token</c> require
-///     <c>g:implicit</c>; hybrids that combine <c>code</c> with a direct token or id_token require
+///     Checks the client's registered grant types for the requested <c>response_type</c>:
+///     <c>code</c> requires <c>authorization_code</c>; <c>token</c> / <c>id_token</c> require
+///     <c>implicit</c>; hybrids that combine <c>code</c> with a direct token or id_token require
 ///     both, per the OAuth 2.0 Multiple Response Type Encoding Practices and OIDC Core hybrid
 ///     grant-response mapping.
 /// </summary>

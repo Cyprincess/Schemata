@@ -1,6 +1,7 @@
 using System.Security.Claims;
 using System.Threading;
 using System.Threading.Tasks;
+using Schemata.Abstractions.Advisors;
 
 namespace Schemata.Authorization.Skeleton.Services;
 
@@ -27,7 +28,11 @@ public interface IOpLogoutService
     /// <param name="principal">The authenticated host principal, when a host initiated the logout.</param>
     /// <param name="subject">The canonical subject to log out.</param>
     /// <param name="sessionId">The OP session identifier to log out, when known.</param>
+    /// <param name="parent">The current execution scope context.</param>
     /// <param name="ct">A cancellation token.</param>
+    /// <param name="browser">The originating browser session when the operation was dispatched by its HTTP host.</param>
+    /// <param name="postLogoutRedirectUri">The validated relying-party return URI, when the endpoint will redirect.</param>
     Task<OpLogoutResult> LogoutAsync(
-        ClaimsPrincipal? principal, string? subject, string? sessionId, CancellationToken ct = default);
+        ClaimsPrincipal? principal, string? subject, string? sessionId, AdviceContext parent, CancellationToken ct = default,
+        IBrowserSessionContext? browser = null, string? postLogoutRedirectUri = null);
 }

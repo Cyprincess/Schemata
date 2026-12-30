@@ -58,6 +58,10 @@ public sealed class AdviceClaimsPairwise<TApp, TSubjectMapping> : IClaimsAdvisor
     public int Order => AdviceClaimsPairwise.DefaultOrder;
 
     public async Task<AdviseResult> AdviseAsync(AdviceContext ctx, List<Claim> claims, Schemata.Authorization.Skeleton.Models.AuthorizationClaimContext issuance, CancellationToken ct = default) {
+        if (issuance.IssuedSubject is not null) {
+            return AdviseResult.Continue;
+        }
+
         var sub    = claims.FirstOrDefault(c => c.Type == IdentityClaims.Subject)?.Value;
         var client = claims.FirstOrDefault(c => c.Type == Claims.ClientId)?.Value;
 
@@ -70,7 +74,7 @@ public sealed class AdviceClaimsPairwise<TApp, TSubjectMapping> : IClaimsAdvisor
             return AdviseResult.Continue;
         }
 
-        // Persist + return the per-app per-subject pairwise hash; non-pairwise applications
+        // Persist + return the current sector's pairwise hash; non-pairwise applications
         // pass canonical through unchanged.
         var projected = await _translator.EnsureMappingAsync(app, sub, ct);
         if (projected == sub) {

@@ -16,6 +16,6 @@ public partial class ConnectController
     public async Task<IActionResult> Profile(CancellationToken ct) {
         var result = await dispatcher.SendAsync<UserInfoEndpointQuery, AuthorizationResult>(
             new(HttpContext.User), ct);
-        return await MapResult(result, ct);
+        return await MapResult(result, ct, userInfo: true);
     }
 }

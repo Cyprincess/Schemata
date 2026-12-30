@@ -98,7 +98,7 @@ public sealed class QuotaControlGrpcShould
         var matched = new List<string>();
         var factory = new QuotaGrpcDispatchFactory(mode, workerConfigure: services => {
             if (configured is not null) {
-                services.AddScoped<IPermissionResolver>(_ => new ReservePermissionResolver(new DefaultPermissionResolver(), configured));
+                services.AddScoped<IPermissionResolver>(sp => new ReservePermissionResolver(new DefaultPermissionResolver(sp), configured));
             }
 
             services.AddScoped<IPermissionMatcher>(sp =>

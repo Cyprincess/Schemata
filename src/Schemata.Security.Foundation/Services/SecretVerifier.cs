@@ -29,11 +29,10 @@ public class SecretVerifier : ISecretVerifier
 
     #region ISecretVerifier Members
 
-    public Task<string> HashAsync(string presented, string? algorithm = null, CancellationToken ct = default) {
+    public Task<string> HashAsync(SchemataSecurity row, string presented, CancellationToken ct = default) {
         ct.ThrowIfCancellationRequested();
 
-        // The native password hasher ignores its user argument; null is the documented contract here.
-        return Task.FromResult(Hasher(algorithm).HashPassword(null!, presented));
+        return Task.FromResult(Hasher(row.Algorithm).HashPassword(row, presented));
     }
 
     public Task<bool> VerifyAsync(SchemataSecurity stored, string presented, CancellationToken ct = default) {
@@ -54,8 +53,7 @@ public class SecretVerifier : ISecretVerifier
             return false;
         }
 
-        // The native password hasher ignores its user argument; null is the documented contract here.
-        return Hasher(stored.Algorithm).VerifyHashedPassword(null!, stored.Value, presented)
+        return Hasher(stored.Algorithm).VerifyHashedPassword(stored, stored.Value, presented)
             is PasswordVerificationResult.Success or PasswordVerificationResult.SuccessRehashNeeded;
     }
 

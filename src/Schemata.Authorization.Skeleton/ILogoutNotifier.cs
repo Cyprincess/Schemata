@@ -1,5 +1,6 @@
 using System.Threading;
 using System.Threading.Tasks;
+using Schemata.Abstractions.Advisors;
 
 namespace Schemata.Authorization.Skeleton;
 
@@ -10,6 +11,9 @@ public interface ILogoutNotifier
     Task<LogoutNotificationSnapshot> PrepareAsync(
         string? subject, string? session, CancellationToken ct = default);
 
-    /// <summary>Dispatches a previously captured snapshot after successful invalidation.</summary>
-    Task DispatchAsync(LogoutNotificationSnapshot snapshot, CancellationToken ct = default);
+    /// <summary>
+    ///     Dispatches a captured snapshot after invalidation in the current execution scope.
+    ///     Back-channel notifications finish before returning when the snapshot includes an RP return URI.
+    /// </summary>
+    Task DispatchAsync(LogoutNotificationSnapshot snapshot, AdviceContext parent, CancellationToken ct = default);
 }

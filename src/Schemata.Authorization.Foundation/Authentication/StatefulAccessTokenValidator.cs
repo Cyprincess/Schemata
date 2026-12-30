@@ -40,8 +40,12 @@ public sealed class StatefulAccessTokenValidator<TApp, TSecurity, TToken>(
         if (principal?.Identity is not ClaimsIdentity identity
          || principal.MatchAccessTokenAudience(options.Value) is not { } resource) return null;
 
-        var claims = identity.Claims.Where(c => c.Type is not (IdentityClaims.Subject or Claims.GrantSubjectKind or Claims.GrantProfile or Claims.PairwiseSubject))
+        var claims = identity.Claims.Where(c => c.Type is not (IdentityClaims.Subject or Claims.GrantSubjectKind
+                                or Claims.GrantProfile or Claims.PairwiseSubject or Claims.IssuedSubject))
                              .Append(new(IdentityClaims.Subject, entity.Parent ?? string.Empty)).ToList();
+        if (identity.FindFirst(IdentityClaims.Subject) is { Value.Length: > 0 } issued) {
+            claims.Add(new(Claims.IssuedSubject, issued.Value));
+        }
         var grant = AuthorizationGrantContexts.Deserialize(entity.GrantContext);
         if (!string.IsNullOrWhiteSpace(grant?.SubjectKind)) claims.Add(new(Claims.GrantSubjectKind, grant.SubjectKind));
         if (!string.IsNullOrWhiteSpace(grant?.Profile)) claims.Add(new(Claims.GrantProfile, grant.Profile));

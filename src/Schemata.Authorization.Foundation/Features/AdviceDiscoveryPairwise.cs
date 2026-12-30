@@ -3,6 +3,7 @@ using System.Threading.Tasks;
 using Microsoft.Extensions.Options;
 using Schemata.Abstractions.Advisors;
 using Schemata.Authorization.Foundation.Authentication;
+using Schemata.Authorization.Foundation.Services;
 using Schemata.Authorization.Skeleton;
 using Schemata.Authorization.Skeleton.Advisors;
 using Schemata.Authorization.Skeleton.Contexts;
@@ -35,7 +36,7 @@ public sealed class AdviceDiscoveryPairwise(IOptions<SchemataAuthorizationOption
         DiscoveryContext  discovery,
         CancellationToken ct = default
     ) {
-        if (string.IsNullOrWhiteSpace(options.Value.PairwiseSalt)) {
+        if (!PairwiseSubjectPolicy.IsAvailable(ctx.ServiceProvider, options.Value)) {
             return Task.FromResult(AdviseResult.Continue);
         }
 

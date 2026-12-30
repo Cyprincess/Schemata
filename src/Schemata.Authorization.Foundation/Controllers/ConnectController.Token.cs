@@ -11,7 +11,7 @@ public partial class ConnectController
 {
     [HttpPost("Token")]
     public async Task<IActionResult> Token([FromForm] TokenRequest request, CancellationToken ct) {
-        var headers = CollectHeaders();
+        var headers = CollectHeaders(includeDpop: true);
         var result  = await dispatcher.SendAsync<TokenEndpointRequest, AuthorizationResult>(
             new(request, headers), ct);
         return await MapResult(result, ct);

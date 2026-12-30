@@ -1,6 +1,5 @@
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
-using Schemata.Authorization.Foundation.Extensions;
 using Schemata.Authorization.Foundation.Handlers;
 using Schemata.Authorization.Foundation.Queries;
 using Schemata.Authorization.Skeleton;
@@ -39,7 +38,6 @@ public sealed class RegistrationReplaceFeature<TApp, TSecurity, TToken> : IAutho
     public int Order => RegistrationReplaceFeature.DefaultOrder;
 
     public void ConfigureServices(IServiceCollection services, SchemataOptions schemata, Configurators configurators) {
-        services.EnableCapability(schemata, AuthorizationCapabilities.RegisterReplace);
         services.TryAddScoped<RegisterEndpoint, RegisterHandler<TApp, TSecurity, TToken>>();
         services.TryAddScoped<
             IRequestHandler<RegisterReplaceQuery, RegistrationResponse?>,

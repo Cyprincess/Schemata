@@ -96,7 +96,7 @@ public sealed class AdviceAuthorizeRequestUri<TApp, TToken>(
 
         var reference = raw[RequestUriPrefixes.Par.Length..];
         var stored = await tokens.FindByReferenceIdAsync(reference, ct);
-        if (stored is null
+        if (stored is not { Payload: { Length: > 0 } payload }
             || stored.Type != TokenTypes.ParRequest
             || !string.Equals(stored.Status, TokenStatuses.Valid, StringComparison.Ordinal)
             || stored.ExpireTime <= _time.GetUtcNow().UtcDateTime
@@ -110,7 +110,7 @@ public sealed class AdviceAuthorizeRequestUri<TApp, TToken>(
             }
         }
 
-        var parsed = JsonSerializer.Deserialize<AuthorizeRequest>(stored.Payload!, json.Value);
+        var parsed = JsonSerializer.Deserialize<AuthorizeRequest>(payload, json.Value);
         if (parsed is null || !string.Equals(parsed.ClientId, request.ClientId, StringComparison.Ordinal)) {
             throw new OAuthException(OAuthErrors.InvalidRequestUri, AuthorizationResources.INVALID_REQUEST_URI);
         }

@@ -211,7 +211,7 @@ public sealed class SchemataAuthorizationBuilder<TApp, TAuth, TScope, TSubjectMa
             Configurators.Set(configure);
         }
 
-        AddFlowFeature<ExternalRequestObjectsFeature<TApp>>();
+        AddFlowFeature<ExternalRequestObjectsFeature>();
 
         return this;
     }

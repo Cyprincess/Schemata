@@ -1,4 +1,4 @@
-using System;
+using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
 using Schemata.Abstractions.Advisors;
@@ -27,10 +27,15 @@ public sealed class AdviceDiscoveryImplicitGrant : IDiscoveryAdvisor
         DiscoveryContext  discovery,
         CancellationToken ct = default
     ) {
-        discovery.Document ??= new();
-        discovery.Document.GrantTypesSupported ??= [];
-        if (!discovery.Document.GrantTypesSupported.Contains(GrantTypes.Implicit)) {
-            discovery.Document.GrantTypesSupported.Add(GrantTypes.Implicit);
+        if (discovery.Document is not { AuthorizationEndpoint: not null, ResponseTypesSupported: { } responses } document
+            || !responses.Any(response => ResponseTypeGrantTypes.Requirements.TryGetValue(response, out var grants)
+                && grants.Contains(GrantTypes.Implicit))) {
+            return Task.FromResult(AdviseResult.Continue);
+        }
+
+        document.GrantTypesSupported ??= [];
+        if (!document.GrantTypesSupported.Contains(GrantTypes.Implicit)) {
+            document.GrantTypesSupported.Add(GrantTypes.Implicit);
         }
 
         return Task.FromResult(AdviseResult.Continue);

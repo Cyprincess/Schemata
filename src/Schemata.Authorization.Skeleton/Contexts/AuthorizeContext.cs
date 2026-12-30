@@ -1,6 +1,7 @@
 using System.Security.Claims;
 using Schemata.Authorization.Skeleton.Entities;
 using Schemata.Authorization.Skeleton.Models;
+using Schemata.Authorization.Skeleton.Services;
 
 namespace Schemata.Authorization.Skeleton.Contexts;
 
@@ -14,6 +15,9 @@ public sealed class AuthorizeContext<TApplication>
     /// <summary>Parsed authorization request parameters.</summary>
     public AuthorizeRequest? Request { get; set; }
 
+    /// <summary>Browser session evidence and operations for this authorization request.</summary>
+    public IBrowserSessionContext? Browser { get; init; }
+
     public string? DpopProof { get; set; }
     public AuthorizationResult? Result { get; set; }
     public string? ResolvedRequestUri { get; set; }
@@ -26,11 +30,13 @@ public sealed class AuthorizeContext<TApplication>
     /// <summary>Authenticated resource owner principal after successful authentication.</summary>
     public ClaimsPrincipal? Principal { get; set; }
 
-    /// <summary>
-    ///     The validated effective response mode, set once by the client/redirect advisor after
-    ///     PAR/JAR normalization and redirect validation. A non-null value also marks the point
-    ///     after which failures may use <see cref="Request" />'s validated redirect and state.
-    /// </summary>
+    /// <summary>The validated callback URI after request normalization.</summary>
+    public string? RedirectUri { get; set; }
+
+    /// <summary>The state captured with the validated callback.</summary>
+    public string? State { get; set; }
+
+    /// <summary>The effective mode selected for the validated callback.</summary>
     public string? ResponseMode { get; set; }
 
     /// <summary>Current consent decision for this authorization request.</summary>

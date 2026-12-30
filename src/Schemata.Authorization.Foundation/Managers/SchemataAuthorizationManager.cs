@@ -87,7 +87,9 @@ public class SchemataAuthorizationManager<TAuthorization, TApplication> : IAutho
         var authorizations = _services.GetRequiredService<IRepository<TAuthorization>>();
         await using var transaction = authorizations.Begin(IsolationLevel.Serializable);
         await _mutation.CreateAsync(authorization, transaction, ct);
-        await _applications.EnlistPublicationAsync(transaction, authorization.Application!, ct);
+        if (authorization.Application is { } application) {
+            await _applications.EnlistPublicationAsync(transaction, application, ct);
+        }
         await transaction.CommitAsync(ct);
 
         return authorization;
@@ -115,7 +117,9 @@ public class SchemataAuthorizationManager<TAuthorization, TApplication> : IAutho
         var authorizations = _services.GetRequiredService<IRepository<TAuthorization>>();
         await using var transaction = authorizations.Begin(IsolationLevel.Serializable);
         await _mutation.UpdateAsync(authorization, transaction, Operations.Update, ct);
-        await _applications.EnlistPublicationAsync(transaction, authorization.Application!, ct);
+        if (authorization.Application is { } application) {
+            await _applications.EnlistPublicationAsync(transaction, application, ct);
+        }
         await transaction.CommitAsync(ct);
     }
 

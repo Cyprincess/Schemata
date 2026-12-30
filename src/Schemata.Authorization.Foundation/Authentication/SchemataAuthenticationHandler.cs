@@ -63,31 +63,6 @@ public class SchemataAuthenticationHandler<TApp, TSecurity, TToken>(
     where TToken : SchemataToken, new()
 {
     /// <summary>
-    ///     Determines whether a refresh token should be issued.
-    ///     Returns <c>true</c> for the <c>refresh_token</c> grant (rotation),
-    ///     <c>false</c> for <c>client_credentials</c> and the <c>jwt-bearer</c> assertion grant
-    ///     (RFC 7521 §4.1: assertion grants yield short-lived access tokens; clients re-assert
-    ///     instead of refreshing), and otherwise follows the presence of the
-    ///     <c>offline_access</c> scope.
-    /// </summary>
-    public static bool ShouldIssueRefreshToken(IDictionary<string, string?> items) {
-        if (!items.TryGetValue(Properties.GrantType, out var grant) || string.IsNullOrWhiteSpace(grant)) {
-            return false;
-        }
-
-        switch (grant) {
-            case GrantTypes.RefreshToken:
-                return true;
-            case GrantTypes.ClientCredentials:
-            case GrantTypes.JwtBearer:
-                return false;
-            default:
-                items.TryGetValue(Properties.Scope, out var scope);
-                return ScopeParser.Contains(scope, Scopes.OfflineAccess);
-        }
-    }
-
-    /// <summary>
     ///     Creates a signed OIDC ID token (JWT) with optional <c>at_hash</c>,
     ///     <c>c_hash</c>, and <c>nonce</c> claims. The <c>auth_time</c> claim, REQUIRED when
     ///     <c>max_age</c> was used (OpenID Connect Core 1.0 §2), is minted by
@@ -250,7 +225,7 @@ public class SchemataAuthenticationHandler<TApp, TSecurity, TToken>(
             return StageInvalidToken(flavor);
         }
 
-        var (principal, resource, nonceName, jkt) = validated;
+        var (principal, _, nonceName, jkt) = validated;
 
         // §7.2 Figure 18: a DPoP-bound token received via Bearer MUST be rejected, with the
         // error on the Bearer challenge — the scheme the client actually used.
@@ -260,7 +235,7 @@ public class SchemataAuthenticationHandler<TApp, TSecurity, TToken>(
                 return AuthenticateResult.NoResult();
             }
 
-            return await CompleteAuthentication(principal, flavor, resource);
+            return await CompleteAuthentication(principal, flavor);
         }
 
         // Unreachable without the DPoP scheme; the guard keeps the DPoP branch honest when the
@@ -311,20 +286,25 @@ public class SchemataAuthenticationHandler<TApp, TSecurity, TToken>(
 
         // Tokens issued without cnf stay presentable via the DPoP scheme during the BCP
         // transition; the proof is still enforced, only cnf-bound tokens are compared.
-        return await CompleteAuthentication(principal, flavor, resource);
+        return await CompleteAuthentication(principal, flavor);
     }
 
-    private async Task<AuthenticateResult> CompleteAuthentication(
-        ClaimsPrincipal principal,
-        string flavor,
-        string resource
-    ) {
-        if (requirements is null) {
+    private async Task<AuthenticateResult> CompleteAuthentication(ClaimsPrincipal principal, string flavor) {
+        var target = Context.GetEndpoint()?.Metadata.GetMetadata<ResourceAudienceAttribute>()?.Audience;
+        if (target is null && requirements is null) {
             return AuthenticateResult.Success(new(principal, Scheme.Name));
         }
 
-        var requirement = await requirements.EvaluateAsync(
-            new(principal, resource, [], null), Context.RequestAborted);
+        var options = config.Value;
+        target ??= options.ResourceAudiences is [var only] ? only
+            : string.IsNullOrWhiteSpace(options.DefaultResource) ? options.Issuer : options.DefaultResource;
+        if (string.IsNullOrWhiteSpace(target) || !options.AcceptsResourceAudience(target)
+         || !principal.HasClaim(Claims.Audience, target)) {
+            return StageInvalidToken(flavor);
+        }
+
+        var requirement = requirements is null ? null : await requirements.EvaluateAsync(
+            new(principal, target, [], null), Context.RequestAborted);
         if (requirement is null) {
             return AuthenticateResult.Success(new(principal, Scheme.Name));
         }

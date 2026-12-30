@@ -4,6 +4,7 @@ using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
 using Microsoft.Extensions.Options;
+using Schemata.Abstractions.Advisors;
 using Schemata.Authorization.Skeleton;
 using Schemata.Authorization.Skeleton.Entities;
 using Schemata.Authorization.Skeleton.Managers;
@@ -33,9 +34,9 @@ public sealed class FrontChannelLogoutService<TApp, TToken>(
             var uri = app.FrontChannelLogoutUri;
             if (string.IsNullOrWhiteSpace(uri)) continue;
             if (app.FrontChannelLogoutSessionRequired && string.IsNullOrWhiteSpace(session)) continue;
-            if (!string.IsNullOrWhiteSpace(session)) {
+            if (!string.IsNullOrWhiteSpace(session) && options.Value.Issuer is { } issuer) {
                 var separator = uri.Contains('?') ? '&' : '?';
-                uri = $"{uri}{separator}{Claims.Issuer}={Uri.EscapeDataString(options.Value.Issuer!)}"
+                uri = $"{uri}{separator}{Claims.Issuer}={Uri.EscapeDataString(issuer)}"
                     + $"&{Claims.SessionId}={Uri.EscapeDataString(session)}";
             }
             uris.Add(uri);
@@ -43,7 +44,7 @@ public sealed class FrontChannelLogoutService<TApp, TToken>(
         return new(uris, []);
     }
 
-    public Task DispatchAsync(LogoutNotificationSnapshot snapshot, CancellationToken ct = default) {
+    public Task DispatchAsync(LogoutNotificationSnapshot snapshot, AdviceContext parent, CancellationToken ct = default) {
         return Task.CompletedTask;
     }
 }

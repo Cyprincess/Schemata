@@ -67,7 +67,7 @@ public sealed class QuotaControlShould
         var matched = new List<string>();
         var factory = new QuotaDispatchFactory(mode, workerConfigure: services => {
             if (configured is not null) {
-                services.AddScoped<IPermissionResolver>(_ => new ReservePermissionResolver(new DefaultPermissionResolver(), configured));
+                services.AddScoped<IPermissionResolver>(sp => new ReservePermissionResolver(new DefaultPermissionResolver(sp), configured));
             }
 
             services.AddScoped<IPermissionMatcher>(sp =>
@@ -160,7 +160,7 @@ public sealed class QuotaControlShould
 
         using var decoratorFactory = new Factory().WithWebHostBuilder(builder => builder.ConfigureServices(services =>
             services.AddScoped<Schemata.Security.Skeleton.IPermissionResolver>(
-                _ => new TransparentPermissionResolver(new Schemata.Security.Foundation.DefaultPermissionResolver()))));
+                sp => new TransparentPermissionResolver(new Schemata.Security.Foundation.DefaultPermissionResolver(sp)))));
         using var reserveOnly = Client(decoratorFactory, "alice", QuotaPolicies.Reserve);
         using var reserved = await reserveOnly.PostAsync("/v1/quota:reserve", ReservePayload("decorator-ok"));
         Assert.Equal(HttpStatusCode.OK, reserved.StatusCode);

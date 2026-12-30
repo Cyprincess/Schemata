@@ -1,0 +1,39 @@
+<Project Sdk="Microsoft.NET.Sdk.Web">
+
+  <PropertyGroup>
+    <GenerateProgramFile>false</GenerateProgramFile>
+    <SignAssembly>true</SignAssembly>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Microsoft.AspNetCore.Mvc.Testing" />
+    <PackageReference Include="Microsoft.Extensions.TimeProvider.Testing" />
+    <PackageReference Include="Moq" />
+    <PackageReference Include="Microsoft.EntityFrameworkCore.Sqlite" />
+    <PackageReference Include="SQLitePCLRaw.bundle_e_sqlite3" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <Compile Include="..\Schemata.Dispatch.RabbitMq.Integration.Tests\Fixtures\BrokerPair.cs" Link="Fixtures\BrokerPair.cs" />
+    <Compile Include="..\Shared\BrokerWebAppFactory.cs" Link="Fixtures\BrokerWebAppFactory.cs" />
+    <Compile Include="..\Shared\Authorization\*.cs" Link="Fixtures\%(Filename)%(Extension)" />
+    <Compile Include="..\Shared\AuthorizationScimTestHost.cs" Link="Fixtures\AuthorizationScimTestHost.cs" />
+    <Compile Include="..\Shared\AuthorizationScimRequests.cs" Link="Fixtures\AuthorizationScimRequests.cs" />
+    <Compile Include="..\Shared\ResourceNameAdvisor.cs" Link="Fixtures\ResourceNameAdvisor.cs" />
+    <Compile Include="..\Shared\MockManagerHelpers.cs" Link="Fixtures\MockManagerHelpers.cs" />
+    <Compile Include="..\Shared\TestSecurityKeys.cs" Link="Fixtures\TestSecurityKeys.cs" />
+    <Compile Include="..\Shared\TestSecurityStore.cs" Link="Fixtures\TestSecurityStore.cs" />
+    <ProjectReference Include="..\..\src\Schemata.Authorization.Foundation\Schemata.Authorization.Foundation.csproj" />
+    <ProjectReference Include="..\..\src\Schemata.Authorization.Identity\Schemata.Authorization.Identity.csproj" />
+    <ProjectReference Include="..\..\src\Schemata.Authorization.Scim\Schemata.Authorization.Scim.csproj" />
+    <ProjectReference Include="..\..\src\Schemata.Identity.Scim\Schemata.Identity.Scim.csproj" />
+    <ProjectReference Include="..\..\src\Schemata.Caching.Memory\Schemata.Caching.Memory.csproj" />
+    <ProjectReference Include="..\..\src\Schemata.Dispatch.RabbitMq\Schemata.Dispatch.RabbitMq.csproj" />
+    <ProjectReference Include="..\..\src\Schemata.Mapping.Mapster\Schemata.Mapping.Mapster.csproj" />
+    <ProjectReference Include="..\..\src\Schemata.Resource.Http\Schemata.Resource.Http.csproj" />
+    <ProjectReference Include="..\..\src\Schemata.Scheduling.Foundation\Schemata.Scheduling.Foundation.csproj" />
+    <ProjectReference Include="..\..\src\Schemata.Entity.EntityFrameworkCore\Schemata.Entity.EntityFrameworkCore.csproj" />
+    <ProjectReference Include="..\..\src\Schemata.Entity.LinqToDB\Schemata.Entity.LinqToDB.csproj" />
+  </ItemGroup>
+
+</Project>

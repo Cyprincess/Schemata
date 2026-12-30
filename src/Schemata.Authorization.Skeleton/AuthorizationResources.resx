@@ -311,6 +311,9 @@
   <data name="REGISTRATION_METADATA_URI_INVALID" xml:space="preserve">
         <value>'{name}' must be an absolute https URI without a fragment: '{value}'.</value>
     </data>
+  <data name="REGISTRATION_DISPLAY_URL_INVALID" xml:space="preserve">
+        <value>'{name}' must be an absolute HTTP or HTTPS URL: '{value}'.</value>
+    </data>
   <data name="REGISTRATION_RESPONSE_TYPE_UNSUPPORTED" xml:space="preserve">
         <value>unsupported response_type: '{value}'.</value>
     </data>

@@ -1,6 +1,5 @@
 using System;
 using System.Collections.Generic;
-using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
 using Microsoft.Extensions.Options;
@@ -20,16 +19,11 @@ using static Schemata.Authorization.Skeleton.AuthorizationConstants;
 
 namespace Schemata.Authorization.Foundation.Advisors;
 
-/// <summary>Order constants and known prompt values for <see cref="AdviceAuthorizePrompt{TApp}" />.</summary>
+/// <summary>Order constants for <see cref="AdviceAuthorizePrompt{TApp}" />.</summary>
 public static class AdviceAuthorizePrompt
 {
     /// <summary>The default advisor ordering value.</summary>
     public const int DefaultOrder = AdviceAuthorizeDpopJkt.DefaultOrder + 10_000_000;
-
-    /// <summary>The known prompt values defined by OpenID Connect Core 1.0 §3.1.2.1.</summary>
-    public static readonly List<string> KnownValues = [
-        PromptValues.None, PromptValues.Login, PromptValues.Consent, PromptValues.SelectAccount,
-    ];
 }
 
 /// <summary>
@@ -222,7 +216,7 @@ public sealed class AdvicePushedAuthorizePrompt<TApp> : IPushedAuthorizeAdvisor<
         var values = request.Prompts;
         if (values.Count > 0) {
             foreach (var v in values) {
-                if (!AdviceAuthorizePrompt.KnownValues.Contains(v, StringComparer.Ordinal)) {
+                if (v is not (PromptValues.None or PromptValues.Login or PromptValues.Consent or PromptValues.SelectAccount)) {
                     throw new OAuthException(OAuthErrors.InvalidRequest, AuthorizationResources.NOT_SUPPORTED, new Dictionary<string, string?> { ["value"] = v });
                 }
             }

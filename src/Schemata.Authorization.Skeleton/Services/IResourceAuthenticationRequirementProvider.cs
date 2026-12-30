@@ -7,7 +7,7 @@ namespace Schemata.Authorization.Skeleton.Services;
 
 /// <summary>Context in which a consumer selects resource authentication requirements.</summary>
 /// <param name="Principal">Validated resource principal or current authorization-session principal.</param>
-/// <param name="Resource">Selected resource indicator or accepted token audience.</param>
+/// <param name="Resource">Admitted resource indicator or the protected endpoint's audience.</param>
 /// <param name="RequestedAcrValues">Authentication classes already requested by the client.</param>
 /// <param name="MaxAge">Authentication age already requested by the client.</param>
 public sealed record ResourceAuthenticationRequirementContext(

@@ -6,6 +6,9 @@ using System.Runtime.CompilerServices;
 using System.Threading;
 using System.Threading.Tasks;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Options;
+using Schemata.Authorization.Foundation.Authentication;
+using Schemata.Authorization.Foundation.Services;
 using Schemata.Abstractions.Entities;
 using Schemata.Security.Skeleton.Entities;
 using Schemata.Authorization.Skeleton.Entities;
@@ -212,7 +215,10 @@ public class SchemataApplicationManager<TApplication, TAuthorization> : IApplica
     public Task SetSubjectTypeAsync(TApplication? application, string? type, CancellationToken ct = default) {
         ct.ThrowIfCancellationRequested();
 
-        application?.SubjectType = type;
+        if (application is not null) {
+            ValidateSubjectType(type);
+            application.SubjectType = type;
+        }
 
         return Task.CompletedTask;
     }
@@ -268,7 +274,8 @@ public class SchemataApplicationManager<TApplication, TAuthorization> : IApplica
             return null;
         }
 
-        await _mutation.CreateAsync(application, null, ct);
+        ValidateSubjectType(application.SubjectType);
+        RequireApplied(await _mutation.CreateAsync(application, null, ct), application);
         InvalidateOriginStore(null);
 
         return application;
@@ -281,7 +288,8 @@ public class SchemataApplicationManager<TApplication, TAuthorization> : IApplica
             return;
         }
 
-        await _mutation.UpdateAsync(application, null, Operations.Update, ct);
+        ValidateSubjectType(application.SubjectType);
+        RequireApplied(await _mutation.UpdateAsync(application, null, Operations.Update, ct), application);
         InvalidateOriginStore(null);
     }
 
@@ -292,7 +300,7 @@ public class SchemataApplicationManager<TApplication, TAuthorization> : IApplica
             return;
         }
 
-        await _mutation.DeleteAsync(application, null, Operations.Delete, ct);
+        RequireApplied(await _mutation.DeleteAsync(application, null, Operations.Delete, ct), application);
         InvalidateOriginStore(null);
     }
 
@@ -307,7 +315,8 @@ public class SchemataApplicationManager<TApplication, TAuthorization> : IApplica
             return null;
         }
 
-        await _mutation.CreateAsync(application, transaction, ct);
+        ValidateSubjectType(application.SubjectType);
+        RequireApplied(await _mutation.CreateAsync(application, transaction, ct), application);
         InvalidateOriginStore(transaction);
         return application;
     }
@@ -315,9 +324,8 @@ public class SchemataApplicationManager<TApplication, TAuthorization> : IApplica
     public async Task UpdateAsync(TApplication? application, IUnitOfWork transaction, CancellationToken ct) {
         ct.ThrowIfCancellationRequested();
         if (application is not null) {
-            if (await _mutation.UpdateAsync(application, transaction, Operations.Update, ct) != MutationResult.Applied) {
-                throw SchemataResourceErrors.Aborted<TApplication>(application.CanonicalName);
-            }
+            ValidateSubjectType(application.SubjectType);
+            RequireApplied(await _mutation.UpdateAsync(application, transaction, Operations.Update, ct), application);
             InvalidateOriginStore(transaction);
         }
     }
@@ -325,14 +333,32 @@ public class SchemataApplicationManager<TApplication, TAuthorization> : IApplica
     public async Task DeleteAsync(TApplication? application, IUnitOfWork transaction, CancellationToken ct) {
         ct.ThrowIfCancellationRequested();
         if (application is not null) {
-            await _mutation.DeleteAsync(application, transaction, Operations.Delete, ct);
+            RequireApplied(await _mutation.DeleteAsync(application, transaction, Operations.Delete, ct), application);
             InvalidateOriginStore(transaction);
         }
     }
 
-    public async Task EnlistPublicationAsync(IUnitOfWork transaction, string application, CancellationToken ct = default) {
+    private static void RequireApplied(MutationResult result, TApplication application) {
+        if (result != MutationResult.Applied) {
+            throw SchemataResourceErrors.Aborted<TApplication>(application.CanonicalName);
+        }
+    }
+
+    private void ValidateSubjectType(string? subjectType) {
+        if (subjectType != SubjectTypes.Public) {
+            PairwiseSubjectPolicy.ValidateRegistration(subjectType, _services,
+                _services.GetService<IOptions<SchemataAuthorizationOptions>>()?.Value);
+        }
+    }
+
+    public Task EnlistPublicationAsync(IUnitOfWork transaction, string application, CancellationToken ct = default) =>
+        CheckPublicationAsync(application, transaction, ct);
+
+    private async Task CheckPublicationAsync(string application, IUnitOfWork? transaction, CancellationToken ct) {
         var applications = _services.GetRequiredService<IRepository<TApplication>>();
-        applications.Join(transaction);
+        if (transaction is not null) {
+            applications.Join(transaction);
+        }
         var current = await applications.SingleOrDefaultAsync(
             q => q.Where(a => a.CanonicalName == application), ct, new QueryOptions(IgnoreOwner: true));
         if (current is null or ISoftDelete { DeleteTime: not null }) {
@@ -340,7 +366,15 @@ public class SchemataApplicationManager<TApplication, TAuthorization> : IApplica
         }
     }
 
-    public async Task EnlistTokenPublicationAsync(IUnitOfWork transaction, IReadOnlyCollection<SchemataToken> tokens, CancellationToken ct = default) {
+    public Task ValidateTokenPublicationAsync(IReadOnlyCollection<SchemataToken> tokens, CancellationToken ct = default) =>
+        CheckTokenPublicationAsync(tokens, null, ct);
+
+    public Task EnlistTokenPublicationAsync(IUnitOfWork transaction, IReadOnlyCollection<SchemataToken> tokens, CancellationToken ct = default) =>
+        CheckTokenPublicationAsync(tokens, transaction, ct);
+
+    private async Task CheckTokenPublicationAsync(
+        IReadOnlyCollection<SchemataToken> tokens, IUnitOfWork? transaction, CancellationToken ct
+    ) {
         var applications = new HashSet<string>(StringComparer.Ordinal);
         var names = ResourceNameDescriptor.ForType<TApplication>();
         IRepository<TAuthorization>? authorizations = null;
@@ -350,7 +384,9 @@ public class SchemataApplicationManager<TApplication, TAuthorization> : IApplica
             if (token.Authorization is not { } authorization) continue;
             if (authorizations is null) {
                 authorizations = _services.GetRequiredService<IRepository<TAuthorization>>();
-                authorizations.Join(transaction);
+                if (transaction is not null) {
+                    authorizations.Join(transaction);
+                }
             }
             var grant = await authorizations.SingleOrDefaultAsync(
                 q => q.Where(a => a.CanonicalName == authorization), ct, new QueryOptions(IgnoreOwner: true));
@@ -360,7 +396,7 @@ public class SchemataApplicationManager<TApplication, TAuthorization> : IApplica
             if (grant.Application is { } grantedApplication) applications.Add(grantedApplication);
         }
         foreach (var application in applications) {
-            await EnlistPublicationAsync(transaction, application, ct);
+            await CheckPublicationAsync(application, transaction, ct);
         }
     }
 

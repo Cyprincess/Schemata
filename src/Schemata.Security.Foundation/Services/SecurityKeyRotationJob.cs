@@ -20,7 +20,7 @@ public sealed class SecurityKeyRotationJob<TSecurity>(
     public const string JobKey = "schemata.security.keys.rotate";
 
     /// <inheritdoc />
-    public async Task ExecuteAsync(JobContext context, AdviceContext advice, CancellationToken ct) {
+    public async Task ExecuteAsync(JobContext context, AdviceContext parent, CancellationToken ct) {
         foreach (var configured in options.Value.Rotations) {
             await rotation.RotateAsync(configured.Parent, configured.Usage, configured.Algorithm, ct);
         }

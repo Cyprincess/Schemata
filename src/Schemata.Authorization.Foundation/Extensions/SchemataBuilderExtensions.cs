@@ -53,8 +53,8 @@ public static class SchemataBuilderExtensions
     ///     feature extensions.
     /// </returns>
     /// <remarks>
-    ///     The installed feature maps the OIDC/OAuth authorization-server metadata and JWKS endpoints at
-    ///     the paths the configured issuer derives. Security and token entity types come from the
+    ///     The installed feature supplies the authorization-server metadata and JWKS routes through
+    ///     the well-known endpoint registry. Security and token entity types come from the
     ///     registered security feature during service configuration, so <c>UseAuthorization()</c> and
     ///     <c>UseSecurity()</c> may be called in either order.
     /// </remarks>

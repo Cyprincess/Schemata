@@ -16,16 +16,14 @@ public interface ISecretVerifier
 {
     /// <summary>
     ///     Hashes a presented plaintext for storage in a Kind=password row.
-    ///     The returned value goes to <see cref="SchemataSecurity.Value" />; the algorithm
-    ///     identifier goes to <see cref="SchemataSecurity.Algorithm" />. The hasher is
-    ///     resolved by <paramref name="algorithm" />; <see langword="null" /> selects the
-    ///     default (PBKDF2).
+    ///     The hasher receives the row and is resolved by its <see cref="SchemataSecurity.Algorithm" />
+    ///     (default PBKDF2).
     /// </summary>
+    /// <param name="row">The security row that will store the hash.</param>
     /// <param name="presented">Plaintext as presented by the user.</param>
-    /// <param name="algorithm">Hash format constant; <see langword="null" /> for the default.</param>
     /// <param name="ct">Cancellation token.</param>
     /// <returns>The storable hash string.</returns>
-    Task<string> HashAsync(string presented, string? algorithm = null, CancellationToken ct = default);
+    Task<string> HashAsync(SchemataSecurity row, string presented, CancellationToken ct = default);
 
     /// <summary>
     ///     Verifies a presented plaintext against a stored row. Kind=password rows verify

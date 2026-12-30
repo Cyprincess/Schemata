@@ -22,7 +22,7 @@ namespace Schemata.Authorization.Foundation.Features;
 ///     <c>dpop_signing_alg_values_supported</c> discovery metadata, and the
 ///     <seealso href="https://www.rfc-editor.org/rfc/rfc9449.html#section-10.1">§10.1</seealso>
 ///     PAR header composition that derives the stored <c>dpop_jkt</c> from a proof sent on
-///     <c>POST {issuer}/Connect/Par</c>. DI presence is the switch: a
+///     <c>POST /Connect/Par</c>. DI presence is the switch: a
 ///     host that does not install the feature
 ///     serves pure Bearer, while the authentication handler treats its DPoP services as optional so
 ///     it stays constructible for that host's Bearer scheme.

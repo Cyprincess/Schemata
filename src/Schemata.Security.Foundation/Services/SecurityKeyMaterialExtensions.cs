@@ -127,8 +127,8 @@ public static class SecurityKeyMaterialExtensions
         long?             maximumResponseBytes,
         CancellationToken ct
     ) {
-        var capacity = maximumResponseBytes is { } max ? (int)Math.Min(max, 8192) : 8192;
-        using var body = new MemoryStream(Math.Max(capacity, 0));
+        var capacity = maximumResponseBytes is { } max ? (int)Math.Clamp(max, 0, 8192) : 8192;
+        using var body = new MemoryStream(capacity);
         var buffer = new byte[8192];
         while (true) {
             var read = await stream.ReadAsync(buffer, ct);

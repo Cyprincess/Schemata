@@ -11,6 +11,7 @@ using Microsoft.AspNetCore.Http;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
 using Schemata.Abstractions;
+using Schemata.Abstractions.Advisors;
 using Schemata.Authorization.Skeleton.Exceptions;
 using Schemata.Authorization.Foundation.Authentication;
 using Schemata.Authorization.Foundation.Services;
@@ -63,7 +64,9 @@ public sealed class EndSessionHandler<TApp, TSecurity, TToken>(
     public override async Task<AuthorizationResult> HandleAsync(
         EndSessionRequest request,
         ClaimsPrincipal   principal,
-        CancellationToken ct
+        AdviceContext     parent,
+        CancellationToken ct,
+        IBrowserSessionContext? browser = null
     ) {
         var subject = principal.FindFirstValue(IdentityClaims.Subject);
         var session = principal.FindFirstValue(config.Value.SessionIdClaimType);
@@ -92,13 +95,13 @@ public sealed class EndSessionHandler<TApp, TSecurity, TToken>(
             }
 
             var target = new LogoutSessionTarget(hintSubject, hintSession, application.CanonicalName ?? string.Empty);
-            var evidence = sessions is null ? null : await sessions.ResolveLogoutAsync(target, principal, ct);
+            var evidence = sessions is null ? null : await sessions.ResolveLogoutAsync(target, principal, ct, browser);
             if (evidence is not { MatchesCurrent: true }) {
                 var sameSubject = string.Equals(hintSubject, subject, StringComparison.Ordinal);
                 var confirmedSubject = string.IsNullOrWhiteSpace(subject) ? hintSubject : subject;
                 var confirmedSession = string.IsNullOrWhiteSpace(subject) ? hintSession : session;
                 if (principal.Identity?.IsAuthenticated == true && sessions is not null) {
-                    confirmedSession = await sessions.ResolveAsync(principal, confirmedSubject, ct);
+                    confirmedSession = await sessions.ResolveAsync(principal, confirmedSubject, ct, browser);
                 }
                 return await RequireConfirmationAsync(
                     request, confirmedSubject, confirmedSession,
@@ -111,25 +114,27 @@ public sealed class EndSessionHandler<TApp, TSecurity, TToken>(
 
             application = await ResolveClientAsync(request, strict: false, ct);
             if (principal.Identity?.IsAuthenticated == true && sessions is not null) {
-                session = await sessions.ResolveAsync(principal, subject, ct);
+                session = await sessions.ResolveAsync(principal, subject, ct, browser);
             }
             return await RequireConfirmationAsync(request, subject, session, preserveRpAuthority: true, ct, application);
         }
 
-        return await ExecuteLogoutAsync(request, principal, application, subject, session, ct);
+        return await ExecuteLogoutAsync(request, principal, application, subject, session, parent, ct, browser);
     }
 
     internal async Task<AuthorizationResult> ExecuteApprovedAsync(
-        EndSessionRequest request,
-        ClaimsPrincipal principal,
+        EndSessionRequest   request,
+        ClaimsPrincipal     principal,
         LogoutSessionTarget target,
-        CancellationToken ct
+        AdviceContext       parent,
+        CancellationToken   ct,
+        IBrowserSessionContext? browser = null
     ) {
         var application = await ResolveClientAsync(request, strict: !string.IsNullOrWhiteSpace(request.IdTokenHint), ct);
         if (!string.Equals(application?.CanonicalName ?? string.Empty, target.Application, StringComparison.Ordinal)) {
             throw new OAuthException(OAuthErrors.InvalidRequest, AuthorizationResources.INVALID_REQUEST);
         }
-        return await ExecuteLogoutAsync(request, principal, application, target.Subject, target.SessionId, ct);
+        return await ExecuteLogoutAsync(request, principal, application, target.Subject, target.SessionId, parent, ct, browser);
     }
 
     /// <summary>
@@ -212,14 +217,16 @@ public sealed class EndSessionHandler<TApp, TSecurity, TToken>(
         TApp?             application,
         string?           subject,
         string?           session,
-        CancellationToken ct
+        AdviceContext     parent,
+        CancellationToken ct,
+        IBrowserSessionContext? browser = null
     ) {
         string? redirect = null;
         if (application is not null && await apps.ValidatePostLogoutRedirectUriAsync(application, request.PostLogoutRedirectUri, ct)) {
             redirect = request.PostLogoutRedirectUri;
         }
 
-        var result = await logout.LogoutAsync(principal, subject, session, ct);
+        var result = await logout.LogoutAsync(principal, subject, session, parent, ct, browser, redirect);
         var uri = BuildRedirectUri(redirect, request.State);
         if (result.FrontChannelUris is { Count: > 0 } uris) {
             return AuthorizationResult.Content(new LogoutPage(LogoutPageBuilder.Build(uris, uri, CultureInfo.CurrentCulture)));

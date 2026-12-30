@@ -6,6 +6,7 @@ using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
 using Schemata.Abstractions;
+using Schemata.Authorization.Foundation.Managers;
 using Schemata.Authorization.Skeleton.Exceptions;
 using Schemata.Authorization.Skeleton.Entities;
 using Schemata.Authorization.Skeleton.Managers;
@@ -69,13 +70,23 @@ public sealed class ClientAuthenticationService<TApp>(
         // runs before any authentication, so a custom credential counts in multiple-mechanism
         // detection and a client_id-only request never diverts a custom credential from its
         // authenticator.
-        var customPresented = _custom.Where(a => a.Presents(query, form, headers)).ToList();
+        IClientAuthentication<TApp>? presented = null;
+        Dictionary<string, List<string?>>? presentedHeaders = null;
+        var customCount = 0;
+        foreach (var method in _custom) {
+            var projected = ClientAuthenticationHeaders.ForMethod(headers, method.HeaderNames);
+            if (method.Presents(query, form, projected)) {
+                presented = method;
+                presentedHeaders = projected;
+                customCount++;
+            }
+        }
 
         var identified = HasValue(query, Parameters.ClientId)
                       || HasValue(form, Parameters.ClientId)
                       || (basic && !string.IsNullOrWhiteSpace(basicId));
 
-        var credentials = new[] { basic, posted, assertion }.Count(presented => presented) + customPresented.Count;
+        var credentials = (basic ? 1 : 0) + (posted ? 1 : 0) + (assertion ? 1 : 0) + customCount;
         if (credentials > 1) {
             // RFC 7521 §4.2.1 keeps the assertion-specific invalid_client category for mixed
             // client-assertion requests; RFC 6749 §3.2.1's generic multiple-method case is
@@ -103,10 +114,10 @@ public sealed class ClientAuthenticationService<TApp>(
             // The assertion identifies the client; the effective registered method decides which
             // jwt-bearer validator runs — no guessing from implementation presence.
             asserted    = await ResolveAssertionTargetAsync(form ?? query, ct);
-            authenticator = Require(EffectiveMethod(asserted));
+            authenticator = Require(SchemataApplicationMetadata.EffectiveAuthMethod(asserted));
             verified    = true;
-        } else if (customPresented.Count == 1) {
-            authenticator = customPresented[0];
+        } else if (presented is not null) {
+            authenticator = presented;
             verified      = authenticator.VerifiesCredential;
         } else if (identified) {
             authenticator = Require(ClientAuthMethods.None);
@@ -122,7 +133,8 @@ public sealed class ClientAuthenticationService<TApp>(
 
         // The pre-resolved assertion target is only a routing hint: the chosen authenticator
         // always runs and performs the signature, issuer/subject, and replay validation itself.
-        var app = await authenticator.AuthenticateAsync(query, form, headers, ct, endpointAudience);
+        var selectedHeaders = presented is not null ? presentedHeaders : ClientAuthenticationHeaders.ForMethod(headers, authenticator.HeaderNames);
+        var app = await authenticator.AuthenticateAsync(query, form, selectedHeaders, ct, endpointAudience);
 
         // The chosen authenticator not claiming its own presented mechanism is a failed
         // authentication, never a silent fallback to another mechanism.
@@ -134,7 +146,7 @@ public sealed class ClientAuthenticationService<TApp>(
             );
         }
 
-        if (EffectiveMethod(app) != authenticator.Method) {
+        if (SchemataApplicationMetadata.EffectiveAuthMethod(app) != authenticator.Method) {
             throw new OAuthException(OAuthErrors.InvalidClient, AuthorizationResources.UNAUTHORIZED_CLIENT_AUTH_METHOD, code: (int)HttpStatusCode.Unauthorized);
         }
 
@@ -149,16 +161,6 @@ public sealed class ClientAuthenticationService<TApp>(
 
     #endregion
 
-    /// <summary>
-    ///     The single effective-method rule for every storage path: the registered
-    ///     <c>token_endpoint_auth_method</c>, or the OIDC Dynamic Client Registration default
-    ///     (<c>client_secret_basic</c>) when the row carries none — a null method never bypasses
-    ///     the constraint.
-    /// </summary>
-    internal static string EffectiveMethod(TApp app) {
-        return app.TokenEndpointAuthMethod ?? ClientAuthMethods.ClientSecretBasic;
-    }
-
     private async Task<TApp> ResolveAssertionTargetAsync(
         Dictionary<string, List<string?>>? form,
         CancellationToken                  ct
@@ -171,7 +173,7 @@ public sealed class ClientAuthenticationService<TApp>(
             throw new OAuthException(OAuthErrors.InvalidClient, AuthorizationResources.INVALID_CLIENT_CREDENTIALS, code: (int)HttpStatusCode.Unauthorized);
         }
 
-        var effective = EffectiveMethod(app);
+        var effective = SchemataApplicationMetadata.EffectiveAuthMethod(app);
         if (effective != ClientAuthMethods.PrivateKeyJwt && effective != ClientAuthMethods.ClientSecretJwt) {
             throw new OAuthException(OAuthErrors.InvalidClient, AuthorizationResources.UNAUTHORIZED_CLIENT_AUTH_METHOD, code: (int)HttpStatusCode.Unauthorized);
         }
@@ -191,11 +193,20 @@ public sealed class ClientAuthenticationService<TApp>(
 
     private static bool TryReadBasic(Dictionary<string, List<string?>>? headers, out string? id, out string? secret) {
         id = secret = null;
-        if (headers is null || !headers.TryGetValue(nameof(Authorization), out var values)) {
+        if (headers is null) {
             return false;
         }
 
-        var header = values.FirstOrDefault(v => v?.StartsWith(Schemes.Basic + " ", StringComparison.OrdinalIgnoreCase) == true);
+        string? header = null;
+        foreach (var (name, values) in headers) {
+            if (!string.Equals(name, Headers.Authorization, StringComparison.OrdinalIgnoreCase)) {
+                continue;
+            }
+            header = values.FirstOrDefault(v => v?.StartsWith(Schemes.Basic + " ", StringComparison.OrdinalIgnoreCase) == true);
+            if (header is not null) {
+                break;
+            }
+        }
         if (header is null) {
             return false;
         }

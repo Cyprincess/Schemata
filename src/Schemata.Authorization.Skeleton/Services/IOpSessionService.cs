@@ -24,7 +24,7 @@ public interface IOpSessionService
     ///     evidence or newly establishes one from trustworthy host authentication. Anonymous and
     ///     synthetic grant principals do not establish a fresh identifier.
     /// </summary>
-    Task<string?> IssueAsync(ClaimsPrincipal? principal, string? subject, CancellationToken ct = default);
+    Task<string?> IssueAsync(ClaimsPrincipal? principal, string? subject, CancellationToken ct = default, IBrowserSessionContext? browser = null);
 
     /// <summary>
     ///     Resolves the canonical OP session identifier for the given principal / subject from
@@ -32,10 +32,10 @@ public interface IOpSessionService
     ///     disagrees fails closed; returns <see langword="null" /> when no evidence names a
     ///     session.
     /// </summary>
-    Task<string?> ResolveAsync(ClaimsPrincipal? principal, string? subject, CancellationToken ct = default);
+    Task<string?> ResolveAsync(ClaimsPrincipal? principal, string? subject, CancellationToken ct = default, IBrowserSessionContext? browser = null);
 
     Task<LogoutSessionEvidence?> ResolveLogoutAsync(
-        LogoutSessionTarget target, ClaimsPrincipal? principal, CancellationToken ct = default);
+        LogoutSessionTarget target, ClaimsPrincipal? principal, CancellationToken ct = default, IBrowserSessionContext? browser = null);
 
     /// <summary>
     ///     Establishes (or reuses) the online OP-session authority for the subject/session pair and
@@ -53,5 +53,5 @@ public interface IOpSessionService
     /// </summary>
     Task<bool> ValidateOnlineAsync(string? subject, string? sessionId, string? generation, CancellationToken ct = default);
 
-    Task InvalidateAsync(ClaimsPrincipal? principal, string? subject, string? sessionId, CancellationToken ct = default);
+    Task InvalidateAsync(ClaimsPrincipal? principal, string? subject, string? sessionId, CancellationToken ct = default, IBrowserSessionContext? browser = null);
 }

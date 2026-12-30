@@ -40,7 +40,11 @@ public sealed class AdviceDeviceAuthorizeEndpointPermission<TApp>(IApplicationMa
         DeviceAuthorizeContext<TApp>      request,
         CancellationToken                 ct = default
     ) {
-        await Permissions.RequireAsync(manager, request.Application!, PermissionPrefixes.Endpoint + Endpoints.Device, ct, code: 403);
+        if (request.Application is not { } application) {
+            return AdviseResult.Block;
+        }
+
+        await Permissions.RequireAsync(manager, application, PermissionPrefixes.Endpoint + Endpoints.Device, ct, code: 403);
 
         return AdviseResult.Continue;
     }

@@ -10,6 +10,7 @@ using Schemata.Authorization.Foundation.Authentication;
 using Schemata.Authorization.Foundation.Commands;
 using Schemata.Authorization.Foundation.Services;
 using Schemata.Authorization.Skeleton.Advisors;
+using Schemata.Authorization.Skeleton;
 using Schemata.Authorization.Skeleton.Entities;
 using Schemata.Security.Skeleton.Entities;
 using Schemata.Authorization.Skeleton.Handlers;
@@ -23,8 +24,7 @@ namespace Schemata.Authorization.Foundation.Handlers;
 /// <summary>
 ///     Token Revocation endpoint.
 ///     Looks up the token by reference ID and revokes it.
-///     Revocation is idempotent — missing tokens or invalid client credentials
-///     result in a successful response without an error to avoid leaking token existence,
+///     An admitted caller receives an idempotent response for a missing token,
 ///     per
 ///     <seealso href="https://www.rfc-editor.org/rfc/rfc7009.html#section-2.2">
 ///         RFC 7009: OAuth 2.0 Token Revocation
@@ -59,7 +59,12 @@ public sealed class RevocationHandler<TApp, TToken>(
             headers, ct, CanonicalIssuer.Combine(options.Value.Issuer, Endpoints.Revoke)))?.Application;
 
         if (string.IsNullOrWhiteSpace(application?.ClientId)) {
-            return;
+            throw new OAuthException(OAuthErrors.InvalidClient, AuthorizationResources.INVALID_CLIENT_CREDENTIALS);
+        }
+
+        if (await Advisor.For<IRevocationAdmissionAdvisor<TApp>>().RunAsync(context, application, ct)
+            != AdviseResult.Continue) {
+            throw new OAuthException(OAuthErrors.UnauthorizedClient, AuthorizationResources.UNAUTHORIZED_GRANT_TYPE, code: 403);
         }
 
         var entity = await tokens.FindByReferenceIdAsync(request.Token, ct);

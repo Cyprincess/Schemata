@@ -1,7 +1,6 @@
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
 using Schemata.Authorization.Foundation.Advisors;
-using Schemata.Authorization.Foundation.Extensions;
 using Schemata.Authorization.Foundation.Handlers;
 using Schemata.Authorization.Foundation.Queries;
 using Schemata.Authorization.Foundation.Services;
@@ -49,19 +48,6 @@ public sealed class UserInfoFeature<TApp, TSecurity> : IAuthorizationFlowFeature
 
     public void ConfigureServices(IServiceCollection services, SchemataOptions schemata, Configurators configurators) {
 
-        // The same activation fact that keeps the Profile actions routable registers their
-        // authorization policy and the endpoint's discovery metadata. The bearer scheme follows
-        // the configured options at request time, matching the base scheme registration.
-        services.AddOptions<Microsoft.AspNetCore.Authorization.AuthorizationOptions>()
-                .PostConfigure<Microsoft.Extensions.Options.IOptions<Authentication.SchemataAuthorizationOptions>>((auth, options) => {
-
-                    auth.AddPolicy(Authentication.SchemataAuthorizationPolicies.Profile, p => {
-                        p.RequireAuthenticatedUser();
-                        p.AddAuthenticationSchemes(options.Value.BearerScheme);
-                    });
-                });
-
-        services.EnableCapability(schemata, AuthorizationCapabilities.Profile);
         services.TryAddScoped<UserInfoEndpoint, UserInfoHandler>();
         services.TryAddScoped<ClientEncryptionKeyResolver<TSecurity>>();
         services.TryAddScoped<IUserInfoResponseProtector, UserInfoResponseProtector<TApp, TSecurity>>();
@@ -69,7 +55,6 @@ public sealed class UserInfoFeature<TApp, TSecurity> : IAuthorizationFlowFeature
             IRequestHandler<UserInfoEndpointQuery, AuthorizationResult>,
             EndpointDispatchHandler<UserInfoEndpointQuery, UserInfoEndpoint, AuthorizationResult>>();
         services.TryAddEnumerable(ServiceDescriptor.Scoped<IUserInfoAdvisor, AdviceUserInfoEndUserRequirement>());
-        services.TryAddEnumerable(ServiceDescriptor.Scoped<IDiscoveryAdvisor, AdviceDiscoveryUserInfo>());
     }
 
     #endregion

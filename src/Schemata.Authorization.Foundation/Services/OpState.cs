@@ -25,9 +25,17 @@ internal static class OpState
 
     public static string Rotate(HttpContext http, string cookieName) {
         var state = Mint();
+        WriteAndMemoize(http, cookieName, state);
+        return state;
+    }
+
+    public static void WriteAndMemoize(HttpContext http, string cookieName, string state) {
         http.Items[Key] = state;
         Write(http, cookieName, state);
-        return state;
+    }
+
+    public static string Mint() {
+        return Convert.ToHexString(RandomNumberGenerator.GetBytes(32));
     }
 
     private static void Write(HttpContext http, string cookieName, string state) {
@@ -37,9 +45,5 @@ internal static class OpState
             HttpOnly = false,
             Path     = "/",
         });
-    }
-
-    private static string Mint() {
-        return Convert.ToHexString(RandomNumberGenerator.GetBytes(32));
     }
 }

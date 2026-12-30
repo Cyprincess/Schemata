@@ -38,7 +38,7 @@ public sealed class ParticipantEntitlementShould
             var resolver = new Mock<IFlowSubjectResolver>();
             resolver.Setup(value => value.ResolveAsync(It.IsAny<ClaimsPrincipal>(), default))
                 .ReturnsAsync(new FlowSubjects("users/actor", ["groups/reviewer"]));
-            var policy = new FlowAccessPolicy<TenantProcess, TenantProcessToken, TenantProcessParticipant>(services, resolver.Object, new DefaultPermissionResolver(),
+            var policy = new FlowAccessPolicy<TenantProcess, TenantProcessToken, TenantProcessParticipant>(services, resolver.Object, new DefaultPermissionResolver(services),
                 new DefaultPermissionMatcher(Options.Create(new SchemataSecurityOptions { PermissionClaimType = "permission" })), time.Object);
             foreach (var name in new[] { "allowed", "expired", "revoked", "foreign", "hidden" }) {
                 await using var seedScope = await fixture.EnterTenantAsync(name == "foreign" ? otherTenant : tenant);

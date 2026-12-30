@@ -1,6 +1,8 @@
+using System;
 using System.Security.Claims;
 using System.Threading;
 using System.Threading.Tasks;
+using Schemata.Abstractions.Advisors;
 using Schemata.Authorization.Skeleton.Services;
 
 namespace Microsoft.Extensions.DependencyInjection;
@@ -15,7 +17,8 @@ namespace Microsoft.Extensions.DependencyInjection;
 public sealed class OpSessionIdentityObserver(
     IOpSessionService                                                                               sessions,
     IOpLogoutService                                                                                logout,
-    Options.IOptions<Schemata.Authorization.Foundation.Authentication.SchemataAuthorizationOptions> options
+    Options.IOptions<Schemata.Authorization.Foundation.Authentication.SchemataAuthorizationOptions> options,
+    IServiceProvider                                                                                services
 ) : Schemata.Identity.Skeleton.IHostSignInObserver
 {
     /// <summary>
@@ -48,7 +51,7 @@ public sealed class OpSessionIdentityObserver(
             return null;
         }
 
-        var result = await logout.LogoutAsync(principal, subject, sid, ct);
+        var result = await logout.LogoutAsync(principal, subject, sid, new AdviceContext(services), ct);
         if (result.FrontChannelUris is not { Count: > 0 } uris) {
             return null;
         }

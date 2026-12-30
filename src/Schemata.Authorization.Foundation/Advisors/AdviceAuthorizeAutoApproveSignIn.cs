@@ -91,7 +91,7 @@ public sealed class AdviceAuthorizeAutoApproveSignIn<TApp, TAuth>(
         if (string.IsNullOrWhiteSpace(sid) && sessions is not null) {
             // The host principal is authenticated and consent covers the request, so the OP
             // session is established here rather than minting a synthetic principal without one.
-            sid = await sessions.IssueAsync(authz.Principal, subject, ct);
+            sid = await sessions.IssueAsync(authz.Principal, subject, ct, authz.Browser);
         }
         var response = new ClaimsPrincipal(new ClaimsIdentity(claims, SchemataAuthorizationSchemes.Bearer));
 
@@ -104,7 +104,7 @@ public sealed class AdviceAuthorizeAutoApproveSignIn<TApp, TAuth>(
             Type                 = AuthorizationTypes.AdHoc,
             Status               = TokenStatuses.Valid,
             Scopes               = request.Scope,
-            RedirectUri          = request.RedirectUri,
+            RedirectUri          = authz.RedirectUri,
             ResponseType         = request.ResponseType,
             CodeChallengeMethod  = request.CodeChallengeMethod,
             AcrValues            = request.AcrValues,
@@ -132,9 +132,9 @@ public sealed class AdviceAuthorizeAutoApproveSignIn<TApp, TAuth>(
             [Properties.Resources]            = request.Resource is { Count: > 0 } ? string.Join(" ", request.Resource) : null,
             [Properties.ResponseType]         = request.ResponseType,
             [Properties.Nonce]                = request.Nonce,
-            [Properties.RedirectUri]          = request.RedirectUri,
+            [Properties.RedirectUri]          = authz.RedirectUri,
             [Properties.ResponseMode]         = authz.ResponseMode,
-            [Properties.State]                = request.State,
+            [Properties.State]                = authz.State,
             [Properties.CodeChallenge]        = request.CodeChallenge,
             [Properties.CodeChallengeMethod]  = request.CodeChallengeMethod,
             [Properties.DpopJkt]              = request.DpopJkt,

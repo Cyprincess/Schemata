@@ -115,7 +115,7 @@ public sealed class AdviceIntrospectionAuthorizationDetails<TApp>(IOptions<Schem
         if (element.TryGetProperty("locations", out var locations)) {
             var relevant = locations.ValueKind == JsonValueKind.Array
                         && locations.EnumerateArray().Any(
-                               l => l.ValueKind == JsonValueKind.String && audiences.Contains(l.GetString()!));
+                               l => l.ValueKind == JsonValueKind.String && l.GetString() is { } uri && audiences.Contains(uri));
             if (!relevant) {
                 return;
             }

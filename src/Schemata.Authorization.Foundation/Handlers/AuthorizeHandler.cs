@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Linq;
 using System.Security.Claims;
 using System.Text.Json;
 using System.Threading;
@@ -22,6 +23,7 @@ using Schemata.Security.Skeleton.Entities;
 using Schemata.Authorization.Skeleton.Handlers;
 using Schemata.Security.Skeleton.Services;
 using Schemata.Authorization.Skeleton.Models;
+using Schemata.Authorization.Skeleton.Services;
 using static Schemata.Authorization.Skeleton.AuthorizationConstants;
 
 namespace Schemata.Authorization.Foundation.Handlers;
@@ -56,11 +58,13 @@ public sealed class AuthorizeHandler<TApp, TSecurity, TToken>(
         AuthorizeRequest  request,
         ClaimsPrincipal   principal,
         AdviceContext     context,
-        CancellationToken ct
+        CancellationToken ct,
+        IBrowserSessionContext? browser = null
     ) {
         var authz = new AuthorizeContext<TApp> {
             Request   = request,
             Principal = principal,
+            Browser   = browser,
         };
 
         ClearServerFields(request);
@@ -80,7 +84,9 @@ public sealed class AuthorizeHandler<TApp, TSecurity, TToken>(
             case AdviseResult.Continue:
                 break;
             case AdviseResult.Handle when authz.Result is { } normalized:
-                return normalized;
+                return authz.SessionState is { } normalizedState
+                    ? normalized.WithBrowserOutcome(normalized.BrowserOperations, normalizedState)
+                    : normalized;
             case AdviseResult.Block:
             default:
                 throw new OAuthException(OAuthErrors.InvalidRequest, AuthorizationResources.INVALID_REQUEST).WithCallback(authz);
@@ -97,6 +103,11 @@ public sealed class AuthorizeHandler<TApp, TSecurity, TToken>(
             authz.Request.AuthorizationDetails = null;
         }
 
+        if (authz.Request.Resource is not null && !context.ServiceProvider.GetServices<IAuthorizeAdvisor<TApp>>()
+                .Any(advisor => advisor is AdviceAuthorizeResource<TApp>)) {
+            authz.Request.Resource = null;
+        }
+
         try {
             stage = await Advisor.For<IAuthorizeAdvisor<TApp>>().RunAsync(context, authz, ct);
         } catch (OAuthException ex) {
@@ -107,7 +118,9 @@ public sealed class AuthorizeHandler<TApp, TSecurity, TToken>(
             case AdviseResult.Continue:
                 break;
             case AdviseResult.Handle when authz.Result is { } endpoint:
-                return endpoint;
+                return authz.SessionState is { } endpointState
+                    ? endpoint.WithBrowserOutcome(endpoint.BrowserOperations, endpointState)
+                    : endpoint;
             case AdviseResult.Block:
             default:
                 throw new OAuthException(OAuthErrors.AccessDenied, AuthorizationResources.ACCESS_DENIED).WithCallback(authz);
@@ -116,6 +129,10 @@ public sealed class AuthorizeHandler<TApp, TSecurity, TToken>(
         if (authz.Application is null) {
             throw new OAuthException(OAuthErrors.InvalidClient, AuthorizationResources.INVALID_CLIENT_CREDENTIALS).WithCallback(authz);
         }
+
+        authz.Request.RedirectUri   = authz.RedirectUri;
+        authz.Request.State         = authz.State;
+        authz.Request.ResponseMode  = authz.ResponseMode;
 
         if (!authz.RequireReauthentication && authz.Request.Authentication is not null) {
             authz.Request.AuthenticationSubject = authz.Principal?.FindFirstValue(SchemataConstants.IdentityClaims.Subject);
@@ -151,7 +168,8 @@ public sealed class AuthorizeHandler<TApp, TSecurity, TToken>(
             { Parameters.CodeType, TokenTypeUris.Interaction },
         });
 
-        return AuthorizationResult.Redirect($"{options.Value.InteractionUri}{query.ToUriComponent()}");
+        var redirect = AuthorizationResult.Redirect($"{options.Value.InteractionUri}{query.ToUriComponent()}");
+        return authz.SessionState is { } state ? redirect.WithBrowserOutcome([], state) : redirect;
     }
 
     private static void ClearServerFields(AuthorizeRequest request) {

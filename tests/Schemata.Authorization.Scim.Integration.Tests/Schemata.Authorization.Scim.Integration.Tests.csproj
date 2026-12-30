@@ -12,6 +12,12 @@
   </ItemGroup>
 
   <ItemGroup>
+    <Compile Include="..\Shared\Authorization\TestInitialAccessTokenValidator.cs" Link="Fixtures\TestInitialAccessTokenValidator.cs" />
+    <Compile Include="..\Shared\Authorization\TestSubject.cs" Link="Fixtures\TestSubject.cs" />
+    <Compile Include="..\Shared\AuthorizationScimTestHost.cs" Link="Fixtures\AuthorizationScimTestHost.cs" />
+    <Compile Include="..\Shared\AuthorizationScimRequests.cs" Link="Fixtures\AuthorizationScimRequests.cs" />
+    <Compile Include="..\Shared\ResourceNameAdvisor.cs" Link="Fixtures\ResourceNameAdvisor.cs" />
+    <ProjectReference Include="..\..\src\Schemata.Authorization.Identity\Schemata.Authorization.Identity.csproj" />
     <ProjectReference Include="..\..\src\Schemata.Authorization.Scim\Schemata.Authorization.Scim.csproj" />
     <ProjectReference Include="..\..\src\Schemata.Identity.Scim\Schemata.Identity.Scim.csproj" />
     <ProjectReference Include="..\..\src\Schemata.Caching.Memory\Schemata.Caching.Memory.csproj" />

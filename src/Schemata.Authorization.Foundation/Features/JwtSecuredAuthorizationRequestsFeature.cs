@@ -1,3 +1,5 @@
+#nullable enable
+
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
 using Schemata.Authorization.Foundation.Authentication;
@@ -19,7 +21,9 @@ namespace Schemata.Authorization.Foundation.Features;
 /// </summary>
 /// <remarks>
 ///     Installed by <c>UseJwtSecuredAuthorizationRequests()</c>; behavior is configured through
-///     <see cref="JwtSecuredAuthorizationRequestsOptions" />.
+///     <see cref="JwtSecuredAuthorizationRequestsOptions" />. Add <c>none</c> to
+///     <see cref="JwtSecuredAuthorizationRequestsOptions.SigningAlgorithms" /> to permit
+///     unsecured OIDC Request Objects at the authorization endpoint. PAR always requires a signature.
 /// </remarks>
 public sealed class JwtSecuredAuthorizationRequestsFeature<TApp, TSecurity> : IAuthorizationFlowFeature
     where TApp : SchemataApplication
@@ -32,12 +36,13 @@ public sealed class JwtSecuredAuthorizationRequestsFeature<TApp, TSecurity> : IA
         services.TryAddScoped<RequestObjectDecrypter<TSecurity>>();
         services.TryAddScoped<RequestObjectReader<TApp, TSecurity>>();
         services.TryAddEnumerable(ServiceDescriptor.Scoped<IDiscoveryAdvisor, AdviceDiscoveryRequestObject<TSecurity>>());
+        services.TryAddEnumerable(ServiceDescriptor.Scoped<IAuthorizeRequestAdvisor<TApp>, AdviceAuthorizeExternalRequestUri<TApp>>());
         services.TryAddEnumerable(ServiceDescriptor.Scoped<IAuthorizeRequestAdvisor<TApp>, AdviceAuthorizeRequestObject<TApp, TSecurity>>());
         services.TryAddEnumerable(ServiceDescriptor.Scoped<IPushedAuthorizeAdvisor<TApp>, AdvicePushedAuthorizeRequestObject<TApp, TSecurity>>());
 
         services.TryAddEnumerable(ServiceDescriptor.Scoped<
             IRegistrationRequestAdvisor<TApp>,
-            AdviceRegistrationJwtSecuredAuthorizationRequests<TApp>>());
+            AdviceRegistrationJwtSecuredAuthorizationRequests<TApp, TSecurity>>());
     }
 }
 

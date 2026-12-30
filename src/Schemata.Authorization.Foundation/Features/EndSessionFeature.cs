@@ -1,7 +1,6 @@
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
 using Schemata.Authorization.Foundation.Commands;
-using Schemata.Authorization.Foundation.Extensions;
 using Schemata.Authorization.Foundation.Handlers;
 using Schemata.Authorization.Skeleton;
 using Schemata.Authorization.Skeleton.Advisors;
@@ -39,14 +38,12 @@ public sealed class EndSessionFeature<TApp, TSecurity, TToken> : IAuthorizationF
     public int Order => EndSessionFeature.DefaultOrder;
 
     public void ConfigureServices(IServiceCollection services, SchemataOptions schemata, Configurators configurators) {
-        services.EnableCapability(schemata, AuthorizationCapabilities.EndSession);
         services.TryAddScoped<EndSessionHandler<TApp, TSecurity, TToken>>();
         services.TryAddScoped<EndSessionEndpoint>(sp => sp.GetRequiredService<EndSessionHandler<TApp, TSecurity, TToken>>());
         services.TryAddKeyedScoped<IInteractionHandler, LogoutInteractionHandler<TApp, TSecurity, TToken>>(TokenTypeUris.Logout);
         services.TryAddScoped<
             IRequestHandler<EndSessionEndpointRequest, AuthorizationResult>,
             EndpointDispatchHandler<EndSessionEndpointRequest, EndSessionEndpoint, AuthorizationResult>>();
-        services.TryAddEnumerable(ServiceDescriptor.Scoped<IDiscoveryAdvisor, AdviceDiscoveryEndSession>());
     }
 
     #endregion

@@ -91,8 +91,8 @@ public sealed class UserInfoResponseProtector<TApp, TSecurity>(
 
         var payload = claims.ToDictionary(pair => pair.Key, pair => pair.Value);
         if (signing) {
-            payload[Claims.Issuer] = options.Value.Issuer!;
-            payload[Claims.Audience] = app.ClientId!;
+            payload[Claims.Issuer]   = options.Value.Issuer ?? throw new InvalidOperationException("Authorization issuer is not configured.");
+            payload[Claims.Audience] = app.ClientId ?? throw new InvalidOperationException("Application client_id is missing.");
         }
 
         string response;

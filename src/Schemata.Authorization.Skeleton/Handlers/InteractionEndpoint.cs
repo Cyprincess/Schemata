@@ -1,7 +1,9 @@
 using System.Security.Claims;
 using System.Threading;
 using System.Threading.Tasks;
+using Schemata.Abstractions.Advisors;
 using Schemata.Authorization.Skeleton.Models;
+using Schemata.Authorization.Skeleton.Services;
 
 namespace Schemata.Authorization.Skeleton.Handlers;
 
@@ -24,9 +26,11 @@ public abstract class InteractionEndpoint
         InteractRequest   request,
         ClaimsPrincipal   principal,
         string            issuer,
-        CancellationToken ct
+        AdviceContext     parent,
+        CancellationToken ct,
+        IBrowserSessionContext? browser = null
     );
 
-    /// <summary>Denies a pending interaction.</summary>
-    public abstract Task DenyAsync(InteractRequest request, CancellationToken ct);
+    /// <inheritdoc cref="IInteractionHandler.DenyAsync" />
+    public abstract Task DenyAsync(InteractRequest request, AdviceContext parent, CancellationToken ct, string? browserState = null);
 }

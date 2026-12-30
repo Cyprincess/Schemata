@@ -34,7 +34,6 @@ public sealed class NativeSsoTokenExchangeHandler<TApp, TAuth, TSecurity, TToken
     private readonly TokenService<TSecurity> _issuer;
     private readonly IApplicationManager<TApp> _apps;
     private readonly SchemataAuthorizationOptions _options;
-    private readonly ISubjectIdentifierService _subjects;
     private readonly IServiceProvider _services;
     private readonly TimeProvider _time;
     private readonly IOpSessionService? _sessions;
@@ -46,7 +45,6 @@ public sealed class NativeSsoTokenExchangeHandler<TApp, TAuth, TSecurity, TToken
         TokenService<TSecurity>         issuer,
         IApplicationManager<TApp>              apps,
         IOptions<SchemataAuthorizationOptions> options,
-        ISubjectIdentifierService              subjects,
         IServiceProvider                       services,
         IAuthorizationManager<TAuth>           authorizations,
         IConsentModelProvider                  consent,
@@ -57,7 +55,6 @@ public sealed class NativeSsoTokenExchangeHandler<TApp, TAuth, TSecurity, TToken
         _issuer  = issuer;
         _apps    = apps;
         _options = options.Value;
-        _subjects = subjects;
         _services = services;
         _sessions = sessions;
         _time    = time ?? TimeProvider.System;
@@ -126,7 +123,11 @@ public sealed class NativeSsoTokenExchangeHandler<TApp, TAuth, TSecurity, TToken
         }
 
         var aud = idPrincipal.FindFirstValue(Claims.Audience);
-        var source = string.IsNullOrWhiteSpace(aud) ? null : await _apps.FindByClientIdAsync(aud, ct);
+        if (string.IsNullOrWhiteSpace(aud)) {
+            throw new OAuthException(OAuthErrors.InvalidGrant, AuthorizationResources.INVALID_GRANT);
+        }
+
+        var source = await _apps.FindByClientIdAsync(aud, ct);
         if (source is null || string.IsNullOrWhiteSpace(source.CanonicalName)
             || !string.Equals(deviceToken.Application, source.CanonicalName, StringComparison.Ordinal)) {
             throw new OAuthException(OAuthErrors.InvalidGrant, AuthorizationResources.INVALID_GRANT);
@@ -147,18 +148,25 @@ public sealed class NativeSsoTokenExchangeHandler<TApp, TAuth, TSecurity, TToken
         }
 
         var subject = sourceContext.Subject;
-        if (string.IsNullOrWhiteSpace(subject)
-            || !string.Equals(_subjects.Resolve(subject, source),
-                idPrincipal.FindFirstValue(IdentityClaims.Subject), StringComparison.Ordinal)) {
+        var issuedSubject = idPrincipal.FindFirstValue(IdentityClaims.Subject);
+        if (string.IsNullOrWhiteSpace(subject) || string.IsNullOrWhiteSpace(issuedSubject)) {
             throw new OAuthException(OAuthErrors.InvalidGrant, AuthorizationResources.INVALID_GRANT);
+        }
+
+        if (!string.Equals(issuedSubject, subject, StringComparison.Ordinal)) {
+            var caller = new ClaimsPrincipal(new ClaimsIdentity([new(Claims.ClientId, aud)]));
+            var pairwise = _services.GetService<IPairwiseSubjectTranslator>();
+            if (pairwise is null || !string.Equals(await pairwise.ToCanonicalAsync(issuedSubject, caller, ct), subject, StringComparison.Ordinal)) {
+                throw new OAuthException(OAuthErrors.InvalidGrant, AuthorizationResources.INVALID_GRANT);
+            }
         }
 
         var sessionActive = sourceContext.NativeSessionKind switch {
             NativeSessionKinds.Online => _sessions is not null
                 && await _sessions.ValidateOnlineAsync(subject, sid, sourceContext.OnlineSessionAuthority, ct),
-            NativeSessionKinds.Offline => sourceContext.FamilyEstablished
-                && string.Equals(deviceToken.Family, sourceContext.Family, StringComparison.Ordinal)
-                && await _tokens.IsFamilyActiveAsync(sourceContext.Family!, ct),
+            NativeSessionKinds.Offline => sourceContext is { FamilyEstablished: true, Family: { } family }
+                && string.Equals(deviceToken.Family, family, StringComparison.Ordinal)
+                && await _tokens.IsFamilyActiveAsync(family, ct),
             var _ => false,
         };
         if (!sessionActive) {
@@ -208,9 +216,10 @@ public sealed class NativeSsoTokenExchangeHandler<TApp, TAuth, TSecurity, TToken
             requestedScope,
             sid);
 
+        var clientId = application.ClientId ?? throw new InvalidOperationException("Application client_id is missing.");
         var identity = new ClaimsPrincipal(new ClaimsIdentity([
             new(IdentityClaims.Subject, subject),
-            new(Claims.ClientId, application.ClientId!),
+            new(Claims.ClientId, clientId),
         ], SchemataAuthorizationSchemes.Bearer));
         return AuthorizationResult.SignIn(identity, new() {
             [Properties.GrantType]      = GrantTypes.TokenExchange,

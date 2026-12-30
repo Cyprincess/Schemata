@@ -7,6 +7,7 @@ using System.Threading.Tasks;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 using Schemata.Abstractions;
+using Schemata.Abstractions.Advisors;
 using Schemata.Authorization.Skeleton.Exceptions;
 using Schemata.Authorization.Skeleton;
 using Schemata.Authorization.Skeleton.Services;
@@ -39,15 +40,19 @@ public sealed class DefaultOpLogoutService<TToken>(
         ClaimsPrincipal?  principal,
         string?           subject,
         string?           sessionId,
-        CancellationToken ct = default
+        AdviceContext     parent,
+        CancellationToken ct = default,
+        IBrowserSessionContext? browser = null,
+        string? postLogoutRedirectUri = null
     ) {
+        ArgumentNullException.ThrowIfNull(parent);
         var targeted = !string.IsNullOrWhiteSpace(subject) || !string.IsNullOrWhiteSpace(sessionId);
 
         // Resolve one canonical target before notifier preparation, so a subject-only logout
         // whose SID lives in the browser adapter prepares, invalidates, and retires that session
         // instead of spanning every session of the subject.
         if (targeted && string.IsNullOrWhiteSpace(sessionId)) {
-            sessionId = await sessions.ResolveAsync(principal, subject, ct);
+            sessionId = await sessions.ResolveAsync(principal, subject, ct, browser);
         }
 
         var notifiers = targeted ? sp.GetServices<ILogoutNotifier>().ToArray() : [];
@@ -57,7 +62,7 @@ public sealed class DefaultOpLogoutService<TToken>(
         }
 
         try {
-            await sessions.InvalidateAsync(principal, subject, sessionId, ct);
+            await sessions.InvalidateAsync(principal, subject, sessionId, ct, browser);
         } catch (OperationCanceledException) {
             throw;
         } catch (Exception ex) {
@@ -67,13 +72,22 @@ public sealed class DefaultOpLogoutService<TToken>(
         }
 
         var uris = new List<string>();
-        for (var i = 0; i < notifiers.Length; i++) {
-            uris.AddRange(snapshots[i].FrontChannelUris);
-            await notifiers[i].DispatchAsync(snapshots[i], ct);
-        }
+        try {
+            for (var i = 0; i < notifiers.Length; i++) {
+                var snapshot = snapshots[i];
+                uris.AddRange(snapshot.FrontChannelUris);
+                await notifiers[i].DispatchAsync(postLogoutRedirectUri is null
+                    ? snapshot
+                    : snapshot with { PostLogoutRedirectUri = postLogoutRedirectUri }, parent, ct);
+            }
 
-        if (targeted) {
-            await tokens.RetireParticipantsAsync(subject, sessionId, ct);
+            if (targeted) {
+                await tokens.RetireParticipantsAsync(subject, sessionId, ct);
+            }
+        } catch (Exception ex) when (ex is not OAuthException && (ex is not OperationCanceledException || !ct.IsCancellationRequested)) {
+            logger.LogError(ex, "Logout notification or participant retirement did not complete for subject {Subject} session {Session}.",
+                            subject, sessionId);
+            throw new OAuthException(OAuthErrors.ServerError, SchemataResources.INTERNAL, code: 500);
         }
 
         return new(uris);

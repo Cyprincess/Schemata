@@ -6,13 +6,11 @@ using Schemata.Abstractions.Resource;
 namespace Schemata.Authorization.Skeleton.Entities;
 
 /// <summary>
-///     Persistent (application, canonical-subject) → pairwise-subject mapping per
+///     Persistent (application, canonical subject, sector) → pairwise subject mapping per
 ///     <seealso href="https://openid.net/specs/openid-connect-core-1_0.html#SubjectIDTypes">
 ///         OpenID Connect Core 1.0 §8: Subject Identifier Types
 ///     </seealso>
-///     . Guarantees per-app per-subject pairwise stability and supports reverse lookup
-///     when a pairwise client passes its rotated <c>sub</c> back to a user-facing
-///     resource endpoint.
+///     . Keeps a subject stable within a sector and supports reverse lookup of previously issued values.
 /// </summary>
 /// <remarks>
 ///         The forward direction is deterministic (SHA-256 over the length-framed
@@ -28,7 +26,7 @@ namespace Schemata.Authorization.Skeleton.Entities;
 [Table("SchemataSubjectMappings")]
 [CanonicalName("subjectMappings/{subjectMapping}")]
 [PrimaryKey(nameof(Uid))]
-[Index(nameof(Application), nameof(Subject))]
+[Index(nameof(Application), nameof(Subject), nameof(SectorHost))]
 [Index(nameof(Application), nameof(PairwiseSubject))]
 public class SchemataSubjectMapping : IIdentifier, ICanonicalName, ITimestamp
 {
@@ -50,7 +48,7 @@ public class SchemataSubjectMapping : IIdentifier, ICanonicalName, ITimestamp
     /// <summary>
     ///     Sector host the pairwise hash was computed against (from
     ///     <c>SchemataApplication.SectorIdentifierUri</c> or the first redirect URI host).
-    ///     Stored for audit and to detect stale rows when an application's sector changes.
+    ///     Forward lookups use the current sector; reverse lookups keep prior sectors available.
     /// </summary>
     public virtual string? SectorHost { get; set; }
 

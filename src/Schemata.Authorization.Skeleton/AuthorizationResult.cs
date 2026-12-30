@@ -1,5 +1,8 @@
+using System;
 using System.Collections.Generic;
+using System.Linq;
 using System.Security.Claims;
+using Schemata.Authorization.Skeleton.Services;
 
 namespace Schemata.Authorization.Skeleton;
 
@@ -41,6 +44,20 @@ public sealed class AuthorizationResult
 
     /// <summary>Response payload for <see cref="AuthorizationStatus.Content" /> and <see cref="AuthorizationStatus.Challenge" /> results.</summary>
     public object? Data { get; set; }
+
+    /// <summary>Ordered session effects for the originating HTTP host.</summary>
+    public IReadOnlyList<BrowserSessionOperation> BrowserOperations { get; private init; } = [];
+
+    /// <summary>Session state computed during authorization.</summary>
+    public string? SessionState { get; private init; }
+
+    public AuthorizationResult WithBrowserOutcome(IReadOnlyList<BrowserSessionOperation> operations, string? sessionState) =>
+        new(Status, Principal, Properties) {
+            Data = Data,
+            RedirectUri = RedirectUri,
+            BrowserOperations = operations.Count == 0 ? [] : Array.AsReadOnly(operations.ToArray()),
+            SessionState = sessionState,
+        };
 
     /// <summary>Creates a result indicating the principal is authenticated.</summary>
     public static AuthorizationResult SignIn(ClaimsPrincipal principal, Dictionary<string, string?>? properties = null) {

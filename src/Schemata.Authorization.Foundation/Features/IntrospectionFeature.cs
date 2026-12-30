@@ -1,7 +1,6 @@
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
 using Schemata.Authorization.Foundation.Advisors;
-using Schemata.Authorization.Foundation.Extensions;
 using Schemata.Authorization.Foundation.Handlers;
 using Schemata.Authorization.Skeleton;
 using Schemata.Authorization.Foundation.Queries;
@@ -40,12 +39,11 @@ public sealed class IntrospectionFeature<TApp, TSecurity, TToken> : IAuthorizati
 
     public void ConfigureServices(IServiceCollection services, SchemataOptions schemata, Configurators configurators) {
 
-        services.EnableCapability(schemata, AuthorizationCapabilities.Introspect);
         services.TryAddScoped<IntrospectionEndpoint, IntrospectionHandler<TApp, TSecurity, TToken>>();
         services.TryAddScoped<
             IRequestHandler<IntrospectionEndpointQuery, IntrospectionResponse>,
             EndpointDispatchHandler<IntrospectionEndpointQuery, IntrospectionEndpoint, IntrospectionResponse>>();
-        services.TryAddEnumerable(ServiceDescriptor.Scoped<IDiscoveryAdvisor, AdviceDiscoveryIntrospection>());
+        services.TryAddEnumerable(ServiceDescriptor.Scoped<IIntrospectionAdmissionAdvisor<TApp>, AdviceIntrospectionAdmission<TApp>>());
         services.TryAddEnumerable(ServiceDescriptor.Scoped<IIntrospectionAdvisor<TApp>, AdviceIntrospectionProtectedResource<TApp>>());
         services.TryAddEnumerable(ServiceDescriptor.Scoped<IIntrospectionAdvisor<TApp>, AdviceIntrospectionTokenValidation<TApp>>());
     }

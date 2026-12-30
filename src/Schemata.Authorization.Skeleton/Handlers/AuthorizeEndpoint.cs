@@ -3,6 +3,7 @@ using System.Threading;
 using System.Threading.Tasks;
 using Schemata.Abstractions.Advisors;
 using Schemata.Authorization.Skeleton.Models;
+using Schemata.Authorization.Skeleton.Services;
 
 namespace Schemata.Authorization.Skeleton.Handlers;
 
@@ -24,6 +25,7 @@ public abstract class AuthorizeEndpoint
         AuthorizeRequest  request,
         ClaimsPrincipal   principal,
         AdviceContext     context,
-        CancellationToken ct
+        CancellationToken ct,
+        IBrowserSessionContext? browser = null
     );
 }

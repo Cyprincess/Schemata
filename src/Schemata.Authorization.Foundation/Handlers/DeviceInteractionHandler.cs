@@ -6,6 +6,7 @@ using System.Threading;
 using System.Threading.Tasks;
 using Microsoft.Extensions.Options;
 using Schemata.Abstractions;
+using Schemata.Abstractions.Advisors;
 using Schemata.Abstractions.Exceptions;
 using Schemata.Authorization.Skeleton.Exceptions;
 using Schemata.Authorization.Foundation.Authentication;
@@ -30,8 +31,8 @@ namespace Schemata.Authorization.Foundation.Handlers;
 ///     Authorization flow per
 ///     <seealso href="https://www.rfc-editor.org/rfc/rfc8628.html">RFC 8628: OAuth 2.0 Device Authorization Grant</seealso>
 ///     .
-///     An SPA calls GET to render the device
-///     consent screen and POST to approve or deny.
+///     For device verification, use <c>GET</c> to retrieve consent details,
+///     <c>POST</c> to approve, and <c>DELETE</c> to deny.
 ///     Implements <see cref="IInteractionHandler" /> for <see cref="TokenTypeUris.UserCode" />.
 /// </summary>
 public sealed class DeviceInteractionHandler<TApp, TAuth, TScope, TToken>(
@@ -130,12 +131,16 @@ public sealed class DeviceInteractionHandler<TApp, TAuth, TScope, TToken>(
     /// <param name="request">Interaction request containing the user code.</param>
     /// <param name="principal">The authenticated resource owner.</param>
     /// <param name="issuer">Token issuer URI.</param>
+    /// <param name="parent">The current request execution context.</param>
     /// <param name="ct">A cancellation token.</param>
+    /// <param name="browser">The interaction’s browser session context; device approval does not write the browser mirror.</param>
     public async Task<AuthorizationResult> ApproveAsync(
         InteractRequest   request,
         ClaimsPrincipal   principal,
         string            issuer,
-        CancellationToken ct
+        AdviceContext     parent,
+        CancellationToken ct,
+        IBrowserSessionContext? browser = null
     ) {
         var subject = principal.FindFirstValue(IdentityClaims.Subject);
         if (string.IsNullOrWhiteSpace(subject)) {
@@ -210,9 +215,8 @@ public sealed class DeviceInteractionHandler<TApp, TAuth, TScope, TToken>(
     ///     Denies the device authorization request: sets the device code status
     ///     to <see cref="TokenStatuses.Denied" /> and revokes the user code.
     /// </summary>
-    /// <param name="request">Interaction request containing the user code.</param>
-    /// <param name="ct">A cancellation token.</param>
-    public async Task DenyAsync(InteractRequest request, CancellationToken ct) {
+    /// <inheritdoc />
+    public async Task DenyAsync(InteractRequest request, AdviceContext parent, CancellationToken ct, string? browserState = null) {
         var token = await tokens.FindByReferenceIdAsync(request.UserCode, ct);
         if (token?.Type != TokenTypes.UserCode || string.IsNullOrWhiteSpace(token.Payload)) {
             throw new OAuthException(OAuthErrors.InvalidGrant, AuthorizationResources.INVALID_GRANT);

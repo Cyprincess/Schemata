@@ -57,19 +57,26 @@ internal sealed class OpSessionStore(
 
     public int Order => DefaultOrder;
 
-    public Task<OpSessionEvidence?> ReadAsync(ClaimsPrincipal? principal, string? subject, CancellationToken ct = default) {
-        var (sid, bound) = ReadMirror();
+    public Task<OpSessionEvidence?> ReadAsync(ClaimsPrincipal? principal, string? subject, CancellationToken ct = default, IBrowserSessionContext? browser = null) {
+        var (sid, bound) = browser is not null
+            ? browser.Mirror?.Read() ?? default
+            : ReadMirror();
         return Task.FromResult(sid is { Length: > 0 }
             ? new OpSessionEvidence(bound, sid, OpSessionProvenance.BrowserMirror)
             : null);
     }
 
     public Task<LogoutSessionEvidence?> ReadLogoutAsync(
-        LogoutSessionTarget target, ClaimsPrincipal? principal, CancellationToken ct = default) {
+        LogoutSessionTarget target, ClaimsPrincipal? principal, CancellationToken ct = default, IBrowserSessionContext? browser = null) {
         return Task.FromResult<LogoutSessionEvidence?>(null);
     }
 
-    public Task PersistAsync(string sessionId, ClaimsPrincipal? principal, string? subject, CancellationToken ct = default) {
+    public Task PersistAsync(string sessionId, ClaimsPrincipal? principal, string? subject, CancellationToken ct = default, IBrowserSessionContext? browser = null) {
+        if (browser is not null) {
+            browser.Mirror?.Persist(sessionId, subject);
+            return Task.CompletedTask;
+        }
+
         var http = accessor.HttpContext;
         if (http is null) {
             return Task.CompletedTask;
@@ -77,8 +84,8 @@ internal sealed class OpSessionStore(
 
         var (storedSid, storedSubject) = ReadMirror();
         if (!string.Equals(storedSid, sessionId, StringComparison.Ordinal)
-            || !string.Equals(storedSubject, subject, StringComparison.Ordinal)) {
-            WriteMirror(http, sessionId, subject);
+         || !string.Equals(storedSubject, subject, StringComparison.Ordinal)) {
+            WriteMirrorCookie(http, SidCookie, sessionId, subject);
             OpState.Rotate(http, OpStateCookie);
         } else {
             OpState.GetOrCreate(http, OpStateCookie);
@@ -89,23 +96,23 @@ internal sealed class OpSessionStore(
         return Task.CompletedTask;
     }
 
-    public Task ClearAsync(string? sessionId, ClaimsPrincipal? principal, string? subject, CancellationToken ct = default) {
+    public Task ClearAsync(string? sessionId, ClaimsPrincipal? principal, string? subject, CancellationToken ct = default, IBrowserSessionContext? browser = null) {
+        if (browser is not null) {
+            browser.Mirror?.Clear(sessionId, subject);
+            return Task.CompletedTask;
+        }
+
         var http = accessor.HttpContext;
         if (http is null) return Task.CompletedTask;
         var (storedSid, storedSubject) = ReadMirror();
         if (!string.IsNullOrWhiteSpace(storedSid) && !string.IsNullOrWhiteSpace(sessionId)
             && !string.Equals(storedSid, sessionId, StringComparison.Ordinal)
-            || !string.IsNullOrWhiteSpace(storedSubject) && !string.IsNullOrWhiteSpace(subject)
-               && !string.Equals(storedSubject, subject, StringComparison.Ordinal)) {
+         || !string.IsNullOrWhiteSpace(storedSubject) && !string.IsNullOrWhiteSpace(subject)
+            && !string.Equals(storedSubject, subject, StringComparison.Ordinal)) {
             return Task.CompletedTask;
         }
 
-        http.Response.Cookies.Delete(SidCookie, new() {
-            Secure   = true,
-            SameSite = SameSiteMode.None,
-            HttpOnly = true,
-            Path     = "/",
-        });
+        DeleteMirrorCookie(http, SidCookie);
         OpState.Rotate(http, OpStateCookie);
 
         // Record the cleared state in the request-local mirror so a later Read in this same
@@ -118,27 +125,13 @@ internal sealed class OpSessionStore(
 
     #endregion
 
-    private (string? Sid, string? Subject) ReadMirror() {
-        var http = accessor.HttpContext;
-        if (http is null) {
-            return (null, null);
-        }
-
-        if (http.Items.TryGetValue(SidKey, out var current) && current is Memoized memo) {
-            return (memo.Sid, memo.Subject);
-        }
-
-        var raw = http.Request.Cookies[SidCookie];
-        return Decode(raw);
-    }
-
-    private static void Memoize(HttpContext http, string sid, string? subject) {
+    internal static void Memoize(HttpContext http, string sid, string? subject) {
         http.Items[SidKey] = new Memoized(sid, subject);
     }
 
-    private void WriteMirror(HttpContext http, string sid, string? subject) {
+    internal static void WriteMirrorCookie(HttpContext http, string sidCookie, string sid, string? subject) {
         var raw = $"{sid}|{Convert.ToBase64String(System.Text.Encoding.UTF8.GetBytes(subject ?? string.Empty))}";
-        http.Response.Cookies.Append(SidCookie, raw, new() {
+        http.Response.Cookies.Append(sidCookie, raw, new() {
             Secure   = true,
             SameSite = SameSiteMode.None,
             HttpOnly = true,
@@ -146,7 +139,18 @@ internal sealed class OpSessionStore(
         });
     }
 
-    private static (string? Sid, string? Subject) Decode(string? raw) {
+    internal static void DeleteMirrorCookie(HttpContext http, string sidCookie) {
+        // Delete removes matching Set-Cookie headers already queued for this response.
+        http.Response.Cookies.Append(sidCookie, string.Empty, new() {
+            Expires  = DateTimeOffset.UnixEpoch,
+            Secure   = true,
+            SameSite = SameSiteMode.None,
+            HttpOnly = true,
+            Path     = "/",
+        });
+    }
+
+    internal static (string? Sid, string? Subject) DecodeMirror(string? raw) {
         if (string.IsNullOrWhiteSpace(raw)) {
             return (null, null);
         }
@@ -165,6 +169,20 @@ internal sealed class OpSessionStore(
         }
 
         return string.IsNullOrEmpty(subject) ? (sid, null) : (sid, subject);
+    }
+
+    private (string? Sid, string? Subject) ReadMirror() {
+        var http = accessor.HttpContext;
+        if (http is null) {
+            return (null, null);
+        }
+
+        if (http.Items.TryGetValue(SidKey, out var current) && current is Memoized memo) {
+            return (memo.Sid, memo.Subject);
+        }
+
+        var raw = http.Request.Cookies[SidCookie];
+        return DecodeMirror(raw);
     }
 
     private sealed record Memoized(string Sid, string? Subject);

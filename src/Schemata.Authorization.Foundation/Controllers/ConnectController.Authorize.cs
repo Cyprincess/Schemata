@@ -20,8 +20,10 @@ public partial class ConnectController
     }
 
     private async Task<IActionResult> HandleAuthorize(AuthorizeRequest request, CancellationToken ct) {
+        var browser    = BrowserSessionHost.ReadFrom(HttpContext);
+        var hostTicket = await BrowserSessionHost.ReadHostTicketAsync(HttpContext, ct);
         var result = await dispatcher.SendAsync<AuthorizeEndpointRequest, AuthorizationResult>(
-            new(request, HttpContext.User), ct);
+            new(request, HttpContext.User, browser, hostTicket), ct);
         return await MapResult(result, ct);
     }
 }

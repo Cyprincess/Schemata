@@ -5,5 +5,5 @@ namespace Schemata.Authorization.Skeleton.Handlers;
 
 public abstract class SessionManagementEndpoint
 {
-    public abstract Task<string> CheckSessionAsync(CancellationToken ct);
+    public abstract Task<string> CheckSessionAsync(string cookieName, CancellationToken ct);
 }

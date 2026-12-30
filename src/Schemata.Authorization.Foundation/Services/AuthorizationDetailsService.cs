@@ -69,11 +69,12 @@ public sealed class AuthorizationDetailsService(IEnumerable<IAuthorizationDetail
                 throw new OAuthException(OAuthErrors.InvalidRequest, AuthorizationResources.INVALID_AUTHORIZATION_DETAILS_OBJECT);
             }
 
-            if (!element.TryGetProperty("type", out var type) || type.ValueKind != JsonValueKind.String) {
+            if (!element.TryGetProperty("type", out var type)
+             || type.ValueKind != JsonValueKind.String
+             || type.GetString() is not { } name) {
                 throw new OAuthException(OAuthErrors.InvalidRequest, AuthorizationResources.INVALID_AUTHORIZATION_DETAILS_TYPE_MEMBER);
             }
 
-            var name = type.GetString()!;
             if (!_descriptors.TryGetValue(name, out var descriptor)) {
                 throw new OAuthException(
                     OAuthErrors.InvalidAuthorizationDetails,

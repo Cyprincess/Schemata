@@ -46,8 +46,7 @@ public class AuthorizeRequest
     /// <summary>
     ///     Server-minted session-state salt for the interaction continuation. The authorize handler
     ///     overwrites any client-supplied value from the session-state advisor's fact, and the
-    ///     approval leg carries it so the final callback can recompute session_state from the
-    ///     post-login browser state. Not a client input.
+    ///     final callback uses it to compute session_state from the current OP browser state.
     /// </summary>
     public string? SessionStateSalt { get; set; }
 
@@ -180,7 +179,7 @@ public class AuthorizeRequest
     /// </summary>
     public string? DpopJkt { get; set; }
 
-    /// <summary>Mechanism for returning parameters, e.g. <c>"query"</c>, <c>"fragment"</c>, <c>"form_post"</c>.</summary>
+    /// <summary>The requested response mode; the stored interaction carries the validated effective mode.</summary>
     public string? ResponseMode { get; set; }
 
     /// <summary>

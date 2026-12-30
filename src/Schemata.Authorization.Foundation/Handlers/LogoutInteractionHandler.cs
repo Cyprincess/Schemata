@@ -6,6 +6,7 @@ using System.Threading;
 using System.Threading.Tasks;
 using Microsoft.Extensions.Options;
 using Schemata.Abstractions;
+using Schemata.Abstractions.Advisors;
 using Schemata.Authorization.Skeleton.Exceptions;
 using Schemata.Authorization.Foundation.Authentication;
 using Schemata.Authorization.Skeleton;
@@ -42,14 +43,14 @@ public sealed class LogoutInteractionHandler<TApp, TSecurity, TToken>(
     }
 
     public async Task<AuthorizationResult> ApproveAsync(
-        InteractRequest request, ClaimsPrincipal principal, string issuer, CancellationToken ct) {
+        InteractRequest request, ClaimsPrincipal principal, string issuer, AdviceContext parent, CancellationToken ct, IBrowserSessionContext? browser = null) {
         if (principal.Identity?.IsAuthenticated != true) {
             throw new OAuthException(OAuthErrors.LoginRequired, AuthorizationResources.USER_AUTHENTICATION_REQUIRED);
         }
         var (token, payload) = await ReadAsync(request, ct);
         var subject = principal.FindFirstValue(IdentityClaims.Subject);
         var session = principal.FindFirstValue(options.Value.SessionIdClaimType);
-        if (sessions is not null) session = await sessions.ResolveAsync(principal, subject, ct);
+        if (sessions is not null) session = await sessions.ResolveAsync(principal, subject, ct, browser);
         if (string.IsNullOrWhiteSpace(payload.Target.Subject)
             || !string.Equals(subject, payload.Target.Subject, StringComparison.Ordinal)
             || !string.Equals(session, payload.Target.SessionId, StringComparison.Ordinal)) {
@@ -61,10 +62,10 @@ public sealed class LogoutInteractionHandler<TApp, TSecurity, TToken>(
         token.Status = TokenStatuses.Revoked;
         await tokens.UpdateAsync(token, ct);
         return await endSession.ExecuteApprovedAsync(
-            payload.Request, principal, payload.Target, ct);
+            payload.Request, principal, payload.Target, parent, ct, browser);
     }
 
-    public async Task DenyAsync(InteractRequest request, CancellationToken ct) {
+    public async Task DenyAsync(InteractRequest request, AdviceContext parent, CancellationToken ct, string? browserState = null) {
         var (token, _) = await ReadAsync(request, ct);
         await tokens.RevokeAsync(token, ct);
     }

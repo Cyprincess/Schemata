@@ -37,13 +37,7 @@ public sealed class AdviceAuthorizeEndpointPermission<TApp>(IApplicationManager<
         CancellationToken      ct = default
     ) {
         await Permissions.RequireAsync(
-            manager, authz.Application, PermissionPrefixes.Endpoint + Endpoints.Authorize, ct,
-            code: 403,
-            configure: exception => {
-                exception.RedirectUri  = authz.Request?.RedirectUri;
-                exception.State        = authz.Request?.State;
-                exception.ResponseMode = authz.ResponseMode;
-            });
+            manager, authz.Application, PermissionPrefixes.Endpoint + Endpoints.Authorize, ct, code: 403);
 
         return AdviseResult.Continue;
     }

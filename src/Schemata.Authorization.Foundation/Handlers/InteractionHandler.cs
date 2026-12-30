@@ -5,18 +5,19 @@ using System.Threading;
 using System.Threading.Tasks;
 using Microsoft.Extensions.DependencyInjection;
 using Schemata.Abstractions;
+using Schemata.Abstractions.Advisors;
 using Schemata.Authorization.Skeleton.Exceptions;
 using Schemata.Authorization.Skeleton;
 using Schemata.Authorization.Skeleton.Handlers;
 using Schemata.Authorization.Skeleton.Models;
+using Schemata.Authorization.Skeleton.Services;
 using static Schemata.Authorization.Skeleton.AuthorizationConstants;
 
 namespace Schemata.Authorization.Foundation.Handlers;
 
 /// <summary>
 ///     Interaction Endpoint dispatcher. Resolves a keyed <see cref="IInteractionHandler" />
-///     by the <c>code_type</c> URI in the request and delegates GET (details),
-///     POST approve, and POST deny to it.
+///     by the <c>code_type</c> URI in the request.
 /// </summary>
 public sealed class InteractionHandler(IServiceProvider sp) : InteractionEndpoint
 {
@@ -37,22 +38,24 @@ public sealed class InteractionHandler(IServiceProvider sp) : InteractionEndpoin
         InteractRequest   request,
         ClaimsPrincipal   principal,
         string            issuer,
-        CancellationToken ct
+        AdviceContext     parent,
+        CancellationToken ct,
+        IBrowserSessionContext? browser = null
     ) {
         var handler = sp.GetKeyedService<IInteractionHandler>(request.CodeType);
         if (handler is null) {
             throw new OAuthException(OAuthErrors.InvalidRequest, AuthorizationResources.NOT_SUPPORTED, new Dictionary<string, string?> { ["value"] = request.CodeType });
         }
 
-        return handler.ApproveAsync(request, principal, issuer, ct);
+        return handler.ApproveAsync(request, principal, issuer, parent, ct, browser);
     }
 
-    public override async Task DenyAsync(InteractRequest request, CancellationToken ct) {
+    public override Task DenyAsync(InteractRequest request, AdviceContext parent, CancellationToken ct, string? browserState = null) {
         var handler = sp.GetKeyedService<IInteractionHandler>(request.CodeType);
         if (handler is null) {
             throw new OAuthException(OAuthErrors.InvalidRequest, AuthorizationResources.NOT_SUPPORTED, new Dictionary<string, string?> { ["value"] = request.CodeType });
         }
 
-        await handler.DenyAsync(request, ct);
+        return handler.DenyAsync(request, parent, ct, browserState);
     }
 }

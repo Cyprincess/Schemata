@@ -1,7 +1,10 @@
 using System;
 using System.Collections.Generic;
+using System.Linq;
+using System.Net.Http;
 using Microsoft.Extensions.DependencyInjection.Extensions;
 using Microsoft.AspNetCore.Authentication;
+using Microsoft.AspNetCore.Authorization;
 using Microsoft.Extensions.Options;
 using Schemata.Abstractions;
 using Schemata.Authorization.Foundation;
@@ -24,7 +27,10 @@ using Schemata.Security.Skeleton.Entities;
 using Schemata.Authorization.Skeleton.Managers;
 using Schemata.Authorization.Skeleton.Services;
 using Schemata.Core;
+using Schemata.Common;
+using Schemata.Dispatch;
 using Schemata.Security.Foundation.Extensions;
+using AuthorizationResult = Schemata.Authorization.Skeleton.AuthorizationResult;
 using Schemata.Entity.Repository;
 using Schemata.Scheduling.Skeleton;
 
@@ -77,9 +83,7 @@ public static class ServiceCollectionExtensions
         var flows    = new List<IAuthorizationFlowFeature>();
         var populate = configurators.PopOrDefault<List<IAuthorizationFlowFeature>>();
         populate(flows);
-        flows.Sort((a, b) => a.Order.CompareTo(b.Order));
-
-        foreach (var flow in flows) {
+        foreach (var flow in flows.DistinctBy(flow => flow.GetType()).OrderBy(flow => flow.Order)) {
             flow.ConfigureServices(services, schemata, configurators);
         }
 
@@ -109,17 +113,29 @@ public static class ServiceCollectionExtensions
         where TSecurity : SchemataSecurity, new()
         where TToken : SchemataToken, new() {
         services.AddDispatch();
+        AddAuthorizationContracts(services);
+        services.TryAddSingleton(new BrowserCookieNames(string.Empty));
+        services.TryAddSingleton<AuthorizationJsonProjection>();
+        services.TryAddScoped(sp => new ClientAuthenticationHeaders(
+            sp.GetServices<IClientAuthentication<TApp>>().SelectMany(method => method.HeaderNames)));
         AddAuthorizationExecution<TApp, TAuth, TScope, TSubjectMapping, TSecurity, TToken>(services);
 
         services.AddMvcCore(mvc => {
                      mvc.ModelBinderProviders.Insert(0, new OAuthRequestBinderProvider());
                  });
 
-        // Optional-feature endpoint activation: Connect actions whose backing handlers belong to
-        // uninstalled features are removed from the MVC application model (route absence), while
-        // the Profile policy is registered by the UserInfo feature from the same activation fact.
         services.AddOptions<AspNetCore.Mvc.MvcOptions>()
                 .Configure<IServiceProvider>((mvc, sp) => mvc.Conventions.Add(new ConnectControllerConvention(sp)));
+
+        services.AddOptions<AuthorizationOptions>()
+                .Configure<IServiceProviderIsService, IOptions<SchemataAuthorizationOptions>>((auth, installed, options) => {
+                    if (ConnectControllerConvention.HasAction(installed, nameof(ConnectController.Profile))) {
+                        auth.AddPolicy(SchemataAuthorizationPolicies.Profile, policy => {
+                            policy.RequireAuthenticatedUser();
+                            policy.AddAuthenticationSchemes(options.Value.BearerScheme);
+                        });
+                    }
+                });
 
         // DPoP consumers — the resource-server-side authentication handler above all — resolve
         // these with or without the DPoP flow feature installed.
@@ -127,9 +143,10 @@ public static class ServiceCollectionExtensions
 
         // Protocol wire serializer: NumericDate fields stay JSON numbers on the OAuth/OIDC boundary.
 
-        services.TryAddEnumerable(ServiceDescriptor.Scoped<IDiscoveryAdvisor, AdviceDiscoveryBase>());
+        services.TryAddEnumerable(ServiceDescriptor.Singleton<IDiscoveryAdvisor, AdviceDiscoveryBase>());
         services.TryAddEnumerable(ServiceDescriptor.Scoped<IDiscoveryAdvisor, AdviceDiscoveryClientAuthentication<TApp>>());
         services.TryAddEnumerable(ServiceDescriptor.Scoped<IDiscoveryAdvisor, AdviceDiscoveryAcrValues>());
+        services.TryAddEnumerable(ServiceDescriptor.Scoped<IDiscoveryAdvisor, AdviceDiscoveryBackChannelLogout>());
         services.TryAddScoped<ClientEncryptionKeyResolver<TSecurity>>();
         services.TryAddScoped<IIdTokenResponseProtector, IdTokenResponseProtector<TSecurity>>();
 
@@ -168,8 +185,18 @@ public static class ServiceCollectionExtensions
             authentication.AddScheme(configured.Value.BearerScheme, scheme => scheme.HandlerType = typeof(SchemataAuthenticationHandler<TApp, TSecurity, TToken>));
         });
 
-        services.Configure<SchemataSchedulingOptions>(o => o.Jobs.Add(new(typeof(TokenCleanupJob<TToken>), new CronSchedule("0 * * * *"))));
-        services.AddScheduledJob<TokenCleanupJob<TToken>>();
+        services.PostConfigure<SchemataSchedulingOptions>(options => {
+            var type = typeof(TokenCleanupJob<TToken>);
+            if (options.Jobs.Exists(job => job.JobType == type && job.Schedule is not null)) return;
+
+            var schedule = new CronSchedule("0 * * * *");
+            if (options.Jobs.Find(job => job.JobType == type) is { } known) {
+                known.Schedule = schedule;
+            } else {
+                options.Jobs.Add(new(type, schedule));
+            }
+        });
+        services.TryAddTransient<TokenCleanupJob<TToken>>();
 
         return services;
     }
@@ -219,6 +246,10 @@ public static class ServiceCollectionExtensions
 
         services.TryAddScoped<IApplicationManager<TApp>, SchemataApplicationManager<TApp, TAuth>>();
         services.TryAddScoped<IApplicationSecurityMetadataStore, ApplicationSecurityMetadataStore<TSecurity>>();
+        services.TryAddScoped<IRegistrationMetadataPolicy<TApp>, RegistrationMetadataPolicy<TApp, TSecurity>>();
+        services.AddHttpClient(nameof(RegistrationMetadataMapper))
+                .ConfigureHttpClient(client => client.Timeout = TimeSpan.FromSeconds(10))
+                .ConfigurePrimaryHttpMessageHandler(() => new SocketsHttpHandler { AllowAutoRedirect = false });
         services.TryAddScoped<IScopeManager<TScope>, SchemataScopeManager<TScope>>();
         services.TryAddScoped<IResourceMutation<TApp>, ApplicationResourceMutation<TApp, TAuth, TSubjectMapping, TSecurity, TToken>>();
         services.TryAddScoped<IResourceMutation<TToken>, TokenResourceMutation<TApp, TToken>>();
@@ -227,6 +258,29 @@ public static class ServiceCollectionExtensions
         services.TryAddTransient<SchemataAuthenticationHandler<TApp, TSecurity, TToken>>();
 
         return services;
+    }
+
+    private static void AddAuthorizationContracts(IServiceCollection services) {
+        services.TryAddSingleton<AuthorizationResultWire>();
+        services.TryAddEnumerable(ServiceDescriptor.Singleton<IRequestContractContributor, AuthorizationContractContributor>());
+        services.TryAddEnumerable(ServiceDescriptor.Singleton<IRequestFailureCodec, OAuthFailureCodec>());
+
+        services.TryAddSingleton<IRequestCodec<AuthorizeEndpointRequest, AuthorizationResult>, AuthorizeEndpointRequestCodec>();
+        services.TryAddScoped<IRequestCodec<TokenEndpointRequest, AuthorizationResult>, TokenEndpointRequestCodec>();
+        services.TryAddSingleton<IRequestCodec<CheckSessionEndpointRequest, string>, CheckSessionEndpointRequestCodec>();
+        services.TryAddSingleton<IRequestCodec<EndSessionEndpointRequest, AuthorizationResult>, EndSessionEndpointRequestCodec>();
+        services.TryAddScoped<IRequestCodec<DeviceAuthorizeEndpointRequest, AuthorizationResult>, DeviceAuthorizeEndpointRequestCodec>();
+        services.TryAddScoped<IRequestCodec<ParEndpointRequest, AuthorizationResult>, ParEndpointRequestCodec>();
+        services.TryAddScoped<IRequestCodec<RevokeEndpointRequest, Unit>, RevokeEndpointRequestCodec>();
+        services.TryAddSingleton<IRequestCodec<InteractionApproveRequest, AuthorizationResult>, InteractionApproveRequestCodec>();
+        services.TryAddSingleton<IRequestCodec<InteractionDenyRequest, Unit>, InteractionDenyRequestCodec>();
+        services.TryAddSingleton<IRequestCodec<InteractionDetailsQuery, AuthorizationResult>, InteractionDetailsQueryCodec>();
+        services.TryAddScoped<IRequestCodec<IntrospectionEndpointQuery, IntrospectionResponse>, IntrospectionEndpointQueryCodec>();
+        services.TryAddSingleton<IRequestCodec<UserInfoEndpointQuery, AuthorizationResult>, UserInfoEndpointQueryCodec>();
+        services.TryAddSingleton<IRequestCodec<RegisterEndpointQuery, RegistrationResponse>, RegisterEndpointQueryCodec>();
+        services.TryAddSingleton<IRequestCodec<RegisterReadQuery, RegistrationResponse?>, RegisterReadQueryCodec>();
+        services.TryAddSingleton<IRequestCodec<RegisterReplaceQuery, RegistrationResponse?>, RegisterReplaceQueryCodec>();
+        services.TryAddSingleton<IRequestCodec<RegisterDeleteQuery, bool>, RegisterDeleteQueryCodec>();
     }
 
 }

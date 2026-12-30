@@ -6,7 +6,6 @@ using Microsoft.Extensions.DependencyInjection.Extensions;
 using Schemata.Authorization.Foundation.Authentication;
 using Schemata.Authorization.Foundation.Advisors;
 using Schemata.Authorization.Foundation.Commands;
-using Schemata.Authorization.Foundation.Extensions;
 using Schemata.Authorization.Foundation.Handlers;
 using Schemata.Authorization.Skeleton;
 using Schemata.Authorization.Skeleton.Advisors;
@@ -45,7 +44,6 @@ public sealed class PushedAuthorizationRequestsFeature<TApp, TToken> : IAuthoriz
 
         services.AddOptions<PushedAuthorizationRequestsOptions>()
                 .Validate(options => options.Lifetime > TimeSpan.Zero, "Pushed authorization request lifetime must be positive.");
-        services.EnableCapability(schemata, AuthorizationCapabilities.Par);
         services.TryAddScoped<ParEndpoint, ParHandler<TApp, TToken>>();
         services.TryAddScoped<
             IRequestHandler<ParEndpointRequest, AuthorizationResult>,

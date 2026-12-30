@@ -1,4 +1,6 @@
+using System.Linq;
 using Schemata.Identity.Skeleton.Entities;
+using Schemata.Authorization.Foundation;
 using Microsoft.Extensions.DependencyInjection.Extensions;
 using Schemata.Authorization.Identity;
 using Schemata.Authorization.Identity.Advisors;
@@ -26,6 +28,8 @@ public static class ServiceCollectionExtensions
         services.TryAddScoped<ISubjectProvider, IdentitySubjectProvider<TUser>>();
         services.AddHttpContextAccessor();
         services.TryAddEnumerable(ServiceDescriptor.Scoped<IOpSessionStore, IdentityHostSessionStore>());
+        services.TryAddScoped<IHostTicketEvidenceProvider>(
+            sp => sp.GetServices<IOpSessionStore>().OfType<IdentityHostSessionStore>().Single());
         services.TryAddEnumerable(ServiceDescriptor.Scoped<Schemata.Identity.Skeleton.IHostSignInObserver, OpSessionIdentityObserver>());
         services.TryAddEnumerable(ServiceDescriptor.Scoped<IClaimsAdvisor, AdviceClaimsSubject>());
 

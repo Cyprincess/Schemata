@@ -48,6 +48,7 @@ public sealed class DPopProofValidator<TToken>(
     where TToken : SchemataToken, new()
 {
     private static readonly JsonWebTokenHandler Handler = new();
+    private static readonly CryptoProviderFactory NoProviderCache = LocalKeyCryptoProviders.Create();
 
     private readonly TimeProvider _time = time ?? TimeProvider.System;
 
@@ -273,6 +274,7 @@ public sealed class DPopProofValidator<TToken>(
         };
 
         var ecdsa = ECDsa.Create(parameters);
-        return (new ECDsaSecurityKey(ecdsa), ecdsa);
+        var key = new ECDsaSecurityKey(ecdsa) { CryptoProviderFactory = NoProviderCache };
+        return (key, ecdsa);
     }
 }

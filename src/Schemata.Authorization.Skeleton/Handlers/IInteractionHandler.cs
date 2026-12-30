@@ -1,7 +1,9 @@
 using System.Security.Claims;
 using System.Threading;
 using System.Threading.Tasks;
+using Schemata.Abstractions.Advisors;
 using Schemata.Authorization.Skeleton.Models;
+using Schemata.Authorization.Skeleton.Services;
 
 namespace Schemata.Authorization.Skeleton.Handlers;
 
@@ -22,9 +24,15 @@ public interface IInteractionHandler
         InteractRequest   request,
         ClaimsPrincipal   principal,
         string            issuer,
-        CancellationToken ct
+        AdviceContext     parent,
+        CancellationToken ct,
+        IBrowserSessionContext? browser = null
     );
 
     /// <summary>Denies a pending interaction.</summary>
-    Task DenyAsync(InteractRequest request, CancellationToken ct);
+    /// <param name="request">Interaction to deny.</param>
+    /// <param name="parent">The current request execution context.</param>
+    /// <param name="ct">A cancellation token.</param>
+    /// <param name="browserState">Current OP cookie state; empty if the cookie is absent, null if the host does not support OP state.</param>
+    Task DenyAsync(InteractRequest request, AdviceContext parent, CancellationToken ct, string? browserState = null);
 }

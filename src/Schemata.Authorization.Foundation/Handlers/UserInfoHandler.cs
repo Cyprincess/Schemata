@@ -76,7 +76,7 @@ public sealed class UserInfoHandler(IUserInfoResponseProtector? protector) : Use
         if (!string.IsNullOrWhiteSpace(client)) {
             claims.Add(new(Claims.ClientId, client));
         }
-        var issuance = new AuthorizationClaimContext();
+        var issuance = new AuthorizationClaimContext { IssuedSubject = principal.FindFirstValue(Claims.IssuedSubject) };
 
         switch (await Advisor.For<IClaimsAdvisor>()
                              .RunAsync(context, claims, issuance, ct)) {
@@ -117,7 +117,9 @@ public sealed class UserInfoHandler(IUserInfoResponseProtector? protector) : Use
         var dict = list.GroupBy(c => c.Type)
                        .ToDictionary(
                             g => g.Key,
-                            g => g.Count() == 1 ? ReadValue(g.First()) : g.Select(ReadValue).ToArray());
+                            g => g.Key == IdentityClaims.Subject && issuance.IssuedSubject is { } issued
+                                ? issued
+                                : g.Count() == 1 ? ReadValue(g.First()) : g.Select(ReadValue).ToArray());
 
         // Core 1.0 §5.3.2: a client that registered userinfo_signed_response_alg (and/or the
         // encryption parameters) receives the claim set as a JWT instead of plain JSON.

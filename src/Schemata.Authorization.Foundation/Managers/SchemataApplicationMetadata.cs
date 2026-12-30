@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Linq;
 using Schemata.Authorization.Skeleton.Entities;
+using static Schemata.Authorization.Skeleton.AuthorizationConstants;
 
 namespace Schemata.Authorization.Foundation.Managers;
 
@@ -62,6 +63,16 @@ internal static class SchemataApplicationMetadata
         var canonical = CanonicalizeResponseType(responseType);
         return types.Select(CanonicalizeResponseType).Contains(canonical);
     }
+
+    internal static string EffectiveAuthMethod(SchemataApplication application) =>
+        application.TokenEndpointAuthMethod ?? ClientAuthMethods.ClientSecretBasic;
+
+    internal static bool RequiresClientSecret(SchemataApplication application) =>
+        EffectiveAuthMethod(application) switch {
+            ClientAuthMethods.ClientSecretJwt => true,
+            ClientAuthMethods.ClientSecretBasic or ClientAuthMethods.ClientSecretPost => application.IsConfidential,
+            _ => false,
+        };
 
     /// <summary>Whether the application lists <paramref name="scope" /> in its <c>scope</c> string.</summary>
     public static bool HasScope(SchemataApplication application, string scope) {

@@ -53,13 +53,13 @@ internal sealed class IdentitySubjectProvider<TUser>(SchemataUserManager<TUser> 
         var email = await manager.GetEmailAsync(user);
         if (!string.IsNullOrWhiteSpace(email)) {
             claims.Add(new(IdentityClaims.Email, email));
-            claims.Add(new(Claims.EmailVerified, (await manager.IsEmailConfirmedAsync(user)).ToString().ToLowerInvariant()));
+            claims.Add(new(Claims.EmailVerified, await manager.IsEmailConfirmedAsync(user) ? "true" : "false", ClaimValueTypes.Boolean));
         }
 
         var phone = await manager.GetPhoneNumberAsync(user);
         if (!string.IsNullOrWhiteSpace(phone)) {
             claims.Add(new(Claims.PhoneNumber, phone));
-            claims.Add(new(Claims.PhoneNumberVerified, (await manager.IsPhoneNumberConfirmedAsync(user)).ToString().ToLowerInvariant()));
+            claims.Add(new(Claims.PhoneNumberVerified, await manager.IsPhoneNumberConfirmedAsync(user) ? "true" : "false", ClaimValueTypes.Boolean));
         }
 
         var display = await manager.GetDisplayNameAsync(user);

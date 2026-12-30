@@ -91,12 +91,12 @@ public sealed class AdviceRequestDpop<TApp, TToken>(
 
         // §5: the proof covers the token endpoint URI; query and fragment are normalized
         // away by the validator's htu comparison.
-        var htu = new Uri(CanonicalIssuer.Combine(options.Value.Issuer, Endpoints.Token)).GetLeftPart(UriPartial.Path);
+        var htu = new Uri(CanonicalIssuer.Combine(options.Value.Issuer, Endpoints.Token), UriKind.Absolute);
 
         var key = NonceProvider;
         string jkt;
         try {
-            jkt = await proofs.ValidateAsync(proof, "POST", new(htu), null, key, clientId, ct);
+            jkt = await proofs.ValidateAsync(proof, "POST", htu, null, key, clientId, ct);
         } catch (OAuthException ex) when (ex.Status == OAuthErrors.UseDpopNonce) {
             // §8: the validator's nonce step rejected the proof; answer with HTTP 400
             // use_dpop_nonce and the stored value in a DPoP-Nonce response header.

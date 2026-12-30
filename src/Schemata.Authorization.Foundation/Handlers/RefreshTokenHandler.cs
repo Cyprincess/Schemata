@@ -216,6 +216,12 @@ public sealed class RefreshTokenHandler<TApp, TSecurity, TToken>(
 
         var identity = new ClaimsPrincipal(new ClaimsIdentity(claims, SchemataAuthorizationSchemes.Bearer));
 
+        // RFC 6749 §6 keeps the refresh ceiling while advisors operate on this access grant.
+        original.SessionId = grant.SessionId;
+        original.ExpiresAt = grant.ExpiresAt;
+        original.Family = grant.Family;
+        original.FamilyEstablished = grant.FamilyEstablished;
+
         // RFC 9396 §6.1: the token advisor publishes the actual set — the request's narrowing
         // of the presented token's details, or the retained prior actual set when omitted.
         var result = AuthorizationResult.SignIn(identity, new() {
@@ -236,7 +242,7 @@ public sealed class RefreshTokenHandler<TApp, TSecurity, TToken>(
             [Properties.SessionId]      = token.SessionId,
             [Properties.AuthorizationDetails] = exchange.AuthorizationDetails,
 
-            [Properties.GrantContext]   = AuthorizationGrantContexts.Serialize(grant),
+            [Properties.GrantContext]   = AuthorizationGrantContexts.Serialize(original),
 
             // §5.5: republish the UserInfo claim names persisted on the refresh token so the
             // claim advisors keep carrying them onto the renewed access token.

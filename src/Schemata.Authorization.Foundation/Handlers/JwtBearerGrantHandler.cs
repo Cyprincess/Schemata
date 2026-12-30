@@ -73,7 +73,7 @@ public sealed class JwtBearerGrantHandler<TApp, TToken>(
         AdviceContext                      context,
         CancellationToken                  ct
     ) {
-        if (string.IsNullOrWhiteSpace(request.Assertion)) {
+        if (request.Assertion is not { Length: > 0 } assertion || string.IsNullOrWhiteSpace(assertion)) {
             throw new OAuthException(OAuthErrors.InvalidRequest, SchemataResources.NOT_EMPTY, new Dictionary<string, string?> { ["value"] = Parameters.Assertion });
         }
 
@@ -87,7 +87,7 @@ public sealed class JwtBearerGrantHandler<TApp, TToken>(
             throw new OAuthException(OAuthErrors.InvalidClient, AuthorizationResources.INVALID_CLIENT_CREDENTIALS);
         }
 
-        var presented = channel.Peek(request.Assertion!);
+        var presented = channel.Peek(assertion);
         if (presented?.Issuer is not { Length: > 0 } issuer
          || !options.Value.JwtBearerTrustedIssuers.TryGetValue(issuer, out var key)) {
             throw new OAuthException(OAuthErrors.InvalidGrant, AuthorizationResources.ASSERTION_ISSUER_UNTRUSTED);
@@ -98,7 +98,7 @@ public sealed class JwtBearerGrantHandler<TApp, TToken>(
         // channels and reports invalid_client, so its error code is translated here.
         try {
             var token = await assertions.ValidateAsync(
-                request.Assertion!,
+                assertion,
                 presented.Subject ?? string.Empty,
                 issuer,
                 channel.Audiences(options.Value),
@@ -108,7 +108,7 @@ public sealed class JwtBearerGrantHandler<TApp, TToken>(
             // The validator owns structure, claims, and algorithm; the signature remains for
             // the trust-table key to answer. Burning the jti before that answer would let a
             // forged assertion poison the replay cache.
-            var verified = await Tokens.ValidateTokenAsync(request.Assertion!, new() {
+            var verified = await Tokens.ValidateTokenAsync(assertion, new() {
                 ValidIssuer         = issuer,
                 IssuerSigningKey    = key,
                 ValidateAudience    = false,

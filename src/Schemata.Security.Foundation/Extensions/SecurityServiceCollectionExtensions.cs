@@ -18,25 +18,24 @@ public static class SecurityServiceCollectionExtensions
     ///     the registered cache keys share one instance per scope. Unknown keys have no registration.
     /// </summary>
     /// <remarks>
-    ///     Idempotent: the plain slot is TryAdd-guarded and the keyed descriptors overwrite to
-    ///     equivalent factories on re-registration. Called by the security feature
-    ///     registration; hosts rarely need this directly.
+    ///     Hosts can register an explicit store for the unkeyed slot or any role before or after
+    ///     these defaults.
     /// </remarks>
     /// <typeparam name="TToken">Concrete token entity type, must derive from <see cref="SchemataToken" />.</typeparam>
     /// <param name="services">The service collection.</param>
     /// <returns>The service collection for chaining.</returns>
     public static IServiceCollection AddTokenStores<TToken>(this IServiceCollection services)
         where TToken : SchemataToken, new() {
-        services.AddScoped<RepositoryTokenStore<TToken>>();
-        services.AddScoped<CacheTokenStore<TToken>>();
+        services.TryAddScoped<RepositoryTokenStore<TToken>>();
+        services.TryAddScoped<CacheTokenStore<TToken>>();
 
         services.TryAddScoped<ITokenStore<TToken>>(sp => sp.GetRequiredService<RepositoryTokenStore<TToken>>());
 
-        services.AddKeyedScoped<ITokenStore<TToken>>(
+        services.TryAddKeyedScoped<ITokenStore<TToken>>(
             SecurityConstants.TokenTypes.Nonce, (sp, _) => sp.GetRequiredService<CacheTokenStore<TToken>>());
-        services.AddKeyedScoped<ITokenStore<TToken>>(
+        services.TryAddKeyedScoped<ITokenStore<TToken>>(
             SecurityConstants.TokenTypes.Jti, (sp, _) => sp.GetRequiredService<CacheTokenStore<TToken>>());
-        services.AddKeyedScoped<ITokenStore<TToken>>(
+        services.TryAddKeyedScoped<ITokenStore<TToken>>(
             SecurityConstants.TokenTypes.RateSlot, (sp, _) => sp.GetRequiredService<CacheTokenStore<TToken>>());
 
         return services;

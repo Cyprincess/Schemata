@@ -118,9 +118,10 @@ public static class SchemataAuthorizationBuilderExtensions
     }
 
     /// <summary>
-    ///     Enables the RFC 6749 §4.3 resource owner password credentials grant for historical compatibility.
-    ///     This grant is not RFC 9700 Best Current Practice compliant and requires an
-    ///     <see cref="Schemata.Authorization.Skeleton.Services.IResourceOwnerPasswordValidator" />.
+    ///     Explicitly enables the historical RFC 6749 §4.3 password grant, which exposes
+    ///     resource-owner credentials to the client and is prohibited by RFC 9700.
+    ///     Hosts must provide an <see cref="Schemata.Authorization.Skeleton.Services.IResourceOwnerPasswordValidator" />
+    ///     and protect the token endpoint against credential guessing.
     /// </summary>
     /// <returns>The builder for chaining.</returns>
     /// <seealso cref="ResourceOwnerPasswordFlowFeature{TApp}" />
@@ -229,7 +230,10 @@ public static class SchemataAuthorizationBuilderExtensions
         return builder.AddJwtSecuredAuthorizationRequests(configure);
     }
 
-    /// <summary>Enables bounded retrieval of exact client-registered HTTPS request URIs.</summary>
+    /// <summary>
+    ///     Enables bounded retrieval of exact client-registered HTTPS request URIs with
+    ///     <c>UseJwtSecuredAuthorizationRequests</c>.
+    /// </summary>
     public static SchemataAuthorizationBuilder<TApp, TAuth, TScope, TSubjectMapping> UseExternalRequestObjects<TApp, TAuth, TScope, TSubjectMapping>(
         this SchemataAuthorizationBuilder<TApp, TAuth, TScope, TSubjectMapping> builder,
         Action<ExternalRequestObjectOptions>? configure = null
@@ -502,9 +506,7 @@ public static class SchemataAuthorizationBuilderExtensions
     ///     .
     /// </summary>
     /// <remarks>
-    ///     Without the feature every subject is public; <see cref="SchemataAuthorizationOptions.SubjectType" />
-    ///     (global default or per application) and <see cref="SchemataAuthorizationOptions.PairwiseSalt" />
-    ///     configure the feature but never enable it.
+    ///     A pairwise subject policy also requires a configured <see cref="SchemataAuthorizationOptions.PairwiseSalt" />.
     /// </remarks>
     /// <returns>The builder for chaining.</returns>
     /// <seealso cref="PairwiseSubjectsFeature" />

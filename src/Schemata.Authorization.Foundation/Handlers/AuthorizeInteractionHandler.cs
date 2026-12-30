@@ -6,8 +6,10 @@ using System.Security.Claims;
 using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
+using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Options;
 using Schemata.Abstractions;
+using Schemata.Abstractions.Advisors;
 using Schemata.Abstractions.Exceptions;
 using Schemata.Authorization.Skeleton.Exceptions;
 using Schemata.Authorization.Foundation.Authentication;
@@ -15,6 +17,7 @@ using Schemata.Authorization.Foundation.Advisors;
 using Schemata.Authorization.Foundation.Services;
 using Schemata.Authorization.Skeleton;
 using Schemata.Authorization.Skeleton.Advisors;
+using Schemata.Authorization.Skeleton.Contexts;
 using Schemata.Authorization.Skeleton.Entities;
 using Schemata.Security.Skeleton.Entities;
 using Schemata.Security.Skeleton.Services;
@@ -31,7 +34,7 @@ namespace Schemata.Authorization.Foundation.Handlers;
 
 /// <summary>
 ///     Handles the consent/login interaction flow for the OAuth 2.0 authorization endpoint.
-///     An SPA calls GET to render the consent screen and POST to approve or deny.
+///     The interaction host reads consent details and submits an approval or denial through the Connect controller.
 ///     Implements <see cref="IInteractionHandler" /> for <see cref="TokenTypeUris.Interaction" />.
 /// </summary>
 public sealed class AuthorizeInteractionHandler<TApp, TAuth, TScope, TToken> : IInteractionHandler
@@ -147,12 +150,6 @@ public sealed class AuthorizeInteractionHandler<TApp, TAuth, TScope, TToken> : I
                                        return scope;
                                    }, ct).ToListAsync(ct);
 
-        // Re-resolve response_mode from response_type when it was not explicitly
-        // provided, so the SPA can display the correct callback method.
-        if (!string.IsNullOrWhiteSpace(authorize.ResponseType)) {
-            authorize.ResponseMode = ResponseModeService.ResolveMode(authorize.ResponseMode, authorize.ResponseType);
-        }
-
         var client = new ApplicationResponse { ClientId = application.ClientId };
         application.CopyLabels(client);
 
@@ -173,15 +170,18 @@ public sealed class AuthorizeInteractionHandler<TApp, TAuth, TScope, TToken> : I
     /// <param name="request">Interaction request containing the reference token code.</param>
     /// <param name="principal">The authenticated resource owner.</param>
     /// <param name="issuer">Token issuer URI.</param>
+    /// <param name="parent">The current request execution context.</param>
     /// <param name="ct">A cancellation token.</param>
+    /// <param name="browser">The originating browser session execution.</param>
     public async Task<AuthorizationResult> ApproveAsync(
         InteractRequest   request,
         ClaimsPrincipal   principal,
         string            issuer,
-        CancellationToken ct
+        AdviceContext     parent,
+        CancellationToken ct,
+        IBrowserSessionContext? browser = null
     ) {
-        // The interaction page calls this endpoint over XHR; a cookie challenge would answer with a
-        // redirect the caller cannot follow, so an unauthenticated approval is a plain 401.
+        // The consent page owns sign-in; a cookie challenge would replace the interaction response.
         var subject = principal.FindFirstValue(IdentityClaims.Subject);
         if (string.IsNullOrWhiteSpace(subject)) {
             throw new UnauthenticatedException(AuthorizationResources.USER_AUTHENTICATION_REQUIRED);
@@ -225,7 +225,7 @@ public sealed class AuthorizeInteractionHandler<TApp, TAuth, TScope, TToken> : I
             // Anonymous authorize, then login: the approval leg carries the first real host
             // principal, so the session is established here rather than at the synthetic
             // callback principal.
-            sid = await _sessions.IssueAsync(principal, subject, ct);
+            sid = await _sessions.IssueAsync(principal, subject, ct, browser);
         }
 
         if (!string.IsNullOrWhiteSpace(sid)) {
@@ -233,7 +233,6 @@ public sealed class AuthorizeInteractionHandler<TApp, TAuth, TScope, TToken> : I
         }
 
         var response = new ClaimsPrincipal(new ClaimsIdentity(claims, SchemataAuthorizationSchemes.Bearer));
-        var mode     = ResponseModeService.ResolveMode(authorize.ResponseMode, authorize.ResponseType);
 
         // The grant set was validated at the authorize leg and stamped onto the interaction
         // payload as normalized JSON; it is null when the feature is absent.
@@ -301,7 +300,7 @@ public sealed class AuthorizeInteractionHandler<TApp, TAuth, TScope, TToken> : I
             [Properties.ResponseType]        = authorize.ResponseType,
             [Properties.Nonce]               = authorize.Nonce,
             [Properties.RedirectUri]         = authorize.RedirectUri,
-            [Properties.ResponseMode]        = mode,
+            [Properties.ResponseMode]        = authorize.ResponseMode,
             [Properties.State]               = authorize.State,
             [Properties.CodeChallenge]       = authorize.CodeChallenge,
             [Properties.CodeChallengeMethod] = authorize.CodeChallengeMethod,
@@ -368,7 +367,9 @@ public sealed class AuthorizeInteractionHandler<TApp, TAuth, TScope, TToken> : I
             maxAge,
             ct);
         if (evaluated is null
-         || evaluated.IsSatisfiedBy(authentication?.Acr, authentication?.AuthTime, _time.GetUtcNow())) {
+         || (evaluated.IsSatisfiedBy(authentication?.Acr, authentication?.AuthTime, _time.GetUtcNow())
+          && (authorize.AuthenticationRequiredAfter is not { } boundary
+           || authentication?.AuthTime >= boundary))) {
             return;
         }
 
@@ -377,22 +378,29 @@ public sealed class AuthorizeInteractionHandler<TApp, TAuth, TScope, TToken> : I
             AuthorizationResources.USER_AUTHENTICATION_REQUIRED);
     }
 
-    /// <summary>
-    ///     Denies the authorization request by revoking the interaction token.
-    ///     No consent record is created.
-    /// </summary>
-    /// <param name="request">Interaction request containing the reference token code.</param>
-    /// <param name="ct">A cancellation token.</param>
-    public async Task DenyAsync(InteractRequest request, CancellationToken ct) {
+    /// <summary>Consumes the pending interaction and returns an OAuth refusal to its callback.</summary>
+    /// <inheritdoc />
+    public async Task DenyAsync(InteractRequest request, AdviceContext parent, CancellationToken ct, string? browserState = null) {
         var interaction = await _tokens.FindByReferenceIdAsync(request.Code, ct);
-        if (interaction is null) {
-            return;
-        }
-        if (interaction.Type != TokenTypes.Interaction) {
+        if (interaction is not { Status: TokenStatuses.Valid, Type: TokenTypes.Interaction, Payload: { Length: > 0 } payload }
+         || (interaction.ExpireTime is { } expiry && expiry <= _time.GetUtcNow().UtcDateTime)
+         || JsonSerializer.Deserialize<AuthorizeRequest>(payload, _json.Value) is not { } authorize
+         || !await _tokens.TryRedeemAsync(interaction, ct)) {
             throw new OAuthException(OAuthErrors.InvalidGrant, AuthorizationResources.INVALID_GRANT);
         }
 
-        await _tokens.RevokeAsync(interaction, ct);
+        var sessionState = browserState is not null
+                        && authorize is {
+                               GrantProfile: GrantProfiles.OpenIdConnect,
+                               ClientId: { Length: > 0 } client,
+                               SessionStateSalt: { Length: > 0 } salt,
+                           }
+                        && SessionStateFormulator.OriginOf(authorize.RedirectUri) is { } origin
+                        && parent.ServiceProvider.GetService<SessionStateFormulator>() is { } formulator
+            ? formulator.Build(client, origin, browserState, salt)
+            : null;
+        throw new OAuthException(OAuthErrors.AccessDenied, AuthorizationResources.ACCESS_DENIED)
+            .WithCallback(authorize.RedirectUri, authorize.State, authorize.ResponseMode, sessionState);
     }
 
     #endregion

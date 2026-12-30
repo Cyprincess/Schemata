@@ -1,14 +1,16 @@
+using System;
 using System.Collections.Generic;
 using System.Linq;
 using System.Net;
+using System.Threading.Tasks;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.AspNetCore.Mvc.Filters;
 using Microsoft.Extensions.Options;
-using Schemata.Authorization.Skeleton.Errors;
-using Schemata.Authorization.Skeleton.Exceptions;
 using Schemata.Abstractions.Globalization;
 using Schemata.Authorization.Foundation.Authentication;
 using Schemata.Authorization.Foundation.Services;
+using Schemata.Authorization.Skeleton.Errors;
+using Schemata.Authorization.Skeleton.Exceptions;
 using Schemata.Authorization.Skeleton.Services;
 using static Schemata.Authorization.Skeleton.AuthorizationConstants;
 
@@ -18,13 +20,22 @@ namespace Schemata.Authorization.Foundation.Filters;
 public sealed class OAuthExceptionFilter(
     IOptions<SchemataAuthorizationOptions> options,
     IAuthorizationResponseContext?         responseContext = null
-) : IExceptionFilter
+) : IAsyncExceptionFilter
 {
-    #region IExceptionFilter Members
+    #region IAsyncExceptionFilter Members
 
-    public void OnException(ExceptionContext context) {
-        if (context.Exception is not OAuthException oauth) return;
+    public async Task OnExceptionAsync(ExceptionContext context) {
+        if (context.Exception is not OAuthException oauth) {
+            return;
+        }
 
+        await BrowserSessionHost.ApplyAsync(oauth.BrowserOperations, context.HttpContext, context.HttpContext.RequestAborted);
+        Render(context, oauth);
+    }
+
+    #endregion
+
+    private void Render(ExceptionContext context, OAuthException oauth) {
         // RFC 9449 §8/§9: a nonce challenge only reaches the client through the rendered
         // response's DPoP-Nonce header, so header state attached by the thrower rides
         // both the redirect and the JSON transports.
@@ -34,12 +45,15 @@ public sealed class OAuthExceptionFilter(
             }
         }
 
-        if (oauth is not { RedirectUri: { } redirectUri, ResponseMode: { } responseMode }) {
-            // RFC 6749 §5.2: an invalid_client error answered with HTTP 401 MUST carry a WWW-Authenticate
-            // challenge naming the scheme the client used; Basic is the scheme this server accepts on the
-            // Authorization header.
-            if (oauth is { Code: (int)HttpStatusCode.Unauthorized, Status: OAuthErrors.InvalidClient }) {
-                context.HttpContext.Response.Headers.WWWAuthenticate = Schemes.Basic;
+        if (oauth.OmitErrorParameters || oauth is not { RedirectUri: { } redirectUri, ResponseMode: { } responseMode }) {
+            // RFC 6749 §5.2 challenges the scheme presented for header-based client authentication.
+            var responseHeaders = context.HttpContext.Response.Headers;
+            if (oauth is { Code: (int)HttpStatusCode.Unauthorized, Status: OAuthErrors.InvalidClient }
+                && responseHeaders.WWWAuthenticate.Count == 0
+                && context.HttpContext.Request.Headers.Authorization.Any(value =>
+                       string.Equals(value, Schemes.Basic, StringComparison.OrdinalIgnoreCase)
+                       || value?.StartsWith(Schemes.Basic + " ", StringComparison.OrdinalIgnoreCase) == true)) {
+                responseHeaders.WWWAuthenticate = Schemes.Basic;
             }
 
             if (oauth.OmitErrorParameters) {
@@ -57,7 +71,9 @@ public sealed class OAuthExceptionFilter(
             return;
         }
 
-        var response = (OAuthErrorResponse)oauth.CreateErrorResponse()!;
+        if (oauth.CreateErrorResponse() is not OAuthErrorResponse response) {
+            throw new InvalidOperationException("OAuth error details must produce an OAuthErrorResponse.");
+        }
         var parameters = new Dictionary<string, string?> {
             [Parameters.Error]            = response.Error,
             [Parameters.ErrorDescription] = response.ErrorDescription,
@@ -73,14 +89,7 @@ public sealed class OAuthExceptionFilter(
             parameters[Parameters.SessionState] = sessionState;
         }
 
-
-        context.Result = ResponseModeService.CreateCallback(redirectUri,
-                                                            parameters.Where(p => p.Value is not null)
-                                                                      .ToDictionary(p => p.Key, p => p.Value),
-                                                            responseMode);
-
+        context.Result           = ResponseModeService.CreateCallback(redirectUri, parameters, responseMode);
         context.ExceptionHandled = true;
     }
-
-    #endregion
 }

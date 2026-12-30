@@ -65,14 +65,22 @@ public class SchemataSecurityFeature<TSecurity, TToken> : FeatureBase, ISecurity
         services.TryAddSingleton<ISecurityKeyCache, SecurityKeyCache>();
         services.TryAddScoped<ISecurityKeyGenerator<TSecurity>, RsaSecurityKeyGenerator<TSecurity>>();
         services.TryAddScoped<SecurityKeyRotationService<TSecurity>>();
-        services.AddScheduledJob<SecurityKeyRotationJob<TSecurity>>();
-        services.AddOptions<SchemataSchedulingOptions>().Configure<IOptions<SchemataSecurityOptions>>((scheduling, configured) => {
+        services.TryAddTransient<SecurityKeyRotationJob<TSecurity>>();
+        services.AddOptions<SchemataSchedulingOptions>().PostConfigure<IOptions<SchemataSecurityOptions>>((scheduling, configured) => {
             var security = configured.Value;
             if (security.RotationInterval is not { } interval || security.Rotations.Count == 0) {
                 return;
             }
 
-            scheduling.Jobs.Add(new(typeof(SecurityKeyRotationJob<TSecurity>), new PeriodicSchedule(interval)));
+            var type = typeof(SecurityKeyRotationJob<TSecurity>);
+            if (scheduling.Jobs.Exists(job => job.JobType == type && job.Schedule is not null)) return;
+
+            var schedule = new PeriodicSchedule(interval);
+            if (scheduling.Jobs.Find(job => job.JobType == type) is { } known) {
+                known.Schedule = schedule;
+            } else {
+                scheduling.Jobs.Add(new(type, schedule));
+            }
         });
 
         services.AddTokenStores<TToken>();

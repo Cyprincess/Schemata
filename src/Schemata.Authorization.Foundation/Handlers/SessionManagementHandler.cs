@@ -1,30 +1,19 @@
-using System;
 using System.Text;
 using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
-using Microsoft.AspNetCore.Http;
-using Microsoft.Extensions.DependencyInjection;
-using Microsoft.Extensions.Options;
-using Schemata.Authorization.Foundation.Authentication;
 using Schemata.Authorization.Skeleton.Handlers;
 using Schemata.Authorization.Skeleton.Services;
-using Schemata.Common;
 
 namespace Schemata.Authorization.Foundation.Handlers;
 
 public sealed class SessionManagementHandler(
-    ICheckSessionOriginStore           origins,
-    IOptions<SessionManagementOptions> options,
-    IHttpContextAccessor               accessor
+    ICheckSessionOriginStore origins
 ) : SessionManagementEndpoint
 {
-    public override async Task<string> CheckSessionAsync(CancellationToken ct) {
+    public override async Task<string> CheckSessionAsync(string cookieName, CancellationToken ct) {
         var digests = await origins.GetOriginDigestsAsync(ct);
-        var http = accessor.HttpContext ?? throw new InvalidOperationException("The check-session endpoint requires an executing request.");
-        return BuildHtml(
-            JsonSerializer.Serialize(digests),
-            http.RequestServices.GetRequiredService<BrowserCookieNames>().Get(options.Value.OpStateCookieName));
+        return BuildHtml(JsonSerializer.Serialize(digests), cookieName);
     }
 
     private static string BuildHtml(string digests, string cookieName) {

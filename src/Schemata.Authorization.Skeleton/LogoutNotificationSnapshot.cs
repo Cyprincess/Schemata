@@ -6,4 +6,7 @@ namespace Schemata.Authorization.Skeleton;
 public sealed record LogoutNotificationSnapshot(
     IReadOnlyList<string>                   FrontChannelUris,
     IReadOnlyList<BackChannelLogoutMessage> BackChannelMessages
-);
+) {
+    /// <summary>The validated relying-party return URI, when requested.</summary>
+    public string? PostLogoutRedirectUri { get; init; }
+}

@@ -1,7 +1,10 @@
+#nullable enable
+
 using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
 using Microsoft.Extensions.Options;
+using Microsoft.IdentityModel.Tokens;
 using Schemata.Abstractions.Advisors;
 using Schemata.Authorization.Foundation.Authentication;
 using Schemata.Authorization.Foundation.Services;
@@ -15,6 +18,7 @@ namespace Schemata.Authorization.Foundation.Advisors;
 public sealed class AdviceDiscoveryRequestObject<TSecurity>(
     RequestObjectDecrypter<TSecurity> decrypter,
     IOptions<JwtSecuredAuthorizationRequestsOptions> options,
+    IOptions<PushedAuthorizationRequestsOptions> par,
     IExternalRequestObjectResolver? external = null
 ) : IDiscoveryAdvisor
     where TSecurity : SchemataSecurity, new()
@@ -26,15 +30,22 @@ public sealed class AdviceDiscoveryRequestObject<TSecurity>(
         DiscoveryContext discovery,
         CancellationToken ct = default
     ) {
-        discovery.Document ??= new();
-        discovery.Document.RequestParameterSupported = true;
-
-        var signing = options.Value.SigningAlgorithms;
-        if (signing.Count > 0) {
-            discovery.Document.RequestObjectSigningAlgValuesSupported = signing.OrderBy(value => value).ToList();
+        if (discovery.Document is not { AuthorizationEndpoint: not null } document) {
+            return AdviseResult.Continue;
         }
-        if (signing.Count > 0 || options.Value.RequireForAllClients) {
-            discovery.Document.RequireSignedRequestObject = options.Value.RequireForAllClients;
+
+        document.RequestParameterSupported = !par.Value.RequireForAllClients;
+
+        var requireSigned = options.Value.RequireForAllClients;
+        var signing = options.Value.SigningAlgorithms
+            .Where(value => !requireSigned || value != SecurityAlgorithms.None)
+            .OrderBy(value => value)
+            .ToList();
+        if (signing.Count > 0) {
+            discovery.Document.RequestObjectSigningAlgValuesSupported = signing;
+        }
+        if (signing.Count > 0 || requireSigned) {
+            discovery.Document.RequireSignedRequestObject = requireSigned;
         }
 
         if (options.Value.ContentEncryptionAlgorithms.Count > 0) {
@@ -47,9 +58,9 @@ public sealed class AdviceDiscoveryRequestObject<TSecurity>(
             }
         }
 
-        if (external is not null) {
-            discovery.Document.RequestUriParameterSupported = true;
-            discovery.Document.RequireRequestUriRegistration = true;
+        if (external is not null && !par.Value.RequireForAllClients) {
+            document.RequestUriParameterSupported = true;
+            document.RequireRequestUriRegistration = true;
         }
 
         return AdviseResult.Continue;

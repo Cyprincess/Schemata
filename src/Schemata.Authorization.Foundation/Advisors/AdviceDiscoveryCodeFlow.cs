@@ -27,7 +27,7 @@ namespace Schemata.Authorization.Foundation.Advisors;
 public sealed class AdviceDiscoveryCodeFlow(IOptions<CodeFlowOptions> codeOptions) : IDiscoveryAdvisor
 {
     /// <summary>The default advisor ordering value.</summary>
-    public const int DefaultOrder = AdviceDiscoveryUserInfo.DefaultOrder + 10_000_000;
+    public const int DefaultOrder = AdviceDiscoveryBase.DefaultOrder + 20_000_000;
 
     #region IDiscoveryAdvisor Members
 
@@ -38,11 +38,9 @@ public sealed class AdviceDiscoveryCodeFlow(IOptions<CodeFlowOptions> codeOption
         DiscoveryContext  discovery,
         CancellationToken ct = default
     ) {
-        var issuer = discovery.Issuer;
         discovery.Document                               ??= new();
         discovery.Document.GrantTypesSupported           ??= [];
         discovery.Document.CodeChallengeMethodsSupported ??= [];
-        discovery.Document.AuthorizationEndpoint         =   CanonicalIssuer.Combine(issuer, Endpoints.Authorize);
         discovery.Document.GrantTypesSupported.Add(GrantTypes.AuthorizationCode);
         discovery.Document.CodeChallengeMethodsSupported.Add(PkceMethods.S256);
         if (!codeOptions.Value.RequirePkceS256) {

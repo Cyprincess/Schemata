@@ -5,8 +5,11 @@ using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
 using Microsoft.Extensions.DependencyInjection;
+using Schemata.Abstractions.Advisors;
 using Schemata.Abstractions.Entities;
 using Schemata.Authorization.Skeleton.Entities;
+using Schemata.Authorization.Skeleton.Managers;
+using Schemata.Common.Errors;
 using Schemata.Entity.Repository;
 using Schemata.Security.Skeleton.Entities;
 
@@ -43,6 +46,16 @@ public class ApplicationResourceMutation<TApplication, TAuthorization, TSubjectM
         return operation == Operations.Create ? null : IsolationLevel.Serializable;
     }
 
+    /// <inheritdoc />
+    public override async Task<AdviseResult> ValidateAsync(TApplication entity, Operations operation, CancellationToken ct = default) {
+        var result = await base.ValidateAsync(entity, operation, ct);
+        if (result == AdviseResult.Continue && operation != Operations.Create) {
+            GetUpdateCleanupName(entity);
+        }
+
+        return result;
+    }
+
     /// <summary>
     ///     Stages the update first; when it applied and persists a soft deletion, the dependent
     ///     cleanup stages in the same unit of work. A blocked or no-write primary leaves every
@@ -56,8 +69,8 @@ public class ApplicationResourceMutation<TApplication, TAuthorization, TSubjectM
         CancellationToken         ct
     ) {
         var result = await base.StageUpdateAsync(repository, entity, transaction, operation, ct);
-        if (result == MutationResult.Applied && entity is ISoftDelete { DeleteTime: not null }) {
-            await DeleteDependentsAsync(entity, transaction, ct);
+        if (result == MutationResult.Applied && GetUpdateCleanupName(entity) is { } name) {
+            await DeleteDependentsAsync(entity, name, transaction, ct);
         }
 
         return result;
@@ -78,18 +91,21 @@ public class ApplicationResourceMutation<TApplication, TAuthorization, TSubjectM
     ) {
         var result = await base.StageDeleteAsync(repository, entity, transaction, operation, ct);
         if (result == MutationResult.Applied) {
-            await DeleteDependentsAsync(entity, transaction, ct);
+            await DeleteDependentsAsync(entity, RequireCleanupName(entity), transaction, ct);
         }
 
         return result;
     }
 
-    private async Task DeleteDependentsAsync(TApplication application, IUnitOfWork transaction, CancellationToken ct) {
-        var name = application.CanonicalName;
-        if (string.IsNullOrWhiteSpace(name)) {
-            throw new InvalidOperationException("Application cleanup requires its canonical name.");
-        }
+    private static string? GetUpdateCleanupName(TApplication entity) =>
+        entity is ISoftDelete { DeleteTime: not null } ? RequireCleanupName(entity) : null;
 
+    private static string RequireCleanupName(TApplication entity) =>
+        entity.CanonicalName is { } name && !string.IsNullOrWhiteSpace(name)
+            ? name
+            : throw new InvalidOperationException("Application cleanup requires its canonical name.");
+
+    private async Task DeleteDependentsAsync(TApplication application, string name, IUnitOfWork transaction, CancellationToken ct) {
         var authorizations = Services.GetRequiredService<IRepository<TAuthorization>>();
         authorizations.Join(transaction);
 
@@ -122,24 +138,35 @@ public class ApplicationResourceMutation<TApplication, TAuthorization, TSubjectM
 
         var tokenMutation = Services.GetRequiredService<IResourceMutation<TToken>>();
         foreach (var credential in credentials) {
-            await tokenMutation.DeleteAsync(credential, transaction, Operations.Delete, ct);
+            RequireRemoved<TToken>(await tokenMutation.DeleteAsync(credential, transaction, Operations.Delete, ct), name);
         }
 
         var securityMutation = Services.GetRequiredService<IResourceMutation<TSecurity>>();
         foreach (var material in materials) {
-            await securityMutation.DeleteAsync(material, transaction, Operations.Delete, ct);
+            RequireRemoved<TSecurity>(await securityMutation.DeleteAsync(material, transaction, Operations.Delete, ct), name);
         }
 
         var authorizationMutation = Services.GetRequiredService<IResourceMutation<TAuthorization>>();
         foreach (var grant in grants) {
-            await authorizationMutation.DeleteAsync(grant, transaction, Operations.Expunge, ct);
+            RequireRemoved<TAuthorization>(await authorizationMutation.DeleteAsync(grant, transaction, Operations.Expunge, ct), name);
         }
 
         if (pairs is not null) {
             var mappingMutation = Services.GetRequiredService<IResourceMutation<TSubjectMapping>>();
             foreach (var pair in pairs) {
-                await mappingMutation.DeleteAsync(pair, transaction, Operations.Delete, ct);
+                RequireRemoved<TSubjectMapping>(await mappingMutation.DeleteAsync(pair, transaction, Operations.Delete, ct), name);
             }
+        }
+
+        foreach (var cleanup in Services.GetServices<IApplicationDeletion<TApplication>>()) {
+            await cleanup.StageAsync(application, transaction, ct);
+        }
+    }
+
+    private static void RequireRemoved<TDependent>(MutationResult result, string name) {
+        if (result != MutationResult.Applied) {
+            throw SchemataResourceErrors.PreconditionFailed<TDependent>(name,
+                description: "A blocked dependent removal vetoes the deletion.");
         }
     }
 }

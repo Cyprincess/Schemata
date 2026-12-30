@@ -26,20 +26,20 @@ public interface IOpSessionStore
     ///     Reads the evidence this mechanism currently holds, or <see langword="null" /> when
     ///     it holds none or is not applicable in this context.
     /// </summary>
-    Task<OpSessionEvidence?> ReadAsync(ClaimsPrincipal? principal, string? subject, CancellationToken ct = default);
+    Task<OpSessionEvidence?> ReadAsync(ClaimsPrincipal? principal, string? subject, CancellationToken ct = default, IBrowserSessionContext? browser = null);
 
     Task<LogoutSessionEvidence?> ReadLogoutAsync(
-        LogoutSessionTarget target, ClaimsPrincipal? principal, CancellationToken ct = default);
+        LogoutSessionTarget target, ClaimsPrincipal? principal, CancellationToken ct = default, IBrowserSessionContext? browser = null);
 
     /// <summary>
     ///     Persists the canonical session identifier so this mechanism mirrors the target.
     ///     No-op when the mechanism is not applicable.
     /// </summary>
-    Task PersistAsync(string sessionId, ClaimsPrincipal? principal, string? subject, CancellationToken ct = default);
+    Task PersistAsync(string sessionId, ClaimsPrincipal? principal, string? subject, CancellationToken ct = default, IBrowserSessionContext? browser = null);
 
     /// <summary>
     ///     Clears the state this mechanism holds for the canonical target. No-op when the
     ///     mechanism neither owns nor mirrors the target.
     /// </summary>
-    Task ClearAsync(string? sessionId, ClaimsPrincipal? principal, string? subject, CancellationToken ct = default);
+    Task ClearAsync(string? sessionId, ClaimsPrincipal? principal, string? subject, CancellationToken ct = default, IBrowserSessionContext? browser = null);
 }

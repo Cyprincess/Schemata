@@ -65,8 +65,14 @@ public static class RegistrationMetadataMapper
     )
         where TApp : SchemataApplication
     {
-        ValidateAbsoluteHttpsMetadata(request);
+        ValidateMetadataUrl(request.JwksUri, "jwks_uri", httpsOnly: true);
+        ValidateMetadataUrl(request.InitiateLoginUri, "initiate_login_uri", httpsOnly: true);
+        ValidateMetadataUrl(request.ClientUri, "client_uri");
+        ValidateMetadataUrl(request.LogoUri, "logo_uri");
+        ValidateMetadataUrl(request.PolicyUri, "policy_uri");
+        ValidateMetadataUrl(request.TosUri, "tos_uri");
         ValidateRequestUris(request);
+        var (displayNames, localizedMetadata) = ReadLocalizedMetadata(request);
         var redirectFlow = UsesRedirectFlow(request);
 
         ValidateApplicationType(request);
@@ -81,9 +87,9 @@ public static class RegistrationMetadataMapper
         if (redirectFlow) {
             // Interactive profiles keep the redirect obligations; a pure OAuth registration
             // (e.g. client_credentials) carries none and never fetches a sector document.
-            ValidateRedirectUris(request, options.Value);
-            await ValidateSectorIdentifierAsync(request, options.Value, http, ct);
-            ValidateUriHostConsistency(request);
+            var redirectUris = ValidateRedirectUris(request, options.Value);
+            await ValidateSectorIdentifierAsync(request, redirectUris, options.Value, http, ct);
+            ValidateUriHostConsistency(request, redirectUris);
         }
         ValidateLogoutUris(request, options.Value);
 
@@ -113,9 +119,7 @@ public static class RegistrationMetadataMapper
         application.LogoUri                    = request.LogoUri;
         application.PolicyUri                  = request.PolicyUri;
         application.TosUri                     = request.TosUri;
-        application.TokenEndpointAuthMethod    = string.IsNullOrWhiteSpace(request.TokenEndpointAuthMethod)
-                                                      ? ClientAuthMethods.ClientSecretBasic
-                                                      : request.TokenEndpointAuthMethod;
+        application.TokenEndpointAuthMethod    = EffectiveAuthMethod(request);
         application.TokenEndpointAuthSigningAlg = request.TokenEndpointAuthSigningAlg;
         application.UserinfoSignedResponseAlg = request.UserinfoSignedResponseAlg;
         application.UserinfoEncryptedResponseAlg = request.UserinfoEncryptedResponseAlg;
@@ -133,24 +137,8 @@ public static class RegistrationMetadataMapper
         application.SoftwareId = request.SoftwareId;
         application.SoftwareVersion = request.SoftwareVersion;
         application.SoftwareStatement = request.SoftwareStatement;
-        application.DisplayNames = null;
-        application.LocalizedMetadata = null;
-        if (request.LocalizedMetadata is { } localized) {
-            foreach (var (name, value) in localized) {
-                var separator = name.IndexOf('#');
-                if (separator <= 0 || separator == name.Length - 1) continue;
-                var field = name[..separator];
-                if (field is not ("client_name" or "client_uri" or "logo_uri" or "policy_uri" or "tos_uri")) continue;
-                if (value.ValueKind != JsonValueKind.String) {
-                    throw OAuthError(OAuthErrors.InvalidClientMetadata, AuthorizationResources.INVALID_CLIENT_METADATA);
-                }
-                if (field == "client_name") {
-                    (application.DisplayNames ??= new())[name[(separator + 1)..]] = value.GetString();
-                } else {
-                    (application.LocalizedMetadata ??= new())[name] = value.GetString()!;
-                }
-            }
-        }
+        application.DisplayNames = displayNames;
+        application.LocalizedMetadata = localizedMetadata;
 
         // Protocol metadata lives in its typed fields; Permissions carries only
         // administrator-granted permission entries (e: endpoints).
@@ -168,7 +156,8 @@ public static class RegistrationMetadataMapper
         return response;
     }
 
-    internal static RegistrationResponse ToResponse(SchemataApplication application) {
+    /// <summary>Maps stored application metadata without reading separately persisted credentials.</summary>
+    public static RegistrationResponse ToResponse(SchemataApplication application) {
         Dictionary<string, JsonElement>? localized = null;
         if (application.DisplayNames is { } names) {
             foreach (var (language, value) in names) (localized ??= new())["client_name#" + language] = JsonSerializer.SerializeToElement(value);
@@ -267,22 +256,45 @@ public static class RegistrationMetadataMapper
         }
     }
 
-    private static void ValidateAbsoluteHttpsMetadata(RegisterRequest request) {
-        foreach (var (value, name) in new (string? Value, string Name)[] {
-                     (request.JwksUri, "jwks_uri"),
-                     (request.InitiateLoginUri, "initiate_login_uri"),
-                 }) {
-            if (value is null) {
-                continue;
-            }
+    private static void ValidateMetadataUrl(string? value, string name, bool httpsOnly = false) {
+        if (value is null) {
+            return;
+        }
 
-            if (!Uri.TryCreate(value, UriKind.Absolute, out var parsed)
-                || parsed.Scheme != Uri.UriSchemeHttps
-                || string.IsNullOrEmpty(parsed.Host)) {
-                throw OAuthError(OAuthErrors.InvalidClientMetadata, AuthorizationResources.REGISTRATION_METADATA_URI_INVALID,
-                    new Dictionary<string, string?> { ["name"] = name, ["value"] = value });
+        if (!Uri.TryCreate(value, UriKind.Absolute, out var parsed)
+            || !parsed.IsWellFormedOriginalString()
+            || string.IsNullOrEmpty(parsed.Host)
+            || (parsed.Scheme != Uri.UriSchemeHttps && (httpsOnly || parsed.Scheme != Uri.UriSchemeHttp))) {
+            throw OAuthError(OAuthErrors.InvalidClientMetadata, httpsOnly
+                    ? AuthorizationResources.REGISTRATION_METADATA_URI_INVALID : AuthorizationResources.REGISTRATION_DISPLAY_URL_INVALID,
+                new Dictionary<string, string?> { ["name"] = name, ["value"] = value });
+        }
+    }
+
+    private static (Dictionary<string, string?>? Names, Dictionary<string, string>? Uris)
+        ReadLocalizedMetadata(RegisterRequest request) {
+        Dictionary<string, string?>? names = null;
+        Dictionary<string, string>? uris = null;
+        if (request.LocalizedMetadata is { } localized) {
+            foreach (var (name, value) in localized) {
+                var separator = name.IndexOf('#');
+                if (separator <= 0 || separator == name.Length - 1) continue;
+                var field = name[..separator];
+                if (field is not ("client_name" or "client_uri" or "logo_uri" or "policy_uri" or "tos_uri")) continue;
+                if (value.ValueKind != JsonValueKind.String || value.GetString() is not { } text) {
+                    throw OAuthError(OAuthErrors.InvalidClientMetadata, AuthorizationResources.INVALID_CLIENT_METADATA);
+                }
+
+                if (field == "client_name") {
+                    (names ??= new())[name[(separator + 1)..]] = text;
+                } else {
+                    ValidateMetadataUrl(text, name);
+                    (uris ??= new())[name] = text;
+                }
             }
         }
+
+        return (names, uris);
     }
 
     private static void ValidateApplicationType(RegisterRequest request) {
@@ -293,7 +305,7 @@ public static class RegistrationMetadataMapper
         }
     }
 
-    private static void ValidateRedirectUris(RegisterRequest request, SchemataAuthorizationOptions options) {
+    private static IReadOnlyList<string> ValidateRedirectUris(RegisterRequest request, SchemataAuthorizationOptions options) {
         if (request.RedirectUris is null || request.RedirectUris.Count == 0) {
             throw OAuthError(OAuthErrors.InvalidRedirectUri, AuthorizationResources.REGISTRATION_REDIRECT_URIS_REQUIRED);
         }
@@ -350,6 +362,8 @@ public static class RegistrationMetadataMapper
                 }
             }
         }
+
+        return request.RedirectUris;
     }
 
     /// <summary>
@@ -448,9 +462,8 @@ public static class RegistrationMetadataMapper
     ) {
         // The OIDC DCR §2 defaults apply only to the redirect profile; an OAuth-only
         // registration keeps exactly the grants it declared and no response types.
-        List<string>? grantTypes = request.GrantTypes is { Count: > 0 }
-            ? request.GrantTypes
-            : redirectFlow ? [GrantTypes.AuthorizationCode] : null;
+        List<string>? grantTypes = request.GrantTypes
+            ?? (redirectFlow ? [GrantTypes.AuthorizationCode] : null);
         List<string>? responseTypes = request.ResponseTypes is { Count: > 0 }
             ? request.ResponseTypes.Select(SchemataApplicationMetadata.CanonicalizeResponseType).ToList()
             : redirectFlow ? [ResponseTypes.Code] : null;
@@ -478,12 +491,13 @@ public static class RegistrationMetadataMapper
         return (grantTypes, responseTypes);
     }
 
-    private static void ValidateAuthMethod(RegisterRequest request, IOptions<SchemataAuthorizationOptions> options) {
-        // OIDC DCR §2: an omitted token_endpoint_auth_method means client_secret_basic; the
-        // effective method must obey the server's allow-list, not just the declared one.
-        var method = string.IsNullOrWhiteSpace(request.TokenEndpointAuthMethod)
+    internal static string EffectiveAuthMethod(RegisterRequest request) =>
+        string.IsNullOrWhiteSpace(request.TokenEndpointAuthMethod)
             ? ClientAuthMethods.ClientSecretBasic
             : request.TokenEndpointAuthMethod;
+
+    private static void ValidateAuthMethod(RegisterRequest request, IOptions<SchemataAuthorizationOptions> options) {
+        var method = EffectiveAuthMethod(request);
 
         if (!options.Value.AllowedClientAuthMethods.Contains(method)) {
             throw OAuthError(OAuthErrors.InvalidClientMetadata, AuthorizationResources.REGISTRATION_TOKEN_AUTH_METHOD_NOT_ALLOWED,
@@ -534,6 +548,7 @@ public static class RegistrationMetadataMapper
 
     private static async Task ValidateSectorIdentifierAsync(
         RegisterRequest              request,
+        IReadOnlyList<string>        redirectUris,
         SchemataAuthorizationOptions options,
         IHttpClientFactory           http,
         CancellationToken            ct
@@ -541,12 +556,6 @@ public static class RegistrationMetadataMapper
         if (string.IsNullOrWhiteSpace(request.SectorIdentifierUri)) {
             return;
         }
-
-        if (request.RedirectUris is null) {
-            return;
-        }
-
-        var redirectUris = request.RedirectUris;
 
         if (!Uri.TryCreate(request.SectorIdentifierUri, UriKind.Absolute, out var sector)
          || string.IsNullOrEmpty(sector.Host)
@@ -574,10 +583,9 @@ public static class RegistrationMetadataMapper
 
         List<string>? sectorUris;
         try {
-            sectorUris = JsonSerializer.Deserialize<List<string>>(body)?
-                .Select(u => Uri.TryCreate(u, UriKind.Absolute, out _) ? u : null)
-                .Where(u => u is not null)
-                .Select(u => u!)
+            sectorUris = JsonSerializer.Deserialize<List<string?>>(body)?
+                .OfType<string>()
+                .Where(u => Uri.TryCreate(u, UriKind.Absolute, out _))
                 .ToList();
         } catch (JsonException) {
             throw OAuthError(OAuthErrors.InvalidClientMetadata, AuthorizationResources.REGISTRATION_SECTOR_URI_NOT_ARRAY);
@@ -597,11 +605,7 @@ public static class RegistrationMetadataMapper
         }
     }
 
-    private static void ValidateUriHostConsistency(RegisterRequest request) {
-        if (request.RedirectUris is not { } redirectUris) {
-            throw OAuthError(OAuthErrors.InvalidRedirectUri, AuthorizationResources.REGISTRATION_REDIRECT_URIS_REQUIRED);
-        }
-
+    private static void ValidateUriHostConsistency(RegisterRequest request, IReadOnlyList<string> redirectUris) {
         var hosts = redirectUris
             .Select(u => Uri.TryCreate(u, UriKind.Absolute, out var parsed) ? parsed.Host : null)
             .Where(h => !string.IsNullOrEmpty(h))
@@ -633,8 +637,8 @@ public static class RegistrationMetadataMapper
         long?             maximumResponseBytes,
         CancellationToken ct
     ) {
-        var capacity = maximumResponseBytes is { } max ? (int)Math.Min(max, 8192) : 8192;
-        using var body = new MemoryStream(Math.Max(capacity, 0));
+        var capacity = maximumResponseBytes is { } max ? (int)Math.Clamp(max, 0, 8192) : 8192;
+        using var body = new MemoryStream(capacity);
         var buffer = new byte[8192];
         while (true) {
             var read = await stream.ReadAsync(buffer, ct);

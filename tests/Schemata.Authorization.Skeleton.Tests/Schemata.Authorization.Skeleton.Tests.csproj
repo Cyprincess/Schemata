@@ -1,0 +1,6 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <ItemGroup>
+    <ProjectReference Include="..\..\src\Schemata.Authorization.Skeleton\Schemata.Authorization.Skeleton.csproj" />
+    <ProjectReference Include="..\..\src\Schemata.Core\Schemata.Core.csproj" />
+  </ItemGroup>
+</Project>

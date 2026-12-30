@@ -2,7 +2,6 @@ using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
 using Schemata.Abstractions;
 using Schemata.Authorization.Foundation.Commands;
-using Schemata.Authorization.Foundation.Extensions;
 using Schemata.Authorization.Foundation.Handlers;
 using Schemata.Authorization.Skeleton;
 using Schemata.Authorization.Skeleton.Handlers;
@@ -34,7 +33,6 @@ public sealed class InteractionFeature : IAuthorizationFlowFeature
 
     public void ConfigureServices(IServiceCollection services, SchemataOptions schemata, Configurators configurators) {
 
-        services.EnableCapability(schemata, AuthorizationCapabilities.Interact);
         services.TryAddScoped<InteractionEndpoint, InteractionHandler>();
         services.TryAddScoped<
             IRequestHandler<InteractionApproveRequest, AuthorizationResult>,

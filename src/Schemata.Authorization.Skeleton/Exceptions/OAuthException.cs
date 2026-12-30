@@ -1,10 +1,12 @@
 using System;
 using System.Collections.Generic;
+using System.Linq;
 using System.Text;
 using Schemata.Abstractions;
 using Schemata.Abstractions.Errors;
 using Schemata.Abstractions.Exceptions;
 using Schemata.Authorization.Skeleton.Errors;
+using Schemata.Authorization.Skeleton.Services;
 using static Schemata.Abstractions.SchemataConstants;
 
 namespace Schemata.Authorization.Skeleton.Exceptions;
@@ -42,11 +44,31 @@ public class OAuthException : SchemataException
         IReadOnlyDictionary<string, string?>? args = null,
         int                                        code = 400
     ) : base(code, error, LocalizedMessageFormatter.FormatInvariant(resourceKey, args)) {
+        ResourceKey = resourceKey;
         Details = [new ErrorInfoDetail { Reason = resourceKey, Domain = AuthorizationConstants.ErrorDomain }];
         AttachMetadata(args);
     }
 
-    private OAuthException(string error, string description, int code) : base(code, error, description) { }
+    private OAuthException(string? error, string description, int code, Exception? inner = null) : base(code, error, description, inner) { }
+
+    public string? ResourceKey { get; private init; }
+
+    /// <summary>Ordered session effects for the originating HTTP host.</summary>
+    public IReadOnlyList<BrowserSessionOperation> BrowserOperations { get; private init; } = [];
+
+    public OAuthException WithBrowserOutcome(IReadOnlyList<BrowserSessionOperation> operations, string? sessionState) =>
+        new(Status, Message, Code, this) {
+            ResourceKey = ResourceKey,
+            Details = Details is { } details ? [..details] : null,
+            RedirectUri = RedirectUri,
+            State = State,
+            ResponseMode = ResponseMode,
+            SessionState = sessionState,
+            ErrorUri = ErrorUri,
+            Headers = Headers is { } headers ? new Dictionary<string, string>(headers, StringComparer.Ordinal) : null,
+            OmitErrorParameters = OmitErrorParameters,
+            BrowserOperations = operations.Count == 0 ? [] : Array.AsReadOnly(operations.ToArray()),
+        };
 
     /// <summary>
     ///     Builds an exception carrying a caller-supplied description. Reserved for extension

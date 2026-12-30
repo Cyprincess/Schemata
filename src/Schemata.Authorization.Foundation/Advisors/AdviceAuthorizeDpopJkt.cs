@@ -104,11 +104,11 @@ public sealed class AdvicePushedAuthorizeDpopJkt<TApp, TToken>(
 
         if (authz.DpopProof is { Length: > 0 } proof) {
             // §10.1: the proof covers the PAR endpoint; the nonce step does not apply here.
-            var htu = new Uri(CanonicalIssuer.Combine(options.Value.Issuer, Endpoints.Par)).GetLeftPart(UriPartial.Path);
+            var htu = new Uri(CanonicalIssuer.Combine(options.Value.Issuer, Endpoints.Par), UriKind.Absolute);
             var thumbprint = await proofs.ValidateAsync(
                 proof,
                 "POST",
-                new(htu),
+                htu,
                 null,
                 null,
                 authz.Application?.ClientId ?? string.Empty,

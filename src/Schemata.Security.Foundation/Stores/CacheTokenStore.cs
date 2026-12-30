@@ -141,6 +141,12 @@ public class CacheTokenStore<TToken> : ITokenStore<TToken>
         throw NotSupported();
     }
 
+    public Task EnlistAuthorizationCodePublicationAsync(
+        IUnitOfWork transaction, string authorizationCode, IReadOnlyCollection<TToken> published,
+        string? family, CancellationToken ct = default) {
+        throw NotSupported();
+    }
+
     public Task<bool> IsFamilyActiveAsync(string family, CancellationToken ct = default) {
         throw NotSupported();
     }

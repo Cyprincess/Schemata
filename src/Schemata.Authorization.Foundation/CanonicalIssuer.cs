@@ -5,8 +5,7 @@ namespace Schemata.Authorization.Foundation;
 
 /// <summary>
 ///     Canonical issuer helpers: startup validation of the configured issuer identifier,
-///     derivation of the well-known metadata/JWKS route paths from it, and composition of
-///     issuer endpoint URLs.
+///     derivation of well-known metadata/JWKS routes, and composition of issuer endpoint URLs.
 /// </summary>
 internal static class CanonicalIssuer
 {

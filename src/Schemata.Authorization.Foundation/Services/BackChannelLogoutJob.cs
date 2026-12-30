@@ -6,9 +6,9 @@ using System.Threading;
 using System.Threading.Tasks;
 using Microsoft.Extensions.Options;
 using Microsoft.IdentityModel.JsonWebTokens;
+using Schemata.Abstractions.Advisors;
 using Schemata.Authorization.Foundation.Authentication;
 using Schemata.Security.Skeleton.Entities;
-using Schemata.Abstractions.Advisors;
 using Schemata.Scheduling.Skeleton;
 using Schemata.Scheduling.Skeleton.Attributes;
 using static Schemata.Abstractions.SchemataConstants;
@@ -42,7 +42,7 @@ public sealed class BackChannelLogoutJob<TSecurity>(
 
     #region IScheduledJob Members
 
-    public async Task ExecuteAsync(JobContext context, AdviceContext advice, CancellationToken ct) {
+    public async Task ExecuteAsync(JobContext context, AdviceContext parent, CancellationToken ct) {
         ct.ThrowIfCancellationRequested();
 
         var uri      = Require(context, BackChannelLogoutService.VariableKeys.Uri);
@@ -66,7 +66,7 @@ public sealed class BackChannelLogoutJob<TSecurity>(
         if (!string.IsNullOrWhiteSpace(session)) claims.Add(new(Claims.SessionId, session));
 
         var issuedAt = _time.GetUtcNow();
-        await using var signing = await issuer.BeginSigningAsync(algorithm, ct);
+        await using var signing = await issuer.BeginSigningAsync(TokenService<TSecurity>.ResolveIdTokenSigningAlgorithm(algorithm), ct);
         var jwt = issuer.CreateToken(
             signing, signing.Signing, claims, issuedAt, issuedAt + BackChannelLogoutService.LogoutTokenLifetime,
             typ: TokenMediaTypes.Logout);

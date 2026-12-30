@@ -30,9 +30,9 @@ namespace Schemata.Authorization.Foundation.Services;
 /// </summary>
 public sealed class DefaultOpSessionService<TToken>(
     IOptions<SchemataAuthorizationOptions> authorization,
-    IEnumerable<IOpSessionStore>?          stores = null,
-    ITokenStore<TToken>?                   tokens = null,
-    TimeProvider? time = null
+    IEnumerable<IOpSessionStore>?          stores          = null,
+    ITokenStore<TToken>?                   tokens          = null,
+    TimeProvider?                          time            = null
 ) : IOpSessionService
     where TToken : SchemataToken, new()
 {
@@ -42,8 +42,8 @@ public sealed class DefaultOpSessionService<TToken>(
 
     #region IOpSessionService Members
 
-    public async Task<string?> IssueAsync(ClaimsPrincipal? principal, string? subject, CancellationToken ct = default) {
-        var sid = await ResolveCanonicalAsync(principal, subject, ct);
+    public async Task<string?> IssueAsync(ClaimsPrincipal? principal, string? subject, CancellationToken ct = default, IBrowserSessionContext? browser = null) {
+        var sid = await ResolveCanonicalAsync(principal, subject, ct, browser);
         if (sid is null) {
             // A fresh grant-scoped identifier is minted only under an authenticated issuance
             // basis: an anonymous OAuth request — raw auxiliary cookie or synthetic bearer
@@ -56,21 +56,21 @@ public sealed class DefaultOpSessionService<TToken>(
         }
 
         foreach (var store in _stores) {
-            await store.PersistAsync(sid, principal, subject, ct);
+            await store.PersistAsync(sid, principal, subject, ct, browser);
         }
         return sid;
     }
 
-    public async Task<string?> ResolveAsync(ClaimsPrincipal? principal, string? subject, CancellationToken ct = default) {
-        return await ResolveCanonicalAsync(principal, subject, ct);
+    public async Task<string?> ResolveAsync(ClaimsPrincipal? principal, string? subject, CancellationToken ct = default, IBrowserSessionContext? browser = null) {
+        return await ResolveCanonicalAsync(principal, subject, ct, browser);
     }
 
     public async Task<LogoutSessionEvidence?> ResolveLogoutAsync(
-        LogoutSessionTarget target, ClaimsPrincipal? principal, CancellationToken ct = default) {
+        LogoutSessionTarget target, ClaimsPrincipal? principal, CancellationToken ct = default, IBrowserSessionContext? browser = null) {
         if (string.IsNullOrWhiteSpace(target.Subject) || string.IsNullOrWhiteSpace(target.Application)) return null;
         LogoutSessionEvidence? result = null;
         foreach (var store in _stores) {
-            if (await store.ReadLogoutAsync(target, principal, ct) is not { } evidence) continue;
+            if (await store.ReadLogoutAsync(target, principal, ct, browser) is not { } evidence) continue;
             if (!string.Equals(evidence.Target.Subject, target.Subject, StringComparison.Ordinal)
                 || !string.Equals(evidence.Target.Application, target.Application, StringComparison.Ordinal)
                 || target.SessionId is not null
@@ -126,10 +126,10 @@ public sealed class DefaultOpSessionService<TToken>(
         return new(resolved, current || result?.MatchesCurrent == true, (associated && online) || result?.HasRecentEvidence == true);
     }
 
-    public async Task InvalidateAsync(ClaimsPrincipal? principal, string? subject, string? sessionId, CancellationToken ct = default) {
+    public async Task InvalidateAsync(ClaimsPrincipal? principal, string? subject, string? sessionId, CancellationToken ct = default, IBrowserSessionContext? browser = null) {
         var target = sessionId;
         if (string.IsNullOrWhiteSpace(target)) {
-            target = await ResolveCanonicalAsync(principal, subject, ct);
+            target = await ResolveCanonicalAsync(principal, subject, ct, browser);
         }
 
         // The absence of a session identifier is not the absence of a session: adapters that
@@ -137,7 +137,7 @@ public sealed class DefaultOpSessionService<TToken>(
         var failures = new List<Exception>();
         foreach (var store in _stores) {
             try {
-                await store.ClearAsync(string.IsNullOrWhiteSpace(target) ? null : target, principal, subject, ct);
+                await store.ClearAsync(string.IsNullOrWhiteSpace(target) ? null : target, principal, subject, ct, browser);
             } catch (OperationCanceledException) {
                 throw;
             } catch (Exception ex) {
@@ -188,7 +188,7 @@ public sealed class DefaultOpSessionService<TToken>(
 
     #endregion
 
-    private async Task<string?> ResolveCanonicalAsync(ClaimsPrincipal? principal, string? subject, CancellationToken ct) {
+    private async Task<string?> ResolveCanonicalAsync(ClaimsPrincipal? principal, string? subject, CancellationToken ct, IBrowserSessionContext? browser) {
         var trusted = new List<OpSessionEvidence>();
 
         // The principal's sid claim is the verified host ticket the user actually signed in to;
@@ -198,11 +198,16 @@ public sealed class DefaultOpSessionService<TToken>(
         if (principal is { } hostPrincipal && HasHostAuthenticationBasis(hostPrincipal)) {
             var host = hostPrincipal.FindFirstValue(Schemata.Abstractions.SchemataConstants.IdentityClaims.Subject);
             trusted.Add(new(host, hostPrincipal.FindFirstValue(authorization.Value.SessionIdClaimType), OpSessionProvenance.HostTicket));
+
+            if (browser?.HostTicket is { } ticket
+             && (!string.IsNullOrWhiteSpace(ticket.Subject) || !string.IsNullOrWhiteSpace(ticket.SessionId))) {
+                trusted.Add(new(ticket.Subject, ticket.SessionId, OpSessionProvenance.HostTicket));
+            }
         }
 
         var mirrorEvidence = new List<OpSessionEvidence>();
         foreach (var store in _stores) {
-            if (await store.ReadAsync(principal, subject, ct) is not { } evidence) {
+            if (await store.ReadAsync(principal, subject, ct, browser) is not { } evidence) {
                 continue;
             }
 

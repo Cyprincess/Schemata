@@ -1,3 +1,4 @@
+using System;
 using System.Collections.Generic;
 using System.Security.Claims;
 using System.Threading;
@@ -83,8 +84,9 @@ public sealed class ClientCredentialsHandler<TApp>(IClientAuthenticationService<
                 throw new OAuthException(OAuthErrors.InvalidClient, AuthorizationResources.INVALID_CLIENT_CREDENTIALS);
         }
 
+        var clientId = application.ClientId ?? throw new InvalidOperationException("Application client_id is missing.");
         var claims = new List<Claim> {
-            new(Claims.ClientId, application.ClientId!),
+            new(Claims.ClientId, clientId),
         };
 
         // RFC 9068 §5: a JWT access token always carries a sub; for grants without a resource

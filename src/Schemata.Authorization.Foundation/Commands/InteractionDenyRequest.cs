@@ -11,14 +11,15 @@ using Schemata.Abstractions.Advisors;
 namespace Schemata.Authorization.Foundation.Commands;
 
 public sealed record InteractionDenyRequest(
-    InteractRequest Request
+    InteractRequest Request,
+    string?         BrowserState = null
 ) : ICommand<Unit>, IEndpointRequest<InteractionEndpoint, Unit>, IRequestPrincipal
 {
     [JsonIgnore]
     public ClaimsPrincipal? Principal { get; set; }
 
     public async Task<Unit> ExecuteAsync(InteractionEndpoint endpoint, AdviceContext context, CancellationToken ct) {
-        await endpoint.DenyAsync(Request, ct);
+        await endpoint.DenyAsync(Request, context, ct, BrowserState);
         return Unit.Value;
     }
 }

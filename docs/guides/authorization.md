@@ -30,8 +30,10 @@ Install one security feature. Authorization reads the security and token types d
 configuration, so the two builder calls can appear in either order. This example chooses a signed
 JWT so the server needs only a signing key; the default `Jwe` format also needs an encryption key.
 Keep the issuer identical to the HTTPS base URL the client uses. A client-credentials-only setup
-serves OAuth metadata at `/.well-known/oauth-authorization-server`. OIDC discovery is mapped when
-the authorize endpoint is installed.
+serves OAuth metadata at `/.well-known/oauth-authorization-server` (or appends the issuer path
+when the issuer has one); OIDC discovery is mapped at `{issuerPath}/.well-known/openid-configuration`
+when the authorize endpoint is installed. See [Authorization endpoints](../documents/authorization.md#endpoints)
+for discovery and issuer configuration.
 
 ## Register storage and protect the Student endpoint
 

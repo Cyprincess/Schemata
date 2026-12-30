@@ -1,6 +1,5 @@
 using System;
 using System.Collections.Generic;
-using System.Data;
 using System.Linq;
 using System.Security.Claims;
 using System.Security.Cryptography;
@@ -18,15 +17,15 @@ using Schemata.Abstractions.Exceptions;
 using Schemata.Advice;
 using Schemata.Authorization.Foundation.Authentication;
 using Schemata.Authorization.Skeleton.Entities;
-using Schemata.Security.Skeleton;
 using Schemata.Security.Skeleton.Entities;
 using Schemata.Authorization.Skeleton;
 using Schemata.Authorization.Skeleton.Advisors;
+using Schemata.Authorization.Skeleton.Contexts;
+using Schemata.Authorization.Skeleton.Handlers;
 using Schemata.Authorization.Skeleton.Managers;
 using Schemata.Authorization.Skeleton.Models;
 using Schemata.Authorization.Skeleton.Services;
 using Schemata.Common;
-using Schemata.Common.Errors;
 using Schemata.Security.Skeleton.Services;
 using Schemata.Security.Foundation.Internal;
 using static Schemata.Authorization.Skeleton.AuthorizationConstants;
@@ -65,7 +64,31 @@ public sealed class AuthorizationSignInService<TApp, TSecurity, TToken>(
         var items = properties is null
             ? new Dictionary<string, string?>()
             : new Dictionary<string, string?>(properties);
-        var callback = kind == AuthorizationSignInResponseKind.Callback;
+        if (kind != AuthorizationSignInResponseKind.Callback) {
+            return await IssueAsync(principal, items, null, null, ct);
+        }
+
+        var redirectUri = items.GetValueOrDefault(Properties.RedirectUri);
+        var responseMode = items.GetValueOrDefault(Properties.ResponseMode);
+        if (string.IsNullOrWhiteSpace(redirectUri) || !ResponseModeService.IsSupported(responseMode)) {
+            throw new OAuthException(OAuthErrors.InvalidRequest, AuthorizationResources.INVALID_REQUEST);
+        }
+
+        try {
+            return await IssueAsync(principal, items, redirectUri, responseMode, ct);
+        } catch (OAuthException error) {
+            throw error.WithCallback(redirectUri, items.GetValueOrDefault(Properties.State), responseMode, error.SessionState);
+        }
+    }
+
+    private async Task<AuthorizationSignInResponse> IssueAsync(
+        ClaimsPrincipal principal,
+        Dictionary<string, string?> items,
+        string? redirectUri,
+        string? responseMode,
+        CancellationToken ct
+    ) {
+        var callback = redirectUri is not null;
         var ctx = new AdviceContext(services);
 
         var binding = items.TryGetValue(Properties.DpopJkt, out var dpopJkt) && !string.IsNullOrWhiteSpace(dpopJkt)
@@ -75,11 +98,6 @@ public sealed class AuthorizationSignInService<TApp, TSecurity, TToken>(
 
         var carriedGrant = AuthorizationGrantContexts.Deserialize(items.GetValueOrDefault(Properties.GrantContext));
 
-
-        if (principal.Identity is not ClaimsIdentity sourceIdentity) {
-            throw new InvalidOperationException(
-                "Authorization sign-in service requires a principal with a ClaimsIdentity.");
-        }
 
         var subject = principal.FindFirstValue(IdentityClaims.Subject);
         var client = principal.FindFirstValue(Claims.ClientId);
@@ -97,7 +115,9 @@ public sealed class AuthorizationSignInService<TApp, TSecurity, TToken>(
         }
 
         principal = new ClaimsPrincipal(principal.Identities.Select(value => value.Clone()));
-        var identity = (ClaimsIdentity)principal.Identity!;
+        if (principal.Identity is not ClaimsIdentity identity) {
+            throw new InvalidOperationException("Authorization sign-in service requires a principal with a ClaimsIdentity.");
+        }
 
         items.TryGetValue(Properties.Scope, out var scope);
         items.TryGetValue(Properties.AuthorizationName, out var authorizationName);
@@ -122,6 +142,10 @@ public sealed class AuthorizationSignInService<TApp, TSecurity, TToken>(
             : null;
         if (!string.IsNullOrWhiteSpace(client) && application is null) {
             throw new OAuthException(OAuthErrors.InvalidClient, AuthorizationResources.INVALID_CLIENT_CREDENTIALS);
+        }
+        if (application is not null && PairwiseSubjectPolicy.UsesPairwise(application.SubjectType, config.Value)
+            && !PairwiseSubjectPolicy.IsAvailable(services, config.Value)) {
+            throw new OAuthException(OAuthErrors.ServerError, SchemataResources.INTERNAL, code: 500);
         }
         var app = application?.CanonicalName;
 
@@ -211,11 +235,14 @@ public sealed class AuthorizationSignInService<TApp, TSecurity, TToken>(
             grant.OnlineSessionAuthority = authority;
         }
 
-        AuthorizationSignInResponse response = callback
+        AuthorizationSignInResponse response = redirectUri is not null && responseMode is not null
             ? new(null, await IssueCallbackAsync(
-                client, application, scope, subject, app, authorizationName, sid, grant, items, access, id, ctx, ct))
+                redirectUri, responseMode, client, application, scope, subject, app, authorizationName, sid, grant,
+                items, access, id, ctx, ct))
             : new(await IssueTokenAsync(
-                application, subject, app, authorizationName, sid, scope, grant, items, access, id, binding, ctx, ct), null);
+                application, subject, app, authorizationName, sid, scope, grant,
+                source == GrantTypes.RefreshToken ? inherited ?? grant : grant,
+                items, access, id, binding, ctx, ct), null);
 
         // Session participation is enlisted inside each publication transaction below, so the
         // logout fact commits or rolls back with the credentials it accompanies.
@@ -230,6 +257,7 @@ public sealed class AuthorizationSignInService<TApp, TSecurity, TToken>(
         string?                      sid,
         string?                      scope,
         AuthorizationGrantContext    grant,
+        AuthorizationGrantContext    refreshGrant,
         IDictionary<string, string?> items,
         List<Claim>                  access,
         List<Claim>                  id,
@@ -254,15 +282,17 @@ public sealed class AuthorizationSignInService<TApp, TSecurity, TToken>(
         var issuesIdToken = grant.Profile == GrantProfiles.OpenIdConnect
                          && grant.SubjectKind == GrantSubjectKinds.EndUser;
         await using var signing = await issuer.BeginSigningAsync(
-            issuesIdToken ? application?.IdTokenSignedResponseAlg ?? SigningAlgorithms.RsaSha256 : null, ct);
+            issuesIdToken ? TokenService<TSecurity>.ResolveIdTokenSigningAlgorithm(application?.IdTokenSignedResponseAlg) : null, ct);
         var successors = new List<TToken>();
         var accessExpiresAt = Min(issuedAt + config.Value.AccessTokenLifetime, grant.ExpiresAt);
         var accessToken = SchemataAuthenticationHandler<TApp, TSecurity, TToken>.PrepareToken(
             issuer, signing, access, config.Value.AccessTokenFormat, issuedAt, accessExpiresAt,
             TokenTypes.AccessToken, subject, app, authorizationName, sid, grant);
         successors.Add(accessToken);
+        var reference = accessToken.ReferenceId
+                     ?? throw new InvalidOperationException("Issued access token is missing a reference identifier.");
         var response = new TokenResponse {
-            AccessToken = accessToken.ReferenceId!,
+            AccessToken = reference,
             TokenType   = binding is null ? Schemes.Bearer : Schemes.Dpop,
             ExpiresIn   = (int)(accessExpiresAt - issuedAt).TotalSeconds,
             Scope       = scope,
@@ -277,27 +307,45 @@ public sealed class AuthorizationSignInService<TApp, TSecurity, TToken>(
 
 
         var createFamily = !grant.FamilyEstablished && !string.IsNullOrWhiteSpace(grant.Family);
-        if (SchemataAuthenticationHandler<TApp, TSecurity, TToken>.ShouldIssueRefreshToken(items)) {
-            var refreshExpiresAt = Min(issuedAt + config.Value.RefreshTokenLifetime, grant.ExpiresAt);
+        var grantType = items.TryGetValue(Properties.GrantType, out var storedGrantType) ? storedGrantType : null;
+        if (await CanIssueRefreshAsync(application, grantType, refreshGrant.Scope, ct)) {
+            var refreshExpiresAt = Min(issuedAt + config.Value.RefreshTokenLifetime, refreshGrant.ExpiresAt);
             if (refreshExpiresAt <= issuedAt) {
                 throw new OAuthException(OAuthErrors.InvalidGrant, AuthorizationResources.INVALID_GRANT);
             }
 
-            grant.Family ??= Convert.ToHexString(RandomNumberGenerator.GetBytes(16));
+            refreshGrant.Family ??= Convert.ToHexString(RandomNumberGenerator.GetBytes(16));
+            refreshGrant.ExpiresAt = refreshExpiresAt;
+            createFamily = !refreshGrant.FamilyEstablished;
+            refreshGrant.FamilyEstablished = true;
+
+            grant.Family = refreshGrant.Family;
             grant.ExpiresAt = refreshExpiresAt;
-            createFamily = !grant.FamilyEstablished;
             grant.FamilyEstablished = true;
             accessToken.Family = grant.Family;
             accessToken.GrantContext = AuthorizationGrantContexts.Serialize(grant);
+
+            var refreshClaims = access;
+            if (!string.Equals(grant.Scope, refreshGrant.Scope, StringComparison.Ordinal)) {
+                refreshClaims = access.Where(claim => claim.Type != Claims.Scope).ToList();
+                if (refreshGrant.Scope is { Length: > 0 } ceiling) {
+                    refreshClaims.Add(new(Claims.Scope, ceiling));
+                }
+            }
+
             var refreshToken = SchemataAuthenticationHandler<TApp, TSecurity, TToken>.PrepareToken(
-                issuer, signing, [..access], config.Value.RefreshTokenFormat, issuedAt, refreshExpiresAt,
-                TokenTypes.RefreshToken, subject, app, authorizationName, sid, grant);
+                issuer, signing, refreshClaims, config.Value.RefreshTokenFormat, issuedAt, refreshExpiresAt,
+                TokenTypes.RefreshToken, subject, app, authorizationName, sid, refreshGrant);
             successors.Add(refreshToken);
             response.RefreshToken = refreshToken.ReferenceId;
         }
 
         if (items.TryGetValue(Properties.DeviceSecretToken, out var serializedSecret)
             && !string.IsNullOrWhiteSpace(serializedSecret)) {
+            if (grant.NativeSessionKind == NativeSessionKinds.Offline && !grant.FamilyEstablished) {
+                throw new OAuthException(OAuthErrors.InvalidGrant, AuthorizationResources.INVALID_GRANT);
+            }
+
             var transfer = JsonSerializer.Deserialize<PreparedDeviceSecretTransfer>(
                 serializedSecret, Common.SchemataJson.Default)
                 ?? throw new InvalidOperationException("The prepared device secret could not be deserialized.");
@@ -356,11 +404,11 @@ public sealed class AuthorizationSignInService<TApp, TSecurity, TToken>(
 
         items.TryGetValue(Properties.AuthorizationCode, out var authorizationCode);
 
-        async Task<bool> PublishWithStoreAsync(
-            ITokenStore<TToken>       store,
-            IApplicationManager<TApp> appsManager,
-            IServiceProvider          scopeServices
-        ) {
+        async Task<bool> PublishWithStoreAsync(ITokenStore<TToken> store, IApplicationManager<TApp> appsManager) {
+            Task Enlist(IUnitOfWork transaction, CancellationToken cancellation) =>
+                EnlistPublicationAsync(transaction, successors, grant, subject, sid, app, authorizationCode,
+                    store, appsManager, cancellation);
+
             if (predecessorTransfer is not null) {
                 var predecessor = await store.FindByReferenceIdAsync(predecessorTransfer.ReferenceId, ct);
                 if (predecessor is null
@@ -371,20 +419,19 @@ public sealed class AuthorizationSignInService<TApp, TSecurity, TToken>(
                     return false;
                 }
 
-                return await store.RotateFamilyAsync(predecessor, successors, ct,
-                    (transaction, cancellation) => EnlistPublicationAsync(
-                        transaction, successors, grant, subject, sid, app, authorizationCode,
-                        store, appsManager, scopeServices, cancellation));
+                return await store.RotateFamilyAsync(predecessor, successors, ct, Enlist);
             }
 
-            return grant.Family is null
-                ? await PublishWithoutFamilyAsync(
-                    successors, grant, subject, sid, app, authorizationCode,
-                    store, appsManager, scopeServices, ct)
-                : await store.PublishFamilyAsync(grant.Family, successors, createFamily, ct,
-                    (transaction, cancellation) => EnlistPublicationAsync(
-                        transaction, successors, grant, subject, sid, app, authorizationCode,
-                        store, appsManager, scopeServices, cancellation));
+            if (grant.Family is { } family) {
+                return await store.PublishFamilyAsync(family, successors, createFamily, ct, Enlist);
+            }
+
+            if (successors.Count == 1) {
+                await store.CreateAsync(successors[0], ct, Enlist);
+            } else {
+                await store.CreateRangeAsync(successors, ct, Enlist);
+            }
+            return true;
         }
 
         async Task<bool> PublishOnceAsync() {
@@ -395,12 +442,12 @@ public sealed class AuthorizationSignInService<TApp, TSecurity, TToken>(
             if (!string.IsNullOrWhiteSpace(authorizationCode)
              && services.GetService<IServiceScopeFactory>() is { } scopeFactory) {
                 await using var publishScope = scopeFactory.CreateAsyncScope();
-                var scopedTokens = publishScope.ServiceProvider.GetService<ITokenStore<TToken>>() ?? tokens;
+                var scopedTokens = publishScope.ServiceProvider.GetRequiredService<ITokenStore<TToken>>();
                 var scopedApps   = publishScope.ServiceProvider.GetService<IApplicationManager<TApp>>() ?? _apps;
-                return await PublishWithStoreAsync(scopedTokens, scopedApps, publishScope.ServiceProvider);
+                return await PublishWithStoreAsync(scopedTokens, scopedApps);
             }
 
-            return await PublishWithStoreAsync(tokens, _apps, services);
+            return await PublishWithStoreAsync(tokens, _apps);
         }
 
         var published = string.IsNullOrWhiteSpace(authorizationCode)
@@ -413,24 +460,6 @@ public sealed class AuthorizationSignInService<TApp, TSecurity, TToken>(
                 ct);
         if (!published) {
             throw new OAuthException(OAuthErrors.InvalidGrant, AuthorizationResources.INVALID_GRANT);
-        }
-
-        if (!string.IsNullOrWhiteSpace(authorizationCode)) {
-            var code = await tokens.FindByReferenceIdAsync(authorizationCode, ct);
-            if (code?.Status == TokenStatuses.Revoked) {
-                if (!string.IsNullOrWhiteSpace(grant.Family)) {
-                    await tokens.InvalidateFamilyAsync(grant.Family, ct);
-                }
-                if (!string.IsNullOrWhiteSpace(authorizationName)) {
-                    await tokens.RevokeByAuthorizationAsync(authorizationName, ct);
-                } else {
-                    foreach (var token in successors) {
-                        if (token.Status != TokenStatuses.Revoked) {
-                            await tokens.RevokeAsync(token, ct);
-                        }
-                    }
-                }
-            }
         }
 
         return response;
@@ -451,41 +480,10 @@ public sealed class AuthorizationSignInService<TApp, TSecurity, TToken>(
         string?                      authorizationCode,
         ITokenStore<TToken>          store,
         IApplicationManager<TApp>    appsManager,
-        IServiceProvider             scopeServices,
         CancellationToken            ct
     ) {
-        if (!string.IsNullOrWhiteSpace(authorizationCode) && published.Count != 0) {
-            var tokenRepository = scopeServices.GetRequiredService<IRepository<TToken>>();
-            tokenRepository.Join(transaction);
-            var codeRow = await tokenRepository.SingleOrDefaultAsync(
-                q => q.Where(t => t.ReferenceId == authorizationCode), ct);
-            if (codeRow?.Status == TokenStatuses.Revoked) {
-                foreach (var token in published) {
-                    token.Status = TokenStatuses.Revoked;
-                    if (await tokenRepository.UpdateAsync(token, ct) != MutationResult.Applied) {
-                        throw SchemataResourceErrors.PreconditionFailed<TToken>(
-                            token.CanonicalName,
-                            description: "A blocked revocation write vetoes the publication.");
-                    }
-                }
-
-                if (!string.IsNullOrWhiteSpace(grant.Family)) {
-                    var marker = await tokenRepository.SingleOrDefaultAsync(
-                        q => q.Where(t => t.FamilyKey == grant.Family
-                                       && t.Type == SecurityConstants.TokenTypes.Family), ct);
-                    if (marker is not null && marker.Status != SecurityConstants.Statuses.FamilyInvalidated) {
-                        marker.Status = SecurityConstants.Statuses.FamilyInvalidated;
-                        if (await tokenRepository.UpdateAsync(marker, ct) != MutationResult.Applied) {
-                            throw SchemataResourceErrors.PreconditionFailed<TToken>(
-                                marker.CanonicalName,
-                                description: "A blocked family-marker invalidation vetoes the publication.");
-                        }
-                    }
-                }
-            } else if (codeRow is not null
-                    && await tokenRepository.UpdateAsync(codeRow, ct) != MutationResult.Applied) {
-                throw SchemataResourceErrors.Aborted<TToken>(codeRow.CanonicalName);
-            }
+        if (!string.IsNullOrWhiteSpace(authorizationCode)) {
+            await store.EnlistAuthorizationCodePublicationAsync(transaction, authorizationCode, published, grant.Family, ct);
         }
 
         if (published.Count != 0) {
@@ -499,38 +497,26 @@ public sealed class AuthorizationSignInService<TApp, TSecurity, TToken>(
         }
     }
 
-    private static async Task<bool> PublishWithoutFamilyAsync(
-        IReadOnlyCollection<TToken> prepared,
-        AuthorizationGrantContext   grant,
-        string?                     subject,
-        string?                     sid,
-        string?                     app,
-        string?                     authorizationCode,
-        ITokenStore<TToken>         store,
-        IApplicationManager<TApp>   appsManager,
-        IServiceProvider            scopeServices,
-        CancellationToken           ct
-    ) {
-        if (prepared.Count == 0) {
-            return true;
+    private async Task<bool> CanIssueRefreshAsync(TApp? application, string? source, string? scope, CancellationToken ct) {
+        if (application is null || string.IsNullOrEmpty(source)) {
+            return false;
         }
 
-        Task Enlist(IUnitOfWork transaction, CancellationToken cancellation) {
-            return EnlistPublicationAsync(
-                transaction, prepared, grant, subject, sid, app, authorizationCode,
-                store, appsManager, scopeServices, cancellation);
-        }
-
-        if (prepared.Count == 1) {
-            await store.CreateAsync(prepared.First(), ct, Enlist);
-        } else {
-            await store.CreateRangeAsync(prepared, ct, Enlist);
-        }
-
-        return true;
+        var eligible = source switch {
+            GrantTypes.RefreshToken => true,
+            GrantTypes.ClientCredentials or GrantTypes.JwtBearer => false,
+            _ => ScopeParser.Contains(scope, Scopes.OfflineAccess),
+        };
+        return eligible
+            && await _apps.HasGrantTypeAsync(application, GrantTypes.RefreshToken, ct)
+            && await _apps.HasPermissionAsync(application, PermissionPrefixes.Endpoint + Endpoints.Token, ct)
+            && services.GetService<TokenEndpoint>() is not null
+            && services.GetKeyedService<IGrantHandler>(GrantTypes.RefreshToken) is not null;
     }
 
     private async Task<AuthorizationCallbackResponse> IssueCallbackAsync(
+        string                       redirectUri,
+        string                       responseMode,
         string?                      client,
         TApp?                        application,
         string?                      scope,
@@ -551,15 +537,10 @@ public sealed class AuthorizationSignInService<TApp, TSecurity, TToken>(
         }
 
         var responseTypes = responseType.Split(' ');
-        if (!items.TryGetValue(Properties.RedirectUri, out var redirectUri)
-         || string.IsNullOrWhiteSpace(redirectUri)) {
-            throw new OAuthException(OAuthErrors.InvalidRequest, AuthorizationResources.INVALID_REQUEST);
-        }
-
-        items.TryGetValue(Properties.ResponseMode, out var responseMode);
         var parameters = new Dictionary<string, string?>();
-        items.TryGetValue(Properties.State, out var state);
-        if (!string.IsNullOrWhiteSpace(state)) parameters[Parameters.State] = state;
+        if (items.TryGetValue(Properties.State, out var state) && state is not null) {
+            parameters[Parameters.State] = state;
+        }
         if (!string.IsNullOrWhiteSpace(config.Value.Issuer)) parameters[Claims.Issuer] = config.Value.Issuer;
 
         var issuedAt = _time.GetUtcNow();
@@ -577,7 +558,8 @@ public sealed class AuthorizationSignInService<TApp, TSecurity, TToken>(
         var issuesIdToken = responseTypes.Contains(ResponseTypes.IdToken)
                          && grant.Profile == GrantProfiles.OpenIdConnect
                          && grant.SubjectKind == GrantSubjectKinds.EndUser;
-        var idTokenAlgorithm = issuesIdToken ? application?.IdTokenSignedResponseAlg ?? SigningAlgorithms.RsaSha256 : null;
+        var idTokenAlgorithm = issuesIdToken
+            ? TokenService<TSecurity>.ResolveIdTokenSigningAlgorithm(application?.IdTokenSignedResponseAlg) : null;
 
         // A code-only callback mints no JWT; the signing selection resolves on the first
         // token-bearing branch and serves every token the response carries.
@@ -621,20 +603,19 @@ public sealed class AuthorizationSignInService<TApp, TSecurity, TToken>(
             if (prepared.Count == 1) {
                 await tokens.CreateAsync(prepared[0], ct,
                     (transaction, cancellation) => EnlistPublicationAsync(
-                        transaction, prepared, grant, subject, sid, app, null, tokens, _apps, services, cancellation));
+                        transaction, prepared, grant, subject, sid, app, null, tokens, _apps, cancellation));
             } else if (prepared.Count > 1) {
                 await tokens.CreateRangeAsync(prepared, ct,
                     (transaction, cancellation) => EnlistPublicationAsync(
-                        transaction, prepared, grant, subject, sid, app, null, tokens, _apps, services, cancellation));
+                        transaction, prepared, grant, subject, sid, app, null, tokens, _apps, cancellation));
             } else if (grant.Profile == GrantProfiles.OpenIdConnect
                 && !string.IsNullOrWhiteSpace(subject)
                 && !string.IsNullOrWhiteSpace(sid)
                 && !string.IsNullOrWhiteSpace(app)) {
-                await using var repository = services.GetRequiredService<IRepository<TToken>>();
-                await using var transaction = repository.Begin(IsolationLevel.Serializable);
-                await _apps.EnlistPublicationAsync(transaction, app, ct);
-                await EnlistPublicationAsync(transaction, [], grant, subject, sid, app, null, tokens, _apps, services, ct);
-                await transaction.CommitAsync(ct);
+                await tokens.CreateRangeAsync(prepared, ct, async (transaction, cancellation) => {
+                    await _apps.EnlistPublicationAsync(transaction, app, cancellation);
+                    await tokens.EnlistParticipantAsync(transaction, subject, sid, app, cancellation);
+                });
             }
 
             if (grant.Profile == GrantProfiles.OpenIdConnect
@@ -658,7 +639,7 @@ public sealed class AuthorizationSignInService<TApp, TSecurity, TToken>(
                 parameters[Parameters.SessionState] = sessionState;
             }
 
-            return new(redirectUri, parameters, ResponseModeService.ResolveMode(responseMode, responseType));
+            return new(redirectUri, parameters, responseMode);
         } finally {
             if (signing is not null) {
                 await signing.DisposeAsync();

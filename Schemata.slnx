@@ -121,9 +121,12 @@
     <Project Path="tests/Schemata.Actor.Foundation.Tests/Schemata.Actor.Foundation.Tests.csproj" />
     <Project Path="tests/Schemata.Actor.Scheduling.Integration.Tests/Schemata.Actor.Scheduling.Integration.Tests.csproj" />
     <Project Path="tests/Schemata.Advice.Generator.Integration.Tests/Schemata.Advice.Generator.Integration.Tests.csproj" />
-    <Project Path="tests/Schemata.Authorization.Integration.Tests/Schemata.Authorization.Integration.Tests.csproj" />
+    <Project Path="tests/Schemata.Authorization.Foundation.Integration.Tests/Schemata.Authorization.Foundation.Integration.Tests.csproj" />
+    <Project Path="tests/Schemata.Authorization.Foundation.Tests/Schemata.Authorization.Foundation.Tests.csproj" />
+    <Project Path="tests/Schemata.Authorization.Identity.Integration.Tests/Schemata.Authorization.Identity.Integration.Tests.csproj" />
+    <Project Path="tests/Schemata.Authorization.Identity.Tests/Schemata.Authorization.Identity.Tests.csproj" />
     <Project Path="tests/Schemata.Authorization.Scim.Integration.Tests/Schemata.Authorization.Scim.Integration.Tests.csproj" />
-    <Project Path="tests/Schemata.Authorization.Tests/Schemata.Authorization.Tests.csproj" />
+    <Project Path="tests/Schemata.Authorization.Skeleton.Tests/Schemata.Authorization.Skeleton.Tests.csproj" />
     <Project Path="tests/Schemata.Caching.Memory.Integration.Tests/Schemata.Caching.Memory.Integration.Tests.csproj" />
     <Project Path="tests/Schemata.Caching.Redis.Tests/Schemata.Caching.Redis.Tests.csproj" />
     <Project Path="tests/Schemata.Common.Integration.Tests/Schemata.Common.Integration.Tests.csproj" />
@@ -210,7 +213,9 @@
     <Project Path="tests/Schemata.Scim.Tests/Schemata.Scim.Tests.csproj" />
     <Project Path="tests/Schemata.Modular.Integration.Tests/Schemata.Modular.Integration.Tests.csproj" />
     <Project Path="tests/Schemata.Modular.Tests/Schemata.Modular.Tests.csproj" />
-    <Project Path="tests/Schemata.Security.Tests/Schemata.Security.Tests.csproj" />
+    <Project Path="tests/Schemata.Security.Foundation.Integration.Tests/Schemata.Security.Foundation.Integration.Tests.csproj" />
+    <Project Path="tests/Schemata.Security.Foundation.Tests/Schemata.Security.Foundation.Tests.csproj" />
+    <Project Path="tests/Schemata.Security.Skeleton.Tests/Schemata.Security.Skeleton.Tests.csproj" />
     <Project Path="tests/Schemata.Tenancy.Caching.Integration.Tests/Schemata.Tenancy.Caching.Integration.Tests.csproj" />
     <Project Path="tests/Schemata.Tenancy.Actor.Integration.Tests/Schemata.Tenancy.Actor.Integration.Tests.csproj" />
     <Project Path="tests/Schemata.Tenancy.Caching.Tests/Schemata.Tenancy.Caching.Tests.csproj" />

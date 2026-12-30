@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using Microsoft.IdentityModel.Tokens;
 using Schemata.Authorization.Foundation.Managers;
+using Schemata.Authorization.Skeleton.Services;
 using static Schemata.Abstractions.SchemataConstants;
 using static Schemata.Authorization.Skeleton.AuthorizationConstants;
 
@@ -25,10 +26,10 @@ public class SchemataAuthorizationOptions
     ///     </seealso>
     ///     .
     /// </summary>
-    /// <remarks>Effective only when the pairwise flow feature (<c>UsePairwiseSubjects()</c>) is installed.</remarks>
+    /// <remarks>A pairwise policy requires <c>UsePairwiseSubjects()</c> and a configured salt.</remarks>
     public string SubjectType { get; set; } = SubjectTypes.Public;
 
-    /// <summary>Salt for pairwise subject identifier computation when <see cref="SubjectType" /> is <c>pairwise</c>; read only by the pairwise flow feature.</summary>
+    /// <summary>Salt required for the server to offer and issue pairwise subjects.</summary>
     public string? PairwiseSalt { get; set; }
 
     /// <summary>Serialization format for access tokens (JWT, JWE, or opaque reference).</summary>
@@ -125,7 +126,18 @@ public class SchemataAuthorizationOptions
     ///     <see cref="Issuer" /> — the audience the server mints when no resource parameter
     ///     is sent. Tokens audience-restricted to external resources are rejected here.
     /// </summary>
+    /// <remarks>
+    ///     For step-up policy, <see cref="ResourceAudienceAttribute" /> on an endpoint selects its
+    ///     target. Unannotated endpoints use the sole configured audience or
+    ///     <see cref="DefaultResource" /> (falling back to <see cref="Issuer" />).
+    /// </remarks>
     public List<string>? ResourceAudiences { get; set; }
+
+    internal bool AcceptsResourceAudience(string audience) {
+        return ResourceAudiences is { Count: > 0 }
+            ? ResourceAudiences.Contains(audience)
+            : audience == DefaultResource || audience == Issuer;
+    }
 
     /// <summary>
     ///     Deployment mapping from an authenticated introspection caller's <c>client_id</c> to the

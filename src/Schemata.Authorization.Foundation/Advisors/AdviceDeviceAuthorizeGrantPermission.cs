@@ -40,7 +40,11 @@ public sealed class AdviceDeviceAuthorizeGrantPermission<TApp>(IApplicationManag
         DeviceAuthorizeContext<TApp>      request,
         CancellationToken                 ct = default
     ) {
-        await Permissions.RequireTrueAsync(await apps.HasGrantTypeAsync(request.Application!, GrantTypes.DeviceCode, ct));
+        if (request.Application is not { } application) {
+            return AdviseResult.Block;
+        }
+
+        await Permissions.RequireTrueAsync(await apps.HasGrantTypeAsync(application, GrantTypes.DeviceCode, ct));
 
         return AdviseResult.Continue;
     }

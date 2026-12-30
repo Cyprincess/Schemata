@@ -2,6 +2,7 @@ using System;
 using System.Data;
 using System.Threading;
 using System.Threading.Tasks;
+using Schemata.Abstractions.Advisors;
 using Schemata.Abstractions.Entities;
 using Schemata.Authorization.Skeleton.Entities;
 using Schemata.Authorization.Skeleton.Managers;
@@ -31,6 +32,15 @@ internal sealed class TokenResourceMutation<TApp, TToken>(
     public override IsolationLevel? GetIsolationLevel(Operations operation) {
         return operation is Operations.Create or Operations.Update or Operations.Undelete
             ? IsolationLevel.Serializable : null;
+    }
+
+    public override async Task<AdviseResult> ValidateAsync(TToken entity, Operations operation, CancellationToken ct = default) {
+        var result = await base.ValidateAsync(entity, operation, ct);
+        if (result == AdviseResult.Continue) {
+            await applications.ValidateTokenPublicationAsync([entity], ct);
+        }
+
+        return result;
     }
 
     /// <summary>

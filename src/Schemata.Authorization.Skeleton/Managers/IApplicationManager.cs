@@ -153,6 +153,9 @@ public interface IApplicationManager<TApplication>
     /// <summary>Joins a current application concurrency check to the caller-owned publication transaction.</summary>
     Task EnlistPublicationAsync(IUnitOfWork transaction, string application, CancellationToken ct = default);
 
+    /// <summary>Checks current token publication eligibility without enlisting or writing to a transaction.</summary>
+    Task ValidateTokenPublicationAsync(IReadOnlyCollection<SchemataToken> tokens, CancellationToken ct = default);
+
     /// <summary>Joins the canonical application owners of a token batch to its publication transaction.</summary>
     Task EnlistTokenPublicationAsync(IUnitOfWork transaction, IReadOnlyCollection<SchemataToken> tokens, CancellationToken ct = default);
 }

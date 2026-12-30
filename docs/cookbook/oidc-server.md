@@ -58,7 +58,8 @@ services.TryAddEnumerable(
 
 ## Step 2: Register a public client
 
-After applying the schema and seeding the issuer key, run this in the same startup service scope.
+Initialize a fresh sample database with the configured Identity, Security, and Authorization
+models and seed the issuer key. Run this in the same startup service scope.
 A public client sends its `client_id` and PKCE verifier on exchange; it does not carry a client secret.
 
 ```csharp
@@ -108,11 +109,13 @@ These values describe the interaction, not the code the relying party exchanges.
    the Identity JSON body with `username`, `password` and `use_cookies: true` so a successful login
    sets the host session cookie. Pass authentication context requests such as `acr_values` from
    the interaction's `request` to the login form, and handle any required second factor.
-3. On approval, submit the two interaction parameters as a URL-encoded form to
-   `POST /Connect/Interact` in a browser navigation that includes the host cookie. The response
-   delivers the callback using the requested mode. Anonymous approval returns `401`. On denial,
-   send `DELETE /Connect/Interact` with those parameters in the query; the interaction is revoked
-   and the server returns no content. The host page owns the cancellation experience.
+3. Submit `code` and `code_type` as a URL-encoded form to `POST /Connect/Interact` in a browser
+   navigation. Use `action=deny` on the Deny button; omission or `action=approve` approves.
+   Send the host cookie and any antiforgery field required by your host for both actions.
+   Anonymous approval returns `401`. The denial response returns `access_denied` using the
+   selected callback mode with the original `state`. For OIDC Session Management, the callback's
+   `session_state` reflects the browser's OP state when the user submits the form.
+   Handle both success and refusal at the RP callback.
 
 ## Step 4: Request and exchange a code
 
@@ -156,8 +159,11 @@ Use a maintained OIDC client library with the code flow and S256 PKCE. Keep the 
 nonce and expected issuer together for one pending authorization, and consume that attempt once.
 Check the callback `state` and decoded `iss` before redeeming a code or accepting an error as an
 issuer response. An explicit `response_mode=form_post` delivers the same code-only parameters in a
-form POST; use a callback capable of receiving that request. The browser callback does not carry
-access or ID tokens in this profile. See [RFC 9207 §2.4](https://www.rfc-editor.org/rfc/rfc9207.html#section-2.4)
+form POST; use a callback capable of receiving that request. The authorization HTML uses
+`Content-Type: text/html`. By default the controller applies `Cache-Control: no-store`,
+`Pragma: no-cache`, `X-Frame-Options: DENY`, and `Content-Security-Policy: frame-ancestors 'none'`
+unless the host already supplied CSP. The browser callback does not carry access or ID tokens
+in this profile. See [RFC 9207 §2.4](https://www.rfc-editor.org/rfc/rfc9207.html#section-2.4)
 and [Form Post Response Mode §2](https://openid.net/specs/oauth-v2-form-post-response-mode-1_0.html#FormPostResponseMode).
 
 Validate the ID token signature using trusted issuer keys and the agreed signing algorithm, then
@@ -167,13 +173,50 @@ including those for multiple audiences or a requested authentication age. For an
 use the client's private key to decrypt the envelope, then validate the inner signed token. If you
 call UserInfo, require the returned `sub` to match the validated ID token's `sub`.
 
-If the browser directly calls APIs across origins, configure CORS on the endpoints it fetches.
-Allow the exact HTTPS client origin (scheme, host and port); permit only the relevant methods and
-request headers, including `Content-Type` and, where used, `Authorization` and `DPoP`. Let the host
-answer preflight. Expose `DPoP-Nonce` on endpoints using DPoP so browser code can read it. Send the
-user to the authorization endpoint by navigation, not by cross-origin fetch. Check both the allowed
-origin and one unregistered origin against your own deployment; redirect registration and CORS
-permissions are independent. See [RFC 9700 §2.6](https://www.rfc-editor.org/rfc/rfc9700.html#section-2.6).
+If the browser fetches the token endpoint or UserInfo across origins, apply a named policy only
+to those routes. Use the exact HTTPS origin, without the callback path:
+
+```csharp
+using System.Threading.Tasks;
+using Microsoft.AspNetCore.Builder;
+using Microsoft.AspNetCore.Cors.Infrastructure;
+using Microsoft.AspNetCore.Http;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Options;
+
+// Inside UseSchemata:
+schema.UseCors(cors => cors.AddPolicy(BrowserClientCors.PolicyName, policy => policy
+    .WithOrigins("https://localhost:5003")
+    .WithMethods("GET", "POST", "OPTIONS")
+    .WithHeaders("Authorization", "Content-Type", "DPoP")
+    .WithExposedHeaders("DPoP-Nonce")));
+schema.Services.AddSingleton<ICorsPolicyProvider, BrowserClientCors>();
+```
+
+```csharp
+// In the same file, after the host setup:
+sealed class BrowserClientCors(IOptions<CorsOptions> options) : ICorsPolicyProvider
+{
+    public const string PolicyName = "BrowserClient";
+
+    public Task<CorsPolicy?> GetPolicyAsync(HttpContext context, string? policyName) {
+        if (policyName is null && (context.Request.Path == "/Connect/Token"
+                                || context.Request.Path == "/Connect/Profile")) {
+            policyName = PolicyName;
+        }
+
+        return Task.FromResult(options.Value.GetPolicy(policyName ?? options.Value.DefaultPolicyName));
+    }
+}
+```
+
+For a path issuer, include the issuer path in both endpoint matches. Navigate to the authorization
+endpoint and submit the consent form from the host page; neither operation depends on CORS.
+Redirect registration and CORS admission are independent. The modern profile uses Code with S256
+and returns access tokens only at the token endpoint, as required by [RFC 10017 §7.2](https://www.rfc-editor.org/rfc/rfc10017.html#section-7.2).
+Keep the default checks and leave implicit, hybrid, `none`, and password features disabled
+for this recipe. The [historical choices](../documents/authorization.md#historical-security-profiles)
+are explicit alternatives, not part of this profile.
 
 ### Optional browser capabilities
 
@@ -187,6 +230,19 @@ permissions are independent. See [RFC 9700 §2.6](https://www.rfc-editor.org/rfc
 For the protocol boundaries, see [DPoP](https://www.rfc-editor.org/rfc/rfc9449.html),
 [OIDC Session Management §3](https://openid.net/specs/openid-connect-session-1_0.html#ChangeNotification),
 and [RP-Initiated Logout §§2–3](https://openid.net/specs/openid-connect-rpinitiated-1_0.html#RPLogout).
+When back-channel logout and Scheduling are installed, expect the RP callback only after
+the OP confirms notification success within its observation deadline. If the OP shows
+`server_error`, its local session may already be cleared; the RP should not expect a success
+callback or a returned `state`.
+See [back-channel delivery](../documents/authorization.md#background-jobs).
+
+### Browser verification scope
+
+The HTTP tests inspect approval and denial redirects, form POST fields, and authorize and
+token CORS headers. `BrowserProfileHostShould` also checks the DPoP nonce challenge and retry.
+They do not run browser JavaScript or verify receipt by an external RP. On your deployment,
+verify approval and denial navigation, callback state and issuer, the form POST, preflight from
+both allowed and disallowed origins, and JavaScript access to `DPoP-Nonce` when DPoP is enabled.
 
 ## Common pitfalls
 

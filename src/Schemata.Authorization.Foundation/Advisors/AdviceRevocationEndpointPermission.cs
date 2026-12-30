@@ -3,9 +3,7 @@ using System.Threading.Tasks;
 using Schemata.Abstractions.Advisors;
 using Schemata.Authorization.Skeleton.Advisors;
 using Schemata.Authorization.Skeleton.Entities;
-using Schemata.Security.Skeleton.Entities;
 using Schemata.Authorization.Skeleton.Managers;
-using Schemata.Authorization.Skeleton.Models;
 using static Schemata.Abstractions.SchemataConstants;
 using static Schemata.Authorization.Skeleton.AuthorizationConstants;
 
@@ -28,18 +26,16 @@ public static class AdviceRevocationEndpointPermission
 ///     .
 /// </summary>
 /// <typeparam name="TApp">The application entity type.</typeparam>
-public sealed class AdviceRevocationEndpointPermission<TApp>(IApplicationManager<TApp> manager) : IRevocationAdvisor<TApp>
+public sealed class AdviceRevocationEndpointPermission<TApp>(IApplicationManager<TApp> manager) : IRevocationAdmissionAdvisor<TApp>
     where TApp : SchemataApplication
 {
-    #region IRevocationAdvisor<TApp> Members
+    #region IRevocationAdmissionAdvisor<TApp> Members
 
     public int Order => AdviceRevocationEndpointPermission.DefaultOrder;
 
     public async Task<AdviseResult> AdviseAsync(
         AdviceContext     ctx,
         TApp              application,
-        RevokeRequest     request,
-        SchemataToken            token,
         CancellationToken ct = default
     ) {
         await Permissions.RequireAsync(manager, application, PermissionPrefixes.Endpoint + Endpoints.Revoke, ct, code: 403);
