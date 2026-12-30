@@ -12,8 +12,8 @@ using Schemata.Core;
 using Schemata.Core.Building;
 using Schemata.Abstractions.Resource;
 using Schemata.Actor.Skeleton;
-using Schemata.Messaging.Skeleton;
-using Schemata.Messaging.Skeleton.Runtime;
+using Schemata.Dispatch;
+using Schemata.Dispatch.Runtime;
 using Schemata.Entity.EntityFrameworkCore;
 using Schemata.Entity.Repository;
 using Schemata.Entity.Repository.Advisors;
@@ -44,7 +44,9 @@ public sealed class ReportActorConcurrencyHarness : IAsyncDisposable
 
     /// <param name="withActor">Installs the Report.Actor bridge when true; otherwise the control-group, unwrapped path.</param>
     /// <param name="snapshotAdvisor">Optional extra <see cref="IReportSnapshotAdvisor" /> installed on the root provider.</param>
-    public static async Task<ReportActorConcurrencyHarness> BuildAsync(bool withActor, IReportSnapshotAdvisor? snapshotAdvisor = null) {
+    /// <param name="configure">Additional services for the test scenario.</param>
+    public static async Task<ReportActorConcurrencyHarness> BuildAsync(bool withActor, IReportSnapshotAdvisor? snapshotAdvisor = null,
+        Action<IServiceCollection>? configure = null) {
         var connectionString = $"Data Source=file:{Guid.NewGuid():n}?mode=memory&cache=shared";
         var connection       = new SqliteConnection(connectionString);
         connection.Open();
@@ -95,6 +97,7 @@ public sealed class ReportActorConcurrencyHarness : IAsyncDisposable
             services.AddSingleton<IReportSnapshotAdvisor>(snapshotAdvisor);
         }
 
+        configure?.Invoke(services);
         var root = services.BuildServiceProvider();
 
         await using (var scope = root.CreateAsyncScope()) {

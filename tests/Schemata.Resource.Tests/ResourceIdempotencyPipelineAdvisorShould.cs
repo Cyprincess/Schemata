@@ -17,9 +17,8 @@ using Schemata.Abstractions.Resource;
 using Schemata.Caching.Skeleton;
 using Schemata.Entity.Repository;
 using Schemata.Mapping.Skeleton;
-using Schemata.Messaging.Skeleton;
-using Schemata.Messaging.Skeleton.Advisors;
-using Schemata.Messaging.Skeleton.Runtime;
+using Schemata.Dispatch;
+using Schemata.Dispatch.Advisors;
 using Schemata.Resource.Foundation;
 using Schemata.Resource.Foundation.Advisors;
 using Schemata.Resource.Skeleton.Advisors;
@@ -547,7 +546,6 @@ public class ResourceIdempotencyPipelineAdvisorShould
         var (repository, mapper) = CreateDoubles(MappedDetail(), transaction);
         mapper.Setup(m => m.Map<Entity, Detail>(It.IsAny<Entity>())).Returns((Detail?)null);
 
-        IServiceProvider? sp = null;
         var forwardHandler = new Mock<IRequestHandler<ForwardInnerRequest, Detail>>();
         forwardHandler.Setup(h => h.HandleAsync(It.IsAny<ForwardInnerRequest>(), It.IsAny<AdviceContext>(), It.IsAny<CancellationToken>()))
                       .ReturnsAsync(new Detail { CanonicalName = "tenants/t1/hosts/forwarded" });
@@ -563,23 +561,21 @@ public class ResourceIdempotencyPipelineAdvisorShould
                      .Returns<AdviceContext, CreateResourceRequest<Entity, Request, Detail>,
                               RequestHandlerContinuation<CreateResultBase<Detail>>, CancellationToken>(
                          async (ctx, req, next, ct) => {
-                             var nestedDispatcher = new InProcessRequestDispatcher(sp!);
-                             await nestedDispatcher.SendAsync<ResourceMethodRequest<Entity, ForwardInnerRequest, Detail>, Detail>(
-                                 new("forward", "tenants/t1/hosts/e1", new(), null), ct);
+                             var executor = ctx.ServiceProvider.GetRequiredService<IRequestExecutor>();
+                             await executor.ExecuteAsync<ResourceMethodRequest<Entity, ForwardInnerRequest, Detail>, Detail>(
+                                 new("forward", "tenants/t1/hosts/e1", new(), null), ctx, ct);
                              return await next(ct);
                          });
 
         using var services = BuildCreateServices(cache, repository, mapper,
             detailWrap: false,
             configure: s => {
-                s.AddInProcessRequestDispatcher();
                 s.AddSingleton(nestedForward.Object);
                 s.AddSingleton(forwardHandler.Object);
                 s.AddTransient<
                     IRequestHandler<ResourceMethodRequest<Entity, ForwardInnerRequest, Detail>, Detail>,
                     ResourceMethodForwardHandler<Entity, ForwardInnerRequest, Detail>>();
             });
-        sp = services;
 
         // Nested ResourceMethodForwardHandler runs without an idempotency wrap, then outer Create
         // fails pre-commit mapping and rolls back. The outer reservation must not be marked committed
@@ -607,7 +603,6 @@ public class ResourceIdempotencyPipelineAdvisorShould
         owner.Setup(o => o.CreateAsync(It.IsAny<Entity>(), It.IsAny<IUnitOfWork?>(), It.IsAny<CancellationToken>()))
              .ReturnsAsync(() => ++calls == 1 ? MutationResult.NoWrite : MutationResult.Applied);
 
-        IServiceProvider? sp = null;
         var advisor = CreateCreateWrap();
         var nestedTrigger = new Mock<IRequestPipelineAdvisor<CreateResourceRequest<Entity, Request, Detail>, CreateResultBase<Detail>>>();
         nestedTrigger.SetupGet(a => a.Order).Returns(advisor.Order + 1);
@@ -620,10 +615,10 @@ public class ResourceIdempotencyPipelineAdvisorShould
                               RequestHandlerContinuation<CreateResultBase<Detail>>, CancellationToken>(
                          async (ctx, req, next, ct) => {
                              if (req.Request.RequestId == "outer-id") {
-                                 var nestedDispatcher = new InProcessRequestDispatcher(sp!);
-                                 var nested = await nestedDispatcher.SendAsync<
+                                 var executor = ctx.ServiceProvider.GetRequiredService<IRequestExecutor>();
+                                 var nested = await executor.ExecuteAsync<
                                      CreateResourceRequest<Entity, Request, Detail>, CreateResultBase<Detail>>(
-                                     new(new() { DisplayName = "unidentified" }, null), ct);
+                                     new(new() { DisplayName = "unidentified" }, null), ctx, ct);
                                  Assert.Null(nested.Detail);
                              }
 
@@ -633,7 +628,6 @@ public class ResourceIdempotencyPipelineAdvisorShould
         using var services = BuildCreateServices(cache, repository, mapper,
             detailWrap: true, owner: owner,
             configure: s => s.AddSingleton(nestedTrigger.Object));
-        sp = services;
 
         var result = await DispatchCreateAsync(services, new() { RequestId = "outer-id", DisplayName = "outer" });
 
@@ -1017,6 +1011,7 @@ public class ResourceIdempotencyPipelineAdvisorShould
     ) {
         owner ??= ResourceMutationMock.Create<Entity>();
         var services = new ServiceCollection();
+        services.AddDispatch();
         services.AddSingleton(cache.Object);
         services.AddSingleton(repository.Object);
         services.AddSingleton(mapper.Object);
@@ -1054,6 +1049,7 @@ public class ResourceIdempotencyPipelineAdvisorShould
     ) {
         owner ??= ResourceMutationMock.Create<Entity>();
         var services = new ServiceCollection();
+        services.AddDispatch();
         services.AddSingleton(cache.Object);
         services.AddSingleton(repository.Object);
         services.AddSingleton(mapper.Object);
@@ -1081,13 +1077,13 @@ public class ResourceIdempotencyPipelineAdvisorShould
     }
 
     private static Task<CreateResultBase<Detail>> DispatchCreateAsync(ServiceProvider services, Request request) {
-        var dispatcher = new InProcessRequestDispatcher(services);
+        var dispatcher = services.GetRequiredService<IRequestDispatcher>();
         return dispatcher.SendAsync<CreateResourceRequest<Entity, Request, Detail>, CreateResultBase<Detail>>(
             new(request, null), CancellationToken.None);
     }
 
     private static Task<UpdateResultBase<Detail>> DispatchUpdateAsync(ServiceProvider services, string name, Request request) {
-        var dispatcher = new InProcessRequestDispatcher(services);
+        var dispatcher = services.GetRequiredService<IRequestDispatcher>();
         return dispatcher.SendAsync<UpdateResourceRequest<Entity, Request, Detail>, UpdateResultBase<Detail>>(
             new(name, request, null), CancellationToken.None);
     }

@@ -1,19 +1,63 @@
 using System;
 using System.Linq;
+using System.Threading;
 using System.Threading.Tasks;
+using Microsoft.AspNetCore.Builder;
 using Microsoft.Extensions.DependencyInjection;
+using Moq;
+using Schemata.Abstractions.Advisors;
 using Schemata.Abstractions.Entities;
 using Schemata.Abstractions.Exceptions;
+using Schemata.Dispatch;
 using Schemata.Entity.Repository;
 using Schemata.Entity.Repository.Advisors;
 using Schemata.Flow.Integration.Tests.Fixtures;
 using Schemata.Flow.Skeleton.Entities;
+using Schemata.Tenancy.Foundation;
+using Schemata.Tenancy.Skeleton.Entities;
+using Schemata.Transport.RabbitMq;
 using Xunit;
 
 namespace Schemata.Flow.Integration.Tests;
 
 public sealed class FlowTenantRepositoryShould
 {
+    [Fact]
+    [Trait("Layer", "Integration")]
+    public async Task Reject_Unregistered_Request_In_Tenant_Flow_Execution_With_RabbitMq() {
+        var handler = new Mock<IRequestHandler<FlowProbe, string>>();
+        handler.Setup(h => h.HandleAsync(It.IsAny<FlowProbe>(), It.IsAny<AdviceContext>(), It.IsAny<CancellationToken>()))
+               .ReturnsAsync("local");
+        var connections = new Mock<IRabbitMqConnectionProvider>(MockBehavior.Strict);
+        var fixture = new TenantFlowFixture(false) {
+            ConfigureServices = services => {
+                services.AddSingleton(connections.Object);
+                services.AddRabbitMqTransport();
+                services.AddRabbitMqRequestDispatcher(_ => { });
+                new SchemataTenancyBuilder<SchemataTenant>(services).ForTenant(
+                    (_, tenant, _) => tenant.AddSingleton(handler.Object));
+            },
+        };
+        var lifecycle = (IAsyncLifetime)fixture;
+
+        try {
+            await lifecycle.InitializeAsync();
+            await using var scope = await fixture.EnterTenantAsync(Guid.NewGuid());
+            var dispatcher = scope.ServiceProvider.GetRequiredService<IRequestDispatcher>();
+
+            var error = await Assert.ThrowsAsync<InvalidOperationException>(
+                () => dispatcher.SendAsync<FlowProbe, string>(new()));
+
+            Assert.Contains(nameof(FlowProbe), error.Message);
+            handler.Verify(h => h.HandleAsync(It.IsAny<FlowProbe>(), It.IsAny<AdviceContext>(), It.IsAny<CancellationToken>()), Times.Never);
+            connections.Verify(p => p.GetConnectionAsync(It.IsAny<CancellationToken>()), Times.Never);
+        } finally {
+            await lifecycle.DisposeAsync();
+        }
+    }
+
+    public sealed record FlowProbe : IRequest<string>;
+
     [Theory]
     [InlineData(false)]
     [InlineData(true)]

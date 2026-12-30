@@ -174,13 +174,13 @@
   items:
     - name: Overview
       href: actor/overview.md
-- name: Messaging
-  href: messaging/overview.md
+- name: Dispatch
+  href: dispatch/overview.md
   items:
     - name: Overview
-      href: messaging/overview.md
+      href: dispatch/overview.md
     - name: Streams
-      href: messaging/streams.md
+      href: dispatch/streams.md
 - name: Push
   href: push/overview.md
   items:

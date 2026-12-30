@@ -18,7 +18,7 @@ using Schemata.Flow.Skeleton.Builders;
 using Schemata.Flow.Skeleton.Entities;
 using Schemata.Flow.Skeleton.Models;
 using Schemata.Flow.StateMachine.Features;
-using Schemata.Messaging.Skeleton;
+using Schemata.Dispatch;
 using Xunit;
 
 namespace Schemata.Flow.Tests;

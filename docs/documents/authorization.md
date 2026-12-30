@@ -67,9 +67,9 @@ security feature, and closes the deferred flow types with that provider's `TSecu
   token-store resolution fails.
 - Registers Basic, POST-secret and public-client identification with `IClientAuthenticationService<TApp>`.
   `UseClientAssertionAuthentication()` adds `client_secret_jwt` and `private_key_jwt`.
-- Registers dispatch, mutation owners, the default stateful validator, and sign-in, discovery and
-  session services through `AddAuthorizationExecution`. Endpoint handlers share the request's
-  `AdviceContext`; HTTP rendering stays at the controller.
+- Installs host request dispatch through `AddSchemataAuthorization`. It calls `AddAuthorizationExecution`
+  to register mutation owners, the default stateful validator, and sign-in, discovery and session services.
+  Endpoint handlers share the request's `AdviceContext`; HTTP rendering stays at the controller.
 - Registers the configured `BearerScheme` with `SchemataAuthenticationHandler<TApp, TSecurity, TToken>`
   through `AddAuthentication()`. `ConnectController` renders issued token responses and
   authorization callbacks through the transport-neutral sign-in service.

@@ -1,4 +1,4 @@
-﻿using Schemata.Abstractions.Entities;
+using Schemata.Abstractions.Entities;
 using Schemata.Report.Tests.Fixtures;
 using System;
 using System.Collections.Generic;
@@ -9,7 +9,7 @@ using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
 using Moq;
 using Schemata.Entity.Repository;
-using Schemata.Messaging.Skeleton;
+using Schemata.Dispatch;
 using Schemata.Report.Foundation;
 using Schemata.Report.Foundation.Commands;
 using Schemata.Report.Foundation.Advisors;
@@ -239,7 +239,7 @@ public class ReportSchedulingShould
                 services.AddSingleton(handler.Object);
             });
         var job = new ReportGenerationJob<SchemataReport, SchemataReportSnapshot, SchemataReportSnapshotChunk>(
-            provider.GetRequiredService<Schemata.Messaging.Skeleton.IMessageExecutionScopeFactory>(),
+            provider.GetRequiredService<Schemata.Dispatch.IMessageExecutionScopeFactory>(),
             provider.GetRequiredService<Microsoft.Extensions.Options.IOptions<SchemataReportOptions>>(),
             new(typeof(SchemataReport), typeof(SchemataReportSnapshot), typeof(SchemataReportSnapshotChunk)));
 

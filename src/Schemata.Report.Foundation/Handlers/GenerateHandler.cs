@@ -8,8 +8,8 @@ using Schemata.Abstractions;
 using Schemata.Abstractions.Exceptions;
 using Schemata.Abstractions.Resource;
 using Schemata.Common;
-using Schemata.Messaging.Skeleton;
-using Schemata.Messaging.Skeleton.Runtime;
+using Schemata.Dispatch;
+using Schemata.Dispatch.Runtime;
 using Schemata.Report.Foundation.Commands;
 using Schemata.Report.Foundation.Jobs;
 using Schemata.Report.Skeleton;
@@ -64,7 +64,7 @@ public sealed class GenerateHandler<TReport, TSnapshot, TChunk>(
         return await operationService.ExecuteAsync(Verbs.Generate, async (operation, token) => {
             var result = await dispatcher.SendAsync<RunReportRequest, ReportResult>(
                 new(reportRequest, request.Principal) { Operation = operation.CanonicalName },
-                ReportConstants.Handlers.Default, token);
+                token);
             return JsonSerializer.Serialize(Output(result), SchemataJson.Default);
         }, ct);
     }

@@ -12,7 +12,7 @@ namespace Schemata.Event.Skeleton;
 /// </summary>
 /// <remarks>
 ///     Request/response is a different shape — one handler, one answer — and lives on
-///     <c>Schemata.Messaging.Skeleton.IRequestDispatcher</c>. The bus deliberately does not carry
+///     <c>Schemata.Dispatch.IRequestDispatcher</c>. The bus deliberately does not carry
 ///     both: doing so made every consumer of request/reply depend on the event domain.
 /// </remarks>
 public interface IEventBus

@@ -13,8 +13,8 @@ using Schemata.Event.Foundation.Runtime;
 using Schemata.Event.Skeleton;
 using Schemata.Event.Skeleton.Advisors;
 using Schemata.Event.Skeleton.Entities;
-using Schemata.Messaging.Skeleton;
-using Schemata.Messaging.Skeleton.Runtime;
+using Schemata.Dispatch;
+using Schemata.Dispatch.Runtime;
 using Xunit;
 
 namespace Schemata.Event.Foundation.Tests;

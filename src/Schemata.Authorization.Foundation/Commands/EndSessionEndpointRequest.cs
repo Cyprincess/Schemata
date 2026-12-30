@@ -5,7 +5,7 @@ using System.Threading.Tasks;
 using Schemata.Authorization.Skeleton;
 using Schemata.Authorization.Skeleton.Handlers;
 using Schemata.Authorization.Skeleton.Models;
-using Schemata.Messaging.Skeleton;
+using Schemata.Dispatch;
 
 using Schemata.Abstractions.Advisors;
 namespace Schemata.Authorization.Foundation.Commands;

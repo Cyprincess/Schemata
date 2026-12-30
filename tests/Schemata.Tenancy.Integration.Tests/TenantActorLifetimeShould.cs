@@ -10,10 +10,10 @@ using Schemata.Actor.Foundation;
 using Schemata.Actor.Foundation.Runtime;
 using Schemata.Actor.Skeleton;
 using Schemata.Actor.Skeleton.Entities;
-using Schemata.Messaging.Skeleton;
+using Schemata.Dispatch;
 using Schemata.Tenancy.Actor;
 using Schemata.Tenancy.Foundation;
-using Schemata.Tenancy.Messaging;
+using Schemata.Tenancy.Dispatch;
 using Schemata.Tenancy.Skeleton.Tenancy;
 using Xunit;
 
@@ -135,10 +135,10 @@ public sealed class TenantActorLifetimeShould
         var services = new ServiceCollection();
         services.AddSchemataActor();
         services.AddScoped(_ => propagation.Object);
-        services.AddSingleton<Schemata.Messaging.Skeleton.IMessageExecutionScopeFactory, Schemata.Messaging.Skeleton.Runtime.MessageExecutionScopeFactory>();
-        services.AddSingleton<Schemata.Messaging.Skeleton.IMessageExecutionScopeRunner, Schemata.Messaging.Skeleton.Runtime.MessageExecutionScopeRunner>();
+        services.AddSingleton<Schemata.Dispatch.IMessageExecutionScopeFactory, Schemata.Dispatch.Runtime.MessageExecutionScopeFactory>();
+        services.AddSingleton<Schemata.Dispatch.IMessageExecutionScopeRunner, Schemata.Dispatch.Runtime.MessageExecutionScopeRunner>();
         await using var host = services.BuildServiceProvider(new ServiceProviderOptions { ValidateScopes = true });
-        var scopes = new Schemata.Messaging.Skeleton.Runtime.MessageExecutionScopeFactory(host.GetRequiredService<IServiceScopeFactory>());
+        var scopes = new Schemata.Dispatch.Runtime.MessageExecutionScopeFactory(host.GetRequiredService<IServiceScopeFactory>());
         await using var system = new InProcessActorSystem<SchemataActor>(host, new ActorRegistry(), scopes, Options.Create(new SchemataActorOptions()));
         await using var caller = host.CreateAsyncScope();
         var reference = await system.SpawnAsync(new("probe", "host"), new(typeof(PlainProbeActor)));
@@ -191,7 +191,7 @@ public sealed class TenantActorLifetimeShould
         services.AddScoped(_ => resource.Object);
         services.AddScoped(_ => propagator.Object);
         services.AddSingleton(scopes.Object);
-        services.AddSingleton<IMessageExecutionScopeRunner, Schemata.Messaging.Skeleton.Runtime.MessageExecutionScopeRunner>();
+        services.AddSingleton<IMessageExecutionScopeRunner, Schemata.Dispatch.Runtime.MessageExecutionScopeRunner>();
         await using var root = services.BuildServiceProvider();
         scopes.Setup(value => value.CreateAsync(It.IsAny<MessageContext?>(), It.IsAny<CancellationToken>()))
             .Returns<MessageContext?, CancellationToken>((_, _) => ValueTask.FromResult(Scope(root, TenantIdentity.Host)));

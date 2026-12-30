@@ -93,7 +93,7 @@ public sealed class ReportContinuationTransportShould
             services.TryAddEnumerable(ServiceDescriptor.Scoped<ITenantResolver, TestTenantResolver>());
             new SchemataTenancyFeature<SchemataTenantManager<SchemataTenant, SchemataTenantHost>, SchemataTenant, SchemataTenantHost>()
                 .ConfigureServices(services, new(), new(), new ConfigurationBuilder().Build(), null!);
-            var builder = new SchemataTenancyBuilder<SchemataTenant>(services);
+            var builder = new SchemataTenancyBuilder<SchemataTenant>(services).UseDispatch();
             builder.UseState(state => state.CookiePrefix = "r.");
             builder.ForTenant((_, tenant, root) => {
                 tenant.AddReportExecution<SchemataReport, SchemataReportSnapshot, SchemataReportSnapshotChunk>(

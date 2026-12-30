@@ -9,7 +9,7 @@ using Schemata.Flow.Foundation.Handlers;
 using Schemata.Flow.Foundation.Features;
 using Schemata.Flow.Skeleton;
 using Schemata.Flow.Skeleton.Models;
-using Schemata.Messaging.Skeleton;
+using Schemata.Dispatch;
 using Schemata.Flow.Skeleton.Runtime;
 using Schemata.Flow.StateMachine;
 using Schemata.Flow.StateMachine.Features;

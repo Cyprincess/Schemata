@@ -1,7 +1,7 @@
 ﻿using System.Threading;
 using System.Threading.Tasks;
 using Schemata.Abstractions;
-using Schemata.Messaging.Skeleton;
+using Schemata.Dispatch;
 using Schemata.Scheduling.Foundation.Commands;
 using Schemata.Scheduling.Skeleton.Entities;
 using Schemata.Abstractions.Advisors;

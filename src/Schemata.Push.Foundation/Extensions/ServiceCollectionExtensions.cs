@@ -2,7 +2,7 @@ using System.Collections.Generic;
 using System.Collections.Immutable;
 using Microsoft.Extensions.DependencyInjection.Extensions;
 using Schemata.Abstractions;
-using Schemata.Messaging.Skeleton;
+using Schemata.Dispatch;
 using Schemata.Push.Foundation;
 using Schemata.Push.Foundation.Commands;
 using Schemata.Push.Foundation.Handlers;
@@ -35,7 +35,7 @@ public static class ServiceCollectionExtensions
     /// <returns>The service collection for chaining.</returns>
     public static IServiceCollection AddSchemataPush<TPushSubscription>(this IServiceCollection services)
         where TPushSubscription : SchemataPushSubscription, new() {
-        services.AddInProcessRequestDispatcher();
+        services.AddDispatch();
         services.AddSchemataLinkContributor<PushLinkContributor>();
 
 

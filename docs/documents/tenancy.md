@@ -1,13 +1,13 @@
 # Tenancy
 
-Tenancy selects a scoped identity and service provider for a request or background operation. Resolver registration, service overrides, repository isolation, messaging, actors and cache isolation have distinct activation boundaries.
+Tenancy selects a scoped identity and service provider for a request or background operation. Resolver registration, service overrides, repository isolation, dispatch, actors and cache isolation have distinct activation boundaries.
 
 ## Where the code lives
 
 - `src/Schemata.Tenancy.Foundation/Features/SchemataTenancyFeature.cs` and `Middlewares/SchemataTenancyMiddleware.cs`: request binding and feature order.
 - `src/Schemata.Tenancy.Foundation/Services/`: `SchemataTenantContextAccessor.cs`, `SchemataTenantServiceScopeFactory.cs`, `SchemataTenantServiceProviderFactory.cs`, `TenantCompositeServiceProvider.cs`, `TenantOpenGenericRegistry.cs` and `MemoryCacheTenantProviderCache.cs`.
 - `src/Schemata.Tenancy.Foundation/Handlers/`, `Repository/` and `State/`: catalog operations, row isolation and state profiles.
-- `src/Schemata.Tenancy.Messaging/TenantMessagingExtensions.cs` and `TenantMessageExecutionScopeFactory.cs`: stack-neutral dispatcher and execution-scope adapter.
+- `src/Schemata.Tenancy.Dispatch/TenantDispatchExtensions.cs` and `TenantMessageExecutionScopeFactory.cs`: stack-neutral dispatcher and execution-scope adapter.
 - `src/Schemata.Tenancy.Actor/TenantActorSystem.cs` and `TenantActorExtensions.cs`: runtime owner and tenant actor registrations.
 - `src/Schemata.Tenancy.Caching/Extensions/TenantCacheExtensions.cs` and `TenantCacheBuilder.cs`: tenant cache outlets.
 
@@ -72,24 +72,24 @@ Tenant repository overrides do not reconstruct a host-created runner. Register b
 | Component | Tenant registration and operation |
 | --- | --- |
 | Flow | Register the closed process, token, transition, compensation, participant and source repositories, native sources and mutations used by your host's Flow selection. Call `AddFlowExecution<TProcess,TToken,TTransition,TCompensation,TParticipant,TSource>()` in the tenant collection. Mirror `AddFlowAccessExecution<TProcess,TToken,TParticipant>()` only when Flow authorization is enabled. If using the repository effect recorder, register the matching effect-intent storage and `AddSchemataFlowRepositoryEffectRecorder<TEffectIntent>()` there too. |
-| Scheduling | When jobs and executions are tenant-owned, register their repositories, mutation services, `IJobExecutionStore<TJob,TExecution>`, `JobExecutionDispatcher<TJob,TExecution>` and tenant-bound job handlers in the tenant collection. Enable `UseMessaging()` to preserve scope across scheduled work and lease operations. The hosted initializer scans only its host store; the application must arrange discovery, recovery and pending dispatch for each tenant's store. Capture of a claimed row overlays its persisted message metadata with the dispatcher's actual scoped identity. |
+| Scheduling | Call `AddSchedulingExecution<TJob,TExecution>()` in the tenant collection. Register tenant repositories, mutation services, an `IJobExecutionStore<TJob,TExecution>` and tenant-bound job handlers there. Enable `UseDispatch()` to preserve scope across scheduled work and lease operations. The hosted initializer scans its host store; the application arranges discovery, recovery and pending dispatch for each tenant's store. Capture of a claimed row overlays its persisted message metadata with the dispatcher's scoped identity. |
 | Insight and Report | Use `AddInsightExecution()` or `AddReportExecution<TReport,TSnapshot,TChunk>(registration)` in the tenant collection for the corresponding query or report execution graph. For mapped report methods, also add `AddResourceExecution(resource)` for the matching host resource registrations so the transport's handlers resolve the tenant graph. Configure `UseState` for fixed tenant-specific token protection. |
 
-A tenant-local graph can fill dispatcher slots directly. If a host handler wrapper and tenant handler resolve as different concrete types, the composite enumerable can expose both to the one-handler guard. In particular, adding the closed Flow graph does not automatically install the host's Flow actor wrapper in that graph. Compose one unkeyed handler per request pair.
+Execution registrations use the host's dispatch configuration. Install dispatch through the host capability or call `AddDispatch()` on the host when composing execution-only services. If a host handler wrapper and tenant handler resolve as different concrete types, dispatch can see both. The closed Flow graph leaves the Flow actor wrapper to the host. Compose one unkeyed handler per request pair.
 
-## Messaging bridge
+## Dispatch bridge
 
-Activate `Schemata.Tenancy.Messaging` with `tenancy.UseMessaging()`. It installs a tenant execution-scope factory and a propagator that captures the current provider's identity in `tenancy.tenant-id`. An absent item or the value `host` selects host scope; a malformed tenant GUID fails. The factory opens the selected scope through the tenant scope factory, releases its bootstrap scope, and returns the final provider. The propagator validates that the captured identity matches that provider during restore. This metadata selects an execution scope; it is not proof of authorization on a broker or other trust boundary.
+Activate `Schemata.Tenancy.Dispatch` with `tenancy.UseDispatch()`. It installs a tenant execution-scope factory and a propagator that captures the current provider's identity in `tenancy.tenant-id`. An absent item or the value `host` selects host scope; a malformed tenant GUID fails. The factory opens the selected scope through the tenant scope factory, releases its bootstrap scope, and returns the final provider. The propagator validates that the captured identity matches that provider during restore. This metadata selects an execution scope; it is not proof of authorization on a broker or other trust boundary.
 
-The execution [scope runner](messaging/overview.md#scoped-execution) owns restore, work and cleanup for Event, RabbitMQ and scheduled work. A stream starts a separate selected scope on the first move of each enumeration. Actor callbacks use the same scope factory directly.
+The execution [scope runner](dispatch/overview.md#scoped-execution) owns restore, work and cleanup for Event, RabbitMQ and scheduled work. A stream starts a separate selected scope on the first move of each enumeration. Actor callbacks use the same scope factory directly.
 
-The bridge registers a tenant-local concrete `InProcessRequestDispatcher`. It rebinds in-process outbound dispatcher aliases to that instance and recognizes the RabbitMQ facade through its registered factory. The latter stays a broker dispatcher but captures from the tenant invocation provider. Absent public dispatcher slots are not synthesized, and unrecognized custom host dispatchers stay host-owned. RabbitMQ inbound resolves the tenant-local concrete dispatcher; `RequestDispatchingActor` instead calls the keyed default handler in the turn scope, without restarting the wrap pipeline.
+The bridge uses the matching `IRequestDispatcherScopeFactory` to bind the host's public dispatcher to the tenant scope and reuses that instance for the scope's lifetime. RabbitMQ stays selected and captures metadata from the tenant provider. Explicit tenant registrations take precedence. A custom host dispatcher without a matching factory stays host-owned, and an absent public dispatcher remains absent. RabbitMQ consumers use `IRequestExecutor` against the restored tenant scope for inbound work.
 
-The rebinder covers unary dispatcher aliases, not `IStreamDispatcher` or `IEventBus`. If a tenant call needs an outbound stream or event bus to capture tenant identity, register the chosen implementation as scoped in the tenant collection. A host-created dispatcher or bus captures from its host provider even if obtained via tenant fallback. Register handlers and advice requiring tenant-side dependencies in that same collection.
+The rebinder covers unary requests. If an outbound `IStreamDispatcher` or `IEventBus` needs to capture tenant identity, register the chosen implementation as scoped in the tenant collection. Host-created services capture from their host provider even when obtained through tenant fallback. Register handlers and advice that use tenant dependencies in the tenant collection.
 
 ## Actor bridge
 
-Install the ordinary actor runtime with `schema.UseActor()`, then enable `tenancy.UseActor()` from `Schemata.Tenancy.Actor`. This also installs the messaging bridge. A scoped facade selects the host or tenant identity, and the singleton lifetime owner maintains an independent in-process runtime per identity. The same `ActorId(Type, Key)` can address a different activation in another tenant. Idle collection can retire an empty runtime; a retained reference resolves its bound runtime again on the next send.
+Install the ordinary actor runtime with `schema.UseActor()`, then enable `tenancy.UseActor()` from `Schemata.Tenancy.Actor`. This also installs the dispatch bridge. A scoped facade selects the host or tenant identity, and the singleton lifetime owner maintains an independent in-process runtime per identity. The same `ActorId(Type, Key)` can address a different activation in another tenant. Idle collection can retire an empty runtime; a retained reference resolves its bound runtime again on the next send.
 
 A retained reference requires explicit, matching message context on every Tell or Ask; its captured activation context is not evidence for a new send. Pass the original invocation provider for self-Ask detection. Sends and stops use the runner to establish execution scope; callbacks restore context in their own scopes. An activation is not a provider lease: each callback obtains the current provider version for its identity, while a running callback retains its scope through disposal. These runtimes drain accepted turns during graceful retirement and participate in host shutdown through `IActorSystemLifetime`.
 
@@ -123,5 +123,5 @@ For session and antiforgery, enable the corresponding Core middleware. Tenancy s
 
 - [Multi-tenancy guide](../guides/multi-tenancy.md)
 - [Multi-tenant setup](../cookbook/multi-tenant-cookbook.md)
-- [Scoped streams](messaging/streams.md)
+- [Scoped streams](dispatch/streams.md)
 - [Security](security.md)

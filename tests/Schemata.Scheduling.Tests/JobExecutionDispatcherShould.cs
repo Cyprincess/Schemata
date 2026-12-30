@@ -1,4 +1,4 @@
-using Schemata.Messaging.Skeleton.Runtime;
+using Schemata.Dispatch.Runtime;
 using System;
 using System.Collections.Generic;
 using System.Linq;
@@ -10,7 +10,7 @@ using Schemata.Abstractions;
 using Schemata.Abstractions.Advisors;
 using Schemata.Abstractions.Exceptions;
 using Schemata.Entity.Repository;
-using Schemata.Messaging.Skeleton;
+using Schemata.Dispatch;
 using Schemata.Scheduling.Foundation;
 using Schemata.Scheduling.Foundation.Commands;
 using Schemata.Scheduling.Foundation.Runtime;

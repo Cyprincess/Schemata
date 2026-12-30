@@ -14,7 +14,7 @@ using Schemata.Identity.Skeleton.Models;
 using Schemata.Identity.Skeleton.Services;
 using Schemata.Core;
 using Schemata.Identity.Foundation.Services;
-using Schemata.Messaging.Skeleton;
+using Schemata.Dispatch;
 
 namespace Microsoft.AspNetCore.Builder;
 

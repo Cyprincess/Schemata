@@ -1,10 +1,8 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
-using Microsoft.Extensions.DependencyInjection;
 using Schemata.Abstractions.Linking;
 using Schemata.Transport.Http.Linking;
-using Schemata.Core.Linking;
 using Xunit;
 
 namespace Schemata.Transport.Http.Tests;
@@ -325,26 +323,6 @@ public class LinkHeaderShould
             LinkHeader.Serialize([new WebLink("https://api.example.com/a", "self", Title: "line\nbreak")]));
     }
 
-    [Fact]
-    public void Register_Contributors_As_An_Enumerable() {
-        var services = new ServiceCollection();
-
-        services.AddSchemataLinkContributor<FirstContributor>();
-        services.AddSchemataLinkContributor<SecondContributor>();
-        services.AddSchemataLinkContributor<FirstContributor>();
-
-        using var provider = services.BuildServiceProvider();
-        using var scope = provider.CreateScope();
-
-        var contributors = scope.ServiceProvider.GetKeyedServices<ILinkContributor>(LinkTransports.Http)
-                                .Select(contributor => contributor.GetType())
-                                .ToArray();
-
-        Assert.Equal(new[] { typeof(FirstContributor), typeof(SecondContributor) }, contributors);
-        Assert.Equal(contributors, scope.ServiceProvider.GetKeyedServices<ILinkContributor>(LinkTransports.Grpc)
-            .Select(contributor => contributor.GetType()).ToArray());
-    }
-
     [Theory]
     [InlineData("UTF-8''%c2%a3%20rates")]
     [InlineData("UTF-8'en'%C2%A3%20rates")]
@@ -368,13 +346,4 @@ public class LinkHeaderShould
     public void Reject_Invalid_Ext_Values(string value) =>
         Assert.Empty(LinkHeader.Parse("</jobs/1>; rel=related; title*=" + value));
 
-    private sealed class FirstContributor : ILinkContributor
-    {
-        public IEnumerable<SemanticLink> GetLinks(LinkContext _) => [];
-    }
-
-    private sealed class SecondContributor : ILinkContributor
-    {
-        public IEnumerable<SemanticLink> GetLinks(LinkContext _) => [];
-    }
 }

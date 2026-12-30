@@ -30,7 +30,7 @@ In an empty directory with a .NET 10 or .NET 11 SDK:
 ```shell
 dotnet new web
 dotnet add package --prerelease Schemata.Application.Targets
-dotnet add package --prerelease Schemata.Messaging.Skeleton
+dotnet add package --prerelease Schemata.Dispatch
 ```
 
 Replace `Program.cs`:
@@ -41,11 +41,11 @@ using System.Threading.Tasks;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.Extensions.DependencyInjection;
 using Schemata.Abstractions.Advisors;
-using Schemata.Messaging.Skeleton;
+using Schemata.Dispatch;
 
 var builder = WebApplication.CreateBuilder(args);
 builder.UseSchemata(schema => schema.UseRouting());
-builder.Services.AddInProcessRequestDispatcher();
+builder.Services.AddDispatch();
 builder.Services.AddScoped<IRequestHandler<ShippingQuote, int>, ShippingQuoteHandler>();
 
 var app = builder.Build();
@@ -109,14 +109,14 @@ For scheduled notifications, `Schemata.Push.Foundation` dispatches a notificatio
 | [Security](https://www.nuget.org/packages/Schemata.Security.Foundation) | Request authentication and permission policies, instance-access decisions, secret verification and key management. |
 | [Authorization](https://www.nuget.org/packages/Schemata.Authorization.Foundation) | Configurable OAuth 2.0 and OpenID Connect server endpoints, applications, grants, tokens and sessions. |
 | [SCIM](https://www.nuget.org/packages/Schemata.Scim) | HTTP discovery and provisioning, with separate Identity and Authorization adapters for users, groups and applications. |
-| [Tenancy](https://www.nuget.org/packages/Schemata.Tenancy.Foundation) | Tenant resolution and scoped service selection, with adapters for caching, messaging and actors. |
+| [Tenancy](https://www.nuget.org/packages/Schemata.Tenancy.Foundation) | Tenant resolution and scoped service selection, with adapters for caching, dispatch and actors. |
 | [Quota](https://www.nuget.org/packages/Schemata.Quota.Foundation) | Reserve capacity, settle usage and inspect the accounting ledger independently of HTTP rate limiting. |
 
 ### Messages, processes and delivery
 
 | Component | What it provides |
 | --- | --- |
-| [Messaging](https://www.nuget.org/packages/Schemata.Messaging.Skeleton) | In-process command and query dispatch, scoped streams and an optional RabbitMQ adapter. |
+| [Dispatch](https://www.nuget.org/packages/Schemata.Dispatch) | One dispatcher for commands and queries, in-process by default, with scoped streams and an optional [RabbitMQ adapter](https://www.nuget.org/packages/Schemata.Dispatch.RabbitMq) (with [Schemata.Transport.RabbitMq](https://www.nuget.org/packages/Schemata.Transport.RabbitMq) and Data Protection) for registered requests across hosts; see the [Dispatch guide](https://github.com/Cyprincess/Schemata/blob/master/docs/guides/dispatch.md). |
 | [Event](https://www.nuget.org/packages/Schemata.Event.Foundation) | Publish to subscribers in process or through RabbitMQ. The Entity bridge can deliver pending domain events after commit. |
 | [Actor](https://www.nuget.org/packages/Schemata.Actor.Foundation) | Serialize work for a given actor identity and integrate actor turns with events or scheduled messages. |
 | [Flow](https://www.nuget.org/packages/Schemata.Flow.Foundation) | Define business processes in C#, persist progress and resume from correlated events or timers. |

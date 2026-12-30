@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.Collections.Generic;
 using System.Data;
 using System.Linq;
@@ -7,7 +7,7 @@ using System.Threading.Tasks;
 using Microsoft.Extensions.DependencyInjection;
 using Schemata.Abstractions;
 using Schemata.Entity.Repository;
-using Schemata.Messaging.Skeleton;
+using Schemata.Dispatch;
 using Schemata.Scheduling.Foundation.Commands;
 using Schemata.Scheduling.Foundation.Settlement;
 using Schemata.Scheduling.Skeleton.Entities;

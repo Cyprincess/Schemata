@@ -1,10 +1,10 @@
-﻿using System;
+using System;
 using System.Threading;
 using System.Threading.Tasks;
 using Microsoft.Extensions.DependencyInjection;
 using Schemata.Actor.Foundation.Runtime;
 using Schemata.Actor.Foundation.Tests.Fixtures;
-using Schemata.Messaging.Skeleton;
+using Schemata.Dispatch;
 using Xunit;
 
 using Schemata.Abstractions.Advisors;

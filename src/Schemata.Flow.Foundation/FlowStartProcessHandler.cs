@@ -2,7 +2,7 @@ using System.Threading;
 using System.Threading.Tasks;
 using Schemata.Flow.Skeleton.Entities;
 using Schemata.Flow.Skeleton.Models;
-using Schemata.Messaging.Skeleton;
+using Schemata.Dispatch;
 using StartProcessCommand = Schemata.Flow.Foundation.Commands.StartProcessRequest;
 using Schemata.Abstractions.Advisors;
 
@@ -12,8 +12,8 @@ namespace Schemata.Flow.Foundation;
 ///     Handles process-instance start requests dispatched through the resource-method pipeline.
 /// </summary>
 public sealed class FlowStartProcessHandler(
-    IRequestDispatcher dispatcher,
-    FlowSourceLoader   sources)
+    IRequestExecutor executor,
+    FlowSourceLoader sources)
     : IRequestHandler<StartProcessInstanceRequest, SchemataProcess>
 {
     public async Task<SchemataProcess> HandleAsync(
@@ -31,19 +31,19 @@ public sealed class FlowStartProcessHandler(
         };
 
         if (string.IsNullOrWhiteSpace(request.Source)) {
-            var started = await dispatcher.SendAsync<StartProcessCommand, SchemataProcess>(new(
+            var started = await executor.ExecuteAsync<StartProcessCommand, SchemataProcess>(new(
                 request.DefinitionName,
                 Source: null,
                 SourceType: null,
                 SourceCanonicalName: null,
                 options,
-                principal), ct);
+                principal), context, ct);
             return started;
         }
 
         var command = await sources.CreateRequestAsync(
             request.DefinitionName, request.Source, options, principal, ct);
-        var process = await dispatcher.SendAsync<StartProcessCommand, SchemataProcess>(command, ct);
+        var process = await executor.ExecuteAsync<StartProcessCommand, SchemataProcess>(command, context, ct);
         return process;
     }
 }

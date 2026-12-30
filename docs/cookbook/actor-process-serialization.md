@@ -30,9 +30,9 @@ Keep the existing repositories from the guide. The Flow builder call installs th
 
 ## Step 2: Send mutations through the public entry point
 
-Keep the same HTTP endpoints, Flow facade or unkeyed request dispatcher. The adapter wraps `CompleteActivityRequest`, `CorrelateMessageRequest`, `RunEventRequest`, `DeliverSignalRequest`, `TerminateProcessRequest` and `CancelTokenRequest`. It uses the process canonical name as the actor key. Start creates a new process without the mailbox; the throw-signal coordinator uses the wrapped delivery command per target.
+Keep the same HTTP endpoints, Flow facade or unkeyed request dispatcher. Dispatch routes `CompleteActivityRequest`, `CorrelateMessageRequest`, `RunEventRequest`, `DeliverSignalRequest`, `TerminateProcessRequest` and `CancelTokenRequest` by process canonical name. Start creates a new process outside the mailbox. The throw-signal coordinator dispatches a delivery command per target.
 
-The wrapper routes and captures context in the caller's scope, then sends an Ask. The actor turn restores that context, resolves the existing keyed Flow handler in its own scope, and lets that handler read and write the process. Dispatcher wraps run on the caller side. The turn does not repeat them when calling the keyed handler.
+Dispatch runs advisors in the caller scope before the route captures message context and sends an Ask. The actor turn restores that context and runs the keyed Flow handler in its own scope. The handler reads and writes the process.
 
 ## Step 3: Verify concurrent completion
 

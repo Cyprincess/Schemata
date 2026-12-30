@@ -3,7 +3,7 @@ using System.Collections.Generic;
 using System.Threading.Tasks;
 using Schemata.Actor.Foundation.Tests.Fixtures;
 using Schemata.Actor.Skeleton;
-using Schemata.Messaging.Skeleton;
+using Schemata.Dispatch;
 using Xunit;
 
 namespace Schemata.Actor.Foundation.Tests;

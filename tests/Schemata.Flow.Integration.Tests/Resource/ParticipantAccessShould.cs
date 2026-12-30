@@ -21,7 +21,7 @@ using Schemata.Flow.Integration.Tests.Resource.Fixtures;
 using Schemata.Flow.Skeleton.Entities;
 using Schemata.Flow.Skeleton.Models;
 using Schemata.Flow.Skeleton.Runtime;
-using Schemata.Messaging.Skeleton;
+using Schemata.Dispatch;
 using Schemata.Resource.Skeleton.Commands;
 using Xunit;
 using global::Grpc.Core;

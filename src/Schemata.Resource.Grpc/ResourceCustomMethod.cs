@@ -11,7 +11,7 @@ using Schemata.Common;
 using Schemata.Core.Building;
 using Schemata.Resource.Skeleton;
 using Schemata.Resource.Skeleton.Commands;
-using Schemata.Messaging.Skeleton;
+using Schemata.Dispatch;
 using Schemata.Resource.Grpc.Runtime;
 using Schemata.Security.Skeleton;
 using Schemata.Transport.Grpc;

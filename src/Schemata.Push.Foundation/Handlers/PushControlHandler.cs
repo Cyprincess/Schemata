@@ -7,7 +7,7 @@ using System.Threading;
 using System.Threading.Tasks;
 using Schemata.Abstractions;
 using Schemata.Abstractions.Exceptions;
-using Schemata.Messaging.Skeleton;
+using Schemata.Dispatch;
 using Schemata.Push.Foundation.Commands;
 using Schemata.Push.Skeleton;
 using Schemata.Push.Skeleton.Control;

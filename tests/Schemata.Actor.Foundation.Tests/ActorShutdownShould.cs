@@ -10,8 +10,8 @@ using Schemata.Actor.Foundation.Runtime;
 using Schemata.Actor.Foundation.Tests.Fixtures;
 using Schemata.Actor.Skeleton;
 using Schemata.Actor.Skeleton.Entities;
-using Schemata.Messaging.Skeleton;
-using Schemata.Messaging.Skeleton.Runtime;
+using Schemata.Dispatch;
+using Schemata.Dispatch.Runtime;
 using Xunit;
 
 namespace Schemata.Actor.Foundation.Tests;
@@ -148,10 +148,13 @@ public class ActorShutdownShould
     public async Task Disposed_Root_Disposes_Synchronous_Actor_Exactly_Once() {
         var (system, _, root) = ActorSystemFactory.Create();
         var services = (ServiceProvider)root;
+        var started = Signal();
         var actor = new Mock<IActor>();
-        actor.Setup(a => a.OnStartedAsync(It.IsAny<IActorContext>())).Returns(ValueTask.CompletedTask);
+        actor.Setup(a => a.OnStartedAsync(It.IsAny<IActorContext>()))
+            .Callback(() => started.SetResult()).Returns(ValueTask.CompletedTask);
         var disposed = actor.As<IDisposable>();
         var reference = await SpawnActivation(root, system, new("disposed", "sync"), new(typeof(ForwardActor), [actor.Object]));
+        await started.Task.WaitAsync(TimeSpan.FromSeconds(30));
         services.Dispose();
         await reference.StopAsync().WaitAsync(TimeSpan.FromSeconds(30));
         disposed.Verify(a => a.Dispose(), Times.Once);
@@ -162,11 +165,14 @@ public class ActorShutdownShould
         var (system, _, root) = ActorSystemFactory.Create();
         var services = (ServiceProvider)root;
         var disposalFailure = new InvalidOperationException("actor disposal");
+        var started = Signal();
         var actor = new Mock<IActor>();
-        actor.Setup(a => a.OnStartedAsync(It.IsAny<IActorContext>())).Returns(ValueTask.CompletedTask);
+        actor.Setup(a => a.OnStartedAsync(It.IsAny<IActorContext>()))
+            .Callback(() => started.SetResult()).Returns(ValueTask.CompletedTask);
         var disposed = actor.As<IAsyncDisposable>();
         disposed.Setup(a => a.DisposeAsync()).Throws(disposalFailure);
         var reference = await SpawnActivation(root, system, new("disposed", "async"), new(typeof(AsyncForwardActor), [actor.Object]));
+        await started.Task.WaitAsync(TimeSpan.FromSeconds(30));
         services.Dispose();
         var observed = await Assert.ThrowsAsync<InvalidOperationException>(() => reference.StopAsync().WaitAsync(TimeSpan.FromSeconds(30)));
         Assert.Same(disposalFailure, observed);
@@ -319,8 +325,8 @@ public class ActorShutdownShould
 
     private static (InProcessActorSystem<SchemataActor> System, IServiceProvider Root) CreateGatedSystem(Task release) {
         var services = new ServiceCollection();
-        services.AddSingleton<Schemata.Messaging.Skeleton.IMessageExecutionScopeFactory, MessageExecutionScopeFactory>();
-        services.AddSingleton<Schemata.Messaging.Skeleton.IMessageExecutionScopeRunner, MessageExecutionScopeRunner>();
+        services.AddSingleton<Schemata.Dispatch.IMessageExecutionScopeFactory, MessageExecutionScopeFactory>();
+        services.AddSingleton<Schemata.Dispatch.IMessageExecutionScopeRunner, MessageExecutionScopeRunner>();
         services.AddScoped<ActorTurnIdentity>();
         var root = services.BuildServiceProvider();
         var inner = new MessageExecutionScopeFactory(root.GetRequiredService<IServiceScopeFactory>());

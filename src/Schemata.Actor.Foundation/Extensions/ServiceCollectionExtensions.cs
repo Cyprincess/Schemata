@@ -6,8 +6,8 @@ using Schemata.Actor.Foundation;
 using Schemata.Actor.Foundation.Runtime;
 using Schemata.Actor.Skeleton;
 using Schemata.Actor.Skeleton.Entities;
-using Schemata.Messaging.Skeleton;
-using Schemata.Messaging.Skeleton.Runtime;
+using Schemata.Dispatch;
+using Schemata.Dispatch.Runtime;
 
 // ReSharper disable once CheckNamespace
 namespace Microsoft.Extensions.DependencyInjection;

@@ -5,7 +5,7 @@ using System.Threading.Tasks;
 using Microsoft.AspNetCore.Mvc.Controllers;
 using Schemata.Abstractions.Entities;
 using Schemata.Abstractions.Resource;
-using Schemata.Messaging.Skeleton;
+using Schemata.Dispatch;
 using Schemata.Resource.Http;
 using Xunit;
 

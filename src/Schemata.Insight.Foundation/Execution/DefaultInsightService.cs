@@ -6,7 +6,7 @@ using Microsoft.Extensions.DependencyInjection;
 using Schemata.Insight.Skeleton;
 using Schemata.Insight.Skeleton.Models;
 using Schemata.Insight.Skeleton.Queries;
-using Schemata.Messaging.Skeleton;
+using Schemata.Dispatch;
 
 namespace Schemata.Insight.Foundation.Execution;
 

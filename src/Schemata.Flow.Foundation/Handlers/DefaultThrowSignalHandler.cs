@@ -12,8 +12,9 @@ using FlowEvent = Schemata.Flow.Skeleton.Models.FlowEvent;
 using Signal = Schemata.Flow.Skeleton.Models.Signal;
 using Schemata.Flow.Skeleton.Runtime;
 using Schemata.Flow.Foundation.Commands;
+using Schemata.Flow.Skeleton;
 using Schemata.Flow.Skeleton.Entities;
-using Schemata.Messaging.Skeleton;
+using Schemata.Dispatch;
 using Schemata.Resource.Skeleton.Commands;
 using Schemata.Abstractions.Advisors;
 
@@ -37,7 +38,9 @@ internal sealed class DefaultThrowSignalHandler<TProcess, TToken, TTransition, T
         AdviceContext      context,
         CancellationToken  ct = default
     ) {
-        var candidates = await SnapshotSignalCandidatesAsync(request.SignalName, ct);
+        var runner         = context.ServiceProvider.GetRequiredService<IMessageExecutionScopeRunner>();
+        var messageContext = await MessageContexts.CaptureAsync(context.ServiceProvider, ct);
+        var candidates     = await SnapshotSignalCandidatesAsync(runner, messageContext, request.SignalName, ct);
         if (candidates.Count == 0) {
             return [];
         }
@@ -61,7 +64,7 @@ internal sealed class DefaultThrowSignalHandler<TProcess, TToken, TTransition, T
                     continue;
                 }
 
-                pending.Add(DeliverInOwnScopeAsync(index, candidates[index], request, gate, ct));
+                pending.Add(DeliverInOwnScopeAsync(index, candidates[index], request, runner, messageContext, gate, ct));
                 if (pending.Count >= concurrency) {
                     await DrainOneAsync(pending, results);
                 }
@@ -76,40 +79,43 @@ internal sealed class DefaultThrowSignalHandler<TProcess, TToken, TTransition, T
     }
 
     private async ValueTask<IReadOnlyList<string>> SnapshotSignalCandidatesAsync(
-        string signalName,
-        CancellationToken ct
+        IMessageExecutionScopeRunner runner,
+        MessageContext               messageContext,
+        string                       signalName,
+        CancellationToken            ct
     ) {
-        var candidates = new HashSet<string>(StringComparer.Ordinal);
-
-        await using (var scope = support.Scopes.CreateAsyncScope()) {
-            var tokens    = scope.ServiceProvider.GetRequiredService<IRepository<TToken>>();
-            var processes = scope.ServiceProvider.GetRequiredService<IRepository<TProcess>>();
+        var candidates = await runner.RunAsync(messageContext, async (services, token) => {
+            var found     = new HashSet<string>(StringComparer.Ordinal);
+            var tokens    = services.GetRequiredService<IRepository<TToken>>();
+            var processes = services.GetRequiredService<IRepository<TProcess>>();
 
             // Collect waiting processes and active boundary-catch hosts in one token scan so each
             // process row and definition is resolved at most once.
             var matches = new Dictionary<string, (bool Waiting, bool ActiveHost)>(StringComparer.Ordinal);
-            await foreach (var token in tokens.ListAsync<TToken>(
-                               q => q.Where(t => t.WaitingAtName != null || t.State == "Active"), ct)) {
-                if (string.IsNullOrEmpty(token.Process)) {
+            await foreach (var current in tokens.ListAsync<TToken>(
+                               q => q.Where(t => t.WaitingAtName != null || t.State == "Active"), token)) {
+                if (string.IsNullOrEmpty(current.Process)) {
                     continue;
                 }
 
-                matches.TryGetValue(token.Process, out var flags);
-                matches[token.Process] = token.WaitingAtName is not null
+                matches.TryGetValue(current.Process, out var flags);
+                matches[current.Process] = current.WaitingAtName is not null
                     ? (true, flags.ActiveHost)
                     : (flags.Waiting, true);
             }
 
             foreach (var names in matches.Keys.Chunk(ProcessLookupBatchSize)) {
                 await foreach (var process in processes.ListAsync(
-                                   q => q.Where(p => p.CanonicalName != null && names.Contains(p.CanonicalName)), ct)) {
+                                   q => q.Where(p => p.CanonicalName != null && names.Contains(p.CanonicalName)), token)) {
                     if (process.CanonicalName is { } name && matches.TryGetValue(name, out var flags)
                         && IsSignalCandidate(process, signalName, flags.Waiting, flags.ActiveHost)) {
-                        candidates.Add(name);
+                        found.Add(name);
                     }
                 }
             }
-        }
+
+            return found;
+        }, ct);
 
         return candidates.Order(StringComparer.Ordinal).ToList();
     }
@@ -132,23 +138,26 @@ internal sealed class DefaultThrowSignalHandler<TProcess, TToken, TTransition, T
     }
 
     private async Task<(int Index, SignalDeliveryResult Result)> DeliverInOwnScopeAsync(
-        int                index,
-        string             processCanonicalName,
-        ThrowSignalRequest request,
-        SemaphoreSlim      gate,
-        CancellationToken  ct
+        int                          index,
+        string                       processCanonicalName,
+        ThrowSignalRequest           request,
+        IMessageExecutionScopeRunner runner,
+        MessageContext               messageContext,
+        SemaphoreSlim                gate,
+        CancellationToken            ct
     ) {
         try {
-            await using var scope = support.Scopes.CreateAsyncScope();
-            var dispatcher = scope.ServiceProvider.GetRequiredService<IRequestDispatcher>();
-            var inner = new DeliverSignalRequest(
-                processCanonicalName,
-                request.SignalName,
-                request.Payload,
-                request.Token,
-                request.Principal);
-            var result = await dispatcher.SendAsync<ResourceMethodRequest<TProcess, DeliverSignalRequest, SignalDeliveryResult>, SignalDeliveryResult>(
-                new(FlowOperations.Deliver, processCanonicalName, inner, request.Principal), ct);
+            var result = await runner.RunAsync(messageContext, async (services, token) => {
+                var executor = services.GetRequiredService<IRequestExecutor>();
+                var inner = new DeliverSignalRequest(
+                    processCanonicalName,
+                    request.SignalName,
+                    request.Payload,
+                    request.Token,
+                    request.Principal);
+                return await executor.StartAsync<ResourceMethodRequest<TProcess, DeliverSignalRequest, SignalDeliveryResult>, SignalDeliveryResult>(
+                    new(FlowOperations.Deliver, processCanonicalName, inner, request.Principal), services, token);
+            }, ct);
             return (index, result);
         } catch (OperationCanceledException) when (ct.IsCancellationRequested) {
             return (index, new(processCanonicalName, SignalDeliveryStatus.Canceled));

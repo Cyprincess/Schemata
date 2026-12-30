@@ -20,5 +20,5 @@ An advice pipeline runs registered advisors at a named stage of an operation. It
 ## See also
 
 - [Repository mutation pipeline](../repository/mutation-pipeline.md)
-- [Messaging dispatch](../messaging/overview.md)
+- [Request dispatch](../dispatch/overview.md)
 - [Event dispatch pipeline](../event/dispatch-pipeline.md)

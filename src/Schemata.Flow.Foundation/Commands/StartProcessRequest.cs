@@ -1,7 +1,7 @@
 using System;
 using System.Security.Claims;
 using Schemata.Flow.Skeleton.Entities;
-using Schemata.Messaging.Skeleton;
+using Schemata.Dispatch;
 
 namespace Schemata.Flow.Foundation.Commands;
 

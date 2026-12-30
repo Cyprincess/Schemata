@@ -2,7 +2,7 @@ using System.Security.Claims;
 using System.Text.Json.Serialization;
 using Schemata.Abstractions.Resource;
 using Schemata.Insight.Skeleton.Queries;
-using Schemata.Messaging.Skeleton;
+using Schemata.Dispatch;
 
 namespace Schemata.Report.Foundation.Commands;
 

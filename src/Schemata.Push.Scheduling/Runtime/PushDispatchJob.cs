@@ -6,7 +6,7 @@ using System.Threading.Tasks;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Options;
 using Schemata.Common;
-using Schemata.Messaging.Skeleton;
+using Schemata.Dispatch;
 using Schemata.Push.Foundation.Commands;
 using Schemata.Push.Skeleton;
 using Schemata.Scheduling.Skeleton;

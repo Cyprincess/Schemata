@@ -7,7 +7,7 @@ Select a tenant from a request header or a route parameter, require the two to a
 ## Prerequisites
 
 - A working [multi-tenancy guide](../guides/multi-tenancy.md) app with the seeded Acme GUID and a host fallback.
-- `Schemata.Tenancy.Messaging` for the message-scope step.
+- `Schemata.Tenancy.Dispatch` for the message-scope step.
 
 ## Step 1: Combine the resolvers
 
@@ -19,7 +19,7 @@ using Microsoft.AspNetCore.Builder;
 var tenancy = schema.UseTenancy()
                     .UseHeaderResolver()
                     .UsePathResolver()
-                    .UseMessaging();
+                    .UseDispatch();
 ```
 
 `UsePathResolver()` reads the `{Tenant}` route parameter as a GUID, not a catalog name or slug. Requests with either signal can select the tenant; two nonempty signals must select the same GUID. To include the authenticated `Tenant` claim as another agreement check, also call `UsePrincipalResolver()` and configure authentication. A principal can select a tenant when the request resolvers found none, but cannot override a different selected tenant.
@@ -67,7 +67,7 @@ using System.Threading.Tasks;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Http;
 using Microsoft.Extensions.DependencyInjection;
-using Schemata.Messaging.Skeleton;
+using Schemata.Dispatch;
 using Schemata.Tenancy.Skeleton.Tenancy;
 
 RequestDelegate probe = Probe;
@@ -120,4 +120,4 @@ Register the token-producing execution graph inside the tenant provider. Follow 
 
 - [Multi-tenancy guide](../guides/multi-tenancy.md)
 - [Tenancy reference](../documents/tenancy.md)
-- [Message execution scopes](../documents/messaging/overview.md#scoped-execution)
+- [Message execution scopes](../documents/dispatch/overview.md#scoped-execution)

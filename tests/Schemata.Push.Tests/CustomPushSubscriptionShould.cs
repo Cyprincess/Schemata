@@ -23,7 +23,7 @@ using Schemata.Entity.EntityFrameworkCore;
 using Schemata.Entity.LinqToDB;
 using Schemata.Entity.Repository;
 using Schemata.Entity.Repository.Advisors;
-using Schemata.Messaging.Skeleton;
+using Schemata.Dispatch;
 using Schemata.Push.Foundation.Commands;
 using Schemata.Push.Foundation.Features;
 using Schemata.Push.Foundation.Handlers;

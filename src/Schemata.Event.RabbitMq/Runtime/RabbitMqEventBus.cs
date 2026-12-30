@@ -1,4 +1,4 @@
-using Schemata.Messaging.Skeleton;
+using Schemata.Dispatch;
 using System;
 using System.Collections.Generic;
 using System.Linq;
@@ -23,7 +23,7 @@ namespace Schemata.Event.RabbitMq.Runtime;
 ///     persistent message to the configured exchange and completes once the broker confirms it.
 /// </summary>
 /// <remarks>
-///     Broadcast only. Cross-process request/reply lives in <c>Schemata.Messaging.RabbitMq</c>,
+///     Broadcast only. Cross-process request/reply lives in <c>Schemata.Dispatch.RabbitMq</c>,
 ///     which owns its own reply queue and correlation handling.
 /// </remarks>
 public sealed class RabbitMqEventBus : IEventBus

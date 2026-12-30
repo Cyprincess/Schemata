@@ -9,7 +9,7 @@ using Microsoft.Extensions.DependencyInjection;
 using ProtoBuf.Grpc.Client;
 using Schemata.Abstractions.Exceptions;
 using Schemata.Abstractions.Resource;
-using Schemata.Messaging.Skeleton;
+using Schemata.Dispatch;
 using Schemata.Resource.Skeleton.Commands;
 using Schemata.Resource.Grpc;
 using Schemata.Resource.Grpc.Integration.Tests.Fixtures;

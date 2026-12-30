@@ -7,7 +7,7 @@ using Schemata.Insight.Skeleton.Advisors;
 using Schemata.Insight.Skeleton.Queries;
 using Schemata.Insight.Skeleton.Models;
 using Schemata.Insight.Skeleton.Plan;
-using Schemata.Messaging.Skeleton;
+using Schemata.Dispatch;
 using Schemata.Abstractions.Advisors;
 
 namespace Schemata.Insight.Foundation.Handlers;

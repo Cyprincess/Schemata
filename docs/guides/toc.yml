@@ -26,8 +26,8 @@
   href: grpc-transport.md
 - name: Multi-Tenancy
   href: multi-tenancy.md
-- name: Messaging
-  href: messaging.md
+- name: Dispatch
+  href: dispatch.md
 - name: Flow
   href: flow.md
 - name: Event Bus

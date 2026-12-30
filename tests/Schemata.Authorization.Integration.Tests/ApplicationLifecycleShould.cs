@@ -18,7 +18,7 @@ using Schemata.Authorization.Integration.Tests.Fixtures;
 using Schemata.Authorization.Skeleton.Entities;
 using Schemata.Authorization.Skeleton.Managers;
 using Schemata.Entity.Repository;
-using Schemata.Messaging.Skeleton;
+using Schemata.Dispatch;
 using Schemata.Resource.Skeleton.Commands;
 using Schemata.Security.Skeleton.Entities;
 using Schemata.Security.Skeleton.Services;

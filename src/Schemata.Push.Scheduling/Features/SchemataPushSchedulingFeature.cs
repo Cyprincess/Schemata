@@ -5,7 +5,7 @@ using Microsoft.Extensions.DependencyInjection.Extensions;
 using Schemata.Abstractions.Resource;
 using Schemata.Core;
 using Schemata.Core.Features;
-using Schemata.Messaging.Skeleton;
+using Schemata.Dispatch;
 using Schemata.Push.Scheduling.Commands;
 using Schemata.Push.Foundation.Features;
 using Schemata.Push.Scheduling.Handlers;

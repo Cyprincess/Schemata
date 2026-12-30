@@ -10,7 +10,7 @@ using Schemata.Abstractions;
 using Schemata.Abstractions.Exceptions;
 using Schemata.Abstractions.Resource;
 using Schemata.Entity.Repository;
-using Schemata.Messaging.Skeleton;
+using Schemata.Dispatch;
 using Schemata.Scheduling.Skeleton;
 using Schemata.Scheduling.Skeleton.Entities;
 using Schemata.Abstractions.Advisors;

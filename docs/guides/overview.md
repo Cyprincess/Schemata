@@ -18,7 +18,7 @@ Start with [Identity](identity.md). Follow [Access control](access-control.md) f
 
 ## Coordinate work
 
-- [Messaging](messaging.md): send a request to a handler.
+- [Dispatch](dispatch.md): send a request to a handler.
 - [Event bus](event-bus.md): notify subscribers.
 - [Actors](actor.md): serialize work for one actor identity.
 - [Flow](flow.md): describe and run a process.

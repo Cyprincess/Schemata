@@ -6,7 +6,7 @@ using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.Extensions.Options;
 using Schemata.Abstractions.Entities;
-using Schemata.Messaging.Skeleton;
+using Schemata.Dispatch;
 using Schemata.Common;
 using Schemata.Resource.Skeleton.Commands;
 using Schemata.Resource.Http.Runtime;

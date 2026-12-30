@@ -11,7 +11,7 @@ using Microsoft.Extensions.Options;
 using Schemata.Abstractions;
 using Schemata.Abstractions.Exceptions;
 using Schemata.Common;
-using Schemata.Messaging.Skeleton;
+using Schemata.Dispatch;
 
 namespace Microsoft.AspNetCore.Builder;
 

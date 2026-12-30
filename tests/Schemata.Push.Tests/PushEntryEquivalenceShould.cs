@@ -10,7 +10,7 @@ using Moq;
 using Schemata.Abstractions.Advisors;
 using Schemata.Common;
 using Schemata.Entity.Repository;
-using Schemata.Messaging.Skeleton.Advisors;
+using Schemata.Dispatch.Advisors;
 using Schemata.Push.Foundation.Commands;
 using Schemata.Push.Scheduling.Commands;
 using Schemata.Push.Skeleton;

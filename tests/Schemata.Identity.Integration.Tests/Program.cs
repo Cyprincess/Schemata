@@ -44,7 +44,7 @@ builder.UseSchemata(schema => {
     schema.UseSecurity();
     schema.UseAuthentication((AuthenticationBuilder _) => { });
     if (tenanted) {
-        var tenancy = schema.UseTenancy<TestTenantManager, SchemataTenant, SchemataTenantHost>();
+        var tenancy = schema.UseTenancy<TestTenantManager, SchemataTenant, SchemataTenantHost>().UseDispatch();
         tenancy.Services.AddHttpContextAccessor();
         tenancy.Services.TryAddEnumerable(ServiceDescriptor.Scoped<ITenantResolver, TestTenantResolver>());
         tenancy.UseState(state => {

@@ -9,7 +9,7 @@ Schemata is a modular ASP.NET Core application framework. Write published docume
 | Package selection and inventory | [Packages](docs/documents/packages.md), `targets/` and the project files under `src/` and `generators/` |
 | Host startup | [Feature system](docs/documents/core/feature-system.md), `src/Schemata.Core/Extensions/WebApplicationBuilderExtensions.cs`, `SchemataBuilder.Invoke`, `SchemataStartup.Configure` |
 | Generated advice | [Generator](docs/documents/advice/generator.md), [runtime](docs/documents/advice/runtime.md), `generators/Schemata.Advice.Generator/` |
-| Request and stream scopes | [Messaging](docs/documents/messaging/overview.md), [streams](docs/documents/messaging/streams.md), `src/Schemata.Messaging.Skeleton/Runtime/` |
+| Request and stream scopes | [Dispatch](docs/documents/dispatch/overview.md), [streams](docs/documents/dispatch/streams.md), `src/Schemata.Dispatch/Runtime/` |
 | Persistence and commit outcomes | [Mutation pipeline](docs/documents/repository/mutation-pipeline.md), [unit of work](docs/documents/repository/unit-of-work.md), `src/Schemata.Entity.Repository/` and the selected provider |
 | Security and tenant boundaries | [Security](docs/documents/security.md), [tenancy](docs/documents/tenancy.md), `src/Schemata.Core/Building/ResourceBuilderSecurityExtensions.cs` and the domain registration |
 | HTTP, gRPC and reflection | [Transport surfaces](docs/documents/transport-surfaces.md), the domain adapter and `src/Schemata.Transport.Grpc/MappedGrpcServiceDescriptorContributor.cs` |
@@ -44,7 +44,7 @@ Use focused Release builds and tests. The full solution is `Schemata.slnx`. For 
 
 ```shell
 dotnet build src/Schemata.Core/Schemata.Core.csproj -c Release
-dotnet test tests/Schemata.Messaging.Skeleton.Tests -c Release --filter "FullyQualifiedName~RequestDispatcherShould"
+dotnet test tests/Schemata.Dispatch.Integration.Tests -c Release --filter "FullyQualifiedName~RequestDispatcherShould"
 docfx metadata docs/docfx.json && docfx build docs/docfx.json
 ```
 

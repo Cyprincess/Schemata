@@ -1,16 +1,24 @@
 using System;
+using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
 using Microsoft.Extensions.DependencyInjection;
+using Moq;
+using Schemata.Abstractions.Advisors;
+using Schemata.Dispatch;
+using Schemata.Dispatch.Advisors;
 using Schemata.Entity.Repository;
+using Schemata.Entity.Repository.Advisors;
 using Schemata.Flow.Foundation;
+using Schemata.Flow.Foundation.Commands;
 using Schemata.Flow.Integration.Tests.Fixtures;
 using Schemata.Flow.Skeleton;
 using Schemata.Flow.Skeleton.Entities;
 using Schemata.Flow.Skeleton.Runtime;
+using Schemata.Resource.Skeleton.Commands;
 using Xunit;
 
 namespace Schemata.Flow.Integration.Tests;
@@ -235,6 +243,130 @@ public class SignalBroadcastShould : IAsyncLifetime
         Assert.Equal(processes.Select(process => process.CanonicalName).Order(StringComparer.Ordinal),
                      results.Select(result => result.ProcessCanonicalName));
         Assert.All(results, result => Assert.Equal(SignalDeliveryStatus.Delivered, result.Status));
+    }
+
+    [Fact]
+    public async Task Broadcast_Captures_Context_Once_And_Delivers_In_Restored_Scopes_Without_Public_Dispatch() {
+        var outbound = new Mock<IRequestDispatcher>(MockBehavior.Strict);
+        var captures = 0;
+        var restores = 0;
+        var readScopes = new ConcurrentBag<(IServiceProvider Provider, string? Marker)>();
+        var deliveryScopes = new ConcurrentBag<(IServiceProvider Provider, string? Marker, string Process)>();
+        var readAdvisor = new Mock<IRepositoryBuildQueryAdvisor<SchemataProcessToken>>();
+        readAdvisor.SetupGet(a => a.Order).Returns(0);
+        readAdvisor.Setup(a => a.AdviseAsync(
+                       It.IsAny<AdviceContext>(), It.IsAny<QueryContainer<SchemataProcessToken>>(), It.IsAny<CancellationToken>()))
+                   .Callback((AdviceContext ctx, QueryContainer<SchemataProcessToken> _, CancellationToken _) => {
+                       var marker = ctx.ServiceProvider.GetRequiredService<ScopedMarker>().Value;
+                       if (marker is not null) {
+                           readScopes.Add((ctx.ServiceProvider, marker));
+                       }
+                   })
+                   .ReturnsAsync(AdviseResult.Continue);
+
+        var deliveryAdvisor = new Mock<IRequestPipelineAdvisor<ResourceMethodRequest<SchemataProcess, DeliverSignalRequest, SignalDeliveryResult>, SignalDeliveryResult>>();
+        deliveryAdvisor.SetupGet(a => a.Order).Returns(0);
+        deliveryAdvisor.Setup(a => a.AdviseAsync(
+                           It.IsAny<AdviceContext>(),
+                           It.IsAny<ResourceMethodRequest<SchemataProcess, DeliverSignalRequest, SignalDeliveryResult>>(),
+                           It.IsAny<RequestHandlerContinuation<SignalDeliveryResult>>(),
+                           It.IsAny<CancellationToken>()))
+                       .Returns((AdviceContext ctx,
+                                 ResourceMethodRequest<SchemataProcess, DeliverSignalRequest, SignalDeliveryResult> req,
+                                 RequestHandlerContinuation<SignalDeliveryResult> next,
+                                 CancellationToken ct) => {
+                           deliveryScopes.Add((ctx.ServiceProvider, ctx.ServiceProvider.GetRequiredService<ScopedMarker>().Value, req.Request.ProcessCanonicalName));
+                           return next(ct);
+                       });
+
+        var isolated = new EfCoreFlowFixture {
+            ConfigureServices = services => {
+                services.AddScoped<ScopedMarker>();
+                services.AddSingleton<IMessageContextPropagator>(new MarkerPropagator(
+                    () => Interlocked.Increment(ref captures),
+                    () => Interlocked.Increment(ref restores)));
+                services.AddSingleton(readAdvisor.Object);
+                services.AddSingleton(deliveryAdvisor.Object);
+                services.AddSingleton(outbound.Object);
+            },
+        };
+        await isolated.InitializeAsync();
+        try {
+            isolated.CatchKinds.Add(FlowCatchKind.Signal);
+            var definition = $"{nameof(SignalBroadcastProcess)}-{Guid.NewGuid():n}";
+            using (var scope = isolated.CreateScope()) {
+                var registry = scope.ServiceProvider.GetRequiredService<IProcessRegistry>();
+                await registry.RegisterAsync(new() {
+                    Name = definition,
+                    Engine = FlowConstants.Engines.Bpmn,
+                    DefinitionType = typeof(SignalBroadcastProcess),
+                });
+            }
+
+            var started = new List<SchemataProcess>();
+            for (var i = 0; i < 2; i++) {
+                using var scope = isolated.CreateScope();
+                var executor = scope.ServiceProvider.GetRequiredService<IRequestExecutor>();
+                var process = await executor.StartAsync<ResourceMethodRequest<SchemataProcess, StartProcessRequest, SchemataProcess>, SchemataProcess>(
+                    new(FlowOperations.Start, null, new(definition, null, null, null, null, null), null),
+                    scope.ServiceProvider, CancellationToken.None);
+                started.Add(process);
+            }
+
+            IReadOnlyList<SignalDeliveryResult> results;
+            IServiceProvider initiatingProvider;
+            using (var scope = isolated.CreateScope()) {
+                initiatingProvider = scope.ServiceProvider;
+                scope.ServiceProvider.GetRequiredService<ScopedMarker>().Value = "broadcast-tenant";
+                var executor = scope.ServiceProvider.GetRequiredService<IRequestExecutor>();
+                results = await executor.StartAsync<ThrowSignalRequest, IReadOnlyList<SignalDeliveryResult>>(
+                    new(SignalName, null, null, null), scope.ServiceProvider, CancellationToken.None);
+            }
+
+            Assert.Equal(2, results.Count);
+            Assert.All(results, result => Assert.Equal(SignalDeliveryStatus.Delivered, result.Status));
+            Assert.Equal(1, captures);
+            Assert.Equal(3, restores);
+            Assert.NotEmpty(readScopes);
+            Assert.All(readScopes, entry => {
+                Assert.Equal("broadcast-tenant", entry.Marker);
+                Assert.NotSame(initiatingProvider, entry.Provider);
+            });
+            Assert.Equal(2, deliveryScopes.Count);
+            Assert.All(deliveryScopes, entry => {
+                Assert.Equal("broadcast-tenant", entry.Marker);
+                Assert.NotSame(initiatingProvider, entry.Provider);
+            });
+            Assert.Equal(2, deliveryScopes.Select(entry => entry.Provider).Distinct(ReferenceEqualityComparer.Instance).Count());
+            outbound.VerifyNoOtherCalls();
+        } finally {
+            await isolated.DisposeAsync();
+        }
+    }
+
+    private sealed class ScopedMarker
+    {
+        public string? Value { get; set; }
+    }
+
+    private sealed class MarkerPropagator(Action onCapture, Action onRestore) : IMessageContextPropagator
+    {
+        private const string Key = "test.signal.marker";
+
+        public void Capture(IDictionary<string, string?> items, IServiceProvider source) {
+            onCapture();
+            if (source.GetService<ScopedMarker>()?.Value is { } value) {
+                items[Key] = value;
+            }
+        }
+
+        public ValueTask RestoreAsync(IReadOnlyDictionary<string, string?> items, IServiceProvider target, CancellationToken ct) {
+            onRestore();
+            if (items.TryGetValue(Key, out var value) && target.GetService<ScopedMarker>() is { } marker) {
+                marker.Value = value;
+            }
+            return ValueTask.CompletedTask;
+        }
     }
 
     private async Task<IReadOnlyList<SignalDeliveryResult>> BroadcastAsync() {

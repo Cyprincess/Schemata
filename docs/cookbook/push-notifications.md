@@ -18,7 +18,7 @@ using System.Collections.Immutable;
 using System.Threading;
 using System.Threading.Tasks;
 using Schemata.Abstractions.Advisors;
-using Schemata.Messaging.Skeleton.Advisors;
+using Schemata.Dispatch.Advisors;
 using Schemata.Push.Foundation.Commands;
 using Schemata.Push.Skeleton;
 
@@ -40,7 +40,7 @@ public sealed class QuietHoursPushAdvisor(TimeProvider time)
 }
 ```
 
-Inside the existing `schema.ConfigureServices` callback, register the closed advisor. In `Program.cs`, import `System.Collections.Immutable`, `Microsoft.Extensions.DependencyInjection`, `Microsoft.Extensions.DependencyInjection.Extensions`, `Schemata.Messaging.Skeleton.Advisors`, `Schemata.Push.Foundation.Commands`, and `Schemata.Push.Skeleton`.
+Inside the existing `schema.ConfigureServices` callback, register the closed advisor. In `Program.cs`, import `System.Collections.Immutable`, `Microsoft.Extensions.DependencyInjection`, `Microsoft.Extensions.DependencyInjection.Extensions`, `Schemata.Dispatch.Advisors`, `Schemata.Push.Foundation.Commands`, and `Schemata.Push.Skeleton`.
 
 ```csharp
 services.TryAddEnumerable(ServiceDescriptor.Scoped<

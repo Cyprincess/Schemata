@@ -4,7 +4,7 @@ using Microsoft.AspNetCore.Routing;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
-using Schemata.Messaging.Skeleton;
+using Schemata.Dispatch;
 using Schemata.Transport.Grpc;
 
 namespace Microsoft.Extensions.DependencyInjection;

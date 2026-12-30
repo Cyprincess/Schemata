@@ -4,6 +4,7 @@ using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
 using LinqToDB;
+using Microsoft.AspNetCore.Builder;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Infrastructure;
 using Microsoft.Extensions.DependencyInjection;
@@ -128,7 +129,8 @@ internal static class FlowFixtureServices
             .Returns((Guid identifier, CancellationToken _) => new ValueTask<SchemataTenant?>(
                 tenants.GetOrAdd(identifier, static value => new SchemataTenant { Uid = value, Timestamp = Guid.NewGuid(), Name = value.ToString() })));
         services.AddSingleton<ITenantManager<SchemataTenant>>(manager.Object);
-        var tenancy = new SchemataTenancyBuilder<SchemataTenant>(services);
+        services.AddDispatch();
+        var tenancy = new SchemataTenancyBuilder<SchemataTenant>(services).UseDispatch();
         tenancy.UseRepositories(configure);
         tenancy.UseRepositories(tenant => {
             tenant.Services.AddFlowExecution<TProcess, TToken, TTransition, TCompensation, TParticipant, TSource>();

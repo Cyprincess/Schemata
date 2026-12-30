@@ -10,8 +10,8 @@ using Schemata.Actor.Foundation.Tests.Fixtures;
 using Schemata.Actor.Foundation.Runtime;
 using Schemata.Actor.Skeleton;
 using Schemata.Actor.Skeleton.Entities;
-using Schemata.Messaging.Skeleton;
-using Schemata.Messaging.Skeleton.Runtime;
+using Schemata.Dispatch;
+using Schemata.Dispatch.Runtime;
 using Xunit;
 
 namespace Schemata.Actor.Foundation.Tests;

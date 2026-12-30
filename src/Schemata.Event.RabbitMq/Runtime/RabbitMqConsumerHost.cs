@@ -1,4 +1,4 @@
-using Schemata.Messaging.Skeleton;
+using Schemata.Dispatch;
 using System;
 using System.Collections.Generic;
 using System.Linq;

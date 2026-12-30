@@ -14,14 +14,14 @@ using Schemata.Flow.Grpc.Services;
 using Schemata.Flow.Http.Controllers;
 using Schemata.Flow.Skeleton.Models;
 using Schemata.Flow.Skeleton.Runtime;
-using Schemata.Messaging.Skeleton;
-using Schemata.Messaging.Skeleton.Advisors;
+using Schemata.Dispatch;
+using Schemata.Dispatch.Advisors;
 using Xunit;
 
 namespace Schemata.Flow.Tests;
 
 /// <summary>
-///     Proves the raw <see cref="IQueryDispatcher" /> entry, the HTTP
+///     Proves the raw <see cref="IRequestDispatcher" /> entry, the HTTP
 ///     <see cref="ProcessDefinitionsController" />, and the gRPC <see cref="ProcessDefinitionService" />
 ///     run the exact same <see cref="ListProcessDefinitionsQuery" /> pipeline: equivalent
 ///     <see cref="ProcessDefinitionInfo" /> projections and the registered
@@ -45,7 +45,7 @@ public sealed class ProcessDefinitionQueryEntryEquivalenceShould
                                   .BuildServiceProvider();
 
         await using var scope = services.CreateAsyncScope();
-        var dispatcher = scope.ServiceProvider.GetRequiredService<IQueryDispatcher>();
+        var dispatcher = scope.ServiceProvider.GetRequiredService<IRequestDispatcher>();
 
         var direct = await dispatcher.SendAsync<ListProcessDefinitionsQuery, IReadOnlyList<ProcessDefinitionInfo>>(
             new(), CancellationToken.None);

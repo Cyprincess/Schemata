@@ -1,5 +1,7 @@
+using System;
 using System.Text.Json;
 using System.Text.Json.Serialization;
+using System.Text.Json.Serialization.Metadata;
 using Schemata.Common.Json;
 
 namespace Schemata.Common;
@@ -42,6 +44,28 @@ public static class SchemataJson
             PropertyNameCaseInsensitive = true,
         };
         ConfigureDefaults(options);
+        return options;
+    }
+
+    /// <summary>
+    ///     Creates read-only internal options preserving case-insensitive properties, exact dictionary keys,
+    ///     explicit nulls, and the specified <see cref="PolymorphicTypeResolver" /> modifiers.
+    /// </summary>
+    public static JsonSerializerOptions CreateWireOptions(params Action<JsonTypeInfo>[] modifiers) {
+        var options = new JsonSerializerOptions {
+            PropertyNameCaseInsensitive = true,
+            DictionaryKeyPolicy         = null,
+        };
+        ConfigureDefaults(options);
+        options.DefaultIgnoreCondition = JsonIgnoreCondition.Never;
+
+        IJsonTypeInfoResolver resolver = PolymorphicTypeResolver.Instance;
+        foreach (var modifier in modifiers) {
+            resolver = resolver.WithAddedModifier(modifier);
+        }
+
+        options.TypeInfoResolver = resolver;
+        options.MakeReadOnly(populateMissingResolver: true);
         return options;
     }
 }

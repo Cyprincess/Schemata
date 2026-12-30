@@ -10,7 +10,7 @@ using Schemata.Flow.Skeleton;
 using Schemata.Flow.Skeleton.Entities;
 using Schemata.Flow.Skeleton.Observers;
 using Schemata.Flow.Skeleton.Runtime;
-using Schemata.Messaging.Skeleton;
+using Schemata.Dispatch;
 using Schemata.Resource.Skeleton.Commands;
 using ProcessDefinitionInfo = Schemata.Flow.Skeleton.Models.ProcessDefinitionInfo;
 using ProcessSnapshot = Schemata.Flow.Skeleton.Models.ProcessSnapshot;
@@ -58,7 +58,7 @@ public static class ServiceCollectionExtensions
         where TParticipant : SchemataProcessParticipant, new()
         where TSource : SchemataProcessSource, new() {
         FlowLocalization.EnsureRegistered();
-        services.AddInProcessRequestDispatcher();
+        services.AddDispatch();
         services.AddSchemataLinkContributor<FlowLinkContributor<TProcess, TToken, TTransition>>();
 
         services.TryAddSingleton<IProcessRegistry>(sp => {
@@ -108,7 +108,7 @@ public static class ServiceCollectionExtensions
     }
 
     /// <summary>
-    ///     Registers the closed Flow execution graph for the default entity types.
+    ///     Registers Flow handlers for the default entity types, using the host's dispatch configuration.
     /// </summary>
     /// <param name="services">The service collection.</param>
     /// <returns>The service collection for chaining.</returns>
@@ -119,10 +119,8 @@ public static class ServiceCollectionExtensions
     }
 
     /// <summary>
-    ///     Registers the closed Flow execution graph — runner, persistence, handlers, and the
-    ///     resource-method forwarders — without the host-owned process registry or the open-generic
-    ///     source advisor. A tenant execution configure calls this entry so tenant requests resolve
-    ///     the runner and handlers with their tenant-bound repositories.
+    ///     Registers the runner, persistence, handlers and resource-method forwarders for the selected
+    ///     entities. The host owns the dispatcher, process registry and open-generic source advisor.
     /// </summary>
     /// <typeparam name="TProcess">The persisted process entity type registered by the host.</typeparam>
     /// <typeparam name="TToken">The persisted token entity type registered by the host.</typeparam>
@@ -142,7 +140,6 @@ public static class ServiceCollectionExtensions
         where TParticipant : SchemataProcessParticipant, new()
         where TSource : SchemataProcessSource, new() {
         FlowLocalization.EnsureRegistered();
-        services.AddInProcessRequestDispatcher();
 
         services.TryAddSingleton<ProcessPersistence<TProcess, TToken, TTransition, TCompensation, TSource>>();
         services.TryAddScoped<ProcessLifecycleNotifier>();

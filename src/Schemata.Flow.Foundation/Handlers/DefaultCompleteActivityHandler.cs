@@ -5,7 +5,7 @@ using System.Linq;
 using Schemata.Flow.Skeleton.Entities;
 using Schemata.Flow.Skeleton.Runtime;
 using Schemata.Flow.Skeleton.Models;
-using Schemata.Messaging.Skeleton;
+using Schemata.Dispatch;
 using CompleteProcessRequest = Schemata.Flow.Foundation.Commands.CompleteActivityRequest;
 using Schemata.Abstractions.Advisors;
 

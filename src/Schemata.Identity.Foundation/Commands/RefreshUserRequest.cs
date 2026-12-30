@@ -3,7 +3,7 @@ using System.Text.Json.Serialization;
 using Microsoft.AspNetCore.Authentication;
 using Schemata.Identity.Skeleton;
 using Schemata.Identity.Skeleton.Entities;
-using Schemata.Messaging.Skeleton;
+using Schemata.Dispatch;
 
 namespace Schemata.Identity.Foundation.Commands;
 

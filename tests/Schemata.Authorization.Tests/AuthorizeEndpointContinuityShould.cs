@@ -17,19 +17,16 @@ using Schemata.Authorization.Skeleton.Contexts;
 using Schemata.Authorization.Skeleton.Entities;
 using Schemata.Security.Skeleton.Entities;
 using Schemata.Security.Skeleton.Services;
-using Schemata.Messaging.Skeleton;
-using Schemata.Messaging.Skeleton.Advisors;
-using Schemata.Messaging.Skeleton.Runtime;
+using Schemata.Dispatch;
+using Schemata.Dispatch.Advisors;
 using Xunit;
 using static Schemata.Abstractions.SchemataConstants;
 
 namespace Schemata.Authorization.Tests;
 
 /// <summary>
-///     Proves an <see cref="AuthorizeEndpointRequest" /> dispatched through the real
-///     <see cref="InProcessRequestDispatcher" /> runs the endpoint handler on the dispatch's ambient
-///     <see cref="AdviceContext" />: a marker stamped by a pipeline advisor around the dispatch must be
-///     visible to the <see cref="IAuthorizeAdvisor{TApp}" /> pipeline inside the handler.
+///     An authorize endpoint dispatch shares its explicit <see cref="AdviceContext" /> with the
+///     <see cref="IAuthorizeAdvisor{TApp}" /> pipeline inside the handler.
 /// </summary>
 public sealed class AuthorizeEndpointContinuityShould
 {
@@ -45,6 +42,7 @@ public sealed class AuthorizeEndpointContinuityShould
         var options = new SchemataAuthorizationOptions { Issuer = "https://localhost", InteractionUri = "https://localhost/consent" };
 
         var services = new ServiceCollection();
+        services.AddDispatch();
         services.AddSingleton<IRequestPipelineAdvisor<AuthorizeEndpointRequest, AuthorizationResult>>(marker);
         services.AddSingleton<IAuthorizeAdvisor<SchemataApplication>>(observer);
         services.AddSingleton<IRequestHandler<AuthorizeEndpointRequest, AuthorizationResult>>(
@@ -53,8 +51,9 @@ public sealed class AuthorizeEndpointContinuityShould
                 TestSecurityKeys.CreateTokenService(options),
                 Options.Create(options),
                 Options.Create(new JsonSerializerOptions())));
-        using var provider   = services.BuildServiceProvider();
-        var       dispatcher = new InProcessRequestDispatcher(provider);
+        using var provider = services.BuildServiceProvider();
+        using var scope = provider.CreateScope();
+        var dispatcher = scope.ServiceProvider.GetRequiredService<IRequestDispatcher>();
 
         var result = await dispatcher.SendAsync<AuthorizeEndpointRequest, AuthorizationResult>(
             new(new() {

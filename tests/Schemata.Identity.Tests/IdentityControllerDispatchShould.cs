@@ -18,7 +18,7 @@ using Schemata.Identity.Skeleton;
 using Schemata.Identity.Skeleton.Claims;
 using Schemata.Identity.Skeleton.Entities;
 using Schemata.Identity.Skeleton.Models;
-using Schemata.Messaging.Skeleton;
+using Schemata.Dispatch;
 using Xunit;
 
 namespace Schemata.Identity.Tests;

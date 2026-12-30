@@ -1,7 +1,7 @@
 using System;
 using System.Threading.Tasks;
 using Schemata.Actor.Skeleton;
-using Schemata.Messaging.Skeleton;
+using Schemata.Dispatch;
 
 namespace Schemata.Actor.Event.Tests.Fixtures;
 

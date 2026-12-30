@@ -1,4 +1,4 @@
-﻿using Schemata.Report.Tests.Fixtures;
+using Schemata.Report.Tests.Fixtures;
 // PipelineHandler is a pipeline seam participant exercised through ResourceMethodOperationHandler.
 using System;
 using System.Collections.Generic;
@@ -15,9 +15,9 @@ using Schemata.Abstractions.Resource;
 using Schemata.Common;
 using Schemata.Entity.Repository;
 using Schemata.Insight.Skeleton.Plan;
-using Schemata.Messaging.Skeleton;
+using Schemata.Dispatch;
 using Schemata.Resource.Skeleton.Commands;
-using Schemata.Messaging.Skeleton.Runtime;
+using Schemata.Dispatch.Runtime;
 using Schemata.Resource.Foundation.Handlers;
 using Schemata.Report.Foundation;
 using Schemata.Report.Skeleton;
@@ -233,7 +233,7 @@ public class ReportMethodHandlerShould
     public async Task Generate_With_Name_And_Query_Throws_InvalidArgument() {
         using var services = new ServiceCollection().BuildServiceProvider();
         var handler = new GenerateHandler<SchemataReport, SchemataReportSnapshot, SchemataReportSnapshotChunk>(
-            new Schemata.Messaging.Skeleton.Runtime.InProcessRequestDispatcher(services),
+            new Schemata.Dispatch.Runtime.InProcessRequestDispatcher(services),
             services);
         var request = GenerateRequest();
         request.Name = "reports/daily";
@@ -247,7 +247,7 @@ public class ReportMethodHandlerShould
     public async Task Generate_Without_Operation_Service_Throws_FailedPrecondition() {
         using var services = new ServiceCollection().BuildServiceProvider();
         var handler = new GenerateHandler<SchemataReport, SchemataReportSnapshot, SchemataReportSnapshotChunk>(
-            new Schemata.Messaging.Skeleton.Runtime.InProcessRequestDispatcher(services),
+            new Schemata.Dispatch.Runtime.InProcessRequestDispatcher(services),
             services);
 
         var exception = await Assert.ThrowsAsync<FailedPreconditionException>(async () => {

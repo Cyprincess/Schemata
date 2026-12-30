@@ -8,8 +8,8 @@ using Schemata.Abstractions.Entities;
 using Schemata.Abstractions.Resource;
 using Schemata.Caching.Skeleton;
 using Schemata.Common.Errors;
-using Schemata.Messaging.Skeleton;
-using Schemata.Messaging.Skeleton.Advisors;
+using Schemata.Dispatch;
+using Schemata.Dispatch.Advisors;
 using Schemata.Resource.Skeleton.Advisors;
 using Schemata.Security.Skeleton;
 

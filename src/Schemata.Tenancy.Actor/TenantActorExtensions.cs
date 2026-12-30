@@ -35,7 +35,7 @@ public static class TenantActorExtensions
     public static SchemataTenancyBuilder<TTenant> UseActor<TTenant, TActor>(this SchemataTenancyBuilder<TTenant> builder)
         where TTenant : SchemataTenant
         where TActor : SchemataActor, new() {
-        builder.UseMessaging();
+        builder.UseDispatch();
         builder.Services.TryAddSingleton<TenantActorSystem<TActor>>();
         builder.Services.AddSingleton<IActorSystemLifetime>(static provider => provider.GetRequiredService<TenantActorSystem<TActor>>());
         builder.Services.AddScoped<IActorSystem, ScopedTenantActorSystem<TActor>>();

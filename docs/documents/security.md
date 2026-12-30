@@ -177,5 +177,5 @@ The contracts and indexes are in `src/Schemata.Security.Skeleton/Entities/Schema
 ## See also
 
 - [Resource overview](resource/overview.md)
-- [Messaging](messaging/overview.md)
+- [Dispatch](dispatch/overview.md)
 - [Access Control](../guides/access-control.md)

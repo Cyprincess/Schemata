@@ -3,7 +3,7 @@ using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Options;
 using Schemata.Actor.Foundation.Runtime;
 using Schemata.Actor.Skeleton.Entities;
-using Schemata.Messaging.Skeleton.Runtime;
+using Schemata.Dispatch.Runtime;
 
 namespace Schemata.Actor.Foundation.Tests.Fixtures;
 
@@ -13,8 +13,8 @@ public static class ActorSystemFactory
     public static (InProcessActorSystem<SchemataActor> System, ActorRegistry Registry, IServiceProvider Root) Create(Action<IServiceCollection>? configureServices = null) {
         var services = new ServiceCollection();
         configureServices?.Invoke(services);
-        services.AddSingleton<Schemata.Messaging.Skeleton.IMessageExecutionScopeFactory, MessageExecutionScopeFactory>();
-        services.AddSingleton<Schemata.Messaging.Skeleton.IMessageExecutionScopeRunner, MessageExecutionScopeRunner>();
+        services.AddSingleton<Schemata.Dispatch.IMessageExecutionScopeFactory, MessageExecutionScopeFactory>();
+        services.AddSingleton<Schemata.Dispatch.IMessageExecutionScopeRunner, MessageExecutionScopeRunner>();
         services.AddScoped<ActorTurnIdentity>();
         var root = services.BuildServiceProvider();
 

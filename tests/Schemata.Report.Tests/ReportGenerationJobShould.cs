@@ -1,4 +1,4 @@
-﻿using Schemata.Report.Tests.Fixtures;
+using Schemata.Report.Tests.Fixtures;
 using System;
 using System.Collections.Generic;
 using System.Linq;
@@ -12,7 +12,7 @@ using Microsoft.Extensions.Options;
 using Moq;
 using Schemata.Common;
 using Schemata.Entity.Repository;
-using Schemata.Messaging.Skeleton;
+using Schemata.Dispatch;
 using Schemata.Report.Foundation;
 using Schemata.Report.Foundation.Commands;
 using Schemata.Report.Skeleton;

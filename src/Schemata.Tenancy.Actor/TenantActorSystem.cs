@@ -10,8 +10,8 @@ using Schemata.Actor.Foundation;
 using Schemata.Actor.Foundation.Runtime;
 using Schemata.Actor.Skeleton;
 using Schemata.Actor.Skeleton.Entities;
-using Schemata.Messaging.Skeleton;
-using Schemata.Messaging.Skeleton.Runtime;
+using Schemata.Dispatch;
+using Schemata.Dispatch.Runtime;
 using Schemata.Tenancy.Foundation;
 using Schemata.Tenancy.Skeleton.Tenancy;
 
@@ -71,6 +71,14 @@ public sealed class TenantActorSystem<TActor>(
     public Task<IActorRef> GetAsync(TenantIdentity identity, IServiceProvider invocation, ActorId id) {
         Validate(identity, invocation);
         return WithRuntimeAsync(identity, runtime => runtime.GetAsync(id));
+    }
+
+    internal bool IsCurrent(TenantIdentity identity, IServiceProvider invocation, ActorId id) {
+        Validate(identity, invocation);
+        RuntimeOwner? owner;
+        lock (_gate) _owners.TryGetValue(identity, out owner);
+        // A matching turn keeps its runtime alive through its own completion.
+        return owner is not null && owner.Runtime.IsCurrentTurn(id, invocation);
     }
 
     private static void Validate(TenantIdentity identity, IServiceProvider invocation) {
@@ -152,9 +160,15 @@ public sealed class TenantActorSystem<TActor>(
     }
 
     private sealed class Reference(TenantActorSystem<TActor> system, TenantIdentity identity, ActorId id, Props props,
-        MessageContext captured, IMessageExecutionScopeRunner runner) : IActorRef
+        MessageContext captured, IMessageExecutionScopeRunner runner) : IActorRef, IActorTurnTarget
     {
         public ActorId Id => id;
+
+        public ValueTask<bool> IsCurrentAsync(IServiceProvider invocation) {
+            TenantActorSystem<TActor>.Validate(identity, invocation);
+            return new(system.WithRuntimeAsync(identity, async runtime =>
+                runtime.CreateReference(id, props, captured) is IActorTurnTarget target && await target.IsCurrentAsync(invocation)));
+        }
 
         private void Validate(MessageContext? context) {
             if (context is null || !context.Items.TryGetValue(TenancyConstants.Messaging.TenantIdKey, out var value)

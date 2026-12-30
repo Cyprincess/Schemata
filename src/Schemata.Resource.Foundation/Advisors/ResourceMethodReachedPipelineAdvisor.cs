@@ -5,8 +5,8 @@ using System.Threading.Tasks;
 using Microsoft.Extensions.DependencyInjection;
 using Schemata.Abstractions.Advisors;
 using Schemata.Abstractions.Resource;
-using Schemata.Messaging.Skeleton;
-using Schemata.Messaging.Skeleton.Advisors;
+using Schemata.Dispatch;
+using Schemata.Dispatch.Advisors;
 
 namespace Schemata.Resource.Foundation.Advisors;
 

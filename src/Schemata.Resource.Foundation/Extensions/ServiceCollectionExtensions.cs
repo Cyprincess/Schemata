@@ -10,8 +10,8 @@ using Schemata.Resource.Foundation.Linking;
 using Schemata.Abstractions.Entities;
 using Schemata.Abstractions.Resource;
 using Schemata.Common;
-using Schemata.Messaging.Skeleton;
-using Schemata.Messaging.Skeleton.Advisors;
+using Schemata.Dispatch;
+using Schemata.Dispatch.Advisors;
 using Schemata.Resource.Skeleton;
 using Schemata.Resource.Skeleton.Advisors;
 using Schemata.Resource.Skeleton.Commands;
@@ -41,7 +41,7 @@ public static class ServiceCollectionExtensions
 
     private static IServiceCollection AddSchemataResources(this IServiceCollection services, bool includeFreshness) {
         ResourceLocalization.EnsureRegistered();
-        services.AddInProcessRequestDispatcher();
+        services.AddDispatch();
 
         services.TryAddScoped(typeof(ResourceOperationHandler<,,,>));
         services.TryAddScoped(typeof(ResourceMethodOperationHandler<,,>));
@@ -186,7 +186,7 @@ public static class ServiceCollectionExtensions
         var detail  = resource.Detail;
         var summary = resource.Summary;
 
-        services.AddInProcessRequestDispatcher();
+        services.AddDispatch();
         services.TryAddScoped<ResourceDispatchExecutionAccessor>();
         services.TryAddScoped<IResourceLinkPolicy, ResourceLinkPolicy>();
         services.TryAddScoped<ResourceLinkSemantics>();

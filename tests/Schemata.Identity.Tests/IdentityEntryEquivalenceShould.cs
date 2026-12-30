@@ -19,8 +19,8 @@ using Schemata.Identity.Skeleton.Claims;
 using Schemata.Identity.Skeleton.Entities;
 using Schemata.Identity.Skeleton.Models;
 using Schemata.Identity.Skeleton.Stores;
-using Schemata.Messaging.Skeleton;
-using Schemata.Messaging.Skeleton.Advisors;
+using Schemata.Dispatch;
+using Schemata.Dispatch.Advisors;
 using Xunit;
 using AspNetIdentityResult = Microsoft.AspNetCore.Identity.IdentityResult;
 

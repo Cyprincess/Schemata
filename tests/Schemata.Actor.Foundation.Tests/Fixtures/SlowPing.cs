@@ -1,6 +1,6 @@
 using System;
 using System.Threading.Tasks;
-using Schemata.Messaging.Skeleton;
+using Schemata.Dispatch;
 
 namespace Schemata.Actor.Foundation.Tests.Fixtures;
 

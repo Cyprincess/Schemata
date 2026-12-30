@@ -1,6 +1,6 @@
 # Push dispatch
 
-Immediate sends run through the messaging dispatcher and await delivery attempts. The optional Scheduling bridge persists a send for a later attempt.
+Immediate sends run through request dispatch and await delivery attempts. The optional Scheduling bridge persists a send for a later attempt.
 
 ## Where the code lives
 

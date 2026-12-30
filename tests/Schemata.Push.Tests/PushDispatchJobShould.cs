@@ -7,7 +7,7 @@ using System.Threading.Tasks;
 using Microsoft.Extensions.DependencyInjection;
 using Moq;
 using Schemata.Common;
-using Schemata.Messaging.Skeleton;
+using Schemata.Dispatch;
 using Schemata.Push.Foundation.Commands;
 using Schemata.Push.Scheduling.Runtime;
 using Schemata.Push.Skeleton;

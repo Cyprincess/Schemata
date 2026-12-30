@@ -12,9 +12,8 @@ using Schemata.Abstractions.Advisors;
 using Schemata.Abstractions.Entities;
 using Schemata.Abstractions.Errors;
 using Schemata.Abstractions.Exceptions;
-using Schemata.Messaging.Skeleton;
-using Schemata.Messaging.Skeleton.Advisors;
-using Schemata.Messaging.Skeleton.Runtime;
+using Schemata.Dispatch;
+using Schemata.Dispatch.Advisors;
 using Schemata.Validation.Skeleton.Advisors;
 using Schemata.Abstractions.Resource;
 using Schemata.Core;
@@ -69,7 +68,7 @@ public sealed class SelectedRequestValidationShould
               .ReturnsAsync(AdviseResult.Continue);
         services.AddSingleton(naming.Object);
         using var provider = services.BuildServiceProvider();
-        var result = await new InProcessRequestDispatcher(provider)
+        var result = await provider.GetRequiredService<IRequestDispatcher>()
             .SendAsync<CreateResourceRequest<ResourceEntity, ResourcePayload, ResourceEntity>, CreateResultBase<ResourceEntity>>(new(new() { ValidateOnly = true }, null));
         Assert.Null(result.Detail);
         Assert.Equal(1, runs);
@@ -147,7 +146,7 @@ public sealed class SelectedRequestValidationShould
         services.AddSingleton(naming.Object);
 
         using var provider = services.BuildServiceProvider();
-        var result = await new InProcessRequestDispatcher(provider)
+        var result = await provider.GetRequiredService<IRequestDispatcher>()
             .SendAsync<CreateResourceRequest<ResourceEntity, ResourcePayload, ResourceEntity>, CreateResultBase<ResourceEntity>>(
                 new(new() { ValidateOnly = true }, null));
 
@@ -158,6 +157,7 @@ public sealed class SelectedRequestValidationShould
     [Fact]
     public async Task Validate_Selected_Plain_Request_Asynchronously_Without_Constructing_Unrelated_Wraps() {
         var services = new ServiceCollection();
+        services.AddDispatch();
         services.AddValidator<Plain, PlainValidator>();
         services.AddRequestValidation<Plain, string>(Operations.Create);
         services.AddScoped<IRequestPipelineAdvisor<Plain, string>>(_ => throw new InvalidOperationException("Unselected wrap constructed"));
@@ -165,7 +165,7 @@ public sealed class SelectedRequestValidationShould
         handler.Setup(value => value.HandleAsync(It.IsAny<Plain>(),It.IsAny<AdviceContext>(),  It.IsAny<CancellationToken>())).ReturnsAsync("accepted");
         services.AddSingleton(handler.Object);
         using var provider = services.BuildServiceProvider();
-        var dispatcher = new InProcessRequestDispatcher(provider);
+        var dispatcher = provider.GetRequiredService<IRequestDispatcher>();
         var error = await Assert.ThrowsAsync<Schemata.Abstractions.Exceptions.ValidationException>(() => dispatcher.SendAsync<Plain, string>(new("")));
         Assert.Equal("name", Assert.Single(Assert.Single(error.Details!.OfType<BadRequestDetail>()).FieldViolations!).Field);
         handler.Verify(value => value.HandleAsync(It.IsAny<Plain>(),It.IsAny<AdviceContext>(),  It.IsAny<CancellationToken>()), Times.Never);
@@ -175,22 +175,25 @@ public sealed class SelectedRequestValidationShould
     [Fact]
     public async Task Leave_Unselected_Plain_Request_Unvalidated() {
         var services = new ServiceCollection();
+        services.AddDispatch();
         services.AddValidator<Plain, PlainValidator>();
         var handler = new Mock<IRequestHandler<Plain, string>>();
         handler.Setup(value => value.HandleAsync(It.IsAny<Plain>(),It.IsAny<AdviceContext>(),  It.IsAny<CancellationToken>())).ReturnsAsync("unselected");
         services.AddSingleton(handler.Object);
         using var provider = services.BuildServiceProvider();
-        Assert.Equal("unselected", await new InProcessRequestDispatcher(provider).SendAsync<Plain, string>(new("")));
+        Assert.Equal("unselected", await provider.GetRequiredService<IRequestDispatcher>().SendAsync<Plain, string>(new("")));
     }
 
     [Fact]
     public async Task Accumulate_Multiple_Collectors_Before_Final_Block_For_Selected_Command() {
         var services = new ServiceCollection();
+        services.AddDispatch();
         services.AddRequestValidation<Command, string>(Operations.Create);
         services.AddSingleton<IValidationAdvisor<Command>>(Collector("first", 1));
         services.AddSingleton<IValidationAdvisor<Command>>(Collector("second", 2));
         using var provider = services.BuildServiceProvider();
-        var error = await Assert.ThrowsAsync<Schemata.Abstractions.Exceptions.ValidationException>(() => new InProcessRequestDispatcher(provider).SendAsync<Command, string>(new()));
+        var error = await Assert.ThrowsAsync<Schemata.Abstractions.Exceptions.ValidationException>(
+            () => provider.GetRequiredService<IRequestDispatcher>().SendAsync<Command, string>(new()));
         Assert.Equal(new[] { "first", "second" }, Assert.Single(error.Details!.OfType<BadRequestDetail>()).FieldViolations!.Select(value => value.Field));
     }
 
@@ -217,6 +220,7 @@ public sealed class SelectedRequestValidationShould
     [InlineData(true)]
     public async Task Aggregate_Violations_From_Every_Cooperating_Validator_In_Registration_Order(bool emailFirst) {
         var services = new ServiceCollection();
+        services.AddDispatch();
         if (emailFirst) {
             services.AddValidator<Contact, ContactEmailValidator>();
             services.AddValidator<Contact, ContactAgeValidator>();
@@ -231,7 +235,7 @@ public sealed class SelectedRequestValidationShould
         using var provider = services.BuildServiceProvider();
 
         var error = await Assert.ThrowsAsync<Schemata.Abstractions.Exceptions.ValidationException>(
-            () => new InProcessRequestDispatcher(provider).SendAsync<Contact, string>(new("", 500)));
+            () => provider.GetRequiredService<IRequestDispatcher>().SendAsync<Contact, string>(new("", 500)));
 
         var violations = Assert.Single(error.Details!.OfType<BadRequestDetail>()).FieldViolations!;
         Assert.Equal(emailFirst ? new[] { "email", "age" } : new[] { "age", "email" },
@@ -243,6 +247,7 @@ public sealed class SelectedRequestValidationShould
     [Fact]
     public async Task Run_A_Repeatedly_Installed_Validator_Only_Once() {
         var services = new ServiceCollection();
+        services.AddDispatch();
         services.AddValidator<Plain, PlainValidator>();
         services.AddValidator<Plain, PlainValidator>();
         services.AddRequestValidation<Plain, string>(Operations.Create);
@@ -251,7 +256,7 @@ public sealed class SelectedRequestValidationShould
         using var provider = services.BuildServiceProvider();
 
         var error = await Assert.ThrowsAsync<Schemata.Abstractions.Exceptions.ValidationException>(
-            () => new InProcessRequestDispatcher(provider).SendAsync<Plain, string>(new("")));
+            () => provider.GetRequiredService<IRequestDispatcher>().SendAsync<Plain, string>(new("")));
 
         Assert.Single(Assert.Single(error.Details!.OfType<BadRequestDetail>()).FieldViolations!);
     }
@@ -260,6 +265,7 @@ public sealed class SelectedRequestValidationShould
     [Fact]
     public async Task Register_Every_Closed_Interface_Of_A_Multi_Validator_Implementation() {
         var services = new ServiceCollection();
+        services.AddDispatch();
         services.AddValidator<MultiValidator>();
         services.AddRequestValidation<MultiName, string>(Operations.Create);
         services.AddRequestValidation<MultiCode, string>(Operations.Create);
@@ -270,7 +276,7 @@ public sealed class SelectedRequestValidationShould
         codeHandler.Setup(value => value.HandleAsync(It.IsAny<MultiCode>(),It.IsAny<AdviceContext>(),  It.IsAny<CancellationToken>())).ReturnsAsync("code-accepted");
         services.AddSingleton(codeHandler.Object);
         using var provider = services.BuildServiceProvider();
-        var dispatcher = new InProcessRequestDispatcher(provider);
+        var dispatcher = provider.GetRequiredService<IRequestDispatcher>();
 
         var nameError = await Assert.ThrowsAsync<Schemata.Abstractions.Exceptions.ValidationException>(
             () => dispatcher.SendAsync<MultiName, string>(new("")));

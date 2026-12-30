@@ -1,6 +1,6 @@
 using System.Collections.Generic;
 using Microsoft.Extensions.DependencyInjection.Extensions;
-using Schemata.Messaging.Skeleton;
+using Schemata.Dispatch;
 using Schemata.Quota.Foundation.Algorithms;
 using Schemata.Quota.Foundation.Handlers;
 using Schemata.Quota.Foundation.Jobs;
@@ -14,7 +14,7 @@ namespace Microsoft.Extensions.DependencyInjection;
 public static class ServiceCollectionExtensions
 {
     public static IServiceCollection AddSchemataQuotaAccounting(this IServiceCollection services) {
-        services.AddInProcessRequestDispatcher();
+        services.AddDispatch();
         services.TryAddScoped<IQuotaStore, RepositoryQuotaStore>();
 
         services.TryAddScoped<QuotaReservationSettlement>();

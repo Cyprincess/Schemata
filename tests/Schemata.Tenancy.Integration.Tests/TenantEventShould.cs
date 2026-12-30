@@ -9,7 +9,7 @@ using Schemata.Event.RabbitMq;
 using Schemata.Event.RabbitMq.Runtime;
 using Schemata.Tenancy.Skeleton.Tenancy;
 using Schemata.Transport.RabbitMq;
-using Schemata.Tenancy.Messaging;
+using Schemata.Tenancy.Dispatch;
 using System;
 using System.Collections.Generic;
 using System.Threading;
@@ -27,7 +27,7 @@ using Schemata.Entity.Repository;
 using Schemata.Event.Foundation.Runtime;
 using Schemata.Event.Skeleton;
 using Schemata.Event.Skeleton.Entities;
-using Schemata.Messaging.Skeleton;
+using Schemata.Dispatch;
 using Schemata.Tenancy.Foundation;
 using Schemata.Tenancy.Foundation.Features;
 using Schemata.Tenancy.Foundation.Services;
@@ -66,7 +66,7 @@ public class TenantEventShould
             tenant.AddScoped<IEventBus, InProcessEventBus>();
             tenant.AddScoped<IEventHandler<Notice>, Subscriber>();
         }));
-        new SchemataTenancyBuilder<SchemataTenant>(services).UseMessaging();
+        new SchemataTenancyBuilder<SchemataTenant>(services).UseDispatch();
         await using var root = services.BuildServiceProvider();
         var tenant = new SchemataTenant { Name = "event" };
         await using (var setup = root.CreateAsyncScope()) {

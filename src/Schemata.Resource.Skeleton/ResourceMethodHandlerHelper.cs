@@ -1,6 +1,6 @@
 using System;
 using Schemata.Abstractions.Entities;
-using Schemata.Messaging.Skeleton;
+using Schemata.Dispatch;
 
 namespace Schemata.Resource.Skeleton;
 

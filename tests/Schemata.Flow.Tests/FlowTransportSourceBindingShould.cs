@@ -21,8 +21,8 @@ using Schemata.Flow.Skeleton.Entities;
 using Schemata.Flow.Skeleton.Models;
 using Schemata.Flow.Skeleton.Observers;
 using Schemata.Flow.Skeleton.Runtime;
-using Schemata.Messaging.Skeleton;
-using Schemata.Messaging.Skeleton.Advisors;
+using Schemata.Dispatch;
+using Schemata.Dispatch.Advisors;
 using Xunit;
 
 namespace Schemata.Flow.Tests;
@@ -190,7 +190,7 @@ public class FlowTransportSourceBindingShould
             Services = services.BuildServiceProvider();
             Runner = Services.GetRequiredService<FlowRunner>();
             StartHandler = new(
-                Services.GetRequiredService<IRequestDispatcher>(),
+                Services.GetRequiredService<IRequestExecutor>(),
                 new(Resolver.Object, Registry.Object, Services));
         }
 

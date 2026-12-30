@@ -1,6 +1,6 @@
 # Transport surfaces
 
-This inventory identifies the framework's remote entry points and their in-process owners. A shared handler does not imply identical wire messages or policies. Install the transport package and activate its mapping for each remote surface you need.
+This inventory identifies the framework's remote entry points and their in-process owners. HTTP and gRPC can share a handler while enforcing distinct wire messages and policies. Install the transport package and activate its mapping for each remote surface you need.
 
 ## Where the code lives
 
@@ -46,7 +46,7 @@ account, OAuth, or provisioning protocols.
 
 These protocol-specific HTTP contracts do not imply gRPC counterparts.
 
-## Domain and messaging surfaces
+## Domain and dispatch surfaces
 
 | Domain and mapped operations | HTTP activation | gRPC activation | Detailed boundary and selected source evidence |
 | --- | --- | --- | --- |
@@ -56,12 +56,16 @@ These protocol-specific HTTP contracts do not imply gRPC counterparts.
 | Report definition and snapshot operations, Generate and row Read | `UseReport().MapHttp()` | `UseReport().MapGrpc()` | [Report transports](report/transports.md) list methods. `ReportGrpcCustomMethodShould` compares inline operation output and snapshot rows with direct Insight, including empty results. Scheduling separately maps polling. |
 | Push subscription management and Send | `UsePush().MapHttp()` | `UsePush().UseGrpc()` | [Push control plane](push/control-plane.md) owns the method, policy and delivery-result comparison. |
 | Quota Reserve, Commit, Release, ListLedger | `UseQuotaAccounting().MapHttp()` | `UseQuotaAccounting().MapGrpc()` | [Quota transports](quota/transports.md) define authorization, subject and policy admission. `QuotaControlGrpcShould` checks mixed-transport state, denied changes and capacity errors using in-repo hosts. |
-| Messaging requests and streams | Host-mapped stream adapters | Host-mapped stream adapters | Dispatch is in process; RabbitMQ is a separate broker transport. See [Streams](messaging/streams.md) for the supported adapter boundaries. |
+| Dispatch requests and streams | Host-mapped stream adapters | Host-mapped stream adapters | Unary requests use the host's [dispatch configuration](dispatch/overview.md) (in-process by default, or RabbitMQ for closed registered contracts); [scoped streams](dispatch/streams.md) use a separate in-process dispatcher. |
 
 For changes to a dual-transport native operation, compare binding and policy before dispatch,
 allowed and denied outcomes, persisted state or absence of a write, and the projected response
 or error on both surfaces. Use the existing domain scenarios. Source fixtures are not external
 certification, and operations without a listed scenario are not asserted to have paired coverage.
+
+## Endpoint rate-limit rejections
+
+For endpoints using Schemata rate limiting, HTTP projects the [shared rejection](core/error-model.md#http-transport) as 429. The gRPC transport projects it as `RESOURCE_EXHAUSTED` (8), even when rejection happens before the RPC executes. Both use the same resolved subject and endpoint policy, and project valid retry guidance. A rejection callback that has already started the response keeps control of that response.
 
 ## See also
 

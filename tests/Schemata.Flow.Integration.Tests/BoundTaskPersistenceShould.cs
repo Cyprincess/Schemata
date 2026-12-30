@@ -20,7 +20,7 @@ using Schemata.Flow.Skeleton.Models;
 using Schemata.Flow.Skeleton.Runtime;
 using Xunit;
 
-using Schemata.Messaging.Skeleton;
+using Schemata.Dispatch;
 namespace Schemata.Flow.Integration.Tests;
 
 [Trait("Category", "Integration")]

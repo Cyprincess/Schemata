@@ -7,8 +7,8 @@ using Schemata.Abstractions.Entities;
 using Schemata.Abstractions.Errors;
 using Schemata.Abstractions.Exceptions;
 using Schemata.Advice;
-using Schemata.Messaging.Skeleton;
-using Schemata.Messaging.Skeleton.Advisors;
+using Schemata.Dispatch;
+using Schemata.Dispatch.Advisors;
 using static Schemata.Abstractions.SchemataConstants;
 
 namespace Schemata.Validation.Skeleton.Advisors;

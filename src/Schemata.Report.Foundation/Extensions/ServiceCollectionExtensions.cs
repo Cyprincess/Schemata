@@ -3,8 +3,8 @@ using Microsoft.Extensions.DependencyInjection.Extensions;
 using Schemata.Abstractions.Resource;
 using Schemata.Common;
 using Schemata.Core;
-using Schemata.Messaging.Skeleton;
-using Schemata.Messaging.Skeleton.Advisors;
+using Schemata.Dispatch;
+using Schemata.Dispatch.Advisors;
 using Schemata.Resource.Skeleton.Commands;
 using Schemata.Report.Foundation;
 using Schemata.Report.Foundation.Advisors;
@@ -112,7 +112,7 @@ public static class ServiceCollectionExtensions
         }
 
         services.TryAddSingleton(registration);
-        services.AddInProcessRequestDispatcher();
+        services.AddDispatch();
 
         services.TryAddScoped<GenerateHandler<TReport, TSnapshot, TChunk>>();
         AddHandler<RunReportRequest, ReportResult, RunReportHandler<TReport, TSnapshot, TChunk>>(services);

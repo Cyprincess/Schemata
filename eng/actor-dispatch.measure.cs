@@ -12,7 +12,7 @@ using Microsoft.Extensions.DependencyInjection;
 using Schemata.Actor.Foundation.Runtime;
 using Schemata.Actor.Foundation.Tests.Fixtures;
 using Schemata.Abstractions.Advisors;
-using Schemata.Messaging.Skeleton;
+using Schemata.Dispatch;
 
 const int warmupCalls = 500;
 const int callsPerBatch = 5_000;

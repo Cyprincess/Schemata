@@ -9,7 +9,7 @@ using Schemata.Flow.Foundation.Commands;
 using Schemata.Flow.Foundation.Handlers;
 using Schemata.Flow.Skeleton.Entities;
 using Schemata.Flow.Skeleton.Models;
-using Schemata.Messaging.Skeleton;
+using Schemata.Dispatch;
 using Schemata.Resource.Skeleton.Commands;
 using CompleteProcessRequest = Schemata.Flow.Foundation.Commands.CompleteActivityRequest;
 using CorrelateProcessRequest = Schemata.Flow.Foundation.Commands.CorrelateMessageRequest;

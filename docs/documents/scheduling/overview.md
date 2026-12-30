@@ -110,7 +110,7 @@ Execution finalization is not a request command. `JobExecutionDispatcher` passes
 and terminal result to `IJobSettlement<TJob, TExecution>`. See [settlement and recovery](persistence.md#advancing-nextruntime)
 for the write order, ownership checks and observer timing.
 
-Registered `IRequestPipelineAdvisor<TRequest,TResponse>` wraps run for each scheduling command, whether it originates from `IScheduler` or a raw dispatcher call. The command closure selects the wrap registration and handler. See [Messaging](../messaging/overview.md) for dispatcher and advice-context behavior.
+Registered `IRequestPipelineAdvisor<TRequest,TResponse>` wraps run for each scheduling command, whether it originates from `IScheduler` or a raw dispatcher call. The command closure selects the wrap registration and handler. See [Dispatch](../dispatch/overview.md) for dispatcher and advice-context behavior.
 
 ## Execution model
 

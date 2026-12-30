@@ -6,7 +6,7 @@ using System.Threading.Tasks;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Options;
 using Schemata.Common;
-using Schemata.Messaging.Skeleton;
+using Schemata.Dispatch;
 using Schemata.Report.Foundation.Commands;
 using Schemata.Report.Skeleton;
 using Schemata.Report.Skeleton.Entities;

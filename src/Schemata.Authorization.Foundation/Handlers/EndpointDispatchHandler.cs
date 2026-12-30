@@ -1,7 +1,7 @@
 using System.Threading;
 using System.Threading.Tasks;
 using Schemata.Authorization.Skeleton.Handlers;
-using Schemata.Messaging.Skeleton;
+using Schemata.Dispatch;
 using Schemata.Abstractions.Advisors;
 
 namespace Schemata.Authorization.Foundation.Handlers;

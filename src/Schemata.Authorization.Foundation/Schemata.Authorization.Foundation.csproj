@@ -22,7 +22,7 @@
     <ProjectReference Include="..\Schemata.Security.Foundation\Schemata.Security.Foundation.csproj" />
     <ProjectReference Include="..\Schemata.Security.Skeleton\Schemata.Security.Skeleton.csproj" />
     <ProjectReference Include="..\Schemata.Transport.Http\Schemata.Transport.Http.csproj" />
-    <ProjectReference Include="..\Schemata.Messaging.Skeleton\Schemata.Messaging.Skeleton.csproj" />
+    <ProjectReference Include="..\Schemata.Dispatch\Schemata.Dispatch.csproj" />
   </ItemGroup>
 
   <ItemGroup>

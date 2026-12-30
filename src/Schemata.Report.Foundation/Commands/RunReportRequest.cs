@@ -3,7 +3,7 @@ using System.Security.Claims;
 using System.Text.Json.Serialization;
 using System.Threading;
 using System.Threading.Tasks;
-using Schemata.Messaging.Skeleton;
+using Schemata.Dispatch;
 using Schemata.Report.Skeleton.Enums;
 using Schemata.Report.Skeleton.Models;
 

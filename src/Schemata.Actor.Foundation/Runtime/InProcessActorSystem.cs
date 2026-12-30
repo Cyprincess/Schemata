@@ -9,7 +9,7 @@ using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
 using Schemata.Actor.Skeleton;
 using Schemata.Actor.Skeleton.Entities;
-using Schemata.Messaging.Skeleton;
+using Schemata.Dispatch;
 
 namespace Schemata.Actor.Foundation.Runtime;
 
@@ -19,7 +19,7 @@ namespace Schemata.Actor.Foundation.Runtime;
 ///     from the <see cref="Props" /> recipe registered in <see cref="IActorRegistry" />.
 /// </summary>
 /// <typeparam name="TActor">The persisted actor-state entity type, resolved as the turn scope's state store.</typeparam>
-public sealed class InProcessActorSystem<TActor> : IActorSystem, IActorSystemLifetime
+public sealed class InProcessActorSystem<TActor> : IActorSystem, IActorSystemLifetime, IActorTurnLookup
     where TActor : SchemataActor, new()
 {
     private readonly ConcurrentDictionary<ActorId, Lazy<ActorInstance<TActor>>> _instances = new();
@@ -82,6 +82,13 @@ public sealed class InProcessActorSystem<TActor> : IActorSystem, IActorSystemLif
         return _reference?.Invoke(id, props, context) ?? logical;
     }
 
+    bool IActorTurnLookup.IsCurrent(ActorId id, IServiceProvider invocation) =>
+        _reference is null && IsCurrentTurn(id, invocation);
+
+    /// <summary>Checks the invocation's turn identity without admitting work to this runtime.</summary>
+    public bool IsCurrentTurn(ActorId id, IServiceProvider invocation) =>
+        !Volatile.Read(ref _aborting) && invocation.GetService<ActorTurnIdentity>()?.IsCurrent(id, this) == true;
+
     private async ValueTask<MessageContext> CaptureAsync() {
         if (_capture is not null) return await _capture();
         return await MessageContexts.CaptureAsync(_services);
@@ -100,6 +107,17 @@ public sealed class InProcessActorSystem<TActor> : IActorSystem, IActorSystemLif
         return new LogicalActorRef<TActor>(this, id, props, captured);
     }
 
+    /// <summary>Stops an actor on behalf of the supplied invocation, rejecting a wait on its own turn.</summary>
+    /// <param name="id">The identity to stop.</param>
+    /// <param name="invocation">The caller's current service provider.</param>
+    public Task StopAsync(ActorId id, IServiceProvider invocation) {
+        if (invocation.GetService<ActorTurnIdentity>()?.IsCurrent(id, this) == true) {
+            return Task.FromException(new InvalidOperationException($"Actor '{id}' cannot await its own stop from its callback."));
+        }
+
+        return StopAsync(id);
+    }
+
     public async Task StopAsync(ActorId id) {
         if (_instances.TryGetValue(id, out var lazy)) {
             // Await the full retirement protocol - drain of accepted turns, OnStoppedAsync, slot
@@ -115,7 +133,7 @@ public sealed class InProcessActorSystem<TActor> : IActorSystem, IActorSystemLif
     ///     Spawns a new instance from <paramref name="props" /> on behalf of a turn's
     ///     <see cref="IActorContext.SpawnAsync" />. Its <see cref="ActorId" /> is synthesized, not
     ///     resolved through <see cref="IActorRegistry" />, so it never collides with a
-    ///     registry-routed identity; it is still tracked here so <see cref="StopAsync" /> can reach
+    ///     registry-routed identity; it is still tracked here so <see cref="StopAsync(ActorId)" /> can reach
     ///     it if the caller retains the <see cref="IActorRef.Id" /> it was handed back.
     /// </summary>
     /// <remarks>

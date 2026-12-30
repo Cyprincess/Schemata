@@ -6,6 +6,11 @@ using System.Runtime.ExceptionServices;
 using System.Threading.Tasks;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
+using Moq;
+using Schemata.Abstractions.Advisors;
+using Schemata.Abstractions.Resource;
+using Schemata.Actor.Skeleton;
+using Schemata.Dispatch.Advisors;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.Extensions.Configuration;
 using Schemata.Core;
@@ -14,7 +19,7 @@ using Schemata.Abstractions.Entities;
 using Schemata.Report.Actor.Tests.Fixtures;
 using Schemata.Abstractions.Exceptions;
 using Schemata.Report.Foundation.Commands;
-using Schemata.Messaging.Skeleton;
+using Schemata.Dispatch;
 using Schemata.Report.Foundation.Jobs;
 using Schemata.Report.Skeleton.Entities;
 using Schemata.Report.Skeleton.Enums;
@@ -49,6 +54,116 @@ public class ReportActorConcurrencyShould
         Assert.Empty(outcome.Conflicts);
         var succeeded = await SucceededSnapshotsAsync(harness);
         Assert.Single(succeeded);
+    }
+
+    [Trait("Layer", "Integration")]
+    [Theory]
+    [InlineData(ReportActorConcurrencyHarness.ReportName, null, false)]
+    [InlineData("reports/daily", "daily", false)]
+    [InlineData("daily", "reports/daily", false)]
+    [InlineData("reports/daily", "daily", true)]
+    public async Task Synchronous_Generation_Composes_Run_For_The_Same_Report(string name, string? alias, bool reject) {
+        var operations = new Mock<IOperationService>();
+        operations.Setup(service => service.ExecuteAsync(
+                "generate", It.IsAny<Func<Operation, CancellationToken, ValueTask<string?>>>(), It.IsAny<CancellationToken>()))
+            .Returns(async (string _, Func<Operation, CancellationToken, ValueTask<string?>> execute, CancellationToken ct) => {
+                var operation = new Operation { Name = "inline", CanonicalName = "operations/inline" };
+                await execute(operation, ct);
+                operation.Done = true;
+                return operation;
+            });
+        var run = new RunWithAliasAdvisor(alias, reject);
+        await using var harness = await ReportActorConcurrencyHarness.BuildAsync(withActor: true, configure: services => {
+            services.AddSingleton(operations.Object);
+            services.AddSingleton<IRequestPipelineAdvisor<RunReportRequest, ReportResult>>(run);
+        });
+        await using var scope = harness.Root.CreateAsyncScope();
+        var db = scope.ServiceProvider.GetRequiredService<TestDbContext>();
+        if (alias is not null) {
+            var configured = await scope.ServiceProvider.GetRequiredService<IReportDefinitionStore>()
+                .ResolveAsync(ReportActorConcurrencyHarness.ReportName);
+            var description = configured!.Value.Report;
+            description.Uid = Guid.NewGuid();
+            description.Name = "daily";
+            description.CanonicalName = "reports/daily";
+            db.Add(description);
+            await db.SaveChangesAsync();
+        }
+
+        var request = new GenerateReportRequest { Name = name, Persist = true, Sync = true };
+        var op = scope.ServiceProvider.GetRequiredService<IRequestDispatcher>()
+            .SendAsync<GenerateReportRequest, Operation>(request).WaitAsync(TimeSpan.FromSeconds(10));
+        if (reject) {
+            await Assert.ThrowsAsync<PermissionDeniedException>(() => op);
+            Assert.Empty(await db.Set<SchemataReportSnapshot>().AsNoTracking().ToListAsync());
+        } else {
+            var result = await op;
+            Assert.True(result.Done);
+            Assert.Null(result.Error);
+            var snapshot = Assert.Single(await db.Set<SchemataReportSnapshot>().AsNoTracking().ToListAsync());
+            Assert.Equal(SnapshotState.Succeeded, snapshot.State);
+            Assert.Equal(alias is null ? ReportActorConcurrencyHarness.ReportName : "daily", snapshot.Report);
+            Assert.Equal(3, snapshot.RowCount);
+            Assert.Equal("operations/inline", snapshot.Operation);
+        }
+        Assert.Equal(1, run.Calls);
+        Assert.Equal(name, request.Name);
+    }
+
+    [Trait("Layer", "Integration")]
+    [Fact]
+    public async Task Accepted_Generation_Completes_Nested_Run_During_Graceful_Shutdown() {
+        var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var timeout = TimeSpan.FromSeconds(10);
+        var operations = new Mock<IOperationService>(MockBehavior.Strict);
+        operations.Setup(service => service.ExecuteAsync(
+                "generate", It.IsAny<Func<Operation, CancellationToken, ValueTask<string?>>>(), It.IsAny<CancellationToken>()))
+            .Returns(async (string _, Func<Operation, CancellationToken, ValueTask<string?>> execute, CancellationToken ct) => {
+                var operation = new Operation { Name = "drain", CanonicalName = "operations/drain" };
+                entered.SetResult();
+                await release.Task;
+                await execute(operation, ct);
+                operation.Done = true;
+                return operation;
+            });
+        await using var harness = await ReportActorConcurrencyHarness.BuildAsync(withActor: true, configure: services =>
+            services.AddSingleton(operations.Object));
+        await using var scope = harness.Root.CreateAsyncScope();
+        var dispatcher = scope.ServiceProvider.GetRequiredService<IRequestDispatcher>();
+        var generation = dispatcher.SendAsync<GenerateReportRequest, Operation>(
+            new() { Name = ReportActorConcurrencyHarness.ReportName, Persist = true, Sync = true });
+        Task shutdown;
+        try {
+            await entered.Task.WaitAsync(timeout);
+            shutdown = harness.Root.GetRequiredService<IActorSystemLifetime>().BeginShutdown();
+            await Assert.ThrowsAsync<InvalidOperationException>(() =>
+                scope.ServiceProvider.GetRequiredService<IActorSystem>().GetAsync(new("report", "new")));
+            Assert.False(shutdown.IsCompleted);
+        } finally {
+            release.TrySetResult();
+        }
+
+        var operation = await generation.WaitAsync(timeout);
+        await shutdown.WaitAsync(timeout);
+        Assert.True(operation.Done);
+        Assert.Null(operation.Error);
+        var snapshot = Assert.Single(await SucceededSnapshotsAsync(harness));
+        Assert.Equal("operations/drain", snapshot.Operation);
+        Assert.Equal(3, snapshot.RowCount);
+    }
+
+    private sealed class RunWithAliasAdvisor(string? alias, bool reject) : IRequestPipelineAdvisor<RunReportRequest, ReportResult>
+    {
+        public int Order => 0;
+        public int Calls { get; private set; }
+
+        public Task<ReportResult> AdviseAsync(AdviceContext ctx, RunReportRequest request,
+            RequestHandlerContinuation<ReportResult> next, CancellationToken ct) {
+            Calls++;
+            if (alias is not null) request.Request.Name = alias;
+            return reject ? Task.FromException<ReportResult>(new PermissionDeniedException()) : next(ct);
+        }
     }
 
     [Trait("Layer", "Component")]

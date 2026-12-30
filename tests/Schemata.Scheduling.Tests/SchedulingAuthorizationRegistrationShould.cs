@@ -6,7 +6,7 @@ using System.Threading;
 using System.Threading.Tasks;
 using Moq;
 using Schemata.Abstractions.Resource;
-using Schemata.Messaging.Skeleton.Advisors;
+using Schemata.Dispatch.Advisors;
 using Schemata.Resource.Skeleton.Commands;
 using Schemata.Scheduling.Foundation.Builders;
 using Schemata.Scheduling.Foundation;

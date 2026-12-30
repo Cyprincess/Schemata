@@ -1,5 +1,5 @@
 using System.Collections.Generic;
-using Schemata.Messaging.Skeleton;
+using Schemata.Dispatch;
 using Schemata.Push.Skeleton.Entities;
 
 namespace Schemata.Push.Foundation.Commands;

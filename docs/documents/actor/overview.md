@@ -6,7 +6,7 @@ The in-process actor runtime serializes messages for an address through a bounde
 
 - `src/Schemata.Actor.Skeleton/`: `ActorId`, `IActorSystem`, `IActorRef`, callbacks and persistence contracts.
 - `src/Schemata.Actor.Foundation/Runtime/`: `InProcessActorSystem.cs`, `ActorInstance.cs`, `LogicalActorRef.cs`, `MailboxLoop.cs`, `ActorHostedService.cs` and `ActorStateStore.cs`.
-- `src/Schemata.Actor.Foundation/Handlers/ActorSerializingHandler.cs` and `Runtime/RequestDispatchingActor.cs`: the domain-command bridge.
+- `src/Schemata.Actor.Foundation/Handlers/ActorRequestRoute.cs` and `Runtime/RequestDispatchingActor.cs`: the domain-command bridge.
 
 ## Routing and turn scopes
 
@@ -46,15 +46,15 @@ The store looks up the row by `(ActorType, ActorKey)` and writes through `IRepos
 
 ## Domain-command adapters
 
-These opt-in bridges replace the unkeyed handler and keep the keyed default for the turn. `ActorSerializingHandler` resolves `IActorRouting<TRequest>` in the caller scope, captures `MessageContext`, then sends an Ask. The envelope carries the request, including any principal on it, and its declared request/response types. Inside the turn, `RequestDispatchingActor` resolves the keyed handler and gives it a fresh `AdviceContext`. It does not re-enter the dispatcher's wrap or validation stages. Wraps that entered through the dispatcher execute on the caller side.
+These opt-in bridges register Dispatch routes for selected requests. Dispatch runs validation and advisors in the dispatch scope. At the handler stage, `ActorRequestRoute` resolves the target address. With no address, it runs the route's default handler in the current dispatch scope. A nested request targeting the current runtime and address runs in the existing turn after its own advisors and uses the current actor's handler key. A different target enters its own mailbox via Ask, with captured `MessageContext`; `RequestDispatchingActor` runs the keyed handler with an `AdviceContext` bound to that turn. An explicit Ask to the current turn still fails.
 
 | Bridge | Routed commands and key |
 | --- | --- |
 | `Schemata.Flow.Actor` | Complete activity, correlate message, run a scheduled event, deliver a signal to one process, terminate, and cancel a token. Key: the process canonical name. Start is unwrapped; the signal coordinator dispatches the routed command per target. |
 | `Schemata.Push.Actor` | Add and remove subscription. The key joins `Owner`, `Provider` and `ProviderKey` with vertical bars. Sending push notifications and subscription reads are unwrapped. |
-| `Schemata.Report.Actor` | Run and generate. Named requests use the resolved report canonical name (falling back to its name or the request key). Inline requests have no actor key; the wrapper calls the keyed default directly in the caller scope. |
+| `Schemata.Report.Actor` | Run and generate. Named requests use the resolved report canonical name, falling back to its name or the request key. Ad hoc requests without a report name run the keyed handler in the dispatch scope. |
 
-The guarantee applies to calls reaching the replaced registration. Resolving a keyed default manually or using a writer outside this runtime bypasses the mailbox.
+The mailbox serializes calls that reach an actor request route. Direct handler calls and explicit keyed execution bypass the route.
 
 ## Event and scheduling adapters
 
@@ -69,5 +69,5 @@ The runtime is process-local. Neither a successful Tell nor persisted actor stat
 
 - [Actor guide](../../guides/actor.md)
 - [Serialize Flow process writes](../../cookbook/actor-process-serialization.md)
-- [Messaging scopes](../messaging/overview.md#scoped-execution)
+- [Dispatch scopes](../dispatch/overview.md#scoped-execution)
 - [Scheduling jobs](../scheduling/jobs.md)

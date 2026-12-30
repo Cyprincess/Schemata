@@ -91,7 +91,7 @@ Expect the probe to return the seeded GUID. The same request without the header 
 
 - Add [tenant overrides and multiple resolvers](../cookbook/multi-tenant-cookbook.md).
 - Configure [repository isolation](../documents/tenancy.md#repository-isolation) before using shared tables for private tenant data.
-- Enable [tenant messaging](../documents/tenancy.md#messaging-bridge) if work crosses execution scopes.
+- Enable [tenant dispatch](../documents/tenancy.md#dispatch-bridge) if work crosses execution scopes.
 
 ## See also
 

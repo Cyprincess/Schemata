@@ -19,8 +19,7 @@ using Schemata.Identity.Skeleton.Entities;
 using Schemata.Identity.Skeleton.Managers;
 using Schemata.Identity.Skeleton.Models;
 using Schemata.Identity.Skeleton.Services;
-using Schemata.Messaging.Skeleton;
-using Schemata.Messaging.Skeleton.Runtime;
+using Schemata.Dispatch;
 
 namespace Schemata.Identity.Tests.Fixtures;
 
@@ -28,6 +27,7 @@ internal sealed class IdentityHandlerTestHost : IDisposable
 {
     private readonly ServiceProvider _services;
     private readonly ServiceProvider _managerServices;
+    private readonly IServiceScope   _scope;
 
     internal IdentityHandlerTestHost(Action<IServiceCollection>? configure = null) {
         var options = new IdentityOptions();
@@ -105,16 +105,15 @@ internal sealed class IdentityHandlerTestHost : IDisposable
         services.AddSingleton<
             IRequestHandler<DowngradeUserAuthenticatorRequest<SchemataUser>, IdentityResult<Unit>>,
             DowngradeUserAuthenticatorHandler<SchemataUser>>();
-        services.AddSingleton<InProcessRequestDispatcher>();
-        services.AddSingleton<IRequestDispatcher>(
-            provider => provider.GetRequiredService<InProcessRequestDispatcher>());
-        services.AddSingleton<IdentityHandler<SchemataUser>>();
+        services.AddDispatch();
+        services.AddScoped<IdentityHandler<SchemataUser>>();
         configure?.Invoke(services);
         _services = services.BuildServiceProvider();
-        Handler = _services.GetRequiredService<IdentityHandler<SchemataUser>>();
+        _scope = _services.CreateScope();
+        Handler = _scope.ServiceProvider.GetRequiredService<IdentityHandler<SchemataUser>>();
     }
 
-    internal IRequestDispatcher Dispatcher => _services.GetRequiredService<IRequestDispatcher>();
+    internal IRequestDispatcher Dispatcher => _scope.ServiceProvider.GetRequiredService<IRequestDispatcher>();
 
     internal IdentityHandler<SchemataUser> Handler { get; }
 
@@ -125,11 +124,12 @@ internal sealed class IdentityHandlerTestHost : IDisposable
     internal Mock<SignInManager<SchemataUser>> SignIn { get; }
 
     internal IdentityOperationHandler<SchemataUser> Operations =>
-        _services.GetRequiredService<IdentityOperationHandler<SchemataUser>>();
+        _scope.ServiceProvider.GetRequiredService<IdentityOperationHandler<SchemataUser>>();
 
     internal Mock<SchemataUserManager<SchemataUser>> Users { get; }
 
     public void Dispose() {
+        _scope.Dispose();
         Users.Object.Dispose();
         _services.Dispose();
         _managerServices.Dispose();

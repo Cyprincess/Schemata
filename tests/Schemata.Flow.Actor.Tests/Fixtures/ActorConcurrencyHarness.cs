@@ -18,7 +18,7 @@ using Schemata.Flow.Skeleton.Entities;
 using Schemata.Flow.Skeleton.Models;
 using Schemata.Flow.Skeleton.Runtime;
 using Schemata.Flow.StateMachine.Extensions;
-using Schemata.Messaging.Skeleton.Advisors;
+using Schemata.Dispatch.Advisors;
 using CompleteActivityRequest = Schemata.Flow.Foundation.Commands.CompleteActivityRequest;
 
 namespace Schemata.Flow.Actor.Tests.Fixtures;

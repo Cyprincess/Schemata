@@ -16,7 +16,7 @@
   <ItemGroup>
     <ProjectReference Include="..\..\src\Schemata.Tenancy.Foundation\Schemata.Tenancy.Foundation.csproj" />
     <ProjectReference Include="..\..\src\Schemata.Tenancy.Skeleton\Schemata.Tenancy.Skeleton.csproj" />
-    <ProjectReference Include="..\..\src\Schemata.Tenancy.Messaging\Schemata.Tenancy.Messaging.csproj" />
+    <ProjectReference Include="..\..\src\Schemata.Tenancy.Dispatch\Schemata.Tenancy.Dispatch.csproj" />
     <ProjectReference Include="..\..\src\Schemata.Tenancy.Caching\Schemata.Tenancy.Caching.csproj" />
   </ItemGroup>
 

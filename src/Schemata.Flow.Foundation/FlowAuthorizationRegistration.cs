@@ -9,8 +9,8 @@ using Schemata.Security.Skeleton;
 using Schemata.Flow.Foundation.Commands;
 using Schemata.Flow.Skeleton.Entities;
 using Schemata.Flow.Skeleton.Models;
-using Schemata.Messaging.Skeleton;
-using Schemata.Messaging.Skeleton.Advisors;
+using Schemata.Dispatch;
+using Schemata.Dispatch.Advisors;
 using Schemata.Resource.Skeleton.Commands;
 using Schemata.Security.Skeleton.Advisors;
 

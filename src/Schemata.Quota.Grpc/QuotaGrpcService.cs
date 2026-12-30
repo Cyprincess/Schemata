@@ -6,7 +6,7 @@ using System.Threading.Tasks;
 using Grpc.Core;
 using ProtoBuf.Grpc;
 using Schemata.Abstractions.Exceptions;
-using Schemata.Messaging.Skeleton;
+using Schemata.Dispatch;
 using Schemata.Quota.Skeleton;
 using Schemata.Quota.Skeleton.Control;
 using Schemata.Quota.Skeleton.Entities;

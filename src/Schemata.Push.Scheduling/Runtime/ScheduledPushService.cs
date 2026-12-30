@@ -3,7 +3,7 @@ using System;
 using System.Threading;
 using System.Threading.Tasks;
 using Schemata.Abstractions.Resource;
-using Schemata.Messaging.Skeleton;
+using Schemata.Dispatch;
 using Schemata.Push.Scheduling.Commands;
 using Schemata.Push.Skeleton;
 

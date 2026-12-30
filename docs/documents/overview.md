@@ -9,7 +9,7 @@ Use [Packages](packages.md) to select dependencies and [Transport surfaces](tran
 | [Core](core/overview.md) | [Feature lifecycle](core/feature-system.md), [built-in features](core/built-in-features.md), [JSON](core/json-serialization.md), [errors](core/error-model.md) |
 | [Modules](modules.md) | Discovery, runner selection and startup hooks |
 | [Advice](advice/overview.md) | [Pipeline](core/advice-pipeline.md), [runtime](advice/runtime.md), [generator](advice/generator.md) |
-| [Messaging](messaging/overview.md) | Request dispatch and [stream enumeration](messaging/streams.md) |
+| [Dispatch](dispatch/overview.md) | Request dispatch and [stream enumeration](dispatch/streams.md) |
 | [Actors](actor/overview.md) | Turns, activation and persistence |
 | [Events](event/overview.md) | [Dispatch pipeline](event/dispatch-pipeline.md), [providers](event/providers.md), [pending entity events](entity/pending-events.md) |
 

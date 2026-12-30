@@ -1,0 +1,16 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <ItemGroup>
+    <FrameworkReference Include="Microsoft.AspNetCore.App" />
+    <PackageReference Include="Grpc.Net.Client" />
+    <PackageReference Include="Grpc.Core.Testing" />
+    <PackageReference Include="Moq" />
+    <PackageReference Include="protobuf-net.Reflection" Aliases="ProtoReflection" />
+    <Compile Include="..\Shared\StreamProbe.cs" Link="Fixtures\StreamProbe.cs" />
+    <Compile Include="..\Shared\ReflectionClient.cs" Link="Fixtures\ReflectionClient.cs" />
+    <ProjectReference Include="..\..\src\Schemata.Insight.Skeleton\Schemata.Insight.Skeleton.csproj" />
+    <ProjectReference Include="..\..\src\Schemata.Flow.Skeleton\Schemata.Flow.Skeleton.csproj" />
+    <ProjectReference Include="..\..\src\Schemata.Push.Grpc\Schemata.Push.Grpc.csproj" />
+    <ProjectReference Include="..\..\src\Schemata.Transport.Grpc\Schemata.Transport.Grpc.csproj" />
+    <ProjectReference Include="..\..\src\Schemata.Transport.Http\Schemata.Transport.Http.csproj" />
+  </ItemGroup>
+</Project>

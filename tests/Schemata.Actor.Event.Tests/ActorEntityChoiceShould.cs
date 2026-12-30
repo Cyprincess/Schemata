@@ -10,7 +10,7 @@ using Schemata.Actor.Foundation.Runtime;
 using Schemata.Actor.Skeleton;
 using Schemata.Actor.Skeleton.Entities;
 using Schemata.Core;
-using Schemata.Messaging.Skeleton;
+using Schemata.Dispatch;
 using Xunit;
 
 namespace Schemata.Actor.Event.Tests;

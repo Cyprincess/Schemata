@@ -10,7 +10,7 @@ The validation pipeline collects field violations and rejects invalid input befo
 | --- | --- |
 | Advisor chain and exception | `src/Schemata.Validation.Skeleton/ValidationHelper.cs`, `Advisors/IValidationAdvisor.cs`, `Advisors/AdviceValidationErrors.cs`; `src/Schemata.Abstractions/Exceptions/ValidationException.cs` |
 | Validator registration and collection | `src/Schemata.Validation.FluentValidation/Extensions/ServiceCollectionExtensions.cs`, `Advisors/AdviceValidation.cs` |
-| Request and stream selection | `src/Schemata.Validation.Skeleton/Extensions/ServiceCollectionExtensions.cs`; `src/Schemata.Messaging.Skeleton/Runtime/InProcessRequestDispatcher.cs`, `InProcessStreamDispatcher.cs` |
+| Request and stream selection | `src/Schemata.Validation.Skeleton/Extensions/ServiceCollectionExtensions.cs`; `src/Schemata.Dispatch/Runtime/RequestExecutor.cs`, `InProcessStreamDispatcher.cs` |
 | Resource selection and dry runs | `src/Schemata.Resource.Foundation/Extensions/ServiceCollectionExtensions.cs`, `Advisors/ResourceCreateValidationPipelineAdvisor.cs`, `Advisors/ResourceUpdateValidationPipelineAdvisor.cs`, `ResourceOperationHandler.cs`, `ResourceOperationHandler.Create.cs`, `ResourceOperationHandler.Update.cs` |
 | Identity selection | `src/Schemata.Identity.Foundation/Handlers/IdentityOperationHandler.Sign.cs`, `src/Schemata.Identity.Foundation/SchemataSignInManager.cs` |
 

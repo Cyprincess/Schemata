@@ -76,7 +76,7 @@ builder.UseSchemata(schema => {
     schema.Services.TryAddEnumerable(ServiceDescriptor.Scoped<IRepositoryAddAdvisor<Student>, AdviceAddStudentName>());
     schema.Services.AddSingleton<StreamProbeState>();
     schema.Services.AddScoped<StreamScopeProbe>();
-    schema.Services.AddScoped<Schemata.Messaging.Skeleton.IStreamRequestHandler<StreamProbeRequest, StreamProbeItem>, StreamProbeHandler>();
+    schema.Services.AddScoped<Schemata.Dispatch.IStreamRequestHandler<StreamProbeRequest, StreamProbeItem>, StreamProbeHandler>();
     schema.Services.AddSchemataStreams();
     schema.Services.AddSchemataGrpcStream<StreamProbeRequest, StreamProbeItem>("schemata.StreamService", "Probe");
     schema.Services.TryAddEnumerable(ServiceDescriptor.Scoped<IRepositoryAddAdvisor<Trash>, AdviceAddTrashName>());

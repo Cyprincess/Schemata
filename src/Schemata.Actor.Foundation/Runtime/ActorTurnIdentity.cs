@@ -8,6 +8,10 @@ internal sealed class ActorTurnIdentity
     private ActorId? _actor;
     private IActorSystem? _system;
 
+    internal object? RequestHandlerKey { get; private set; }
+
+    internal void BindRequestHandlerKey(object key) => RequestHandlerKey = key;
+
     internal void Bind(ActorId actor, IActorSystem system) {
         if (_actor is not null) throw new InvalidOperationException("The actor turn identity is already bound.");
         _actor = actor;

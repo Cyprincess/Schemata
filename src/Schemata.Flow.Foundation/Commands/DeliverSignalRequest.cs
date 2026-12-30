@@ -1,5 +1,5 @@
 using System.Security.Claims;
-using Schemata.Messaging.Skeleton;
+using Schemata.Dispatch;
 
 namespace Schemata.Flow.Foundation.Commands;
 

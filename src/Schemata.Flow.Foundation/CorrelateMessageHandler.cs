@@ -2,7 +2,7 @@ using System;
 using System.Threading;
 using System.Threading.Tasks;
 using Schemata.Flow.Skeleton.Models;
-using Schemata.Messaging.Skeleton;
+using Schemata.Dispatch;
 using CorrelateProcessRequest = Schemata.Flow.Foundation.Commands.CorrelateMessageRequest;
 using Schemata.Abstractions.Advisors;
 
@@ -11,7 +11,7 @@ namespace Schemata.Flow.Foundation;
 /// <summary>
 ///     Handles process-instance message-correlation requests dispatched through the resource-method pipeline.
 /// </summary>
-public sealed class CorrelateMessageHandler(IRequestDispatcher dispatcher)
+public sealed class CorrelateMessageHandler(IRequestExecutor executor)
     : IRequestHandler<CorrelateMessageRequest, ProcessSnapshot>
 {
     public async Task<ProcessSnapshot> HandleAsync(
@@ -21,11 +21,11 @@ public sealed class CorrelateMessageHandler(IRequestDispatcher dispatcher)
     {
         var canonicalName = request.CanonicalName
             ?? throw new InvalidOperationException("Instance method requires a target canonical name.");
-        return await dispatcher.SendAsync<CorrelateProcessRequest, ProcessSnapshot>(new(
+        return await executor.ExecuteAsync<CorrelateProcessRequest, ProcessSnapshot>(new(
             canonicalName,
             request.MessageName,
             request.Payload,
             request.Token,
-            request.Principal), ct);
+            request.Principal), context, ct);
     }
 }

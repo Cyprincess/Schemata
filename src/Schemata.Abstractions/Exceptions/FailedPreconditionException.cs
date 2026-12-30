@@ -10,10 +10,10 @@ namespace Schemata.Abstractions.Exceptions;
 ///     The system state blocks the operation.
 /// </summary>
 /// <remarks>
-///     Carries the canonical status <c>google.rpc.Code.FAILED_PRECONDITION</c>, per
-///     <seealso href="https://google.aip.dev/193">AIP-193: Errors</seealso>, and defaults to
-///     HTTP 412. <c>google.rpc.Code</c> maps <c>FAILED_PRECONDITION</c> to HTTP 400, which the
-///     tenancy tenant-resolution failure uses for the same canonical status.
+///     Both constructors and <see cref="InvalidTransition" /> carry the canonical status
+///     <c>FAILED_PRECONDITION</c>. The constructors use HTTP 412; the factory uses HTTP 400
+///     for a rejected business state transition, as required by
+///     <seealso href="https://google.aip.dev/216#state-transition-methods">AIP-216</seealso>.
 ///     The default <see cref="ErrorInfoDetail.Reason" /> is
 ///     <see cref="SchemataResources.FAILED_PRECONDITION" />; specific failed predicates are
 ///     surfaced through <see cref="PreconditionViolation" /> entries supplied to the
@@ -39,10 +39,7 @@ public class FailedPreconditionException : SchemataException
         string resourceKey = SchemataResources.FAILED_PRECONDITION,
         IReadOnlyDictionary<string, string?>? args = null,
         Exception? innerException = null
-    ) : base(412, ErrorCodes.FailedPrecondition, LocalizedMessageFormatter.FormatInvariant(resourceKey, args), innerException) {
-        Details = [new ErrorInfoDetail { Reason = resourceKey }];
-        AttachMetadata(args);
-    }
+    ) : this(412, resourceKey, args, innerException) { }
 
     /// <summary>
     ///     Initializes a new <see cref="FailedPreconditionException" /> with a list of
@@ -64,5 +61,27 @@ public class FailedPreconditionException : SchemataException
     ) : this(resourceKey, args, innerException) {
         Details ??= [];
         Details.Add(new PreconditionFailureDetail { Violations = violations.ToList() });
+    }
+
+    /// <summary>
+    ///     Builds a business state rejection with HTTP 400 and canonical <c>FAILED_PRECONDITION</c>.
+    /// </summary>
+    /// <param name="resourceKey">The message resource key, also used as the error reason.</param>
+    /// <param name="args">Optional named template arguments carried in the error metadata.</param>
+    /// <param name="innerException">Internal diagnostic cause; excluded from the error response envelope.</param>
+    public static FailedPreconditionException InvalidTransition(
+        string resourceKey = SchemataResources.FAILED_PRECONDITION,
+        IReadOnlyDictionary<string, string?>? args = null,
+        Exception? innerException = null
+    ) => new(400, resourceKey, args, innerException);
+
+    private FailedPreconditionException(
+        int code,
+        string resourceKey,
+        IReadOnlyDictionary<string, string?>? args,
+        Exception? innerException
+    ) : base(code, ErrorCodes.FailedPrecondition, LocalizedMessageFormatter.FormatInvariant(resourceKey, args), innerException) {
+        Details = [new ErrorInfoDetail { Reason = resourceKey }];
+        AttachMetadata(args);
     }
 }

@@ -3,14 +3,17 @@ using System.Threading;
 using System.Threading.Tasks;
 using Schemata.Actor.Skeleton;
 using Schemata.Actor.Skeleton.Entities;
-using Schemata.Messaging.Skeleton;
+using Schemata.Dispatch;
 
 namespace Schemata.Actor.Foundation.Runtime;
 
-internal sealed class LogicalActorRef<TActor>(InProcessActorSystem<TActor> system, ActorId id, Props props, MessageContext captured) : IActorRef
+internal sealed class LogicalActorRef<TActor>(InProcessActorSystem<TActor> system, ActorId id, Props props, MessageContext captured) : IActorRef, IActorTurnTarget
     where TActor : SchemataActor, new()
 {
     public ActorId Id { get; } = id;
+
+    public ValueTask<bool> IsCurrentAsync(IServiceProvider invocation) =>
+        ValueTask.FromResult(system.IsCurrentTurn(Id, invocation));
 
     public async ValueTask TellAsync<T>(IServiceProvider services, T message, MessageContext? context = null, CancellationToken ct = default)
         where T : IMessage {

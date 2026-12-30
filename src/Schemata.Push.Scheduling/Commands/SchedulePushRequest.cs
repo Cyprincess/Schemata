@@ -1,6 +1,6 @@
 using System;
 using Schemata.Abstractions.Resource;
-using Schemata.Messaging.Skeleton;
+using Schemata.Dispatch;
 using Schemata.Push.Skeleton;
 
 namespace Schemata.Push.Scheduling.Commands;

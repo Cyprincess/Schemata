@@ -14,11 +14,13 @@ public class RabbitMqConnectionProviderShould
     [Fact]
     [Trait("Layer", "Unit")]
     public async Task Disposed_Provider_Rejects_Connection_Acquisition_Without_Connecting() {
-        var provider = new RabbitMqConnectionProvider(Options.Create(new RabbitMqConnectionOptions()));
+        var factory = new Mock<IConnectionFactory>(MockBehavior.Strict);
+        var provider = new RabbitMqConnectionProvider(Options.Create(new RabbitMqConnectionOptions()), factory.Object);
         await provider.DisposeAsync();
         await provider.DisposeAsync();
 
         await Assert.ThrowsAsync<ObjectDisposedException>(async () => await provider.GetConnectionAsync());
+        factory.VerifyNoOtherCalls();
     }
 
     [Fact]

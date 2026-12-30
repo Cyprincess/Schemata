@@ -4,7 +4,7 @@ using System.Threading;
 using System.Threading.Tasks;
 using Microsoft.AspNetCore.Mvc;
 using Schemata.Abstractions.Exceptions;
-using Schemata.Messaging.Skeleton;
+using Schemata.Dispatch;
 using Schemata.Quota.Http.Models;
 using Schemata.Quota.Skeleton;
 using Schemata.Quota.Skeleton.Control;

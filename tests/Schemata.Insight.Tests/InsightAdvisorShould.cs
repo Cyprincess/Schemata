@@ -14,7 +14,7 @@ using Schemata.Insight.Skeleton.Drivers;
 using Schemata.Insight.Skeleton.Models;
 using Schemata.Insight.Skeleton.Plan;
 using Schemata.Insight.Skeleton.Queries;
-using Schemata.Messaging.Skeleton.Advisors;
+using Schemata.Dispatch.Advisors;
 using Xunit;
 
 namespace Schemata.Insight.Tests;

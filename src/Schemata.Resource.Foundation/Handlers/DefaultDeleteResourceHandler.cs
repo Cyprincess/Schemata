@@ -2,7 +2,7 @@ using System.Threading;
 using System.Threading.Tasks;
 using Schemata.Abstractions.Entities;
 using Schemata.Abstractions.Resource;
-using Schemata.Messaging.Skeleton;
+using Schemata.Dispatch;
 using Schemata.Resource.Skeleton.Commands;
 using Schemata.Abstractions.Advisors;
 

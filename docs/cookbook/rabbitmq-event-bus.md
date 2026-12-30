@@ -8,7 +8,7 @@ Move the Student event notification from in-process delivery to RabbitMQ. Verify
 
 - A running RabbitMQ instance. The sample uses the connection defaults for a local broker.
 - The [Event bus guide](../guides/event-bus.md) app, including the test publisher, handler, registered repositories and audit name advisor.
-- The `Schemata.Event.RabbitMq` package. The optional request/reply step also needs `Schemata.Messaging.RabbitMq`.
+- The `Schemata.Event.RabbitMq` package. The optional request/reply step also needs `Schemata.Dispatch.RabbitMq`.
 
 ## Step 1: Configure the producer and consumer
 
@@ -71,13 +71,13 @@ In the broker UI, declare a development inspection queue and bind it to `schemat
 
 ## Step 6: Perform a request/reply call
 
-This step is optional. Define a plain request and its handler. Then register the RabbitMQ dispatcher in the existing `ConfigureServices` callback so it fills the public dispatcher slots before capability defaults. Use a host where those slots are intended to send over the broker; unrelated local request contracts would otherwise need routing too.
+This step is optional. Define a plain request and its handler. Register the RabbitMQ dispatcher in the existing `ConfigureServices` callback to send public requests over RabbitMQ. Each request type sent through `IRequestDispatcher` needs a wire-name binding; absent bindings fail even when a local handler exists.
 
 ```csharp
 using System.Threading;
 using System.Threading.Tasks;
 using Schemata.Abstractions.Advisors;
-using Schemata.Messaging.Skeleton;
+using Schemata.Dispatch;
 
 public sealed record BrokerPriceQuery(string ProductId) : IRequest<decimal>;
 
@@ -89,18 +89,21 @@ public sealed class BrokerPriceHandler : IRequestHandler<BrokerPriceQuery, decim
 ```
 
 ```csharp
+using Microsoft.AspNetCore.DataProtection;
 using Microsoft.Extensions.DependencyInjection;
-using Schemata.Messaging.Skeleton;
+using Schemata.Dispatch;
 
 // Inside the ConfigureServices callback.
+services.AddDataProtection().SetApplicationName("pricing");
 services.AddScoped<IRequestHandler<BrokerPriceQuery, decimal>, BrokerPriceHandler>();
+services.AddRequestContract<BrokerPriceQuery, decimal>("pricing.quote");
 services.AddRabbitMqRequestDispatcher(options => {
-    options.QueueName = "pricing";
-    options.Register<BrokerPriceQuery, decimal>("pricing.quote");
+    options.ServiceName = "pricing-service";
+    options.QueueName   = "pricing";
 });
 ```
 
-The event provider already registers the shared RabbitMQ connection. A host using only request/reply must also call `services.AddRabbitMqTransport()`. Reply routing uses one transport-owned exclusive reply queue and a correlation ID, not an event registration. The request consumer restores message context, runs the local request pipeline, and publishes the reply. The default reply timeout is 30 seconds.
+The event provider already registers the shared RabbitMQ connection. A host using only request/reply calls `services.AddRabbitMqTransport()` and, for production deployments, registers a TLS-configured `IRabbitMqConnectionProvider` plus a shared Data Protection key ring (see the [two-host Dispatch guide](../guides/dispatch.md#dispatch-across-hosts-with-rabbitmq-optional)). Replies travel over RabbitMQ Direct Reply-To (`amq.rabbitmq.reply-to`) with a correlation ID inside Data Protection envelopes rather than an event registration. The request consumer restores message context, runs the local request pipeline, disposes the execution scope, and publishes the protected reply. The default reply timeout is 30 seconds.
 
 Add the following development endpoint before `app.Run()`:
 
@@ -108,7 +111,7 @@ Add the following development endpoint before `app.Run()`:
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Http;
 using Microsoft.Extensions.DependencyInjection;
-using Schemata.Messaging.Skeleton;
+using Schemata.Dispatch;
 
 app.MapGet("/price/{productId}", async (string productId, HttpContext http) => {
     var dispatcher = http.RequestServices.GetRequiredService<IRequestDispatcher>();
@@ -117,7 +120,7 @@ app.MapGet("/price/{productId}", async (string productId, HttpContext http) => {
 });
 ```
 
-After the `pricing` queue is bound, expect `GET /price/widget-1` to return the JSON number `9.99`. Remove both development endpoints when finished.
+After the `pricing` queue is bound, expect `GET /price/widget-1` to return the JSON number `9.99`. To observe consumer rejection in development, send an unprotected frame to `schemata.requests` with the bound routing key `pricing.quote`. The worker rejects it without requeueing. A frame on an unbound key does not reach that consumer. Remove both development endpoints when finished.
 
 ## Common pitfalls
 
@@ -130,4 +133,4 @@ After the `pricing` queue is bound, expect `GET /price/widget-1` to return the J
 
 - [Event providers](../documents/event/providers.md#rabbitmq-provider)
 - [Event dispatch pipeline](../documents/event/dispatch-pipeline.md)
-- [Messaging request/reply](../documents/messaging/overview.md#rabbitmq)
+- [Dispatch request/reply](../documents/dispatch/overview.md#rabbitmq)

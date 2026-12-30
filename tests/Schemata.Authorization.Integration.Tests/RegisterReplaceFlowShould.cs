@@ -21,7 +21,7 @@ using Schemata.Authorization.Skeleton.Models;
 using Schemata.Authorization.Skeleton.Services;
 using Schemata.Entity.Repository;
 using Schemata.Entity.Repository.Advisors;
-using Schemata.Messaging.Skeleton;
+using Schemata.Dispatch;
 using Schemata.Security.Skeleton.Entities;
 using Xunit;
 using static Schemata.Authorization.Skeleton.AuthorizationConstants;

@@ -9,7 +9,7 @@ using Microsoft.Extensions.Options;
 using Moq;
 using Schemata.Abstractions;
 using Schemata.Entity.Repository;
-using Schemata.Messaging.Skeleton;
+using Schemata.Dispatch;
 using Schemata.Scheduling.Foundation;
 using Schemata.Scheduling.Foundation.Commands;
 using Schemata.Scheduling.Foundation.Runtime;

@@ -19,7 +19,7 @@ using Schemata.Scheduling.Foundation.Runtime;
 using Schemata.Flow.Scheduling.Runtime;
 using Schemata.Flow.Skeleton.Entities;
 using Schemata.Flow.Skeleton.Models;
-using Schemata.Messaging.Skeleton;
+using Schemata.Dispatch;
 using Schemata.Scheduling.Skeleton;
 using Schemata.Scheduling.Skeleton.Entities;
 using Xunit;
@@ -196,7 +196,7 @@ public class FlowTimerJobShould
                  query((row is null ? Enumerable.Empty<SchemataJob>() : new[] { row }).AsQueryable()).FirstOrDefault());
         var services = new ServiceCollection().AddSingleton(jobs.Object);
         if (runEvent is not null) {
-            services.AddInProcessRequestDispatcher();
+            services.AddDispatch();
             services.AddSingleton(runEvent.Object);
         }
 

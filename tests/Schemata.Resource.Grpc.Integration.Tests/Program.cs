@@ -105,7 +105,7 @@ builder.UseSchemata(schema => {
     schema.Services.TryAddEnumerable(ServiceDescriptor.Scoped<IRepositoryAddAdvisor<SchemataProcessTransition>, AdviceAddResourceName<SchemataProcessTransition>>());
     schema.Services.TryAddEnumerable(ServiceDescriptor.Scoped<IRepositoryAddAdvisor<SchemataProcessCompensation>, AdviceAddResourceName<SchemataProcessCompensation>>());
 
-    var tenancy = schema.UseTenancy<TestTenantManager, SchemataTenant, SchemataTenantHost>();
+    var tenancy = schema.UseTenancy<TestTenantManager, SchemataTenant, SchemataTenantHost>().UseDispatch();
     tenancy.Services.TryAddEnumerable(ServiceDescriptor.Scoped<ITenantResolver, TestTenantResolver>());
     tenancy.UseState(state => state.CookiePrefix = "g.");
     var registry = ResourceRegistry.GetOrAdd(schema.Options, schema.Services);

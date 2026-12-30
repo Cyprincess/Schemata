@@ -12,9 +12,8 @@ using Schemata.Abstractions.Exceptions;
 using Schemata.Abstractions.Resource;
 using Schemata.Entity.Repository;
 using Schemata.Mapping.Skeleton;
-using Schemata.Messaging.Skeleton;
-using Schemata.Messaging.Skeleton.Advisors;
-using Schemata.Messaging.Skeleton.Runtime;
+using Schemata.Dispatch;
+using Schemata.Dispatch.Advisors;
 using Schemata.Resource.Foundation;
 using Schemata.Resource.Foundation.Advisors;
 using Schemata.Resource.Skeleton.Advisors;
@@ -50,7 +49,7 @@ public class ResourceRequestPipelineAdvisorShould
             services.AddSingleton<IRequestPipelineAdvisor<CreateResourceRequest<Entity, Request, Detail>, CreateResultBase<Detail>>>(
                 new ResourceCreateSanitizePipelineAdvisor<Entity, Request, Detail>());
         });
-        var dispatcher = new InProcessRequestDispatcher(services);
+        var dispatcher = services.GetRequiredService<IRequestDispatcher>();
 
         var result = await dispatcher.SendAsync<CreateResourceRequest<Entity, Request, Detail>, CreateResultBase<Detail>>(
             new(request, null), CancellationToken.None);
@@ -79,7 +78,7 @@ public class ResourceRequestPipelineAdvisorShould
                 new ResourceCreateValidationPipelineAdvisor<Entity, Request, Detail>());
             services.AddSingleton<IValidationAdvisor<Request>>(validator);
         });
-        var dispatcher = new InProcessRequestDispatcher(services);
+        var dispatcher = services.GetRequiredService<IRequestDispatcher>();
 
         var ex = await Assert.ThrowsAsync<ValidationException>(
             () => dispatcher.SendAsync<CreateResourceRequest<Entity, Request, Detail>, CreateResultBase<Detail>>(
@@ -117,7 +116,7 @@ public class ResourceRequestPipelineAdvisorShould
             services.AddSingleton<IRequestPipelineAdvisor<UpdateResourceRequest<Entity, Request, Detail>, UpdateResultBase<Detail>>>(
                 new ResourceUpdateSanitizePipelineAdvisor<Entity, Request, Detail>());
         });
-        var dispatcher = new InProcessRequestDispatcher(services);
+        var dispatcher = services.GetRequiredService<IRequestDispatcher>();
 
         var result = await dispatcher.SendAsync<UpdateResourceRequest<Entity, Request, Detail>, UpdateResultBase<Detail>>(
             new("entities/e1", request, null), CancellationToken.None);
@@ -144,7 +143,7 @@ public class ResourceRequestPipelineAdvisorShould
                 new ResourceUpdateValidationPipelineAdvisor<Entity, Request, Detail>());
             services.AddSingleton<IValidationAdvisor<Request>>(validator);
         });
-        var dispatcher = new InProcessRequestDispatcher(services);
+        var dispatcher = services.GetRequiredService<IRequestDispatcher>();
 
         var ex = await Assert.ThrowsAsync<ValidationException>(
             () => dispatcher.SendAsync<UpdateResourceRequest<Entity, Request, Detail>, UpdateResultBase<Detail>>(
@@ -191,7 +190,7 @@ public class ResourceRequestPipelineAdvisorShould
                 new ResourceUpdateSanitizePipelineAdvisor<Entity, Request, Detail>());
         });
         var principal = new System.Security.Claims.ClaimsPrincipal(new System.Security.Claims.ClaimsIdentity("test"));
-        var dispatcher = new InProcessRequestDispatcher(services);
+        var dispatcher = services.GetRequiredService<IRequestDispatcher>();
 
         await dispatcher.SendAsync<UpdateResourceRequest<Entity, Request, Detail>, UpdateResultBase<Detail>>(
             new("entities/e1", request, principal), CancellationToken.None);
@@ -238,6 +237,7 @@ public class ResourceRequestPipelineAdvisorShould
         Action<ServiceCollection> configureAdvisors
     ) {
         var services = new ServiceCollection();
+        services.AddDispatch();
         services.AddSingleton(repository);
         services.AddSingleton(mapper);
         services.AddSingleton(Fixtures.ResourceMutationMock.Create<Entity>().Object);

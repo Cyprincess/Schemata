@@ -154,7 +154,7 @@ builder.UseSchemata(schema => {
     schema.UseAuthentication(auth => auth.AddScheme<Microsoft.AspNetCore.Authentication.AuthenticationSchemeOptions, TestAuthHandler>("SnapshotScheme", null));
 
     schema.Services.AddMemoryCacheProvider();
-    var tenancy = schema.UseTenancy<TestTenantManager, SchemataTenant, SchemataTenantHost>();
+    var tenancy = schema.UseTenancy<TestTenantManager, SchemataTenant, SchemataTenantHost>().UseDispatch();
     tenancy.Services.TryAddEnumerable(ServiceDescriptor.Scoped<ITenantResolver, TestTenantResolver>());
     tenancy.UseCache(cache => cache.UseShared(new MemoryCacheBackend()));
     tenancy.UseState(state => state.CookiePrefix = "h.");

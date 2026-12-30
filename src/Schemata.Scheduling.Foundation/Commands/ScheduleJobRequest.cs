@@ -1,6 +1,6 @@
 ﻿using System.Collections.Generic;
 using Schemata.Entity.Repository;
-using Schemata.Messaging.Skeleton;
+using Schemata.Dispatch;
 using Schemata.Scheduling.Skeleton.Entities;
 
 namespace Schemata.Scheduling.Foundation.Commands;

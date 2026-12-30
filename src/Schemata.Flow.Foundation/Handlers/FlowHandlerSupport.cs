@@ -40,7 +40,6 @@ internal sealed class FlowHandlerSupport<TProcess, TToken, TTransition, TCompens
     ProcessPersistence<TProcess, TToken, TTransition, TCompensation, TSource> persistence,
     ProcessLifecycleNotifier                       notifier,
     IServiceProvider                               services,
-    IServiceScopeFactory                           scopes,
     IOptions<SchemataFlowOptions>                  options
 )
     where TProcess : SchemataProcess, new()
@@ -63,8 +62,6 @@ internal sealed class FlowHandlerSupport<TProcess, TToken, TTransition, TCompens
     internal FlowAccessPolicy<TProcess, TToken, TParticipant>? Access => services.GetService<FlowAccessPolicy<TProcess, TToken, TParticipant>>();
 
     internal IServiceProvider Services => services;
-
-    internal IServiceScopeFactory Scopes => scopes;
 
     internal int SignalBroadcastConcurrency => Math.Max(1, options.Value.SignalBroadcastConcurrency);
 

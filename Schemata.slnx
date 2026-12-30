@@ -60,8 +60,8 @@
     <Project Path="src/Schemata.Mapping.Foundation/Schemata.Mapping.Foundation.csproj" />
     <Project Path="src/Schemata.Mapping.Mapster/Schemata.Mapping.Mapster.csproj" />
     <Project Path="src/Schemata.Mapping.Skeleton/Schemata.Mapping.Skeleton.csproj" />
-    <Project Path="src/Schemata.Messaging.RabbitMq/Schemata.Messaging.RabbitMq.csproj" />
-    <Project Path="src/Schemata.Messaging.Skeleton/Schemata.Messaging.Skeleton.csproj" />
+    <Project Path="src/Schemata.Dispatch.RabbitMq/Schemata.Dispatch.RabbitMq.csproj" />
+    <Project Path="src/Schemata.Dispatch/Schemata.Dispatch.csproj" />
     <Project Path="src/Schemata.Modular/Schemata.Modular.csproj" />
     <Project Path="src/Schemata.Push.Skeleton/Schemata.Push.Skeleton.csproj" />
     <Project Path="src/Schemata.Push.Actor/Schemata.Push.Actor.csproj" />
@@ -93,7 +93,7 @@
     <Project Path="src/Schemata.Security.Skeleton/Schemata.Security.Skeleton.csproj" />
     <Project Path="src/Schemata.Tenancy.Foundation/Schemata.Tenancy.Foundation.csproj" />
     <Project Path="src/Schemata.Tenancy.Caching/Schemata.Tenancy.Caching.csproj" />
-    <Project Path="src/Schemata.Tenancy.Messaging/Schemata.Tenancy.Messaging.csproj" />
+    <Project Path="src/Schemata.Tenancy.Dispatch/Schemata.Tenancy.Dispatch.csproj" />
     <Project Path="src/Schemata.Tenancy.Actor/Schemata.Tenancy.Actor.csproj" />
     <Project Path="src/Schemata.Tenancy.Skeleton/Schemata.Tenancy.Skeleton.csproj" />
     <Project Path="src/Schemata.Transport.Grpc/Schemata.Transport.Grpc.csproj" />
@@ -156,8 +156,9 @@
     <Project Path="tests/Schemata.Mapping.AutoMapper.Integration.Tests/Schemata.Mapping.AutoMapper.Integration.Tests.csproj" />
     <Project Path="tests/Schemata.Mapping.Mapster.Integration.Tests/Schemata.Mapping.Mapster.Integration.Tests.csproj" />
     <Project Path="tests/Schemata.Mapping.Tests/Schemata.Mapping.Tests.csproj" />
-    <Project Path="tests/Schemata.Messaging.Skeleton.Tests/Schemata.Messaging.Skeleton.Tests.csproj" />
-    <Project Path="tests/Schemata.Messaging.RabbitMq.Tests/Schemata.Messaging.RabbitMq.Tests.csproj" />
+    <Project Path="tests/Schemata.Dispatch.Tests/Schemata.Dispatch.Tests.csproj" />
+    <Project Path="tests/Schemata.Dispatch.RabbitMq.Tests/Schemata.Dispatch.RabbitMq.Tests.csproj" />
+    <Project Path="tests/Schemata.Dispatch.RabbitMq.Integration.Tests/Schemata.Dispatch.RabbitMq.Integration.Tests.csproj" />
     <Project Path="tests/Schemata.Modeling.Generator.Integration.Tests/Schemata.Modeling.Generator.Integration.Tests.csproj" />
     <Project Path="tests/Schemata.Modeling.Generator.Tests/Schemata.Modeling.Generator.Tests.csproj" />
     <Project Path="tests/Schemata.Push.Actor.Tests/Schemata.Push.Actor.Tests.csproj" />
@@ -184,7 +185,9 @@
     <Project Path="tests/Schemata.Tenancy.Caching.Integration.Tests/Schemata.Tenancy.Caching.Integration.Tests.csproj" />
     <Project Path="tests/Schemata.Tenancy.Tests/Schemata.Tenancy.Tests.csproj" />
     <Project Path="tests/Schemata.Tenancy.Integration.Tests/Schemata.Tenancy.Integration.Tests.csproj" />
+    <Project Path="tests/Schemata.Transport.Grpc.Integration.Tests/Schemata.Transport.Grpc.Integration.Tests.csproj" />
     <Project Path="tests/Schemata.Transport.Grpc.Tests/Schemata.Transport.Grpc.Tests.csproj" />
+    <Project Path="tests/Schemata.Transport.Http.Integration.Tests/Schemata.Transport.Http.Integration.Tests.csproj" />
     <Project Path="tests/Schemata.Transport.Http.Tests/Schemata.Transport.Http.Tests.csproj" />
     <Project Path="tests/Schemata.Transport.RabbitMq.Tests/Schemata.Transport.RabbitMq.Tests.csproj" />
   </Folder>

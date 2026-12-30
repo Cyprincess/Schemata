@@ -5,7 +5,7 @@ using Microsoft.Extensions.DependencyInjection;
 using Schemata.Abstractions.Advisors;
 using Schemata.Actor.Foundation.Runtime;
 using Schemata.Actor.Foundation.Tests.Fixtures;
-using Schemata.Messaging.Skeleton;
+using Schemata.Dispatch;
 using Xunit;
 
 namespace Schemata.Actor.Foundation.Tests;
@@ -30,10 +30,14 @@ public class TurnScopedAdviceContextShould
 
             var first  = await actor.AskAsync<ProbeMarker, MarkerProbe>(root, new(), timeout: TimeSpan.FromSeconds(30));
             var second = await actor.AskAsync<ProbeMarker, MarkerProbe>(root, new(), timeout: TimeSpan.FromSeconds(30));
+            await using var caller = root.CreateAsyncScope();
+            var callerMarker = caller.ServiceProvider.GetRequiredService<ScopedMarker>();
 
             Assert.True(first.SameScope);
             Assert.True(second.SameScope);
             Assert.NotEqual(first.Id, second.Id);
+            Assert.NotEqual(callerMarker.Id, first.Id);
+            Assert.NotEqual(callerMarker.Id, second.Id);
         } finally {
             await system.ShutdownAsync(default);
             if (root is IAsyncDisposable disposable) await disposable.DisposeAsync();

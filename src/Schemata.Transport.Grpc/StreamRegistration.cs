@@ -2,7 +2,7 @@ using Grpc.AspNetCore.Server.Model;
 using Grpc.Core;
 using ProtoBuf;
 using ProtoBuf.Meta;
-using Schemata.Messaging.Skeleton;
+using Schemata.Dispatch;
 using Schemata.Transport.Grpc.Proto;
 
 namespace Schemata.Transport.Grpc;

@@ -24,7 +24,7 @@ using Schemata.Identity.Skeleton.Managers;
 using Schemata.Identity.Skeleton.Mutations;
 using Schemata.Identity.Skeleton.Models;
 using Schemata.Identity.Skeleton.Services;
-using Schemata.Messaging.Skeleton;
+using Schemata.Dispatch;
 using static Schemata.Abstractions.SchemataConstants;
 
 // ReSharper disable once CheckNamespace
@@ -36,13 +36,8 @@ namespace Microsoft.Extensions.DependencyInjection;
 public static class ServiceCollectionExtensions
 {
     /// <summary>
-    ///     Registers the closed Identity execution graph for one user type — the in-process
-    ///     dispatcher, the operation handler, each closed request handler, and the request
-    ///     handler slot — into <paramref name="services" />. The global registration calls this
-    ///     entry, and a tenant execution configure calls the same entry so tenant requests
-    ///     resolve these services from the tenant boundary; the advisor chain, stores, and
-    ///     mutation owners stay host-owned because they are shared collaborators, not
-    ///     per-tenant executions.
+    ///     Registers Identity operation and request handlers for one user type. The host owns the
+    ///     dispatcher, advisor chain, stores and mutation services.
     /// </summary>
     /// <typeparam name="TUser">User entity type.</typeparam>
     /// <param name="services">The service collection.</param>
@@ -50,7 +45,6 @@ public static class ServiceCollectionExtensions
     public static IServiceCollection AddIdentityExecution<TUser>(this IServiceCollection services)
         where TUser : SchemataUser, new() {
         IdentityLocalization.EnsureRegistered();
-        services.AddInProcessRequestDispatcher();
         services.TryAddScoped<IdentityOperationHandler<TUser>>();
         AddIdentityHandlers<TUser>(services);
         services.TryAddScoped<IdentityHandler<TUser>>();
@@ -112,6 +106,7 @@ public static class ServiceCollectionExtensions
         services.AddOptions<Microsoft.AspNetCore.Mvc.MvcOptions>()
             .Configure<IdentityCapabilityRegistry>((mvc, capabilities) => mvc.Conventions.Add(new IdentityControllerConvention<TUser>(capabilities)));
 
+        services.AddDispatch();
         AddIdentityExecution<TUser>(services);
 
         services.TryAddEnumerable(ServiceDescriptor.Scoped<IIdentityRequestAdvisor<ConfirmRequest, IdentityResult<Unit>>, AdviceRequestConfirmValidation>());

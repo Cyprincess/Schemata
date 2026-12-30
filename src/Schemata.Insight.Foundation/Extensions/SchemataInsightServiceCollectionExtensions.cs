@@ -8,7 +8,7 @@ using Schemata.Insight.Skeleton;
 using Schemata.Insight.Skeleton.Catalog;
 using Schemata.Insight.Skeleton.Queries;
 using Schemata.Insight.Skeleton.Models;
-using Schemata.Messaging.Skeleton;
+using Schemata.Dispatch;
 
 // ReSharper disable once CheckNamespace
 namespace Microsoft.Extensions.DependencyInjection;
@@ -26,24 +26,20 @@ public static class SchemataInsightServiceCollectionExtensions
         services.AddOptions<SchemataInsightOptions>();
         services.TryAddEnumerable(ServiceDescriptor.Singleton<IInsightSourceCatalog, InMemoryInsightSourceCatalog>());
 
+        services.AddDispatch();
         AddInsightExecution(services);
 
         return services;
     }
 
     /// <summary>
-    ///     Registers the closed Insight execution graph — the in-process dispatcher, the planning
-    ///     and execution pipeline, the facade, and the request handler slots — into
-    ///     <paramref name="services" />. The global registration calls this entry, and a tenant
-    ///     execution configure calls the same entry so tenant requests resolve these services from
-    ///     the tenant boundary; the source catalog, options, and data protection stay host-owned
-    ///     because they are shared collaborators, not per-tenant executions.
+    ///     Registers Insight planning, execution, facade and request handlers. The host owns the
+    ///     dispatcher, source catalog, options and data protection.
     /// </summary>
     /// <param name="services">The service collection.</param>
     /// <returns>The service collection for chaining.</returns>
     public static IServiceCollection AddInsightExecution(this IServiceCollection services) {
         InsightLocalization.EnsureRegistered();
-        services.AddInProcessRequestDispatcher();
 
         services.TryAddSingleton<InsightPlanBuilder>();
         services.TryAddSingleton<LocalPipelineExecutor>();

@@ -14,7 +14,7 @@ using Schemata.Entity.Repository;
 using Schemata.Event.Skeleton;
 using Schemata.Event.Skeleton.Advisors;
 using Schemata.Event.Skeleton.Entities;
-using Schemata.Messaging.Skeleton;
+using Schemata.Dispatch;
 
 namespace Schemata.Event.Foundation.Runtime;
 

@@ -13,7 +13,7 @@ using Schemata.Insight.Foundation;
 using Schemata.Insight.Foundation.Execution;
 using Schemata.Insight.Foundation.Planning;
 using Schemata.Insight.Skeleton.Models;
-using Schemata.Messaging.Skeleton;
+using Schemata.Dispatch;
 using Schemata.Insight.Skeleton;
 using Schemata.Insight.Skeleton.Queries;
 using Schemata.Tenancy.Foundation;
@@ -39,7 +39,7 @@ public sealed class TenantExecutionShould
             .AddSingleton(manager.Object)
             .AddSchemataInsight();
         services.Configure<SchemataInsightOptions>(options => options.Expressions.MaxResidualScanRows = 20);
-        var builder = new SchemataTenancyBuilder<SchemataTenant>(services);
+        var builder = new SchemataTenancyBuilder<SchemataTenant>(services).UseDispatch();
         builder.UseState(state => state.CookiePrefix = "n.");
         builder.ForTenant((_, tenant, _) => tenant.AddInsightExecution());
         using var root = services.BuildServiceProvider();

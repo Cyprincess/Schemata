@@ -3,7 +3,7 @@ using System.Threading;
 using System.Threading.Tasks;
 using Schemata.Abstractions.Resource;
 using Schemata.Flow.Skeleton.Models;
-using Schemata.Messaging.Skeleton;
+using Schemata.Dispatch;
 using ThrowProcessSignalRequest = Schemata.Flow.Foundation.Commands.ThrowSignalRequest;
 using Schemata.Abstractions.Advisors;
 
@@ -12,7 +12,7 @@ namespace Schemata.Flow.Foundation;
 /// <summary>
 ///     Handles BPMN signal broadcast requests dispatched through the resource-method pipeline.
 /// </summary>
-public sealed class ThrowSignalHandler(IRequestDispatcher dispatcher)
+public sealed class ThrowSignalHandler(IRequestExecutor executor)
     : IRequestHandler<ThrowSignalRequest, EmptyResourceResponse>
 {
     public async Task<EmptyResourceResponse> HandleAsync(
@@ -20,8 +20,8 @@ public sealed class ThrowSignalHandler(IRequestDispatcher dispatcher)
         AdviceContext context,
         CancellationToken ct = default)
     {
-        await dispatcher.SendAsync<ThrowProcessSignalRequest, IReadOnlyList<SignalDeliveryResult>>(
-            new(request.SignalName, request.Payload, request.Token, request.Principal), ct);
+        await executor.ExecuteAsync<ThrowProcessSignalRequest, IReadOnlyList<SignalDeliveryResult>>(
+            new(request.SignalName, request.Payload, request.Token, request.Principal), context, ct);
 
         return new();
     }

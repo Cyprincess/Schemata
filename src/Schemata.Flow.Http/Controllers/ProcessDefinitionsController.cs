@@ -5,10 +5,10 @@ using System.Threading.Tasks;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.Extensions.Options;
 using Schemata.Abstractions.Resource;
+using Schemata.Dispatch;
 using Schemata.Flow.Foundation.Commands;
 using Schemata.Flow.Skeleton;
 using Schemata.Flow.Skeleton.Models;
-using Schemata.Messaging.Skeleton;
 
 namespace Schemata.Flow.Http.Controllers;
 
@@ -16,7 +16,7 @@ namespace Schemata.Flow.Http.Controllers;
 [ApiController]
 [Route("~" + FlowConstants.Routes.Definitions)]
 public sealed class ProcessDefinitionsController(
-    IQueryDispatcher                dispatcher,
+    IRequestDispatcher              dispatcher,
     IOptions<JsonSerializerOptions> json
 ) : ControllerBase
 {

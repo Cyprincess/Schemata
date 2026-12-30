@@ -5,7 +5,7 @@ using System.Security.Claims;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 using Schemata.Abstractions;
-using Schemata.Messaging.Skeleton;
+using Schemata.Dispatch;
 using Schemata.Push.Skeleton.Models;
 
 namespace Schemata.Push.Skeleton.Control;

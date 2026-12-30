@@ -4,7 +4,7 @@ using Moq;
 using Schemata.Flow.Grpc.Services;
 using Schemata.Flow.Skeleton.Models;
 using Schemata.Flow.Skeleton.Runtime;
-using Schemata.Messaging.Skeleton;
+using Schemata.Dispatch;
 using Xunit;
 
 namespace Schemata.Flow.Tests;
@@ -30,7 +30,7 @@ public class ProcessDefinitionServiceShould
                                   .AddSchemataFlow()
                                   .BuildServiceProvider();
         await using var scope = services.CreateAsyncScope();
-        var service = new ProcessDefinitionService(scope.ServiceProvider.GetRequiredService<IQueryDispatcher>());
+        var service = new ProcessDefinitionService(scope.ServiceProvider.GetRequiredService<IRequestDispatcher>());
 
         var result = await service.ListProcessDefinitionsAsync(new());
 

@@ -9,8 +9,8 @@ using Schemata.Core.Features;
 using Schemata.Event.Foundation.Runtime;
 using Schemata.Event.Foundation.Observers;
 using Schemata.Event.Skeleton;
-using Schemata.Messaging.Skeleton;
-using Schemata.Messaging.Skeleton.Runtime;
+using Schemata.Dispatch;
+using Schemata.Dispatch.Runtime;
 
 namespace Schemata.Event.Foundation.Features;
 

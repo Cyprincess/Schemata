@@ -3,7 +3,7 @@ using System.Collections.Generic;
 using System.Security.Claims;
 using System.Text.Json.Serialization;
 using Schemata.Abstractions;
-using Schemata.Messaging.Skeleton;
+using Schemata.Dispatch;
 using Schemata.Quota.Skeleton.Entities;
 
 namespace Schemata.Quota.Skeleton.Control;

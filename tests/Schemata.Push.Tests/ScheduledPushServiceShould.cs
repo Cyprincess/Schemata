@@ -20,7 +20,7 @@ using Schemata.Entity.Repository;
 using Schemata.Entity.Repository.Advisors;
 using Schemata.Scheduling.Foundation.Runtime;
 using Schemata.Common;
-using Schemata.Messaging.Skeleton;
+using Schemata.Dispatch;
 using Schemata.Push.Foundation.Features;
 using Schemata.Push.Scheduling.Commands;
 using Schemata.Push.Scheduling.Features;

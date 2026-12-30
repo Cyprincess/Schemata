@@ -9,7 +9,7 @@ using Microsoft.Extensions.Options;
 using Schemata.Abstractions.Exceptions;
 using Schemata.Abstractions;
 using Schemata.Common;
-using Schemata.Messaging.Skeleton;
+using Schemata.Dispatch;
 using Schemata.Insight.Skeleton.Models;
 using Schemata.Report.Foundation.Queries;
 using Schemata.Report.Skeleton;

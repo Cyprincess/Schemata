@@ -4,7 +4,7 @@ using System.Linq;
 using Microsoft.AspNetCore.Builder;
 using Schemata.Abstractions.Resource;
 using Microsoft.Extensions.DependencyInjection;
-using Schemata.Messaging.Skeleton;
+using Schemata.Dispatch;
 using Schemata.Common;
 using Schemata.Core;
 using Schemata.Report.Foundation.Features;

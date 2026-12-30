@@ -13,7 +13,7 @@ using Schemata.Event.Skeleton.Entities;
 using Schemata.Flow.Event.Handlers;
 using Schemata.Flow.Foundation;
 using Schemata.Flow.Foundation.Commands;
-using Schemata.Messaging.Skeleton;
+using Schemata.Dispatch;
 using Xunit;
 
 using Schemata.Abstractions.Advisors;
@@ -34,7 +34,7 @@ public class FlowEventHandlerShould
                      new SignalDeliveryResult(request.ProcessCanonicalName, SignalDeliveryStatus.Delivered));
 
         var services = new ServiceCollection();
-        services.AddInProcessRequestDispatcher();
+        services.AddDispatch();
         services.AddSingleton(delivery.Object);
         await using var root = services.BuildServiceProvider();
 
@@ -94,7 +94,7 @@ public class FlowEventHandlerShould
         delivery.Setup(handler => handler.HandleAsync(It.IsAny<DeliverSignalRequest>(),It.IsAny<AdviceContext>(),  It.IsAny<CancellationToken>()))
                 .ReturnsAsync(new SignalDeliveryResult("processes/p1", status));
         var services = new ServiceCollection();
-        services.AddInProcessRequestDispatcher();
+        services.AddDispatch();
         services.AddSingleton(delivery.Object);
         await using var root = services.BuildServiceProvider();
         var dispatch = new EventDispatchContext();

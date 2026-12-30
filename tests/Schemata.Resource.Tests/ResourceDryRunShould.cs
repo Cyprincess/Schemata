@@ -17,7 +17,7 @@ using Schemata.Core.Building;
 using Schemata.Entity.Repository;
 using Schemata.Entity.Repository.Advisors;
 using Schemata.Mapping.Skeleton;
-using Schemata.Messaging.Skeleton.Runtime;
+using Schemata.Dispatch;
 using Schemata.Resource.Foundation;
 using Schemata.Resource.Foundation.Advisors;
 using Schemata.Resource.Skeleton.Advisors;
@@ -378,7 +378,7 @@ public class ResourceDryRunShould
 
         public async Task<CreateResultBase<Detail>> Create(string? leaf, bool validateOnly) {
             using var scope = Provider.CreateScope();
-            var dispatcher = new InProcessRequestDispatcher(scope.ServiceProvider);
+            var dispatcher = scope.ServiceProvider.GetRequiredService<IRequestDispatcher>();
             return await dispatcher.SendAsync<CreateResourceRequest<Entity, Request, Detail>, CreateResultBase<Detail>>(
                 new(new() {
                     DisplayName   = leaf,

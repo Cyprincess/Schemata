@@ -5,7 +5,7 @@ using Schemata.Abstractions.Entities;
 using Schemata.Abstractions.Resource;
 using Schemata.Common.Errors;
 using Schemata.Entity.Repository;
-using Schemata.Messaging.Skeleton;
+using Schemata.Dispatch;
 using Schemata.Resource.Skeleton.Commands;
 using static Schemata.Abstractions.SchemataConstants;
 using Schemata.Abstractions.Advisors;

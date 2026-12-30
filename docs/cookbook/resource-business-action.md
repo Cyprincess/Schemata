@@ -41,7 +41,7 @@ using System.Security.Claims;
 using System.Text.Json.Serialization;
 using Schemata.Abstractions.Entities;
 using Schemata.Abstractions.Resource;
-using Schemata.Messaging.Skeleton;
+using Schemata.Dispatch;
 
 public enum CoursePublicationState
 {
@@ -77,7 +77,7 @@ using Schemata.Abstractions.Advisors;
 using Schemata.Abstractions.Entities;
 using Schemata.Common.Errors;
 using Schemata.Entity.Repository;
-using Schemata.Messaging.Skeleton;
+using Schemata.Dispatch;
 
 public sealed class PublishCourseHandler(IRepository<Course> courses, IResourceMutation<Course> mutation)
     : IRequestHandler<PublishCourseRequest, CourseDetail>

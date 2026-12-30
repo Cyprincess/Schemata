@@ -5,6 +5,6 @@
   </PropertyGroup>
   <ItemGroup>
     <ProjectReference Include="..\Schemata.Actor.Foundation\Schemata.Actor.Foundation.csproj" />
-    <ProjectReference Include="..\Schemata.Tenancy.Messaging\Schemata.Tenancy.Messaging.csproj" />
+    <ProjectReference Include="..\Schemata.Tenancy.Dispatch\Schemata.Tenancy.Dispatch.csproj" />
   </ItemGroup>
 </Project>

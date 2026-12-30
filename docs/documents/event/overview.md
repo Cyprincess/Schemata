@@ -1,6 +1,6 @@
 # Events
 
-The event bus publishes typed notifications with stable wire names. Choose in-process fan-out when publishing should await local handlers, or the RabbitMQ provider when the producer and consumer run independently. Use [Messaging](../messaging/overview.md) for one request and one response.
+The event bus publishes typed notifications with stable wire names. Choose in-process fan-out when publishing should await local handlers, or the RabbitMQ provider when the producer and consumer run independently. Use [Dispatch](../dispatch/overview.md) for one request and one response.
 
 ## Where the code lives
 

@@ -2,7 +2,8 @@
   <ItemGroup><FrameworkReference Include="Microsoft.AspNetCore.App" /><PackageReference Include="Microsoft.AspNetCore.Mvc.Testing" /><PackageReference Include="Microsoft.EntityFrameworkCore.Sqlite" /><PackageReference Include="SQLitePCLRaw.bundle_e_sqlite3" /></ItemGroup>
   <ItemGroup><PackageReference Include="Moq" /><PackageReference Include="Microsoft.Extensions.TimeProvider.Testing" /></ItemGroup>
   <ItemGroup>
-    <ProjectReference Include="../../src/Schemata.Tenancy.Messaging/Schemata.Tenancy.Messaging.csproj" />
+    <Compile Include="..\Schemata.Dispatch.RabbitMq.Integration.Tests\Fixtures\BrokerPair.cs" Link="Fixtures\BrokerPair.cs" />
+    <ProjectReference Include="../../src/Schemata.Tenancy.Dispatch/Schemata.Tenancy.Dispatch.csproj" />
     <ProjectReference Include="../../src/Schemata.Tenancy.Caching/Schemata.Tenancy.Caching.csproj" />
     <ProjectReference Include="../../src/Schemata.Caching.Memory/Schemata.Caching.Memory.csproj" />
     <ProjectReference Include="../../src/Schemata.Actor.Foundation/Schemata.Actor.Foundation.csproj" />
@@ -11,7 +12,7 @@
     <ProjectReference Include="../../src/Schemata.Actor.Scheduling/Schemata.Actor.Scheduling.csproj" />
     <ProjectReference Include="../../src/Schemata.Event.RabbitMq/Schemata.Event.RabbitMq.csproj" />
     <ProjectReference Include="../../src/Schemata.Event.Foundation/Schemata.Event.Foundation.csproj" />
-    <ProjectReference Include="../../src/Schemata.Messaging.RabbitMq/Schemata.Messaging.RabbitMq.csproj" />
+    <ProjectReference Include="../../src/Schemata.Dispatch.RabbitMq/Schemata.Dispatch.RabbitMq.csproj" />
     <ProjectReference Include="../../src/Schemata.Entity.EntityFrameworkCore/Schemata.Entity.EntityFrameworkCore.csproj" />
     <ProjectReference Include="../../src/Schemata.Entity.Cache/Schemata.Entity.Cache.csproj" />
     <ProjectReference Include="../../src/Schemata.Entity.LinqToDB/Schemata.Entity.LinqToDB.csproj" />

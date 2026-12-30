@@ -19,8 +19,8 @@ using Schemata.Event.RabbitMq.Runtime;
 using Schemata.Event.Skeleton;
 using Schemata.Event.Skeleton.Advisors;
 using Schemata.Event.Skeleton.Entities;
-using Schemata.Messaging.Skeleton;
-using Schemata.Messaging.Skeleton.Runtime;
+using Schemata.Dispatch;
+using Schemata.Dispatch.Runtime;
 using Schemata.Transport.RabbitMq;
 using Xunit;
 

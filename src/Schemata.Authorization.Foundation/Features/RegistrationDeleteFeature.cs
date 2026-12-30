@@ -7,7 +7,7 @@ using Schemata.Authorization.Skeleton;
 using Schemata.Authorization.Skeleton.Entities;
 using Schemata.Authorization.Skeleton.Handlers;
 using Schemata.Core;
-using Schemata.Messaging.Skeleton;
+using Schemata.Dispatch;
 using Schemata.Security.Skeleton.Entities;
 
 namespace Schemata.Authorization.Foundation.Features;

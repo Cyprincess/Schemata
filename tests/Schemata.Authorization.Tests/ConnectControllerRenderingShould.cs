@@ -12,7 +12,7 @@ using Schemata.Authorization.Foundation.Controllers;
 using Schemata.Authorization.Foundation.Services;
 using Schemata.Authorization.Skeleton;
 using Schemata.Authorization.Skeleton.Models;
-using Schemata.Messaging.Skeleton;
+using Schemata.Dispatch;
 using Xunit;
 using static Schemata.Authorization.Skeleton.AuthorizationConstants;
 

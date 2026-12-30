@@ -1,6 +1,6 @@
 using System.Security.Claims;
 using Schemata.Abstractions.Entities;
-using Schemata.Messaging.Skeleton;
+using Schemata.Dispatch;
 
 namespace Schemata.Resource.Skeleton.Commands;
 

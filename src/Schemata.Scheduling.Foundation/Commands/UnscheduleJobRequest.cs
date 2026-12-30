@@ -1,5 +1,5 @@
 using Schemata.Entity.Repository;
-using Schemata.Messaging.Skeleton;
+using Schemata.Dispatch;
 
 namespace Schemata.Scheduling.Foundation.Commands;
 

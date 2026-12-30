@@ -9,7 +9,7 @@ using Microsoft.AspNetCore.Builder;
 using Schemata.Abstractions.Entities;
 using Schemata.Abstractions.Resource;
 using Schemata.Core;
-using Schemata.Messaging.Skeleton;
+using Schemata.Dispatch;
 using Schemata.Resource.Foundation;
 using Schemata.Resource.Foundation.Handlers;
 using Xunit;
@@ -17,8 +17,7 @@ using Moq;
 using Schemata.Entity.Repository;
 using Schemata.Resource.Skeleton.Commands;
 using Schemata.Caching.Skeleton;
-using Schemata.Messaging.Skeleton.Runtime;
-using Schemata.Messaging.Skeleton.Advisors;
+using Schemata.Dispatch.Advisors;
 using Schemata.Resource.Foundation.Advisors;
 using Schemata.Resource.Skeleton.Advisors;
 using Schemata.Resource.Tests.Fixtures;
@@ -281,7 +280,7 @@ public class SchemataResourceFeatureRegisterMethodShould
         services.AddSchemataResources(options);
         AddRunDependencies(services);
         using var provider = services.BuildServiceProvider();
-        var dispatcher = new InProcessRequestDispatcher(provider);
+        var dispatcher = provider.GetRequiredService<IRequestDispatcher>();
         Assert.Equal("run", Assert.Single(provider.GetRequiredService<ResourceRegistry>().GetMethods(typeof(SoftEntity))).Verb);
         var response = await dispatcher.SendAsync<ResourceMethodRequest<SoftEntity, PlainRunRequest, RunResponse>, RunResponse>(
             new("run", null, new() { Amount = 7 }, null));
@@ -309,7 +308,7 @@ public class SchemataResourceFeatureRegisterMethodShould
         services.AddSchemataResources(options);
         AddRunDependencies(services);
         using var provider = services.BuildServiceProvider();
-        var response = await new InProcessRequestDispatcher(provider).SendAsync<
+        var response = await provider.GetRequiredService<IRequestDispatcher>().SendAsync<
             ResourceMethodRequest<PlainEntity, PlainRunRequest, RunResponse>, RunResponse>(
                 new("run", null, new() { Amount = 9 }, null));
         Assert.Equal(14, response.Value);
@@ -368,7 +367,7 @@ public class SchemataResourceFeatureRegisterMethodShould
         var registry = provider.GetRequiredService<ResourceRegistry>();
         Assert.Empty(registry.GetMethods(typeof(SoftEntity)));
         Assert.Equal("removeArchived", Assert.Single(registry.GetMethods(typeof(PlainEntity))).Verb);
-        var dispatcher = new InProcessRequestDispatcher(provider);
+        var dispatcher = provider.GetRequiredService<IRequestDispatcher>();
         await dispatcher.SendAsync<ResourceMethodRequest<PlainEntity, ExpungeResourceRequest<SoftEntity>, EmptyResourceResponse>, EmptyResourceResponse>(
             new("removeArchived", null, new() { CanonicalName = "accounts/one/softResults/archived" }, null));
         mutation.Verify(m => m.DeleteAsync(archived, unit.Object, Operations.Expunge, It.IsAny<CancellationToken>()), Times.Once);
@@ -406,7 +405,7 @@ public class SchemataResourceFeatureRegisterMethodShould
         await using var app = host.Build();
         using var scope = app.Services.CreateScope();
         var provider = scope.ServiceProvider;
-        var dispatcher = new InProcessRequestDispatcher(provider);
+        var dispatcher = provider.GetRequiredService<IRequestDispatcher>();
         Assert.Equal("run", Assert.Single(provider.GetRequiredService<ResourceRegistry>().GetMethods(typeof(SoftEntity))).Verb);
         var response = await dispatcher.SendAsync<ResourceMethodRequest<SoftEntity, PlainRunRequest, RunResponse>, RunResponse>(
             new("run", null, new() { Amount = 11 }, null));

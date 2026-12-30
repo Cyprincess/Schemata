@@ -10,7 +10,7 @@ using Schemata.Authorization.Foundation.Queries;
 using Schemata.Authorization.Foundation.Services;
 using Schemata.Authorization.Skeleton;
 using Schemata.Authorization.Skeleton.Entities;
-using Schemata.Messaging.Skeleton;
+using Schemata.Dispatch;
 using Schemata.Authorization.Skeleton.Handlers;
 using Schemata.Security.Skeleton.Entities;
 using Schemata.Authorization.Skeleton.Models;

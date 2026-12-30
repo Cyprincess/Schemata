@@ -10,7 +10,7 @@ using Schemata.Abstractions.Exceptions;
 using Schemata.Flow.Skeleton.Entities;
 using Schemata.Flow.Skeleton.Models;
 using Schemata.Flow.Skeleton;
-using Schemata.Messaging.Skeleton;
+using Schemata.Dispatch;
 using CorrelateProcessRequest = Schemata.Flow.Foundation.Commands.CorrelateMessageRequest;
 using Schemata.Abstractions.Advisors;
 

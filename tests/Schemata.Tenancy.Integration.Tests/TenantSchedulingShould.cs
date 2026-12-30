@@ -18,7 +18,7 @@ using Schemata.Abstractions.Entities;
 using Schemata.Entity.EntityFrameworkCore;
 using Schemata.Entity.Repository;
 using Schemata.Entity.Repository.Advisors;
-using Schemata.Messaging.Skeleton;
+using Schemata.Dispatch;
 using Schemata.Scheduling.Foundation;
 using Schemata.Scheduling.Foundation.Runtime;
 using Schemata.Scheduling.Skeleton;
@@ -77,7 +77,7 @@ public class TenantSchedulingShould
             .ConfigureServices(services, new(), new(), new ConfigurationBuilder().Build(), null!);
         services.AddSchemataScheduling<TenantJob, TenantJobExecution>().AddSchemataSchedulingRepositoryStore<TenantJob, TenantJobExecution>();
         services.Configure<SchemataSchedulingOptions>(options => options.ExecutionLease = TimeSpan.FromSeconds(10));
-        new SchemataTenancyBuilder<SchemataTenant>(services).UseMessaging().UseRepositories(builder => {
+        new SchemataTenancyBuilder<SchemataTenant>(services).UseDispatch().UseRepositories(builder => {
             builder.Services.AddScoped<ProbeJob>();
             builder.Services.AddScoped<Disposal>();
             builder.Services.AddScoped<IMessageContextPropagator, TenantProbePropagator>();

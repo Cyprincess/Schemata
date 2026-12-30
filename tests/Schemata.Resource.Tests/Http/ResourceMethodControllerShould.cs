@@ -14,9 +14,8 @@ using Schemata.Abstractions.Advisors;
 using Schemata.Abstractions.Entities;
 using Schemata.Abstractions.Resource;
 using Schemata.Core.Building;
-using Schemata.Messaging.Skeleton;
-using Schemata.Messaging.Skeleton.Advisors;
-using Schemata.Messaging.Skeleton.Runtime;
+using Schemata.Dispatch;
+using Schemata.Dispatch.Advisors;
 using Schemata.Resource.Http;
 using Schemata.Resource.Skeleton.Commands;
 using Schemata.Resource.Tests.Fixtures;
@@ -34,6 +33,7 @@ public class ResourceMethodControllerShould
         var handler = new StubDispatchHandler(_ => expected);
 
         var services = new ServiceCollection();
+        services.AddDispatch();
         services.AddSingleton<IRequestPipelineAdvisor<ResourceMethodRequest<Student, MethodRequest, MethodResponse>, MethodResponse>>(wrap);
         services.AddSingleton<IRequestHandler<ResourceMethodRequest<Student, MethodRequest, MethodResponse>, MethodResponse>>(handler);
         await using var provider = services.BuildServiceProvider();
@@ -57,6 +57,7 @@ public class ResourceMethodControllerShould
         var handler = new StubDispatchHandler(_ => null);
 
         var services = new ServiceCollection();
+        services.AddDispatch();
         services.AddSingleton<IRequestHandler<ResourceMethodRequest<Student, MethodRequest, MethodResponse>, MethodResponse>>(handler);
         await using var provider = services.BuildServiceProvider();
 
@@ -87,7 +88,7 @@ public class ResourceMethodControllerShould
         var http = new DefaultHttpContext();
         http.SetEndpoint(new(_ => Task.CompletedTask, new EndpointMetadataCollection(model.Actions[0].Selectors[0].EndpointMetadata), verb));
 
-        var dispatcher = new InProcessRequestDispatcher(provider);
+        var dispatcher = provider.GetRequiredService<IRequestDispatcher>();
         return new(dispatcher, Options.Create(new JsonSerializerOptions())) {
             ControllerContext = new() { HttpContext = http },
         };

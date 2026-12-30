@@ -6,15 +6,15 @@ using static Schemata.Abstractions.SchemataConstants;
 namespace Schemata.Abstractions.Exceptions;
 
 /// <summary>
-///     An optimistic concurrency check failed because the resource changed between
-///     read and write.
+///     A resource operation was aborted, for example because a conditional write
+///     found a stale version.
 /// </summary>
 /// <remarks>
 ///     Maps to <c>google.rpc.Code.ABORTED</c> (HTTP 409) per
 ///     <seealso href="https://google.aip.dev/193">AIP-193: Errors</seealso>.
 ///     The default <see cref="ErrorInfoDetail.Reason" /> is
 ///     <see cref="SchemataResources.CONCURRENCY_MISMATCH" /> so clients can branch on
-///     retry-eligible conflicts independently of the top-level <c>ABORTED</c> status.
+///     the reason independently of the top-level <c>ABORTED</c> status.
 /// </remarks>
 public sealed class AbortedException : SchemataException
 {

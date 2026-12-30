@@ -48,7 +48,7 @@ public class TenantJobShould
         services.AddSchemataSchedulingRepositoryStore<TenantJob, TenantJobExecution>();
         new SchemataTenancyFeature<SchemataTenantManager<SchemataTenant, SchemataTenantHost>, SchemataTenant, SchemataTenantHost>()
             .ConfigureServices(services, new(), new(), new ConfigurationBuilder().Build(), null!);
-        new SchemataTenancyBuilder<SchemataTenant>(services).UseMessaging().UseRepositories(builder => {
+        new SchemataTenancyBuilder<SchemataTenant>(services).UseDispatch().UseRepositories(builder => {
             builder.Services.AddScoped<ProbeJob>();
             builder.Services.AddScoped<IJobExecutionStore<TenantJob, TenantJobExecution>, RepositoryJobExecutionStore<TenantJob, TenantJobExecution>>();
             builder.Services.AddScoped<JobExecutionDispatcher<TenantJob, TenantJobExecution>>();

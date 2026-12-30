@@ -108,7 +108,7 @@ public static class ServiceCollectionExtensions
         where TSubjectMapping : SchemataSubjectMapping, new()
         where TSecurity : SchemataSecurity, new()
         where TToken : SchemataToken, new() {
-        AuthorizationLocalization.EnsureRegistered();
+        services.AddDispatch();
         AddAuthorizationExecution<TApp, TAuth, TScope, TSubjectMapping, TSecurity, TToken>(services);
 
         services.AddMvcCore(mvc => {
@@ -175,14 +175,10 @@ public static class ServiceCollectionExtensions
     }
 
     /// <summary>
-    ///     Registers the closed Authorization execution graph for one application, authorization,
-    ///     and scope entity triple — the in-process dispatcher, the endpoint handlers, the token
-    ///     and sign-in services, the subject identifier service, the entity managers and mutation
-    ///     closures, and the bearer authentication handler — into <paramref name="services" />.
-    ///     The global registration calls this entry, and a tenant execution configure calls the
-    ///     same entry so tenant requests resolve these services from the tenant boundary; the
-    ///     advisor chains, client-authentication mechanisms, options, and jobs stay host-owned
-    ///     because they are shared collaborators, not per-tenant executions.
+    ///     Registers the closed Authorization execution graph: endpoint handlers, token and sign-in
+    ///     services, subject identifiers, entity managers, mutation services and bearer authentication.
+    ///     The host configures dispatch through <c>AddSchemataAuthorization</c> and owns advisor chains,
+    ///     client-authentication mechanisms, options and jobs.
     /// </summary>
     /// <typeparam name="TApp">Application entity type.</typeparam>
     /// <typeparam name="TAuth">Authorization entity type.</typeparam>
@@ -202,7 +198,6 @@ public static class ServiceCollectionExtensions
         where TSecurity : SchemataSecurity, new()
         where TToken : SchemataToken, new() {
         AuthorizationLocalization.EnsureRegistered();
-        services.AddInProcessRequestDispatcher();
 
         services.TryAddScoped<DiscoveryHandler<TScope, TSecurity>>();
         services.TryAddScoped<JwksHandler<TSecurity>>();

@@ -14,7 +14,7 @@ using Schemata.Core;
 using Schemata.Entity.Repository;
 using Schemata.Event.Skeleton;
 using Schemata.Event.Skeleton.Entities;
-using Schemata.Messaging.Skeleton;
+using Schemata.Dispatch;
 using Xunit;
 
 namespace Schemata.Actor.Event.Tests;

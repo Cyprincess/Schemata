@@ -7,7 +7,7 @@ using Microsoft.EntityFrameworkCore;
 using System.Security.Claims;
 using Microsoft.Extensions.DependencyInjection;
 using Schemata.Abstractions;
-using Schemata.Messaging.Skeleton;
+using Schemata.Dispatch;
 using Schemata.Push.Actor.Tests.Fixtures;
 using Schemata.Push.Foundation.Commands;
 using Schemata.Abstractions.Exceptions;
@@ -27,16 +27,9 @@ public class PushActorConcurrencyShould
     [Fact]
     public async Task Concurrent_Adds_To_Same_Triple_Create_Exactly_One_Row_When_Actor_Bridge_Is_Installed() {
         await using var harness = await PushActorConcurrencyHarness.BuildAsync(withActor: true);
-        using var scope = harness.Root.CreateScope();
-
-        var handler = scope.ServiceProvider.GetRequiredService<
-            IRequestHandler<CreatePushControlRequest, PushSubscriptionInfo?>>();
-
         var tasks = Enumerable.Range(0, Concurrency)
-                              .Select(_ => Task.Run(() => handler.HandleAsync(
-                                                         new(Caller(), "email", "primary"), new AdviceContext(scope.ServiceProvider),
-                                                         CancellationToken.None)))
-                              .ToArray();
+            .Select(_ => SendAsync<CreatePushControlRequest, PushSubscriptionInfo?>(harness, new(Caller(), "email", "primary")))
+            .ToArray();
         var results = (await Task.WhenAll(tasks)).Select(result => Assert.IsType<PushSubscriptionInfo>(result)).ToArray();
 
         Assert.Single(results.Select(result => result.Uid).Distinct());
@@ -90,19 +83,51 @@ public class PushActorConcurrencyShould
                           new(Caller(), "email", "primary"), CancellationToken.None);
         }
 
-        using var scope   = harness.Root.CreateScope();
-        var       handler = scope.ServiceProvider.GetRequiredService<
-            IRequestHandler<DeletePushControlRequest, Unit>>();
         var tasks = Enumerable.Range(0, Concurrency)
-                              .Select(_ => Task.Run(() => handler.HandleAsync(
-                                                         new(Caller(), "email", "primary"), new AdviceContext(scope.ServiceProvider),
-                                                         CancellationToken.None)))
-                              .ToArray();
+            .Select(_ => SendAsync<DeletePushControlRequest, Unit>(harness, new(Caller(), "email", "primary")))
+            .ToArray();
         await Task.WhenAll(tasks);
 
         var rows = await SubscriptionRows(harness);
         Assert.Single(rows);
         Assert.NotNull(rows[0].DeleteTime);
+    }
+
+    [Trait("Layer", "Integration")]
+    [Fact]
+    public async Task Different_Subscription_Completes_While_The_First_Actor_Turn_Is_Held() {
+        await using var harness = await PushActorConcurrencyHarness.BuildAsync(withActor: true);
+        var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var deadline = TimeSpan.FromSeconds(10);
+        await using var scope = harness.Root.CreateAsyncScope();
+        var first = scope.ServiceProvider.GetRequiredService<IRequestExecutor>()
+            .ExecuteAsync<AddPushSubscriptionRequest, SchemataPushSubscription?>(
+                new("owners/one", "email", "primary"), new(scope.ServiceProvider), null,
+                async (handler, request, context, ct) => {
+                    Assert.NotSame(scope.ServiceProvider, context.ServiceProvider);
+                    entered.SetResult();
+                    await release.Task;
+                    return await handler.HandleAsync(request, context, ct);
+                }, default);
+        try {
+            await entered.Task.WaitAsync(deadline);
+            var second = await SendAsync<CreatePushControlRequest, PushSubscriptionInfo?>(
+                harness, new(Caller(), "email", "secondary")).WaitAsync(deadline);
+            Assert.NotNull(second);
+            Assert.Equal("secondary", Assert.Single(await SubscriptionRows(harness)).ProviderKey);
+            Assert.False(first.IsCompleted);
+        } finally {
+            release.TrySetResult();
+        }
+        Assert.NotNull(await first.WaitAsync(deadline));
+        Assert.Equal(["primary", "secondary"], (await SubscriptionRows(harness)).Select(row => row.ProviderKey).OrderBy(key => key));
+    }
+
+    private static async Task<TResponse> SendAsync<TRequest, TResponse>(PushActorConcurrencyHarness harness, TRequest request)
+        where TRequest : IRequest<TResponse> {
+        await using var scope = harness.Root.CreateAsyncScope();
+        return await scope.ServiceProvider.GetRequiredService<IRequestDispatcher>().SendAsync<TRequest, TResponse>(request);
     }
 
     private static ClaimsPrincipal Caller() => new(new ClaimsIdentity([

@@ -17,16 +17,18 @@ using Schemata.Abstractions.Entities;
 using Schemata.Tenancy.Skeleton.Tenancy;
 using Index = Schemata.Abstractions.Entities.IndexAttribute;
 using Schemata.Actor.Foundation;
+using Schemata.Actor.Foundation.Handlers;
+using Schemata.Actor.Foundation.Runtime;
 using Schemata.Actor.Skeleton;
 using Schemata.Actor.Skeleton.Entities;
 using Schemata.Entity.EntityFrameworkCore;
 using Schemata.Entity.Repository;
 using Schemata.Entity.Repository.Advisors;
-using Schemata.Messaging.Skeleton;
+using Schemata.Dispatch;
 using Schemata.Tenancy.Foundation.Features;
 using Schemata.Tenancy.Foundation;
 using Schemata.Tenancy.Foundation.Services;
-using Schemata.Tenancy.Messaging;
+using Schemata.Tenancy.Dispatch;
 using Schemata.Tenancy.Actor;
 using Schemata.Tenancy.Skeleton;
 using Schemata.Tenancy.Skeleton.Entities;
@@ -52,7 +54,13 @@ public class TenantActorShould
             new SchemataTenancyFeature<SchemataTenantManager<SchemataTenant, SchemataTenantHost>, SchemataTenant, SchemataTenantHost>()
                 .ConfigureServices(services, new(), new(), new ConfigurationBuilder().Build(), null!);
             var observations = new List<(Guid? Identity, int Count)>();
-            new SchemataActorBuilder(new(), services).Register<Counter>("counter", observations).UsePersistence();
+            new SchemataActorBuilder(new(), services).Register<Counter>("counter", observations)
+                .Register<RequestDispatchingActor>("probe", "probe").UsePersistence();
+            services.AddDispatch();
+            services.AddScoped<TurnMarker>();
+            services.AddScoped<IActorRouting<TurnProbe>, TurnProbeRouting>();
+            services.AddSingleton<IRequestRoute<TurnProbe, TurnReceipt>>(new ActorRequestRoute<TurnProbe, TurnReceipt>("probe"));
+            services.AddKeyedScoped<IRequestHandler<TurnProbe, TurnReceipt>, TurnProbeHandler>("probe");
             services.AddSchemataActor<TenantSessionActor>();
             new SchemataTenancyBuilder<SchemataTenant>(services).UseActor<SchemataTenant, TenantSessionActor>().UseActorPersistence<SchemataTenant, TenantSessionActor>().UseRepositories(builder
                 => builder.Services.AddTransient<IRepository<TenantSessionActor>, EfCoreRepository<Database, TenantSessionActor>>());
@@ -83,16 +91,46 @@ public class TenantActorShould
             await Assert.ThrowsAsync<InvalidOperationException>(() => first.AskAsync<Increment, int>(scopeA.ServiceProvider, new(), MessageContexts.Capture(scopeB.ServiceProvider)).AsTask());
             await Assert.ThrowsAsync<InvalidOperationException>(() => first.AskAsync<Increment, int>(scopeB.ServiceProvider, new()).AsTask());
             await Assert.ThrowsAsync<InvalidOperationException>(() => first.TellAsync(scopeB.ServiceProvider, new Increment()).AsTask());
+            var probeA = await systemA.GetAsync(new("probe", "same"));
+            var probeB = await systemB.GetAsync(new("probe", "same"));
+            await Assert.ThrowsAsync<InvalidOperationException>(() =>
+                Assert.IsAssignableFrom<IActorTurnTarget>(probeA).IsCurrentAsync(scopeB.ServiceProvider).AsTask());
+            var timeout = TimeSpan.FromSeconds(10);
+            var receiptA = await probeA.AskAsync<TurnProbe, TurnReceipt>(
+                scopeA.ServiceProvider, new(true), MessageContexts.Capture(scopeA.ServiceProvider), timeout);
+            var receiptB = await probeB.AskAsync<TurnProbe, TurnReceipt>(
+                scopeB.ServiceProvider, new(true), MessageContexts.Capture(scopeB.ServiceProvider), timeout);
+            Assert.Equal(a.Uid, receiptA.Tenant);
+            Assert.Equal(b.Uid, receiptB.Tenant);
+            Assert.NotSame(receiptA.Marker, receiptB.Marker);
             await systemB.StopAsync(second.Id);
             await systemA.StopAsync(first.Id);
             var restored = await systemA.GetAsync(new("counter", "same"));
             Assert.Equal(3, await restored.AskAsync<Increment, int>(scopeA.ServiceProvider, new(), MessageContexts.Capture(scopeA.ServiceProvider)));
             await systemA.StopAsync(restored.Id);
 
-            // Drain the tenant runtime before the root provider is disposed: stop notifications
-            // create a tenant message scope, and a provider disposed under them would surface as a
-            // shutdown race instead of a test assertion.
-            await root.GetRequiredService<IActorSystemLifetime>().ShutdownAsync(CancellationToken.None);
+            var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            var messageContext = MessageContexts.Capture(scopeA.ServiceProvider);
+            var draining = probeA.AskAsync<TurnProbe, TurnReceipt>(scopeA.ServiceProvider,
+                new(true, () => {
+                    entered.SetResult();
+                    return release.Task;
+                }), messageContext, timeout).AsTask();
+            Task shutdown;
+            try {
+                await entered.Task.WaitAsync(timeout);
+                shutdown = root.GetRequiredService<IActorSystemLifetime>().BeginShutdown();
+                await Assert.ThrowsAsync<InvalidOperationException>(() => systemA.GetAsync(new("probe", "new")));
+                await Assert.ThrowsAsync<InvalidOperationException>(() =>
+                    probeB.AskAsync<TurnProbe, TurnReceipt>(scopeB.ServiceProvider, new(false),
+                        MessageContexts.Capture(scopeB.ServiceProvider), timeout).AsTask());
+                Assert.False(shutdown.IsCompleted);
+            } finally {
+                release.TrySetResult();
+            }
+            Assert.Equal(a.Uid, (await draining.WaitAsync(timeout)).Tenant);
+            await shutdown.WaitAsync(timeout);
             await using (var verification = root.CreateAsyncScope()) {
                 var rows = await verification.ServiceProvider.GetRequiredService<Database>().Set<TenantSessionActor>().ToListAsync();
                 Assert.Equal(2, rows.Count);
@@ -150,6 +188,31 @@ public class TenantActorShould
         public IActorSystem Create(IServiceProvider services) {
             onCreate();
             throw new InvalidOperationException("Default InProcessActorSystem must not be constructed.");
+        }
+    }
+
+    private sealed record TurnProbe(bool Compose, Func<Task>? BeforeCompose = null) : IRequest<TurnReceipt>;
+    private sealed record TurnReceipt(Guid? Tenant, TurnMarker Marker);
+    private sealed class TurnMarker;
+
+    private sealed class TurnProbeRouting : IActorRouting<TurnProbe>
+    {
+        public ValueTask<ActorId?> ResolveAsync(TurnProbe request, IServiceProvider services, CancellationToken ct) =>
+            ValueTask.FromResult<ActorId?>(new("probe", "same"));
+    }
+
+    private sealed class TurnProbeHandler(TurnMarker marker) : IRequestHandler<TurnProbe, TurnReceipt>
+    {
+        public async Task<TurnReceipt> HandleAsync(TurnProbe request, AdviceContext context, CancellationToken ct = default) {
+            var services = context.ServiceProvider;
+            var receipt = new TurnReceipt(services.GetRequiredService<TenantIdentity>().Uid, marker);
+            if (request.Compose) {
+                if (request.BeforeCompose is { } beforeCompose) await beforeCompose();
+                var inner = await services.GetRequiredService<IRequestExecutor>()
+                    .ExecuteAsync<TurnProbe, TurnReceipt>(new(false), context, ct);
+                Assert.Equal(receipt, inner);
+            }
+            return receipt;
         }
     }
 

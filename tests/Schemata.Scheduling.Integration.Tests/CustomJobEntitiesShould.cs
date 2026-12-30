@@ -19,7 +19,7 @@ using Schemata.Entity.EntityFrameworkCore;
 using Schemata.Entity.LinqToDB;
 using Schemata.Entity.Repository;
 using Schemata.Entity.Repository.Advisors;
-using Schemata.Messaging.Skeleton;
+using Schemata.Dispatch;
 using Schemata.Scheduling.Foundation;
 using Schemata.Scheduling.Foundation.Runtime;
 using Schemata.Scheduling.Integration.Tests.Fixtures;

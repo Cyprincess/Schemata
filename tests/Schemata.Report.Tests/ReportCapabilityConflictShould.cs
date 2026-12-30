@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.Collections.Generic;
 using System.Threading;
 using System.Threading.Tasks;
@@ -202,7 +202,7 @@ public class ReportCapabilityConflictShould
     public async Task Raw_Report_Commands_Reject_Conflict_Before_Handler_Construction() {
         var (provider, _) = ConflictHost();
         using var lifetime = provider;
-        var dispatcher = provider.GetRequiredService<Schemata.Messaging.Skeleton.IRequestDispatcher>();
+        var dispatcher = provider.GetRequiredService<Schemata.Dispatch.IRequestDispatcher>();
 
         await Assert.ThrowsAsync<FailedPreconditionException>(() => dispatcher.SendAsync<RunReportRequest, ReportResult>(
             new(new() { Name = "reports/daily" }, null)));
@@ -216,7 +216,7 @@ public class ReportCapabilityConflictShould
     public async Task ScheduledJob_Rejects_BeforeReadingRequest() {
         var (_, registration) = ConflictHost();
         var job = new ReportGenerationJob<SchemataReport, SchemataReportSnapshot, SchemataReportSnapshotChunk>(
-            new Mock<Schemata.Messaging.Skeleton.IMessageExecutionScopeFactory>().Object,
+            new Mock<Schemata.Dispatch.IMessageExecutionScopeFactory>().Object,
             Options.Create(new SchemataReportOptions()),
             registration);
 
@@ -287,7 +287,7 @@ public class ReportCapabilityConflictShould
             ReportEntityMethodRequestAdvisor<SchemataReportSnapshot, ReadSnapshotRequest, ReadSnapshotResponse>>());
         services.AddScoped<Schemata.Resource.Foundation.ResourceMethodOperationHandler<SchemataReportSnapshot, ReadSnapshotRequest, ReadSnapshotResponse>>();
         services.AddScoped<Schemata.Resource.Foundation.Handlers.ResourceMethodDispatchHandler<SchemataReportSnapshot, ReadSnapshotRequest, ReadSnapshotResponse>>();
-        services.AddScoped<Messaging.Skeleton.IRequestDispatcher>(_ => null!);
+        services.AddScoped<Dispatch.IRequestDispatcher>(_ => null!);
         using var provider = services.BuildServiceProvider();
 
         var advice = new AdviceContext(provider);

@@ -12,7 +12,7 @@ using Schemata.Authorization.Skeleton;
 using Schemata.Authorization.Skeleton.Advisors;
 using Schemata.Authorization.Skeleton.Entities;
 using Schemata.Authorization.Skeleton.Handlers;
-using Schemata.Messaging.Skeleton;
+using Schemata.Dispatch;
 using Schemata.Security.Skeleton.Entities;
 using static Schemata.Authorization.Skeleton.AuthorizationConstants;
 

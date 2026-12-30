@@ -7,7 +7,7 @@ using Schemata.Insight.Grpc.Mapping;
 using Schemata.Insight.Grpc.Wire;
 using Schemata.Insight.Skeleton.Models;
 using Schemata.Insight.Skeleton.Queries;
-using Schemata.Messaging.Skeleton;
+using Schemata.Dispatch;
 
 namespace Schemata.Insight.Grpc;
 

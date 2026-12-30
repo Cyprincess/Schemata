@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.Collections.Generic;
 using System.Linq;
 using System.Threading;
@@ -27,8 +27,8 @@ using Schemata.Flow.Skeleton;
 using Schemata.Flow.Skeleton.Entities;
 using Schemata.Flow.Skeleton.Runtime;
 using Schemata.Flow.Skeleton.Models;
-using Schemata.Messaging.Skeleton;
-using Schemata.Messaging.Skeleton.Advisors;
+using Schemata.Dispatch;
+using Schemata.Dispatch.Advisors;
 using Xunit;
 
 namespace Schemata.Flow.Integration.Tests;
@@ -208,7 +208,7 @@ public sealed class EventCompositionShould : IAsyncLifetime
         // Per-target delivery reports its outcome; the bridge rethrows the fault so a failed
         // delivery can never read as a successful publish.
         var services = new ServiceCollection();
-        services.AddInProcessRequestDispatcher();
+        services.AddDispatch();
         services.AddSingleton<IRequestHandler<DeliverSignalRequest, SignalDeliveryResult>>(
             new FailingSignalDeliveryHandler());
         await using var root = services.BuildServiceProvider();

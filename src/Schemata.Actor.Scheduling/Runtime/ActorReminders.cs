@@ -9,7 +9,7 @@ using Microsoft.Extensions.Options;
 using Schemata.Actor.Skeleton;
 using Schemata.Common;
 using Schemata.Entity.Repository;
-using Schemata.Messaging.Skeleton;
+using Schemata.Dispatch;
 using Schemata.Scheduling.Skeleton;
 using Schemata.Scheduling.Skeleton.Entities;
 

@@ -10,7 +10,7 @@ using Grpc.Core;
 using ProtoBuf.Grpc;
 using Schemata.Abstractions;
 using Schemata.Abstractions.Exceptions;
-using Schemata.Messaging.Skeleton;
+using Schemata.Dispatch;
 using Schemata.Push.Skeleton;
 using Schemata.Push.Skeleton.Control;
 using Schemata.Push.Skeleton.Models;

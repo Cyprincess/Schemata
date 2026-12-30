@@ -3,7 +3,7 @@ using System.Threading;
 using System.Threading.Tasks;
 using Schemata.Common.Errors;
 using Schemata.Entity.Repository;
-using Schemata.Messaging.Skeleton;
+using Schemata.Dispatch;
 
 using Schemata.Abstractions.Advisors;
 namespace Schemata.Resource.Http.Integration.Tests.Fixtures;

@@ -6,7 +6,7 @@ using Schemata.Flow.Foundation.Commands;
 using Schemata.Flow.Skeleton.Entities;
 using Schemata.Flow.Skeleton.Models;
 using Schemata.Flow.Skeleton.Runtime;
-using Schemata.Messaging.Skeleton;
+using Schemata.Dispatch;
 using Schemata.Abstractions.Advisors;
 
 namespace Schemata.Flow.Foundation.Handlers;

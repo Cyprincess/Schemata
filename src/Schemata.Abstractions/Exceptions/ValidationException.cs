@@ -23,8 +23,11 @@ public sealed class ValidationException : SchemataException
     /// <inheritdoc />
     public override string? Domain => ErrorDomains.Validation;
 
+    /// <summary>The request-level message template key, independent of the error reason.</summary>
+    public string ResourceKey { get; }
+
     /// <inheritdoc />
-    protected override string? MessageResourceKey { get; }
+    protected override string? MessageResourceKey => ResourceKey;
 
     /// <summary>
     ///     Initializes a validation failure carrying field-level violations.
@@ -37,7 +40,7 @@ public sealed class ValidationException : SchemataException
         string resourceKey = SchemataResources.VALIDATION_ERROR,
         IReadOnlyDictionary<string, string?>? args = null
     ) : base(422, ErrorCodes.InvalidArgument, LocalizedMessageFormatter.FormatInvariant(resourceKey, args)) {
-        MessageResourceKey = resourceKey;
+        ResourceKey = resourceKey;
         Details = [
             new ErrorInfoDetail { Reason = ErrorReasons.ValidationFailed },
             new BadRequestDetail { FieldViolations = errors.ToList() },

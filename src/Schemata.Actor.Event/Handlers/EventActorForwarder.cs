@@ -4,7 +4,7 @@ using System.Threading;
 using System.Threading.Tasks;
 using Schemata.Actor.Skeleton;
 using Schemata.Event.Skeleton;
-using Schemata.Messaging.Skeleton;
+using Schemata.Dispatch;
 
 namespace Schemata.Actor.Event.Handlers;
 

@@ -1,0 +1,4 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup><Authors>Chino Chang</Authors><Description>Schemata Application Framework - Tenant Request Dispatch and Message Scopes</Description></PropertyGroup>
+  <ItemGroup><ProjectReference Include="..\Schemata.Tenancy.Foundation\Schemata.Tenancy.Foundation.csproj" /><ProjectReference Include="..\Schemata.Dispatch\Schemata.Dispatch.csproj" /></ItemGroup>
+</Project>

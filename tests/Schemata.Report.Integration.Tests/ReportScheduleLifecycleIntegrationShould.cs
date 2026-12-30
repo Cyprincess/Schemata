@@ -15,8 +15,8 @@ using Xunit;
 using System.Threading;
 using Schemata.Abstractions;
 using Schemata.Abstractions.Advisors;
-using Schemata.Messaging.Skeleton;
-using Schemata.Messaging.Skeleton.Advisors;
+using Schemata.Dispatch;
+using Schemata.Dispatch.Advisors;
 using Schemata.Scheduling.Foundation.Commands;
 
 namespace Schemata.Report.Integration.Tests;

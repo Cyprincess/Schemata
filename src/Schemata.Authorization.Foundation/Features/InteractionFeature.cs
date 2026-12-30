@@ -7,7 +7,7 @@ using Schemata.Authorization.Foundation.Handlers;
 using Schemata.Authorization.Skeleton;
 using Schemata.Authorization.Skeleton.Handlers;
 using Schemata.Authorization.Foundation.Queries;
-using Schemata.Messaging.Skeleton;
+using Schemata.Dispatch;
 using Schemata.Core;
 
 using Schemata.Authorization.Foundation.Controllers;

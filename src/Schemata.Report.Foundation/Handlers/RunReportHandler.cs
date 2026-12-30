@@ -13,7 +13,7 @@ using Schemata.Insight.Skeleton.Advisors;
 using Schemata.Insight.Skeleton.Models;
 using Schemata.Insight.Skeleton.Plan;
 using Schemata.Insight.Skeleton.Queries;
-using Schemata.Messaging.Skeleton;
+using Schemata.Dispatch;
 using Schemata.Report.Foundation.Commands;
 using Schemata.Report.Foundation.Definitions;
 using Schemata.Report.Foundation.Snapshots;

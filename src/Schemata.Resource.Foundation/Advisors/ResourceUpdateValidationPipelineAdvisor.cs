@@ -3,7 +3,7 @@ using System.Threading.Tasks;
 using Schemata.Abstractions.Advisors;
 using Schemata.Abstractions.Entities;
 using Schemata.Abstractions.Resource;
-using Schemata.Messaging.Skeleton.Advisors;
+using Schemata.Dispatch.Advisors;
 using Schemata.Resource.Skeleton.Commands;
 using Schemata.Security.Skeleton;
 using Schemata.Validation.Skeleton;

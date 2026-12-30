@@ -4,7 +4,7 @@ using Microsoft.Extensions.Options;
 using Schemata.Actor.Foundation;
 using Schemata.Actor.Skeleton;
 using Schemata.Actor.Skeleton.Entities;
-using Schemata.Messaging.Skeleton;
+using Schemata.Dispatch;
 
 namespace Schemata.Actor.Foundation.Runtime;
 

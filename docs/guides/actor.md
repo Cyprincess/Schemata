@@ -1,6 +1,6 @@
 # Actor
 
-Build an in-memory counter that handles concurrent increments one at a time. Start with the app from [Getting started](getting-started.md). The counter uses the request contracts from [Messaging](messaging.md).
+Build an in-memory counter that handles concurrent increments one at a time. Start with the app from [Getting started](getting-started.md). The counter uses the request contracts from [Dispatch](dispatch.md).
 
 ## Add the package
 
@@ -16,7 +16,7 @@ Add these types to your application. The command is also a valid actor request, 
 using System;
 using System.Threading.Tasks;
 using Schemata.Actor.Skeleton;
-using Schemata.Messaging.Skeleton;
+using Schemata.Dispatch;
 
 public sealed record Increment(int By) : ICommand<int>;
 
@@ -61,7 +61,7 @@ using System;
 using System.Threading;
 using System.Threading.Tasks;
 using Schemata.Actor.Skeleton;
-using Schemata.Messaging.Skeleton;
+using Schemata.Dispatch;
 
 public sealed class CounterService(IActorSystem actors, IServiceProvider services)
 {
@@ -103,4 +103,4 @@ Use the [Flow actor recipe](../cookbook/actor-process-serialization.md) to seria
 ## See also
 
 - [Actor runtime and adapters](../documents/actor/overview.md)
-- [Messaging scopes](../documents/messaging/overview.md#scoped-execution)
+- [Dispatch scopes](../documents/dispatch/overview.md#scoped-execution)

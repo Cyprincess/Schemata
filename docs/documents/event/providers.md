@@ -44,10 +44,10 @@ The consumer declares the configured dead-letter exchange and sets `x-dead-lette
 
 ## Caveats
 
-A restored consumer session is not an automatic publish retry. Neither a confirmed publish nor a recorded audit row means a handler ran, and broker interruptions can leave an outcome ambiguous. Make business handlers idempotent where deliveries may repeat. Messaging request/reply shares the connection but uses separate exchanges, queue bindings, wire-name registry and correlation state.
+A restored consumer session is not an automatic publish retry. Neither a confirmed publish nor a recorded audit row means a handler ran, and broker interruptions can leave an outcome ambiguous. Make business handlers idempotent where deliveries may repeat. Dispatch shares the connection for request/reply but uses separate exchanges, queue bindings, wire names and correlation state.
 
 ## See also
 
 - [Event dispatch pipeline](dispatch-pipeline.md)
 - [RabbitMQ event bus recipe](../../cookbook/rabbitmq-event-bus.md)
-- [Messaging request/reply](../messaging/overview.md#rabbitmq)
+- [Dispatch request/reply](../dispatch/overview.md#rabbitmq)

@@ -8,7 +8,7 @@ using Microsoft.Extensions.DependencyInjection;
 using Schemata.Event.Skeleton;
 using Schemata.Flow.Foundation;
 using Schemata.Flow.Skeleton.Models;
-using Schemata.Messaging.Skeleton;
+using Schemata.Dispatch;
 using CorrelateProcessRequest = Schemata.Flow.Foundation.Commands.CorrelateMessageRequest;
 using DeliverProcessSignalRequest = Schemata.Flow.Foundation.Commands.DeliverSignalRequest;
 

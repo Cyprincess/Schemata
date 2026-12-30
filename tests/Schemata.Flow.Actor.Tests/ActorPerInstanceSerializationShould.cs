@@ -6,6 +6,7 @@ using System.Security.Claims;
 using System.Threading;
 using System.Threading.Tasks;
 using Microsoft.Extensions.DependencyInjection;
+using Schemata.Abstractions.Advisors;
 using Schemata.Abstractions.Exceptions;
 using Schemata.Entity.Repository;
 using Schemata.Flow.Actor.Tests.Fixtures;
@@ -13,7 +14,7 @@ using Schemata.Flow.Foundation;
 using Schemata.Flow.Skeleton.Entities;
 using Schemata.Flow.Skeleton.Models;
 using CompleteActivityRequest = Schemata.Flow.Foundation.Commands.CompleteActivityRequest;
-using Schemata.Messaging.Skeleton;
+using Schemata.Dispatch;
 using Xunit;
 
 namespace Schemata.Flow.Actor.Tests;
@@ -46,11 +47,6 @@ public sealed class ActorPerInstanceSerializationShould
     }
 
     [Fact]
-    public async Task CompleteConcurrently_ThroughCommandDispatcher_SerializesWithoutConflicts() {
-        await RunActorScenarioAsync(EntryPoint.CommandDispatcher);
-    }
-
-    [Fact]
     public async Task CompleteConcurrently_WithoutActorBridge_ProducesConcurrencyConflicts() {
         await using var harness = await ActorConcurrencyHarness.BuildAsync(withActor: false);
         var (canonicalName, _) = await StartProcessAsync(harness.Root);
@@ -75,6 +71,35 @@ public sealed class ActorPerInstanceSerializationShould
             new(canonicalName, null, null), CancellationToken.None);
 
         Assert.Equal(1, harness.Advisor.InvocationCount);
+    }
+
+    [Trait("Layer", "Integration")]
+    [Fact]
+    public async Task Different_Process_Completes_While_The_First_Actor_Turn_Is_Held() {
+        await using var harness = await ActorConcurrencyHarness.BuildAsync(withActor: true);
+        var (first, _) = await StartProcessAsync(harness.Root);
+        var (second, _) = await StartProcessAsync(harness.Root);
+        var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        await using var scope = harness.Root.CreateAsyncScope();
+        var parked = scope.ServiceProvider.GetRequiredService<IRequestExecutor>()
+            .ExecuteAsync<CompleteActivityRequest, ProcessSnapshot>(new(first, null, null), new AdviceContext(scope.ServiceProvider), null,
+                async (handler, request, context, ct) => {
+                    Assert.NotSame(scope.ServiceProvider, context.ServiceProvider);
+                    entered.SetResult();
+                    await release.Task;
+                    return await handler.HandleAsync(request, context, ct);
+                }, default);
+        try {
+            await entered.Task.WaitAsync(CompletionDeadline);
+            await using var other = harness.Root.CreateAsyncScope();
+            var advanced = await CompleteOnceAsync(other.ServiceProvider, second, EntryPoint.RequestDispatcher).WaitAsync(CompletionDeadline);
+            Assert.NotEmpty(advanced.Transitions);
+            Assert.False(parked.IsCompleted);
+        } finally {
+            release.TrySetResult();
+        }
+        Assert.NotEmpty((await parked.WaitAsync(CompletionDeadline)).Transitions);
     }
 
     [Fact]
@@ -198,9 +223,6 @@ public sealed class ActorPerInstanceSerializationShould
             EntryPoint.RequestDispatcher => services.GetRequiredService<IRequestDispatcher>()
                                                      .SendAsync<CompleteActivityRequest, ProcessSnapshot>(
                                                          new(canonicalName, null, null), CancellationToken.None),
-            EntryPoint.CommandDispatcher => services.GetRequiredService<ICommandDispatcher>()
-                                                     .SendAsync<CompleteActivityRequest, ProcessSnapshot>(
-                                                         new(canonicalName, null, null), CancellationToken.None),
             _ => throw new ArgumentOutOfRangeException(nameof(entry)),
         };
     }
@@ -225,7 +247,6 @@ public sealed class ActorPerInstanceSerializationShould
     {
         Facade,
         RequestDispatcher,
-        CommandDispatcher,
     }
 
     private sealed record ConcurrencyOutcome(

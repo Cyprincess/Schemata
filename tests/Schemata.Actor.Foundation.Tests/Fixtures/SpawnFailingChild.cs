@@ -1,5 +1,5 @@
 using Schemata.Actor.Skeleton;
-using Schemata.Messaging.Skeleton;
+using Schemata.Dispatch;
 
 namespace Schemata.Actor.Foundation.Tests.Fixtures;
 

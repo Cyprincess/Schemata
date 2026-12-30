@@ -8,7 +8,7 @@ using ProtoBuf;
 using ProtoBuf.Meta;
 using Schemata.Abstractions.Resource;
 using Schemata.Common;
-using Schemata.Messaging.Skeleton;
+using Schemata.Dispatch;
 
 namespace Schemata.Transport.Grpc.Proto;
 

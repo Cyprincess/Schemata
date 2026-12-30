@@ -1,5 +1,5 @@
 ﻿using System.Linq;
-using Schemata.Messaging.Skeleton;
+using Schemata.Dispatch;
 
 namespace Schemata.Resource.Http.Integration.Tests.Fixtures;
 

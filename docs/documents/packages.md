@@ -62,16 +62,17 @@ The ten target projects under `targets/Schemata.{Application,Business,Module}.Ta
 
 ## Package layers
 
-The repository contains 89 package projects under `src/`, 10 under `targets/`, two generators under `generators/` and 68 test projects under `tests/`. Count tracked `.csproj` files in each directory. The build project under `eng/` is separate.
+The repository contains 89 package projects under `src/`, 10 under `targets/`, two generators under `generators/` and 69 test projects under `tests/`. Count tracked `.csproj` files in each directory. The build project under `eng/` is separate.
 
 In the inventory below, prepend `Schemata.` to each family and append the suffix after a dot. For instance, `Push` with `WebPush` is `Schemata.Push.WebPush`. Skeleton packages expose contracts; Foundation packages provide implementations and registration. Other suffixes identify providers, transports or bridges. The inventory describes available projects, not the dependency closure of a target.
 
 | Family | Suffixes |
 | --- | --- |
-| Standalone packages | `Abstractions`, `Advice`, `Common`, `Core`, `Modular`, `Scim` (use `Schemata.` plus the package name) |
+| Standalone packages | `Abstractions`, `Advice`, `Common`, `Core`, `Dispatch`, `Modular`, `Scim` (use `Schemata.` plus the package name) |
 | Actor | Skeleton, Foundation, Event, Scheduling |
 | Authorization | Skeleton, Foundation, Identity, Scim |
 | Caching | Skeleton, Memory, Redis |
+| Dispatch | RabbitMq |
 | Domain | Skeleton |
 | Entity | Repository, Cache, EntityFrameworkCore, Event, LinqToDB |
 | Event | Skeleton, Foundation, RabbitMq |
@@ -80,14 +81,13 @@ In the inventory below, prepend `Schemata.` to each family and append the suffix
 | Identity | Skeleton, Foundation, Scim |
 | Insight | Skeleton, Foundation, Grpc, Http |
 | Mapping | Skeleton, Foundation, AutoMapper, Mapster |
-| Messaging | Skeleton, RabbitMq |
 | Push | Skeleton, Foundation, Actor, Grpc, Http, Scheduling, WebPush |
 | Quota | Skeleton, Foundation, Grpc, Http |
 | Report | Skeleton, Foundation, Actor, Grpc, Http |
 | Resource | Skeleton, Foundation, Grpc, Http |
 | Scheduling | Skeleton, Foundation, Event, Grpc, Http |
 | Security | Skeleton, Foundation |
-| Tenancy | Skeleton, Foundation, Actor, Caching, Messaging |
+| Tenancy | Skeleton, Foundation, Actor, Caching, Dispatch |
 | Transport | Grpc, Http, RabbitMq |
 | Validation | Skeleton, FluentValidation |
 
@@ -95,12 +95,13 @@ In the inventory below, prepend `Schemata.` to each family and append the suffix
 
 Add direct references for the capabilities the host uses. Select the runtime first, then add the adapters it needs:
 
+- [Dispatch](dispatch/overview.md): install `Schemata.Dispatch` for in-process unary requests and scoped streams; add `Schemata.Dispatch.RabbitMq`, `Schemata.Transport.RabbitMq` and ASP.NET Core Data Protection when unary requests cross hosts over RabbitMQ.
 - [Flow](flow/overview.md) and [Scheduling](scheduling/overview.md): select an engine and add the scheduling bridge for timer catches.
 - [Insight](insight/overview.md) and [Report](report/overview.md): select query sources and snapshot storage.
 - [Push](push/overview.md): choose a delivery transport separately from the [control plane](push/control-plane.md).
 - [Quota](quota/overview.md): select the accounting runtime and the [transports](quota/transports.md) for client operations.
 - [SCIM](scim.md): choose the Identity or Authorization adapter for the resources the host provisions.
-- [Tenancy](tenancy.md): select the actor, cache and messaging adapters independently of the base tenancy feature.
+- [Tenancy](tenancy.md): select the actor, cache and dispatch adapters independently of the base tenancy feature.
 
 ## See also
 

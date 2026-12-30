@@ -1,7 +1,6 @@
 ﻿using Microsoft.Extensions.DependencyInjection.Extensions;
 using Schemata.Abstractions;
-using Schemata.Messaging.Skeleton;
-using Schemata.Messaging.Skeleton.Runtime;
+using Schemata.Dispatch;
 using Schemata.Scheduling.Foundation;
 using Schemata.Scheduling.Foundation.Commands;
 using Schemata.Scheduling.Foundation.Handlers;
@@ -36,11 +35,21 @@ public static class SchemataSchedulingServiceCollectionExtensions
     public static IServiceCollection AddSchemataScheduling<TJob, TExecution>(this IServiceCollection services)
         where TJob : SchemataJob, new()
         where TExecution : SchemataJobExecution, new() {
-        SchedulingLocalization.EnsureRegistered();
-        services.TryAddSingleton<IMessageExecutionScopeFactory, MessageExecutionScopeFactory>();
-        services.TryAddSingleton<IMessageExecutionScopeRunner, MessageExecutionScopeRunner>();
-        services.AddInProcessRequestDispatcher();
+        services.AddDispatch();
+        services.AddSchedulingExecution<TJob, TExecution>();
+        services.AddHostedService<SchedulingInitializer<TJob, TExecution>>();
+        services.AddHostedService(provider => provider.GetRequiredService<JobExecutionDispatcher<TJob, TExecution>>());
+        return services;
+    }
 
+    /// <summary>
+    ///     Registers the closed scheduling execution graph for the selected entities. The host owns
+    ///     public request dispatch, message scopes and scheduling background services.
+    /// </summary>
+    public static IServiceCollection AddSchedulingExecution<TJob, TExecution>(this IServiceCollection services)
+        where TJob : SchemataJob, new()
+        where TExecution : SchemataJobExecution, new() {
+        SchedulingLocalization.EnsureRegistered();
         services.AddOptions();
         services.TryAddSingleton<IScheduledJobRegistry, DefaultScheduledJobRegistry>();
         services.TryAddSingleton<IActiveExecutionRegistry, ActiveExecutionRegistry>();
@@ -80,8 +89,6 @@ public static class SchemataSchedulingServiceCollectionExtensions
 
         services.TryAddTransient<IJobSettlement<TJob, TExecution>, JobSettlement<TJob, TExecution>>();
 
-        services.AddHostedService<SchedulingInitializer<TJob, TExecution>>();
-        services.AddHostedService(provider => provider.GetRequiredService<JobExecutionDispatcher<TJob, TExecution>>());
         return services;
     }
 }

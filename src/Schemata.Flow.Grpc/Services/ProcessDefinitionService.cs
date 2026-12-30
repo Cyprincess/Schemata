@@ -3,15 +3,15 @@ using System.Linq;
 using System.Threading.Tasks;
 using ProtoBuf.Grpc;
 using Schemata.Abstractions.Resource;
+using Schemata.Dispatch;
 using Schemata.Flow.Foundation.Commands;
-using Schemata.Flow.Skeleton.Models;
 using Schemata.Flow.Grpc.Wire;
-using Schemata.Messaging.Skeleton;
+using Schemata.Flow.Skeleton.Models;
 
 namespace Schemata.Flow.Grpc.Services;
 
 /// <summary>Lists registry-backed Flow process definitions for gRPC clients.</summary>
-public sealed class ProcessDefinitionService(IQueryDispatcher dispatcher)
+public sealed class ProcessDefinitionService(IRequestDispatcher dispatcher)
 {
     /// <summary>Lists registered process definitions matching the requested name and version.</summary>
     public async ValueTask<ListResultBase<ProcessDefinitionInfo, ProcessDefinitionInfo>> ListProcessDefinitionsAsync(

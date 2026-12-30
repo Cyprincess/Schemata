@@ -2,7 +2,7 @@ using System;
 using System.Security.Claims;
 using System.Text.Json.Serialization;
 using Schemata.Abstractions.Resource;
-using Schemata.Messaging.Skeleton;
+using Schemata.Dispatch;
 using Schemata.Abstractions.Entities;
 
 namespace Schemata.Scheduling.Skeleton;

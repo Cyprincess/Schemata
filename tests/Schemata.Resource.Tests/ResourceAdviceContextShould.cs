@@ -12,9 +12,8 @@ using Schemata.Abstractions.Resource;
 using Schemata.Common;
 using Schemata.Entity.Repository;
 using Schemata.Mapping.Skeleton;
-using Schemata.Messaging.Skeleton;
-using Schemata.Messaging.Skeleton.Advisors;
-using Schemata.Messaging.Skeleton.Runtime;
+using Schemata.Dispatch;
+using Schemata.Dispatch.Advisors;
 using Schemata.Resource.Foundation;
 using Schemata.Resource.Foundation.Advisors;
 using Schemata.Resource.Skeleton.Advisors;
@@ -43,7 +42,7 @@ public class ResourceAdviceContextShould
         using var services = BuildServices(pipeline, resource);
         var handler = (ContextCapturingHandler)services.GetRequiredService<
             IRequestHandler<CreateResourceRequest<TestEntity, TestRequest, TestDetail>, CreateResultBase<TestDetail>>>();
-        var dispatcher = new InProcessRequestDispatcher(services);
+        var dispatcher = services.GetRequiredService<IRequestDispatcher>();
 
         await dispatcher.SendAsync<CreateResourceRequest<TestEntity, TestRequest, TestDetail>, CreateResultBase<TestDetail>>(
             new(new() { DisplayName = "created" }, null), CancellationToken.None);
@@ -58,7 +57,7 @@ public class ResourceAdviceContextShould
         var pipeline = new ConcurrentCapturingPipelineAdvisor();
 
         using var services = BuildServices(pipeline, new CapturingResourceAdvisor());
-        var dispatcher = new InProcessRequestDispatcher(services);
+        var dispatcher = services.GetRequiredService<IRequestDispatcher>();
 
         await Task.WhenAll(
             dispatcher.SendAsync<CreateResourceRequest<TestEntity, TestRequest, TestDetail>, CreateResultBase<TestDetail>>(
@@ -90,6 +89,7 @@ public class ResourceAdviceContextShould
         mapper.Setup(m => m.Map<TestEntity, TestDetail>(It.IsAny<TestEntity>())).Returns(detail);
 
         var services = new ServiceCollection();
+        services.AddDispatch();
         services.AddSingleton(repository.Object);
         services.AddSingleton(mapper.Object);
         services.AddSingleton(ResourceMutationMock.Create<TestEntity>().Object);

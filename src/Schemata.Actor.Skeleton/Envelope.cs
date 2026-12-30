@@ -1,5 +1,5 @@
 using System;
-using Schemata.Messaging.Skeleton;
+using Schemata.Dispatch;
 
 namespace Schemata.Actor.Skeleton;
 

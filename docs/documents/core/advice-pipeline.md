@@ -2,8 +2,8 @@
 
 An advisor participates in an operation through a typed interception point. It can inspect or
 change that stage's arguments, continue to the next advisor, or return an early result. This
-reference covers the generated `AdviseResult` runners; messaging continuation advisors use a
-[separate dispatch contract](../messaging/overview.md).
+reference covers the generated `AdviseResult` runners; request continuation advisors use a
+[separate dispatch contract](../dispatch/overview.md).
 
 ## Where the code lives
 

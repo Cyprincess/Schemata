@@ -1,0 +1,11 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <ItemGroup>
+    <FrameworkReference Include="Microsoft.AspNetCore.App" />
+    <PackageReference Include="Microsoft.AspNetCore.Mvc.Testing" />
+    <PackageReference Include="Moq" />
+    <Compile Include="..\Shared\StreamProbe.cs" Link="Fixtures\StreamProbe.cs" />
+    <ProjectReference Include="..\..\src\Schemata.Push.Http\Schemata.Push.Http.csproj" />
+    <ProjectReference Include="..\..\src\Schemata.Quota.Http\Schemata.Quota.Http.csproj" />
+    <ProjectReference Include="..\..\src\Schemata.Transport.Http\Schemata.Transport.Http.csproj" />
+  </ItemGroup>
+</Project>

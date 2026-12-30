@@ -6,7 +6,7 @@ using Schemata.Common.Errors;
 using Schemata.Entity.Repository;
 using Schemata.Flow.Skeleton.Entities;
 using Schemata.Flow.Skeleton.Models;
-using Schemata.Messaging.Skeleton;
+using Schemata.Dispatch;
 using CancelProcessTokenRequest = Schemata.Flow.Foundation.Commands.CancelTokenRequest;
 using Schemata.Flow.Foundation.Commands;
 using Schemata.Abstractions.Advisors;
@@ -18,7 +18,7 @@ namespace Schemata.Flow.Foundation;
 /// </summary>
 /// <typeparam name="TToken">The persisted token entity type registered by the host.</typeparam>
 public sealed class CancelTokenHandler<TToken>(
-    IRequestDispatcher dispatcher,
+    IRequestExecutor executor,
     IRepository<TToken> tokens)
     : IRequestHandler<CancelTokenResourceRequest, ProcessSnapshot>
     where TToken : SchemataProcessToken
@@ -38,7 +38,7 @@ public sealed class CancelTokenHandler<TToken>(
             throw SchemataResourceErrors.NotFound<TToken>(name);
         }
 
-        return await dispatcher.SendAsync<CancelProcessTokenRequest, ProcessSnapshot>(
-            new(token.Process ?? throw new InvalidOperationException("Token process reference is required."), name, request.Principal), ct);
+        return await executor.ExecuteAsync<CancelProcessTokenRequest, ProcessSnapshot>(
+            new(token.Process ?? throw new InvalidOperationException("Token process reference is required."), name, request.Principal), context, ct);
     }
 }

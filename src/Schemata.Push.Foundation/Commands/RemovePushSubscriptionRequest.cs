@@ -1,5 +1,5 @@
 using Schemata.Abstractions;
-using Schemata.Messaging.Skeleton;
+using Schemata.Dispatch;
 
 namespace Schemata.Push.Foundation.Commands;
 
