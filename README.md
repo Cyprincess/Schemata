@@ -85,7 +85,7 @@ Choose one variant per project. A host that needs both repositories and modules 
 
 `Schemata.<Domain>.Skeleton` generally contains the domain's contracts. `Foundation` supplies the runtime and registration. A suffix such as `Http`, `Grpc`, `RabbitMq` or `Scheduling` identifies a transport, provider or bridge. The [package inventory](https://github.com/Cyprincess/Schemata/blob/master/docs/documents/packages.md) lists the exact dependencies and exceptions.
 
-For scheduled notifications, `Schemata.Push.Foundation` dispatches a notification, `Schemata.Push.WebPush` delivers it to a browser subscription, and `Schemata.Push.Scheduling` connects delivery to a scheduled job. A service sending notifications immediately can leave out the scheduling bridge.
+For timed business processes, `Schemata.Flow.Foundation` runs the process runtime, `Schemata.Flow.Bpmn` adds the BPMN execution engine, and `Schemata.Flow.Scheduling` connects timer catches to scheduled jobs. A service that runs processes without timers can leave out the scheduling bridge.
 
 ## Framework components
 
@@ -117,11 +117,11 @@ For scheduled notifications, `Schemata.Push.Foundation` dispatches a notificatio
 | Component | What it provides |
 | --- | --- |
 | [Dispatch](https://www.nuget.org/packages/Schemata.Dispatch) | One dispatcher for commands and queries, in-process by default, with scoped streams and an optional [RabbitMQ adapter](https://www.nuget.org/packages/Schemata.Dispatch.RabbitMq) (with [Schemata.Transport.RabbitMq](https://www.nuget.org/packages/Schemata.Transport.RabbitMq) and Data Protection) for registered requests across hosts; see the [Dispatch guide](https://github.com/Cyprincess/Schemata/blob/master/docs/guides/dispatch.md). |
-| [Event](https://www.nuget.org/packages/Schemata.Event.Foundation) | Publish to subscribers in process or through RabbitMQ. The Entity bridge can deliver pending domain events after commit. |
+| [Event](https://www.nuget.org/packages/Schemata.Event.Foundation) | Publish to subscribers in process or through RabbitMQ. Enable optional database-backed subscription matching in Foundation; see the [Event reference](https://github.com/Cyprincess/Schemata/blob/master/docs/documents/event/overview.md). The Entity bridge can deliver pending domain events after commit. |
 | [Actor](https://www.nuget.org/packages/Schemata.Actor.Foundation) | Serialize work for a given actor identity and integrate actor turns with events or scheduled messages. |
 | [Flow](https://www.nuget.org/packages/Schemata.Flow.Foundation) | Define business processes in C#, persist progress and resume from correlated events or timers. |
 | [Scheduling](https://www.nuget.org/packages/Schemata.Scheduling.Foundation) | Persistent one-time, periodic and cron jobs with execution tracking. |
-| [Push](https://www.nuget.org/packages/Schemata.Push.Foundation) | Subscription management, transport fan-out, encrypted Web Push delivery and HTTP or gRPC control operations. |
+| [Push](https://www.nuget.org/packages/Schemata.Push.Foundation) | Enroll versioned subscriptions, send one notification to an audience, and inspect per-target outcomes. Configure [encrypted Web Push](https://www.nuget.org/packages/Schemata.Push.WebPush), [Standard Webhooks](https://www.nuget.org/packages/Schemata.Push.StandardWebhooks), or [CloudEvents HTTP or NATS](https://github.com/Cyprincess/Schemata/blob/master/docs/documents/push/cloud-events.md) in the host. See the [Push guide](https://github.com/Cyprincess/Schemata/blob/master/docs/guides/push.md) for immediate delivery and the optional scheduling and control surfaces. |
 
 ### Composition and code generation
 

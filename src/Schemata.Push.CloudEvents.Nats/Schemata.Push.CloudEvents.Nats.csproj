@@ -1,0 +1,25 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <Authors>Chino Chang</Authors>
+    <Description>Schemata Application Framework - Push CloudEvents NATS Core JSON Protocol Binding</Description>
+    <PackageTags>application;business;framework;push;notification;cloudevents;nats</PackageTags>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <FrameworkReference Include="Microsoft.AspNetCore.App" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <PackageReference Include="NATS.Client.Core" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\Schemata.Push.CloudEvents\Schemata.Push.CloudEvents.csproj" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <InternalsVisibleTo Include="Schemata.Push.CloudEvents.Nats.Tests" Key="$(PublicKey)" />
+  </ItemGroup>
+
+</Project>

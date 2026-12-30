@@ -1,9 +1,6 @@
 using System;
-using System.Collections.Generic;
-using System.Collections.Immutable;
 using System.Linq;
 using System.Security.Claims;
-using System.Text.RegularExpressions;
 using System.Threading;
 using System.Threading.Tasks;
 using Microsoft.Extensions.DependencyInjection;
@@ -27,19 +24,50 @@ internal static class PushAuthorizationRegistration
 
     internal static IServiceCollection AddPushAuthentication(IServiceCollection services, Type subscriptionType) {
         AddAuthentication<CreatePushControlRequest, PushSubscriptionInfo?>(services, _ => ResourceTarget.Collection(PushPolicies.Create, subscriptionType));
-        AddAuthentication<ListPushControlRequest, IReadOnlyList<PushSubscriptionInfo>>(services, _ => ResourceTarget.Collection(PushPolicies.List, subscriptionType));
-        AddAuthentication<DeletePushControlRequest, Unit>(services, _ => ResourceTarget.Collection(PushPolicies.Delete, subscriptionType));
-        AddAuthentication<SendPushControlRequest, ImmutableArray<TransportResult>>(services, _ => ResourceTarget.Collection(PushPolicies.Send, subscriptionType));
+        AddAuthentication<ListPushControlRequest, PushSubscriptionPage<PushSubscriptionInfo>>(services, _ => ResourceTarget.Collection(PushPolicies.List, subscriptionType));
+        AddAuthentication<DeletePushControlRequest, Unit>(services,
+            request => ResourceTarget.Instance(PushPolicies.Delete, subscriptionType, request.Subscription));
+        AddAuthentication<ChangePushSubscriptionControlRequest, PushSubscriptionInfo>(services,
+            request => ResourceTarget.Instance(SubscriptionPermission(request.Change), subscriptionType, request.Input.Subscription));
+        AddAuthentication<ChangePushMembershipRequest, PushSubscriptionInfo>(services,
+            request => ResourceTarget.Instance(MembershipPermission(request.Change), subscriptionType, request.Subscription));
+        AddAuthentication<SendPushControlRequest, PushResult>(services, _ => ResourceTarget.Collection(PushPolicies.Send, subscriptionType));
         return services;
     }
 
     internal static IServiceCollection AddPushAuthorization(IServiceCollection services, Type subscriptionType) {
+        foreach (var operation in new[] {
+            PushPolicies.Create, PushPolicies.List, PushPolicies.Delete, PushPolicies.Send,
+            PushPolicies.Pause, PushPolicies.Resume, PushPolicies.Rotate, PushPolicies.Rebind,
+            PushPolicies.JoinChannel, PushPolicies.LeaveChannel, PushPolicies.SubscribeTopic, PushPolicies.UnsubscribeTopic,
+        }) {
+            services.TryAddKeyedSingleton<string>((subscriptionType, operation), operation);
+        }
+
         AddAuthorization<CreatePushControlRequest, PushSubscriptionInfo?>(services, subscriptionType);
-        AddAuthorization<ListPushControlRequest, IReadOnlyList<PushSubscriptionInfo>>(services, subscriptionType);
+        AddAuthorization<ListPushControlRequest, PushSubscriptionPage<PushSubscriptionInfo>>(services, subscriptionType);
         AddAuthorization<DeletePushControlRequest, Unit>(services, subscriptionType);
-        AddAuthorization<SendPushControlRequest, ImmutableArray<TransportResult>>(services, subscriptionType);
+        AddAuthorization<ChangePushSubscriptionControlRequest, PushSubscriptionInfo>(services, subscriptionType);
+        AddAuthorization<ChangePushMembershipRequest, PushSubscriptionInfo>(services, subscriptionType);
+        AddAuthorization<SendPushControlRequest, PushResult>(services, subscriptionType);
         return services;
     }
+
+    internal static string SubscriptionPermission(SubscriptionChange change) => change switch {
+        SubscriptionChange.Pause  => PushPolicies.Pause,
+        SubscriptionChange.Resume => PushPolicies.Resume,
+        SubscriptionChange.Rotate => PushPolicies.Rotate,
+        SubscriptionChange.Rebind => PushPolicies.Rebind,
+        _ => throw PushRegistration.Invalid("change"),
+    };
+
+    internal static string MembershipPermission(MembershipChange change) => change switch {
+        MembershipChange.JoinChannel      => PushPolicies.JoinChannel,
+        MembershipChange.LeaveChannel     => PushPolicies.LeaveChannel,
+        MembershipChange.SubscribeTopic   => PushPolicies.SubscribeTopic,
+        MembershipChange.UnsubscribeTopic => PushPolicies.UnsubscribeTopic,
+        _ => throw PushRegistration.Invalid("change"),
+    };
 
     private static void AddAuthentication<TRequest, TResponse>(IServiceCollection services, Func<TRequest, ResourceTarget> resolve)
         where TRequest : IRequest<TResponse>, IRequestPrincipal {
@@ -61,30 +89,34 @@ internal static class PushAuthorizationRegistration
 internal sealed class PushDefaultAccessProvider<TEntity, TRequest> : IAccessProvider<TEntity, TRequest>
 {
     public Task<AccessDecision> HasAccessAsync(
-        TEntity? entity,
+        TEntity?                entity,
         AccessContext<TRequest> context,
-        ClaimsPrincipal? principal,
-        CancellationToken ct = default
+        ClaimsPrincipal?        principal,
+        CancellationToken       ct = default
     ) => Task.FromResult(AccessDecision.Indeterminate);
 }
 
 internal sealed class PushControlAuthorizationAdvisor<TEntity, TRequest, TResponse>(
-    IPermissionMatcher matcher,
-    IPermissionResolver? resolver = null,
-    IAccessProvider<TEntity, TRequest>? access = null
+    IPermissionMatcher                 matcher,
+    IPermissionResolver?               resolver = null,
+    IAccessProvider<TEntity, TRequest>? access   = null
 ) : IRequestPipelineAdvisor<TRequest, TResponse>
     where TRequest : IRequest<TResponse>, IRequestPrincipal
 {
     public int Order => SecurityOrders.Authorization;
 
     public async Task<TResponse> AdviseAsync(
-        AdviceContext ctx,
-        TRequest request,
+        AdviceContext                        ctx,
+        TRequest                             request,
         RequestHandlerContinuation<TResponse> next,
-        CancellationToken ct = default
+        CancellationToken                    ct = default
     ) {
-        var policyPermission = PolicyFor(typeof(TRequest));
-        var entity = typeof(TEntity);
+        var policyPermission = request switch {
+            ChangePushMembershipRequest membership => PushAuthorizationRegistration.MembershipPermission(membership.Change),
+            ChangePushSubscriptionControlRequest subscription => PushAuthorizationRegistration.SubscriptionPermission(subscription.Change),
+            _ => PolicyFor(typeof(TRequest)),
+        };
+        var entity           = typeof(TEntity);
         if (AnonymousAccess.IsAnonymous(entity, policyPermission)) {
             return await next(ct);
         }
@@ -120,26 +152,8 @@ internal sealed class PushControlAuthorizationAdvisor<TEntity, TRequest, TRespon
         throw Denied(entity, permission);
     }
 
-    private string ResolvePermission(Type entity, string policyPermission) {
-        if (resolver is null) {
-            return policyPermission;
-        }
-
-        var resolved = resolver.Resolve(policyPermission, entity);
-        return string.Equals(resolved, DefaultEntityPermission(entity, policyPermission), StringComparison.Ordinal)
-            ? policyPermission
-            : resolved;
-    }
-
-    private static string DefaultEntityPermission(Type entity, string operation) {
-        return $"{ToKebabCase(entity.Name)}.{ToKebabCase(operation)}";
-    }
-
-    private static string ToKebabCase(string input) {
-        var step1 = Regex.Replace(input, @"([\p{Lu}]+)([\p{Lu}][\p{Ll}])", "$1-$2");
-        var step2 = Regex.Replace(step1, @"([\p{Ll}\d])([\p{Lu}])", "$1-$2");
-        return Regex.Replace(step2, @"[-\s_]+", "-").ToLowerInvariant();
-    }
+    private string ResolvePermission(Type entity, string policyPermission) =>
+        resolver is null ? policyPermission : resolver.Resolve(policyPermission, entity);
 
     private static string PolicyFor(Type requestType) {
         if (requestType == typeof(CreatePushControlRequest)) return PushPolicies.Create;

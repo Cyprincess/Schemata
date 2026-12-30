@@ -17,12 +17,25 @@ public sealed class PushGrpcModel
     private static readonly Type[] ContractTypes = [
         typeof(PushSubscriptionView),
         typeof(CreatePushSubscriptionCommand),
+        typeof(PushSubscriptionRegistrationMessage),
         typeof(ListPushSubscriptionsQuery),
         typeof(ListPushSubscriptionsResult),
         typeof(DeletePushSubscriptionCommand),
         typeof(DeletePushSubscriptionResult),
+        typeof(ChangePushSubscriptionCommand),
+        typeof(ChangePushMembershipCommand),
+        typeof(PushContentMessage),
+        typeof(PushEndpointMessage),
+        typeof(SubscriptionRefMessage),
+        typeof(PushParameter),
+        typeof(PushTargetMessage),
         typeof(SendPushCommand),
+        typeof(PushOperationStatusMessage),
+        typeof(PushOperationResponseMessage),
+        typeof(PushOperationMetadataMessage),
+        typeof(PushOperationMessage),
         typeof(TransportOutcome),
+        typeof(PushReportMessage),
         typeof(SendPushResult),
     ];
 
@@ -36,15 +49,32 @@ public sealed class PushGrpcModel
         foreach (var type in ContractTypes) {
             Model.Add(type, true);
         }
+
         Create = Unary<CreatePushSubscriptionCommand, PushSubscriptionView>("Create");
-        List = Unary<ListPushSubscriptionsQuery, ListPushSubscriptionsResult>("List");
+        List   = Unary<ListPushSubscriptionsQuery, ListPushSubscriptionsResult>("List");
         Delete = Unary<DeletePushSubscriptionCommand, DeletePushSubscriptionResult>("Delete");
-        Send = Unary<SendPushCommand, SendPushResult>("Send");
+        Pause = Unary<ChangePushSubscriptionCommand, PushSubscriptionView>("Pause");
+        Resume = Unary<ChangePushSubscriptionCommand, PushSubscriptionView>("Resume");
+        Rotate = Unary<ChangePushSubscriptionCommand, PushSubscriptionView>("Rotate");
+        Rebind = Unary<ChangePushSubscriptionCommand, PushSubscriptionView>("Rebind");
+        JoinChannel = Unary<ChangePushMembershipCommand, PushSubscriptionView>("JoinChannel");
+        LeaveChannel = Unary<ChangePushMembershipCommand, PushSubscriptionView>("LeaveChannel");
+        SubscribeTopic = Unary<ChangePushMembershipCommand, PushSubscriptionView>("SubscribeTopic");
+        UnsubscribeTopic = Unary<ChangePushMembershipCommand, PushSubscriptionView>("UnsubscribeTopic");
+        Send   = Unary<SendPushCommand, SendPushResult>("Send");
     }
 
     public Method<CreatePushSubscriptionCommand, PushSubscriptionView> Create { get; }
     public Method<ListPushSubscriptionsQuery, ListPushSubscriptionsResult> List { get; }
     public Method<DeletePushSubscriptionCommand, DeletePushSubscriptionResult> Delete { get; }
+    public Method<ChangePushSubscriptionCommand, PushSubscriptionView> Pause { get; }
+    public Method<ChangePushSubscriptionCommand, PushSubscriptionView> Resume { get; }
+    public Method<ChangePushSubscriptionCommand, PushSubscriptionView> Rotate { get; }
+    public Method<ChangePushSubscriptionCommand, PushSubscriptionView> Rebind { get; }
+    public Method<ChangePushMembershipCommand, PushSubscriptionView> JoinChannel { get; }
+    public Method<ChangePushMembershipCommand, PushSubscriptionView> LeaveChannel { get; }
+    public Method<ChangePushMembershipCommand, PushSubscriptionView> SubscribeTopic { get; }
+    public Method<ChangePushMembershipCommand, PushSubscriptionView> UnsubscribeTopic { get; }
     public Method<SendPushCommand, SendPushResult> Send { get; }
 
     private Method<TRequest, TResponse> Unary<TRequest, TResponse>(string name) =>

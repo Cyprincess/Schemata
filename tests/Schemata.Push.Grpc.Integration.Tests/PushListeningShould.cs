@@ -35,10 +35,7 @@ public sealed class PushListeningShould
     [InlineData(true, false)]
     [InlineData(false, true)]
     [InlineData(false, false)]
-    public Task Reach_The_Controller_After_Repeated_And_Reordered_Installation(bool schemata, bool transportFirst)
-        => SmokeAsync(schemata, transportFirst);
-
-    private static async Task SmokeAsync(bool schemata, bool transportFirst) {
+    public async Task Both_Listeners_Preserve_Delivery_After_Repeated_And_Reordered_Installation(bool schemata, bool transportFirst) {
         var builder = WebApplication.CreateBuilder(new WebApplicationOptions { EnvironmentName = "Testing", ContentRootPath = AppContext.BaseDirectory });
         ListenOptions? httpListener = null, grpcListener = null;
         builder.WebHost.ConfigureKestrel(options => {
@@ -69,18 +66,29 @@ public sealed class PushListeningShould
         } else {
             builder.Services.AddSchemataPush();
             builder.Services.AddControllers();
-            builder.Services.AddSchemataJsonSerializer(_ => { });
+            builder.Services.AddSchemataJsonSerializer();
             builder.Services.AddSchemataJsonTraits();
             builder.Services.AddSchemataGrpcTransport();
             builder.Services.AddSchemataPushHttp();
             builder.Services.AddSchemataPushGrpc();
         }
+
         builder.Services.TryAddEnumerable(ServiceDescriptor.Scoped<IRepositoryAddAdvisor<SchemataPushSubscription>, AdviceAddSubscriptionName>());
         var receiver = new RecordingTransport("ok");
-        builder.Services.AddSingleton<IPushTransport>(receiver);
-        builder.Services.AddSingleton<IPushTransport>(new RecordingTransport("later"));
+        builder.Services.AddKeyedSingleton<IPushTransport>("ok", receiver);
+        builder.Services.AddKeyedSingleton<IPushTransport>("later", new RecordingTransport("later"));
+        WireBindings.Register(builder.Services, "ok", "later");
+        builder.Services.AddSingleton<IPushSubscriptionMembershipPolicy, AllowWireMembership>();
+        builder.Services.AddSingleton<IPushAudiencePolicy, AllowTestBroadcast>();
+        builder.Services.AddKeyedSingleton<IPushControlPolicy>("ok", new StandardSendControlPolicy());
+        builder.Services.AddKeyedSingleton<IPushControlPolicy>("later", new StandardSendControlPolicy());
+        builder.Services.AddKeyedSingleton<IPushSubscriptionControlPolicy>("fcm", new PersonalSubscriptionPolicy());
+
         await using var app = builder.Build();
-        using (var scope = app.Services.CreateScope()) await scope.ServiceProvider.GetRequiredService<PushGrpcDbContext>().Database.EnsureCreatedAsync();
+        using (var scope = app.Services.CreateScope()) {
+            await scope.ServiceProvider.GetRequiredService<PushGrpcDbContext>().Database.EnsureCreatedAsync();
+            await WireBindings.EnrollAsync(scope.ServiceProvider, ["ok", "later"], ["news"]);
+        }
         if (!schemata) {
             app.UseSchemataExceptionHandler();
             app.UseAuthentication();
@@ -88,44 +96,56 @@ public sealed class PushListeningShould
             app.MapControllers();
             app.MapSchemataPushGrpc();
         }
+
         await app.StartAsync();
         try {
             var httpAddress = new Uri($"http://{httpListener!.IPEndPoint}");
             var grpcAddress = new Uri($"http://{grpcListener!.IPEndPoint}");
-            var addresses = new[] { httpAddress.AbsoluteUri, grpcAddress.AbsoluteUri };
-            using var http = new HttpClient(new SocketsHttpHandler { UseProxy = false }) { BaseAddress = httpAddress };
+            using var http  = new HttpClient(new SocketsHttpHandler { UseProxy = false }) { BaseAddress = httpAddress };
             http.DefaultRequestHeaders.Add("X-Owner", "users/alice");
             http.DefaultRequestHeaders.Add("X-Permissions", string.Join(",", PushPolicies.Create, PushPolicies.List, PushPolicies.Delete, PushPolicies.Send));
-            var create = await http.PostAsync("/v1/push/subscriptions", Json("{\"provider\":\"fcm\",\"provider_key\":\"local-secret\"}"));
+            var create = await http.PostAsync("/v1/push/subscriptions", Json("""{"provider":"fcm","provider_key":"local-secret"}"""));
             Assert.Equal(HttpStatusCode.Created, create.StatusCode);
             Assert.DoesNotContain("local-secret", await create.Content.ReadAsStringAsync());
+
             using var grpcHttp = new HttpClient(new SocketsHttpHandler { UseProxy = false });
             grpcHttp.DefaultRequestHeaders.Add("X-Owner", "users/alice");
             grpcHttp.DefaultRequestHeaders.Add("X-Permissions", string.Join(",", PushPolicies.List, PushPolicies.Send));
             using var channel = GrpcChannel.ForAddress(grpcAddress, new() { HttpClient = grpcHttp });
-            var model = app.Services.GetRequiredService<PushGrpcModel>();
-            var invoker = channel.CreateCallInvoker();
+            var model         = app.Services.GetRequiredService<PushGrpcModel>();
+            var invoker       = channel.CreateCallInvoker();
+
             using var list = invoker.AsyncUnaryCall(model.List, null, new(), new ListPushSubscriptionsQuery());
             Assert.Equal("fcm", Assert.Single((await list.ResponseAsync).Subscriptions).Provider);
-            const string payload = "{\"title\":\"outer\",\"data\":{\"title\":\"inner\",\"items\":[1,2.5,null]}}";
-            const string target = "\"target\":{\"kind\":\"topic\",\"topic\":\"news\"}";
-            var sent = await http.PostAsync("/v1/push/subscriptions:send", Json("{\"message\":" + payload + "," + target + ",\"options\":{\"priority\":\"low\",\"time_to_live\":\"-00:00:01.2345678\"}}"));
+
+            var payloadBytes = """{"title":"outer","data":{"title":"inner","items":[1,2.5,null]}}"""u8.ToArray();
+            var payloadB64   = Convert.ToBase64String(payloadBytes);
+            var sent = await http.PostAsync("/v1/push/subscriptions:send", Json($$$"""
+                {"id":"listen-http","mode":"immediate","content":{"contract":"push.json.v1","media_type":"application/json","bytes":"{{{payloadB64}}}"},
+                 "target":{"kind":"topic","topic":"news"},
+                 "options":{"priority":"low","time_to_live":"00:00:30"}}
+                """));
             sent.EnsureSuccessStatusCode();
+
             using var send = invoker.AsyncUnaryCall(model.Send, null, new(), new SendPushCommand {
-                MessageJson = payload, TargetKind = PushTargetKind.Topic, Topic = "news",
-                Options = new() { Priority = PushPriority.Low, TimeToLive = TimeSpan.FromTicks(-12345678) },
+                Id        = "listen-grpc",
+                Mode      = PushWireMode.Immediate,
+                Content   = new() { Contract = PushConstants.Content.Json, MediaType = PushConstants.MediaTypes.Json, Bytes = payloadBytes },
+                Target    = new() { Kind = PushTargetKind.Topic, Topic = "news" },
+                Options   = new() { Priority = PushPriority.Low, TimeToLive = TimeSpan.FromSeconds(30) },
             });
             var result = await send.ResponseAsync;
             var inputs = receiver.Deliveries.ToArray();
-            Assert.Equal(2, inputs.Length);
+            Assert.Equal(new[] { "listen-http", "listen-grpc" }, inputs.Select(input => input.Delivery.NotificationId));
             foreach (var input in inputs) {
-                Assert.Equal(payload, Assert.IsType<JsonElement>(input.Message).GetRawText());
-                Assert.Equal("news", Assert.IsType<TopicTarget>(input.Target).Topic);
-                Assert.Equal(PushPriority.Low, input.Options.Priority);
-                Assert.Equal(TimeSpan.FromTicks(-12345678), input.Options.TimeToLive);
+                Assert.Equal(payloadBytes, input.Delivery.Content.Bytes.ToArray());
+                Assert.Equal("pushSubscriptions/wire-ok", input.Delivery.Endpoint.Reference);
+                Assert.Equal("news", input.Delivery.Topic);
+                Assert.Equal(PushPriority.Low, input.Delivery.Options.Priority);
+                Assert.Equal(TimeSpan.FromSeconds(30), input.Delivery.Options.TimeToLive);
             }
-            Assert.Equal(TransportStatus.Failed, result.Outcomes.Single(o => o.Transport == "later").Status);
-            Console.WriteLine(JsonSerializer.Serialize(new { smoke = "push-listening", schemata, transportFirst, addresses, payload = Assert.IsType<JsonElement>(inputs[1].Message), priority = inputs[1].Options.Priority.ToString(), ttl_ticks = inputs[1].Options.TimeToLive!.Value.Ticks, deliveries = inputs.Length, outcomes = result.Outcomes }));
+
+            Assert.Equal(TransportStatus.TransientFailure, result.Report!.Outcomes.Single(o => o.Endpoint!.Provider == "later").Status);
         } finally {
             await app.StopAsync();
         }

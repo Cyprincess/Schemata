@@ -1,0 +1,22 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <Authors>Chino Chang</Authors>
+    <Description>Schemata Application Framework - Push CloudEvents Provider and HTTP Bindings</Description>
+    <PackageTags>application;business;framework;push;notification;cloudevents;http</PackageTags>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <FrameworkReference Include="Microsoft.AspNetCore.App" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <InternalsVisibleTo Include="Schemata.Push.CloudEvents.Integration.Tests" Key="$(PublicKey)" />
+    <InternalsVisibleTo Include="Schemata.Push.CloudEvents.Tests" Key="$(PublicKey)" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\Schemata.Push.Foundation\Schemata.Push.Foundation.csproj" />
+  </ItemGroup>
+
+</Project>

@@ -2,17 +2,14 @@ using System;
 using System.Collections.Generic;
 using System.ComponentModel.DataAnnotations;
 using System.ComponentModel.DataAnnotations.Schema;
+using System.Text.Json.Serialization;
 using Schemata.Abstractions.Entities;
 using Schemata.Abstractions.Resource;
 
 namespace Schemata.Push.Skeleton.Entities;
 
 /// <summary>
-///     Addressing record binding an owner to a transport delivery endpoint, modeled after
-///     ASP.NET Core Identity <c>AspNetUserLogins</c>. A transport queries these rows to resolve
-///     where to deliver a <see cref="RecipientTarget" />. The owner is a free-form canonical name
-///     (<c>users/{x}</c>, <c>groups/{x}</c>, <c>tags/{x}</c>, …), so subscriptions are not bound to
-///     any identity model.
+///     One delivery endpoint associated with an owner identified by a canonical resource name.
 /// </summary>
 [Table("SchemataPushSubscriptions")]
 [CanonicalName("pushSubscriptions/{push_subscription}")]
@@ -21,14 +18,46 @@ namespace Schemata.Push.Skeleton.Entities;
 public class SchemataPushSubscription : IIdentifier, ICanonicalName, IOwnable, IConcurrency, IDescriptive,
                                         ISoftDelete, ITimestamp
 {
+    private string[]? _channels = [];
+    private string[]? _topics   = [];
+
     /// <summary>The transport that owns this endpoint (e.g. <c>fcm</c>, <c>apns</c>, <c>webhook</c>).</summary>
     public virtual string? Provider { get; set; }
 
-    /// <summary>The transport-specific endpoint identity (device token, URL, address).</summary>
+    /// <summary>A stable, non-sensitive identity scoped to the owner and provider.</summary>
     public virtual string? ProviderKey { get; set; }
 
-    /// <summary>Transport-specific metadata serialized as JSON.</summary>
+    /// <summary>
+    ///     Binding version minted on creation and rotated whenever binding identity fields change
+    ///     or a soft-deleted subscription is restored. Maintained exclusively by repository advisors.
+    /// </summary>
+    public virtual Guid BindingVersion { get; set; }
+
+    /// <summary>Administrative delivery pause, independent of protocol consent or backoff.</summary>
+    public virtual bool Paused { get; set; }
+
+    /// <summary>Non-sensitive metadata accepted by the provider at registration.</summary>
     public virtual Dictionary<string, string?>? Metadata { get; set; }
+
+    /// <summary>Explicit channel memberships of this endpoint.</summary>
+    public virtual string[] Channels {
+        get => _channels ?? [];
+        set => _channels = value;
+    }
+
+    /// <summary>Explicit topic memberships of this endpoint.</summary>
+    public virtual string[] Topics {
+        get => _topics ?? [];
+        set => _topics = value;
+    }
+
+    /// <summary>Protected transport address and credentials for the current binding.</summary>
+    [JsonIgnore]
+    public virtual string? ProtectedBinding { get; set; }
+
+    /// <summary>Protected protocol runtime state for the current binding.</summary>
+    [JsonIgnore]
+    public virtual string? ProtectedState { get; set; }
 
     #region ICanonicalName Members
 

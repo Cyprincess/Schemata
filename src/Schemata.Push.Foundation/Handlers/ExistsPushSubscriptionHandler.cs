@@ -1,6 +1,7 @@
 using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
+using Microsoft.Extensions.DependencyInjection;
 using Schemata.Entity.Repository;
 using Schemata.Dispatch;
 using Schemata.Push.Foundation.Commands;
@@ -15,15 +16,16 @@ public sealed class ExistsPushSubscriptionHandler<TPushSubscription>(IRepository
     : IRequestHandler<ExistsPushSubscriptionQuery, bool>
     where TPushSubscription : SchemataPushSubscription
 {
-    public async Task<bool> HandleAsync(
+    public Task<bool> HandleAsync(
         ExistsPushSubscriptionQuery request,
         AdviceContext               context,
         CancellationToken           ct = default
     ) {
-        return await subscriptions.AnyAsync(
+        var scope = context.ServiceProvider.GetRequiredService<PushSubscriptionScope<TPushSubscription>>();
+        return scope.ForOwnerAsync(request.Owner, () => subscriptions.AnyAsync(
             query => query.Where(subscription => subscription.Owner == request.Owner
                                               && subscription.Provider == request.Provider
                                               && subscription.ProviderKey == request.ProviderKey),
-            ct);
+            ct).AsTask());
     }
 }

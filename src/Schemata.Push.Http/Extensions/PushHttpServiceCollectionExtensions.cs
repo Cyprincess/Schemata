@@ -10,11 +10,8 @@ namespace Microsoft.Extensions.DependencyInjection;
 public static class PushHttpServiceCollectionExtensions
 {
     /// <summary>
-    ///     Registers the Push subscription and send controller. Endpoints require authentication;
-    ///     verbs additionally require the conventional policies <c>push.subscriptions.create</c>,
-    ///     <c>push.subscriptions.get</c>, <c>push.subscriptions.delete</c>, and the operator-only
-    ///     <c>push.send</c>. Hosts configure these policies through the standard authorization
-    ///     builder.
+    ///     Registers the Push subscription and send controller. Configure dispatcher security separately
+    ///     on the Push builder.
     /// </summary>
     public static IServiceCollection AddSchemataPushHttp(this IServiceCollection services) {
         services.AddSchemataApplicationPart<PushController>();

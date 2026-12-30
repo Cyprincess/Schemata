@@ -188,8 +188,12 @@
       href: push/overview.md
     - name: Control Plane
       href: push/control-plane.md
-    - name: Dispatch
+    - name: Delivery and Web Push
       href: push/dispatch.md
+    - name: Standard Webhooks
+      href: push/standard-webhooks.md
+    - name: CloudEvents HTTP, Web Hooks, and NATS
+      href: push/cloud-events.md
     - name: Subscriptions
       href: push/subscriptions.md
 - name: Insight

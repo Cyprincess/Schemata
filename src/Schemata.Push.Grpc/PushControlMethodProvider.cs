@@ -20,6 +20,30 @@ internal sealed class PushControlMethodProvider(PushGrpcModel model) : IServiceM
         context.AddSchemataUnaryMethod(model.Model, model.Delete, [],
             static (service, request, call) => service.DeleteAsync(request, new(service, call)).AsTask());
 
+        context.AddSchemataUnaryMethod(model.Model, model.Pause, [],
+            static (service, request, call) => service.PauseAsync(request, new(service, call)).AsTask());
+
+        context.AddSchemataUnaryMethod(model.Model, model.Resume, [],
+            static (service, request, call) => service.ResumeAsync(request, new(service, call)).AsTask());
+
+        context.AddSchemataUnaryMethod(model.Model, model.Rotate, [],
+            static (service, request, call) => service.RotateAsync(request, new(service, call)).AsTask());
+
+        context.AddSchemataUnaryMethod(model.Model, model.Rebind, [],
+            static (service, request, call) => service.RebindAsync(request, new(service, call)).AsTask());
+
+        context.AddSchemataUnaryMethod(model.Model, model.JoinChannel, [],
+            static (service, request, call) => service.JoinChannelAsync(request, new(service, call)).AsTask());
+
+        context.AddSchemataUnaryMethod(model.Model, model.LeaveChannel, [],
+            static (service, request, call) => service.LeaveChannelAsync(request, new(service, call)).AsTask());
+
+        context.AddSchemataUnaryMethod(model.Model, model.SubscribeTopic, [],
+            static (service, request, call) => service.SubscribeTopicAsync(request, new(service, call)).AsTask());
+
+        context.AddSchemataUnaryMethod(model.Model, model.UnsubscribeTopic, [],
+            static (service, request, call) => service.UnsubscribeTopicAsync(request, new(service, call)).AsTask());
+
         context.AddSchemataUnaryMethod(model.Model, model.Send, [],
             static (service, request, call) => service.SendAsync(request, new(service, call)).AsTask());
     }

@@ -62,7 +62,9 @@ The ten target projects under `targets/Schemata.{Application,Business,Module}.Ta
 
 ## Package layers
 
-The repository contains 89 package projects under `src/`, 10 under `targets/`, two generators under `generators/` and 69 test projects under `tests/`. Count tracked `.csproj` files in each directory. The build project under `eng/` is separate.
+Component packages live under `src/`, composition targets under `targets/`, and the two source
+generators under `generators/`. A package reference makes its API available to the project; use the
+owning component's registration to enable a feature and map its endpoints separately when needed.
 
 In the inventory below, prepend `Schemata.` to each family and append the suffix after a dot. For instance, `Push` with `WebPush` is `Schemata.Push.WebPush`. Skeleton packages expose contracts; Foundation packages provide implementations and registration. Other suffixes identify providers, transports or bridges. The inventory describes available projects, not the dependency closure of a target.
 
@@ -75,13 +77,13 @@ In the inventory below, prepend `Schemata.` to each family and append the suffix
 | Dispatch | RabbitMq |
 | Domain | Skeleton |
 | Entity | Repository, Cache, EntityFrameworkCore, Event, LinqToDB |
-| Event | Skeleton, Foundation, RabbitMq |
+| Event | Skeleton, Foundation (optional repository-backed subscriptions), RabbitMq |
 | Expressions | Skeleton, Aip, Cel, Order |
 | Flow | Skeleton, Foundation, Actor, Bpmn, Event, Grpc, Http, Scheduling, StateMachine |
 | Identity | Skeleton, Foundation, Scim |
 | Insight | Skeleton, Foundation, Grpc, Http |
 | Mapping | Skeleton, Foundation, AutoMapper, Mapster |
-| Push | Skeleton, Foundation, Actor, Grpc, Http, Scheduling, WebPush |
+| Push | Skeleton, Foundation, Actor, CloudEvents, CloudEvents.Nats, Grpc, Http, StandardWebhooks, WebPush |
 | Quota | Skeleton, Foundation, Grpc, Http |
 | Report | Skeleton, Foundation, Actor, Grpc, Http |
 | Resource | Skeleton, Foundation, Grpc, Http |
@@ -98,7 +100,7 @@ Add direct references for the capabilities the host uses. Select the runtime fir
 - [Dispatch](dispatch/overview.md): install `Schemata.Dispatch` for in-process unary requests and scoped streams; add `Schemata.Dispatch.RabbitMq`, `Schemata.Transport.RabbitMq` and ASP.NET Core Data Protection when unary requests cross hosts over RabbitMQ.
 - [Flow](flow/overview.md) and [Scheduling](scheduling/overview.md): select an engine and add the scheduling bridge for timer catches.
 - [Insight](insight/overview.md) and [Report](report/overview.md): select query sources and snapshot storage.
-- [Push](push/overview.md): choose a delivery transport separately from the [control plane](push/control-plane.md).
+- [Push](push/overview.md): install `Schemata.Push.Foundation` and configure providers in the host. Enroll subscriptions through Push; submit business notifications to an audience. Add `Schemata.Scheduling.Foundation` for deferred delivery or map a [control-plane adapter](push/control-plane.md).
 - [Quota](quota/overview.md): select the accounting runtime and the [transports](quota/transports.md) for client operations.
 - [SCIM](scim.md): choose the Identity or Authorization adapter for the resources the host provisions.
 - [Tenancy](tenancy.md): select the actor, cache and dispatch adapters independently of the base tenancy feature.

@@ -1,28 +1,44 @@
-using System.Collections.Generic;
-using System.Collections.Immutable;
-using System.Runtime.CompilerServices;
+using System;
 using System.Threading;
+using System.Threading.Tasks;
 using Schemata.Dispatch;
-using Schemata.Push.Foundation.Commands;
+using Schemata.Push.Skeleton.Commands;
 using Schemata.Push.Skeleton;
 
 namespace Schemata.Push.Foundation;
 
 /// <summary>
-///     Dispatcher-backed facade for immediate push fan-out. The facade awaits the complete
-///     <see cref="IRequestDispatcher.SendAsync{TRequest,TResponse}" /> result before yielding,
-///     so observers see every transport's outcome together rather than per-completion.
+///     Dispatcher-backed facade routing immediate, queued, and scheduled notification submissions
+///     through one <see cref="SendPushRequest" /> command stamped with the host clock.
 /// </summary>
-public sealed class DefaultPushService(IRequestDispatcher dispatcher) : IPushService
+public sealed class DefaultPushService(IRequestDispatcher dispatcher, TimeProvider? time = null) : IPushService
 {
-    public async IAsyncEnumerable<TransportResult> SendAsync(
-        PushContext                                context,
-        [EnumeratorCancellation] CancellationToken ct = default
+    private readonly TimeProvider _time = time ?? TimeProvider.System;
+
+    #region IPushService Members
+
+    public ValueTask<PushResult> SendAsync(PushNotification notification, CancellationToken ct = default) {
+        return SubmitAsync(notification, PushMode.Immediate, null, ct);
+    }
+
+    public ValueTask<PushResult> EnqueueAsync(PushNotification notification, CancellationToken ct = default) {
+        return SubmitAsync(notification, PushMode.Queued, null, ct);
+    }
+
+    public ValueTask<PushResult> ScheduleAsync(PushNotification notification, DateTimeOffset at, CancellationToken ct = default) {
+        return SubmitAsync(notification, PushMode.Scheduled, at, ct);
+    }
+
+    #endregion
+
+    private ValueTask<PushResult> SubmitAsync(
+        PushNotification notification,
+        PushMode         mode,
+        DateTimeOffset?  at,
+        CancellationToken ct
     ) {
-        var results = await dispatcher.SendAsync<SendPushRequest, ImmutableArray<TransportResult>>(
-            new(context), ct);
-        foreach (var result in results) {
-            yield return result;
-        }
+        ArgumentNullException.ThrowIfNull(notification);
+        var request = new SendPushRequest(notification, mode, _time.GetUtcNow(), at);
+        return new ValueTask<PushResult>(dispatcher.SendAsync<SendPushRequest, PushResult>(request, ct));
     }
 }

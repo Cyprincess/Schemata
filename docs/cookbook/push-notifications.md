@@ -2,61 +2,41 @@
 
 ## What you'll build
 
-Gate notification delivery during UTC quiet hours, then persist a send for a later attempt. Both immediate and scheduled sends go through the same gate.
+Gate notification delivery during UTC quiet hours, route dynamic subscribers separately from fixed merchant endpoints, and schedule deferred delivery through the host scheduler. Immediate, queued, and scheduled sends share one `IPushService` facade and one `SendPushRequest` dispatch gate.
 
 ## Prerequisites
 
 - Complete the [Push guide](../guides/push.md) to register the console transport, subscription repository, and resource naming advisor.
 
-## Step 1: Gate dispatch with an advisor
+## Step 1: Filter delivery during quiet hours
 
 Create `QuietHoursPushAdvisor.cs`:
 
 ```csharp
 using System;
-using System.Collections.Immutable;
 using System.Threading;
 using System.Threading.Tasks;
 using Schemata.Abstractions.Advisors;
-using Schemata.Dispatch.Advisors;
-using Schemata.Push.Foundation.Commands;
 using Schemata.Push.Skeleton;
+using Schemata.Push.Skeleton.Advisors;
 
-public sealed class QuietHoursPushAdvisor(TimeProvider time)
-    : IRequestPipelineAdvisor<SendPushRequest, ImmutableArray<TransportResult>>
+public sealed class QuietHoursPushAdvisor(TimeProvider time) : IPushDeliveryAdvisor
 {
     public int Order => 0;
 
-    public Task<ImmutableArray<TransportResult>> AdviseAsync(
-        AdviceContext ctx,
-        SendPushRequest request,
-        RequestHandlerContinuation<ImmutableArray<TransportResult>> next,
-        CancellationToken ct = default)
-    {
-        return time.GetUtcNow().Hour is >= 22 or < 7
-            ? Task.FromResult(ImmutableArray<TransportResult>.Empty)
-            : next(ct);
-    }
+    public Task<AdviseResult> AdviseAsync(AdviceContext context, PushDelivery delivery, CancellationToken ct = default) =>
+        Task.FromResult(time.GetUtcNow().Hour is >= 22 or < 7 ? AdviseResult.Handle : AdviseResult.Continue);
 }
 ```
 
-Inside the existing `schema.ConfigureServices` callback, register the closed advisor. In `Program.cs`, import `System.Collections.Immutable`, `Microsoft.Extensions.DependencyInjection`, `Microsoft.Extensions.DependencyInjection.Extensions`, `Schemata.Dispatch.Advisors`, `Schemata.Push.Foundation.Commands`, and `Schemata.Push.Skeleton`.
+Register it on the Push builder in Step 2. Each matching endpoint is marked `Skipped` from 22:00 through 06:59 UTC. Quiet hours are evaluated at execution time, so a submission may be accepted for scheduling and later skipped. The advisor does not reschedule it.
 
-```csharp
-services.TryAddEnumerable(ServiceDescriptor.Scoped<
-    IRequestPipelineAdvisor<SendPushRequest, ImmutableArray<TransportResult>>,
-    QuietHoursPushAdvisor>());
-```
+## Step 2: Enable host scheduling
 
-Schemata Core supplies the default `TimeProvider`. Between 22:00 and 07:00 UTC the advisor returns before the transport handler runs. This implements suppression, not rescheduling.
-
-## Step 2: Enable scheduled dispatch
-
-Add the bridge packages if they are not already present:
+Add `Schemata.Scheduling.Foundation` if it is not already present. Push uses the host `IScheduler` directly; no separate Push scheduling bridge package is needed:
 
 ```shell
 dotnet add package --prerelease Schemata.Scheduling.Foundation
-dotnet add package --prerelease Schemata.Push.Scheduling
 ```
 
 Import `Schemata.Scheduling.Skeleton.Entities` in `AppDbContext.cs` and `Program.cs`. For the guide's EF Core app, add these properties inside `AppDbContext`:
@@ -83,55 +63,85 @@ Use a fresh local database for `EnsureCreatedAsync()`. In `Program.cs`, outside 
 builder.Services.AddSchemataSchedulingRepositoryStore();
 ```
 
-Inside `UseSchemata`, activate the host scheduler once. Add the Push bridge to the existing Push registration:
+Inside `UseSchemata`, activate the host scheduler alongside Push:
 
 ```csharp
 schema.UseScheduling();
-schema.UsePush().AddTransport<ConsolePushTransport>().UseScheduling();
+schema.UsePush()
+      .AddTransport<ConsolePushTransport>("console")
+      .AddDeliveryAdvisor<QuietHoursPushAdvisor>();
 ```
 
-The two `UseScheduling()` calls have different receivers: `schema` selects the scheduler's job and execution types, and `SchemataPushBuilder` adds the push job and `IScheduledPushService`. Both extensions are in `Microsoft.AspNetCore.Builder`.
+`UsePush()` automatically registers `PushDispatchJob` (`schemata.push.send`) into the scheduler's job registry when Scheduling is active.
 
-## Step 3: Schedule a notification
+## Step 3: Target dynamic subscribers vs. fixed merchants
 
-Call the scheduled facade from trusted application code after recording the recipient's subscription. This service uses the same recipient address as the guide:
+Use `RecipientTarget` when delivery should expand all current subscriptions for a dynamic user at execution time. Use `FixedTarget` when delivery must stay pinned to one or more exact version-bound endpoints (for example, a merchant integration whose `BindingVersion` was captured when the event was produced):
 
 ```csharp
 using System;
+using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
-using Schemata.Abstractions.Resource;
-using Schemata.Push.Scheduling;
 using Schemata.Push.Skeleton;
 
-public sealed class ScheduledNotificationService(IScheduledPushService push)
+public sealed class ScheduledNotificationService(IPushService push, TimeProvider time)
 {
-    public ValueTask<Operation> NotifyAsync(string userId, CancellationToken ct)
+    public ValueTask<PushResult> NotifySubscriberLaterAsync(string userId, CancellationToken ct)
     {
-        var message = new PushContext("Welcome later", new RecipientTarget($"users/{userId}"));
-        return push.ScheduleSendAsync(message, DateTimeOffset.UtcNow.AddSeconds(30), ct);
+        var notification = new PushNotification(
+            Id: $"welcome-{userId}",
+            Content: PushContent.FromBytes(
+                PushConstants.Content.Text,
+                PushConstants.MediaTypes.PlainText,
+                Encoding.UTF8.GetBytes("Welcome later")),
+            Target: new RecipientTarget($"users/{userId}"),
+            Options: new PushOptions { TimeToLive = TimeSpan.FromMinutes(10) },
+            Subject: $"users/{userId}");
+
+        return push.ScheduleAsync(notification, time.GetUtcNow().AddSeconds(30), ct);
+    }
+
+    public ValueTask<PushResult> NotifyMerchantAsync(SubscriptionRef merchantEndpoint, CancellationToken ct)
+    {
+        var notification = new PushNotification(
+            Id: $"settlement-{merchantEndpoint.Subscription}",
+            Content: PushContent.FromBytes(
+                PushConstants.Content.Text,
+                PushConstants.MediaTypes.PlainText,
+                Encoding.UTF8.GetBytes("Settlement ready")),
+            Target: new FixedTarget([merchantEndpoint]),
+            Options: new PushOptions { TimeToLive = TimeSpan.FromMinutes(10) });
+
+        return push.EnqueueAsync(notification, ct);
     }
 }
 ```
 
-Register the service with `builder.Services.AddScoped<ScheduledNotificationService>()` or use the same call from an existing application handler. The returned operation describes the saved execution; its `CanonicalName` comes from the execution row. At the due time the job deserializes the request and dispatches the send.
+Register the service with `builder.Services.AddScoped<ScheduledNotificationService>()` or call `IPushService` directly from an application handler. When Scheduling is active, `EnqueueAsync` and `ScheduleAsync` return `PushAccepted` carrying the durable Scheduling `Operation`. At due time, `PushDispatchJob` executes `DeliverPushRequest`, resolves dynamic targets or verifies fixed endpoint versions, and records the serialized `PushReport` in execution output.
 
 ## Step 4: Verify the delivery and gate
 
-Use the guide's development-only endpoint to create the `alice` subscription. To exercise deferred delivery, replace the endpoint's `IPushService` dependency with `ScheduledNotificationService notifications`, and replace its send loop and final return with:
+Use the guide's development-only endpoint to create the `alice` subscription. To exercise deferred delivery, inject `ScheduledNotificationService notifications` and call `NotifySubscriberLaterAsync(userId, ct)`:
 
 ```csharp
-var operation = await notifications.NotifyAsync(userId, ct);
-return Results.Ok(operation);
+var result = await notifications.NotifySubscriberLaterAsync(userId, ct);
+return result switch
+{
+    PushExecuted executed => Results.Ok(new { kind = "executed", report = executed.Report }),
+    PushAccepted accepted => Results.Ok(new { kind = "accepted", operation = accepted.Operation }),
+    _ => throw new InvalidOperationException("Unexpected Push result."),
+};
 ```
 
-Call the development endpoint again. Check that it returns an operation immediately with a stored `operations/...` canonical name. Outside quiet hours, look for `Welcome later` after the due time and inspect the execution output for the `console` transport's `Sent` result. During quiet hours, the execution can still succeed; the advisor's empty transport result list shows that fan-out did not run. Use the [Scheduling operation surface](../documents/scheduling/persistence.md#schematajobexecution) only if separately exposed, or inspect the repository row.
+With Scheduling installed, the response includes the accepted operation. Use its canonical name with the [Scheduling operation surface](../documents/scheduling/persistence.md#schematajobexecution) if it is mapped, or read the operation through `IOperationService`. When it completes, inspect the `PushReport` in the operation response output. Outside quiet hours, the console transport accepts the notification. Inside quiet hours, inspect the `Skipped` target outcomes: the report is `AllFailed` when all matching targets were skipped. An immediate execution, including missing-scheduler fallback, contains the report at `report.summary`; an accepted scheduling response does not.
 
 ## Common pitfalls
 
-- **Skipping storage configuration.** Register the scheduler's execution store, repository, and naming advisor before scheduling. The Push bridge adds the job type, not those dependencies.
-- **Expecting automatic redelivery.** Successful execution means the push job returned normally. A `Failed` transport result or an empty outcome list is not retried by the bridge.
-- **Confusing permission with dispatch policy.** An advisor on `SendPushRequest` gates delivery even for scheduled or internal sends. The separately mapped [control plane](../documents/push/control-plane.md) has its own caller permissions.
+- **Confusing an event topic with membership.** A recipient or fixed target can carry a `Topic` without requiring enrollment in that topic. Use `new TopicTarget("orders.paid")` when you want only bindings that explicitly subscribed to `orders.paid`. Use `new ChannelTarget("ops", Topic: "incident.opened")` to reach channel members with a separate business label.
+- **Skipping host scheduler setup.** If `IScheduler` is not registered, `EnqueueAsync` and `ScheduleAsync` fall back to immediate delivery with `FallbackReason = "scheduler_unavailable"` and a `PushConstants.SchedulerUnavailable` warning log, including for future scheduled times. Always install `UseScheduling()` and an `IJobExecutionStore` when deferred execution is required.
+- **Expecting job-level retries.** `PushDispatchJob` fails fast if a scheduling row retries at `Attempt > 1` so accepted endpoints are never re-sent. Push can schedule a separate execution for one pinned endpoint when `IPushRetryPolicy` approves a confirmed transient failure.
+- **Confusing caller permission with a delivery filter.** A delivery advisor applies when a target is about to send. The [control plane](../documents/push/control-plane.md) checks configured caller permissions and the selected providers’ policies before submitting the notification.
 
 ## See also
 

@@ -1,0 +1,5 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <ItemGroup>
+    <ProjectReference Include="..\..\src\Schemata.Push.Skeleton\Schemata.Push.Skeleton.csproj" />
+  </ItemGroup>
+</Project>

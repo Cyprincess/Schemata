@@ -26,6 +26,30 @@ internal sealed class PushRpc : IDisposable
     public Task<DeletePushSubscriptionResult> DeleteAsync(DeletePushSubscriptionCommand request, CallOptions options = default) =>
         CallAsync(_model.Delete, request, options);
 
+    public Task<PushSubscriptionView> PauseAsync(ChangePushSubscriptionCommand request, CallOptions options = default) =>
+        CallAsync(_model.Pause, request, options);
+
+    public Task<PushSubscriptionView> ResumeAsync(ChangePushSubscriptionCommand request, CallOptions options = default) =>
+        CallAsync(_model.Resume, request, options);
+
+    public Task<PushSubscriptionView> RotateAsync(ChangePushSubscriptionCommand request, CallOptions options = default) =>
+        CallAsync(_model.Rotate, request, options);
+
+    public Task<PushSubscriptionView> RebindAsync(ChangePushSubscriptionCommand request, CallOptions options = default) =>
+        CallAsync(_model.Rebind, request, options);
+
+    public Task<PushSubscriptionView> JoinChannelAsync(ChangePushMembershipCommand request, CallOptions options = default) =>
+        CallAsync(_model.JoinChannel, request, options);
+
+    public Task<PushSubscriptionView> LeaveChannelAsync(ChangePushMembershipCommand request, CallOptions options = default) =>
+        CallAsync(_model.LeaveChannel, request, options);
+
+    public Task<PushSubscriptionView> SubscribeTopicAsync(ChangePushMembershipCommand request, CallOptions options = default) =>
+        CallAsync(_model.SubscribeTopic, request, options);
+
+    public Task<PushSubscriptionView> UnsubscribeTopicAsync(ChangePushMembershipCommand request, CallOptions options = default) =>
+        CallAsync(_model.UnsubscribeTopic, request, options);
+
     public Task<SendPushResult> SendAsync(SendPushCommand request, CallOptions options = default) =>
         CallAsync(_model.Send, request, options);
 

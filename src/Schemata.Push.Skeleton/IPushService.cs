@@ -1,20 +1,21 @@
-using System.Collections.Generic;
+using System;
 using System.Threading;
+using System.Threading.Tasks;
 
 namespace Schemata.Push.Skeleton;
 
 /// <summary>
-///     Broadcast fan-out facade. Immediate sends run through the request dispatcher and materialize
-///     every transport result before this interface yields them. Deferred, durable delivery lives
-///     in the Push Scheduling package via <c>IScheduledPushService</c>.
+///     Unified push notification service supporting immediate delivery, queued execution, and
+///     future-scheduled delivery through one request pipeline.
 /// </summary>
 public interface IPushService
 {
-    /// <summary>
-    ///     Fans the dispatch out to every registered transport, waits for every transport to
-    ///     finish, then yields the materialized results in transport-completion order.
-    /// </summary>
-    /// <param name="context">The dispatch context.</param>
-    /// <param name="ct">A cancellation token.</param>
-    IAsyncEnumerable<TransportResult> SendAsync(PushContext context, CancellationToken ct = default);
+    /// <summary>Delivers <paramref name="notification" /> immediately in the current invocation.</summary>
+    ValueTask<PushResult> SendAsync(PushNotification notification, CancellationToken ct = default);
+
+    /// <summary>Submits <paramref name="notification" /> for immediate asynchronous execution via Scheduling when available.</summary>
+    ValueTask<PushResult> EnqueueAsync(PushNotification notification, CancellationToken ct = default);
+
+    /// <summary>Submits <paramref name="notification" /> for execution at <paramref name="at" /> via Scheduling when available.</summary>
+    ValueTask<PushResult> ScheduleAsync(PushNotification notification, DateTimeOffset at, CancellationToken ct = default);
 }

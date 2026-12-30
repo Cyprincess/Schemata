@@ -7,13 +7,23 @@
   <ItemGroup>
     <PackageReference Include="Microsoft.AspNetCore.Mvc.Testing" />
     <PackageReference Include="Microsoft.EntityFrameworkCore.Sqlite" />
+    <PackageReference Include="Moq" />
     <PackageReference Include="SQLitePCLRaw.bundle_e_sqlite3" />
   </ItemGroup>
 
   <ItemGroup>
+    <Compile Include="..\Schemata.Dispatch.RabbitMq.Integration.Tests\Fixtures\BrokerPair.cs" Link="Fixtures\BrokerPair.cs" />
+    <Compile Include="..\Shared\BrokerWebAppFactory.cs" Link="Fixtures\BrokerWebAppFactory.cs" />
+    <Compile Include="..\Schemata.Dispatch.RabbitMq.Integration.Tests\Fixtures\ControllableTime.cs" Link="Fixtures\ControllableTime.cs" />
+    <Compile Include="..\Shared\PushProtocolPair.cs" Link="Fixtures\PushProtocolPair.cs" />
+    <Compile Include="..\Schemata.Push.CloudEvents.Integration.Tests\Fixtures\CloudEventHttpPeer.cs" Link="Fixtures\CloudEventHttpPeer.cs" />
+    <ProjectReference Include="..\..\src\Schemata.Push.CloudEvents\Schemata.Push.CloudEvents.csproj" />
+    <ProjectReference Include="..\..\src\Schemata.Push.StandardWebhooks\Schemata.Push.StandardWebhooks.csproj" />
+    <ProjectReference Include="..\..\src\Schemata.Dispatch.RabbitMq\Schemata.Dispatch.RabbitMq.csproj" />
     <ProjectReference Include="..\..\src\Schemata.Entity.EntityFrameworkCore\Schemata.Entity.EntityFrameworkCore.csproj" />
     <ProjectReference Include="..\..\src\Schemata.Push.Foundation\Schemata.Push.Foundation.csproj" />
     <ProjectReference Include="..\..\src\Schemata.Push.Http\Schemata.Push.Http.csproj" />
+    <ProjectReference Include="..\..\src\Schemata.Scheduling.Foundation\Schemata.Scheduling.Foundation.csproj" />
     <ProjectReference Include="..\..\src\Schemata.Security.Foundation\Schemata.Security.Foundation.csproj" />
   </ItemGroup>
 

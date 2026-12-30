@@ -3,9 +3,8 @@ using System.Security.Claims;
 namespace Schemata.Push.Skeleton;
 
 /// <summary>
-///     Derives the subscription owner canonical name from the authenticated caller. The Push
-///     control surfaces never accept an owner from request input; this resolver is the single
-///     source, so Get/List/Delete cannot address another owner through supplied identifiers.
+///     Selects the owner canonical name that the authenticated caller may manage. A host may
+///     resolve a delegated owner from trusted caller context; control requests do not carry an owner.
 /// </summary>
 public interface IPushOwnerResolver
 {

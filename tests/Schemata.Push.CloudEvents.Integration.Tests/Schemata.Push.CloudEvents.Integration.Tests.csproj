@@ -1,0 +1,19 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <SignAssembly>true</SignAssembly>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <FrameworkReference Include="Microsoft.AspNetCore.App" />
+    <PackageReference Include="Moq" />
+    <PackageReference Include="Microsoft.EntityFrameworkCore.Sqlite" />
+    <PackageReference Include="SQLitePCLRaw.bundle_e_sqlite3" />
+    <ProjectReference Include="..\..\src\Schemata.Entity.EntityFrameworkCore\Schemata.Entity.EntityFrameworkCore.csproj" />
+    <ProjectReference Include="..\..\src\Schemata.Push.CloudEvents\Schemata.Push.CloudEvents.csproj" />
+    <ProjectReference Include="..\..\src\Schemata.Push.CloudEvents.Nats\Schemata.Push.CloudEvents.Nats.csproj" />
+    <Compile Include="..\Schemata.Push.Foundation.Integration.Tests\Fixtures\ManagedPushHost.cs" Link="Fixtures\ManagedPushHost.cs" />
+    <Compile Include="..\Schemata.Push.CloudEvents.Tests\CloudEventFixtures.cs" Link="Fixtures\CloudEventFixtures.cs" />
+  </ItemGroup>
+
+</Project>

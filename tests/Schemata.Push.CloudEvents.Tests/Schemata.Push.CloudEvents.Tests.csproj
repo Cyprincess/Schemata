@@ -1,0 +1,11 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <SignAssembly>true</SignAssembly>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\..\src\Schemata.Push.CloudEvents\Schemata.Push.CloudEvents.csproj" />
+  </ItemGroup>
+
+</Project>

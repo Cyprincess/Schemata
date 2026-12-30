@@ -1,20 +1,26 @@
 namespace Schemata.Push.Skeleton;
 
-/// <summary>Outcome of one <see cref="IPushTransport" /> handling a dispatch.</summary>
+/// <summary>Observed per-endpoint delivery status reported by a push transport or preflight check.</summary>
 public enum TransportStatus
 {
-    /// <summary>No outcome recorded.</summary>
-    Unspecified,
+    /// <summary>The upstream provider accepted the request (does not imply end-user consumption).</summary>
+    Accepted,
 
-    /// <summary>The transport accepted and delivered the message.</summary>
-    Sent,
+    /// <summary>The request was rejected permanently or failed preflight validation/policy.</summary>
+    Rejected,
 
-    /// <summary>The transport does not handle this target and took no action.</summary>
+    /// <summary>The delivery experienced a confirmed non-accepted transient failure or preflight rate limit.</summary>
+    TransientFailure,
+
+    /// <summary>The delivery lifetime elapsed or the upstream provider reported the target expired/gone.</summary>
+    Expired,
+
+    /// <summary>The bound endpoint version was revoked, deleted, or rotated before transmission.</summary>
+    Revoked,
+
+    /// <summary>The provider intentionally skipped this target without transmitting.</summary>
     Skipped,
 
-    /// <summary>The transport attempted delivery and failed.</summary>
-    Failed,
-
-    /// <summary>The push service reported the subscription is expired or gone.</summary>
-    Expired,
+    /// <summary>Transmission progress or upstream acceptance could not be determined.</summary>
+    Unknown,
 }

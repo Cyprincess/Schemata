@@ -21,12 +21,12 @@ internal static class WebPushEncryption
     /// </summary>
     public const int MaxPayloadLength = 3993;
 
-    private const int SaltLength     = 16;
-    private const int AuthSecretLength = 16;
-    private const int PublicKeyLength = 65;
+    private const int SaltLength       = 16;
+    internal const int AuthSecretLength = 16;
+    private const int PublicKeyLength  = 65;
 
     /// <summary>Encrypts <paramref name="plaintext" /> for one subscription with a fresh ephemeral key and salt.</summary>
-    public static byte[] Encrypt(byte[] plaintext, byte[] subscriberPublicKey, byte[] authSecret) {
+    public static byte[] Encrypt(ReadOnlySpan<byte> plaintext, byte[] subscriberPublicKey, byte[] authSecret) {
         using var sender = ECDiffieHellman.Create(ECCurve.NamedCurves.nistP256);
         return Encrypt(plaintext, subscriberPublicKey, authSecret, sender, RandomNumberGenerator.GetBytes(SaltLength));
     }
@@ -36,11 +36,11 @@ internal static class WebPushEncryption
     ///     overload is the production path, this overload exists for known-answer verification.
     /// </summary>
     internal static byte[] Encrypt(
-        byte[]           plaintext,
-        byte[]           subscriberPublicKey,
-        byte[]           authSecret,
-        ECDiffieHellman  sender,
-        byte[]           salt
+        ReadOnlySpan<byte> plaintext,
+        byte[]             subscriberPublicKey,
+        byte[]             authSecret,
+        ECDiffieHellman    sender,
+        byte[]             salt
     ) {
         if (plaintext.Length > MaxPayloadLength) {
             throw new ArgumentOutOfRangeException(
@@ -84,7 +84,7 @@ internal static class WebPushEncryption
         senderPublic.CopyTo(body, SaltLength + 5);
 
         var record = new byte[plaintext.Length + 1];
-        plaintext.CopyTo(record, 0);
+        plaintext.CopyTo(record);
         record[^1] = 0x02;
 
         using var aes = new AesGcm(cek, 16);
@@ -93,7 +93,7 @@ internal static class WebPushEncryption
         return body;
     }
 
-    private static ECDiffieHellman ImportPublicKey(byte[] publicKey) {
+    internal static ECDiffieHellman ImportPublicKey(byte[] publicKey) {
         if (publicKey.Length != PublicKeyLength || publicKey[0] != 0x04) {
             throw new ArgumentException(
                 "the subscription public key is a 65-octet X9.62 uncompressed P-256 point (RFC 8291 section 4)",

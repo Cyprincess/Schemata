@@ -19,7 +19,7 @@ using Schemata.Push.Skeleton.Entities;
 
 namespace Schemata.Push.Actor.Features;
 
-/// <summary>Routes subscription additions and removals through a mailbox per subscription triple.</summary>
+/// <summary>Serializes repeated enrollments by address identity and revocations by subscription reference.</summary>
 [DependsOn(typeof(SchemataPushFeature<>))]
 [DependsOn<SchemataActorFeature>]
 public sealed class SchemataPushActorFeature : FeatureBase

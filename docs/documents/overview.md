@@ -43,7 +43,7 @@ Use [Packages](packages.md) to select dependencies and [Transport surfaces](tran
 | Flow engines | [Engine](flow/engine.md), [state machine](flow/state-machine.md), [BPMN feature matrix](flow/bpmn-engine.md#feature-matrix), [inclusive merge](flow/bpmn-inclusive-merge.md) |
 | Flow integrations | [Events](flow/event.md), [timers](flow/scheduling.md), [HTTP](flow/http.md), [gRPC](flow/grpc.md) |
 | [Scheduling](scheduling/overview.md) | [Triggers](scheduling/triggers.md), [jobs](scheduling/jobs.md), [persistence](scheduling/persistence.md), [events](scheduling/event-integration.md), [HTTP](scheduling/http.md), [gRPC](scheduling/grpc.md) |
-| [Push](push/overview.md) | [Control plane](push/control-plane.md), [subscriptions](push/subscriptions.md), [dispatch](push/dispatch.md) |
+| [Push](push/overview.md) | [Control plane](push/control-plane.md), [subscriptions](push/subscriptions.md), [delivery and Web Push](push/dispatch.md), [Standard Webhooks](push/standard-webhooks.md), [CloudEvents](push/cloud-events.md) |
 
 ## Queries and reports
 

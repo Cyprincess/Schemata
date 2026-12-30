@@ -1,0 +1,17 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <SignAssembly>true</SignAssembly>
+  </PropertyGroup>
+  <ItemGroup>
+    <FrameworkReference Include="Microsoft.AspNetCore.App" />
+    <PackageReference Include="Microsoft.EntityFrameworkCore.Sqlite" />
+    <PackageReference Include="Moq" />
+    <PackageReference Include="SQLitePCLRaw.bundle_e_sqlite3" />
+    <ProjectReference Include="..\..\src\Schemata.Entity.EntityFrameworkCore\Schemata.Entity.EntityFrameworkCore.csproj" />
+    <ProjectReference Include="..\..\src\Schemata.Push.StandardWebhooks\Schemata.Push.StandardWebhooks.csproj" />
+    <ProjectReference Include="..\..\src\Schemata.Scheduling.Foundation\Schemata.Scheduling.Foundation.csproj" />
+    <Compile Include="..\Schemata.Push.Foundation.Integration.Tests\Fixtures\PushSchedulingFixture.cs" Link="Fixtures\PushSchedulingFixture.cs" />
+    <Compile Include="..\Schemata.Push.StandardWebhooks.Tests\WebhookVectors.cs" Link="Fixtures\WebhookVectors.cs" />
+    <Compile Include="..\Schemata.Push.Foundation.Integration.Tests\Fixtures\ManagedPushHost.cs" Link="Fixtures\ManagedPushHost.cs" />
+  </ItemGroup>
+</Project>

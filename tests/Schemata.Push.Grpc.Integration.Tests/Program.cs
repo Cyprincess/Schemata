@@ -12,19 +12,28 @@ using Schemata.Entity.Repository;
 using Schemata.Push.Grpc.Integration.Tests;
 using Schemata.Push.Grpc.Integration.Tests.Fixtures;
 using Schemata.Push.Skeleton;
+using Schemata.Push.Skeleton.Control;
 using Schemata.Push.Skeleton.Entities;
+using Schemata.Scheduling.Skeleton.Entities;
 
 var builder = WebApplication.CreateBuilder(new WebApplicationOptions { Args = args });
 
-var connectionString = $"Data Source=push-grpc-{Guid.NewGuid():n};Mode=Memory;Cache=Shared;Default Timeout=30";
+var connectionString = builder.Configuration["SqliteConnectionString"]
+                    ?? $"Data Source=push-grpc-{Guid.NewGuid():n};Mode=Memory;Cache=Shared;Default Timeout=30";
 using var connection = new SqliteConnection(connectionString);
 connection.Open();
 
 builder.Services.AddDbContextFactory<PushGrpcDbContext>(options => options.UseSqlite(connectionString)
     .ReplaceService<IModelCustomizer, SchemataModelCustomizer>());
 builder.Services.AddRepository<SchemataPushSubscription, EfCoreRepository<PushGrpcDbContext, SchemataPushSubscription>>();
+builder.Services.AddRepository<SchemataJob, EfCoreRepository<PushGrpcDbContext, SchemataJob>>();
+builder.Services.AddRepository<SchemataJobExecution, EfCoreRepository<PushGrpcDbContext, SchemataJobExecution>>();
+builder.Services.AddScoped<IUnitOfWork<PushGrpcDbContext>, EfCoreUnitOfWork<PushGrpcDbContext>>();
+
 var resourceRegistry = new ResourceRegistry();
 resourceRegistry.Add(new(typeof(SchemataPushSubscription)), []);
+resourceRegistry.Add(new(typeof(SchemataJob)), []);
+resourceRegistry.Add(new(typeof(SchemataJobExecution)), []);
 resourceRegistry.Add(new(typeof(TestSubject)), []);
 builder.Services.TryAddSingleton(resourceRegistry);
 builder.Services.TryAddSingleton<IResourceTypeResolver, DefaultResourceTypeResolver>();
@@ -42,13 +51,15 @@ builder.UseSchemata(schema => {
             }
         },
         options => {
-            var defaultScheme = namedScheme ? "Fallback" : "Test";
-            options.DefaultScheme = defaultScheme;
+            var defaultScheme               = namedScheme ? "Fallback" : "Test";
+            options.DefaultScheme             = defaultScheme;
             options.DefaultAuthenticateScheme = defaultScheme;
-            options.DefaultChallengeScheme = defaultScheme;
+            options.DefaultChallengeScheme    = defaultScheme;
         },
         null);
-    var push = schema.UsePush().MapHttp().UseGrpc();
+    var push = schema.UsePush()
+                     .MapHttp()
+                     .UseGrpc();
     if (namedScheme) {
         push.WithAuthentication("Test").WithAuthorization();
     } else if (!string.Equals(builder.Environment.EnvironmentName, "Unprotected", StringComparison.Ordinal)) {
@@ -57,14 +68,25 @@ builder.UseSchemata(schema => {
 });
 
 builder.Services.TryAddEnumerable(ServiceDescriptor.Scoped<Schemata.Entity.Repository.Advisors.IRepositoryAddAdvisor<SchemataPushSubscription>, AdviceAddSubscriptionName>());
-builder.Services.AddSingleton<IPushTransport>(new RecordingTransport("ok"));
-builder.Services.AddSingleton<IPushTransport>(new RecordingTransport("later"));
+builder.Services.AddKeyedSingleton<IPushTransport>("ok", new RecordingTransport("ok"));
+builder.Services.AddKeyedSingleton<IPushTransport>("later", new RecordingTransport("later"));
+builder.Services.AddKeyedSingleton<IPushTransport>("partner", new RecordingTransport("partner"));
+WireBindings.Register(builder.Services, "ok", "later", "partner");
+builder.Services.AddSingleton<IPushAudiencePolicy, AllowTestBroadcast>();
+builder.Services.AddKeyedSingleton<IPushControlPolicy>("ok", new StandardSendControlPolicy());
+builder.Services.AddKeyedSingleton<IPushControlPolicy>("later", new StandardSendControlPolicy());
+builder.Services.AddKeyedSingleton<IPushControlPolicy>("partner", new StandardSendControlPolicy(requireMerchantPermission: true));
+foreach (var provider in new[] { "fcm", "blocked", "handled", "restore-blocked", "restore-handled" }) {
+    builder.Services.AddKeyedSingleton<IPushSubscriptionControlPolicy>(provider, new PersonalSubscriptionPolicy());
+}
 
 var app = builder.Build();
 
-using (var scope = app.Services.CreateScope()) {
+if (builder.Configuration["Test:DispatchClient"] != "true") {
+    using var scope = app.Services.CreateScope();
     var database = scope.ServiceProvider.GetRequiredService<PushGrpcDbContext>();
-    database.Database.EnsureCreated();
+    await database.Database.EnsureCreatedAsync();
+    await WireBindings.EnrollAsync(scope.ServiceProvider, ["ok", "later", "partner"]);
 }
 
 app.Run();
@@ -75,12 +97,11 @@ namespace Schemata.Push.Grpc.Integration.Tests
 
     internal sealed class PushGrpcFallbackAuthenticationHandler(
         Microsoft.Extensions.Options.IOptionsMonitor<Microsoft.AspNetCore.Authentication.AuthenticationSchemeOptions> options,
-        Microsoft.Extensions.Logging.ILoggerFactory logger,
-        System.Text.Encodings.Web.UrlEncoder encoder
+        Microsoft.Extensions.Logging.ILoggerFactory                                                                 logger,
+        System.Text.Encodings.Web.UrlEncoder                                                                        encoder
     ) : Microsoft.AspNetCore.Authentication.AuthenticationHandler<Microsoft.AspNetCore.Authentication.AuthenticationSchemeOptions>(options, logger, encoder)
     {
         protected override System.Threading.Tasks.Task<Microsoft.AspNetCore.Authentication.AuthenticateResult> HandleAuthenticateAsync() =>
             System.Threading.Tasks.Task.FromResult(Microsoft.AspNetCore.Authentication.AuthenticateResult.NoResult());
     }
 }
-

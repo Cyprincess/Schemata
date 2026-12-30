@@ -50,9 +50,9 @@ public sealed class StreamDescriptorContributorShould
         builder.Services.AddSchemataStreams();
         builder.Services.AddSchemataPushGrpc();
         var dispatcher = new Mock<IRequestDispatcher>(MockBehavior.Strict);
-        dispatcher.Setup(value => value.SendAsync<ListPushControlRequest, IReadOnlyList<PushSubscriptionInfo>>(
-                It.IsAny<ListPushControlRequest>(), It.IsAny<CancellationToken>()))
-            .ReturnsAsync(Array.Empty<PushSubscriptionInfo>());
+        dispatcher.Setup(value => value.SendAsync<ListPushControlRequest, PushSubscriptionPage<PushSubscriptionInfo>>(
+                It.Is<ListPushControlRequest>(request => request.PageToken == "cursor"), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new PushSubscriptionPage<PushSubscriptionInfo>([], "next-cursor"));
         builder.Services.AddSingleton(dispatcher.Object);
 
         await using var app = builder.Build();
@@ -84,9 +84,9 @@ public sealed class StreamDescriptorContributorShould
             var push = await ReflectionClient.Discover(invoker, PushService);
             var list = Assert.Single(push.Methods, method => method.Name == "List");
             using var call = invoker.AsyncUnaryCall(ReflectionClient.Method(list), null, new(cancellationToken: deadline.Token),
-                ReflectionClient.Encode(list.InputType, new Dictionary<string, object?>()));
+                ReflectionClient.Encode(list.InputType, new Dictionary<string, object?> { ["PageToken"] = "cursor" }));
             var page = ReflectionClient.Decode(list.OutputType, await call.ResponseAsync);
-            Assert.False(page.ContainsKey("Subscriptions"));
+            Assert.Equal("next-cursor", Assert.Single(page["NextPageToken"]));
         } else {
             using var lookup = invoker.AsyncDuplexStreamingCall(ReflectionClient.Method(reflected), null, new(cancellationToken: deadline.Token));
             await lookup.RequestStream.WriteAsync(ReflectionClient.Encode(reflected.InputType,

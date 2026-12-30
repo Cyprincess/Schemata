@@ -3,10 +3,9 @@ using System.Text.Json.Serialization;
 namespace Schemata.Push.Skeleton;
 
 /// <summary>
-///     Addresses a push dispatch. Each registered <see cref="IPushTransport" /> inspects the
-///     concrete target type and its own subscription state to decide whether it handles a send.
-///     The polymorphic annotations let a target round-trip through JSON, so a target survives the
-///     durable scheduled-dispatch store and any wire exposure.
+///     Addresses a push delivery as either a logical audience expanded on initial execution or an
+///     explicit <see cref="FixedTarget" /> list of version-bound endpoints. Polymorphic JSON
+///     annotations let targets round-trip across scheduled jobs and remote boundaries.
 /// </summary>
 [JsonPolymorphic(TypeDiscriminatorPropertyName = "kind")]
 [JsonDerivedType(typeof(ChannelTarget), "channel")]
@@ -14,4 +13,5 @@ namespace Schemata.Push.Skeleton;
 [JsonDerivedType(typeof(TopicTarget), "topic")]
 [JsonDerivedType(typeof(BroadcastTarget), "broadcast")]
 [JsonDerivedType(typeof(CustomTarget), "custom")]
+[JsonDerivedType(typeof(FixedTarget), "fixed")]
 public abstract record PushTarget;

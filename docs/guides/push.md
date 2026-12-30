@@ -63,52 +63,62 @@ The advisor sets the resource's short name so the repository can derive `pushSub
 
 ## Implement a transport
 
+Push resolves recipient subscriptions in the registered repository before it calls the transport.
+
 Create `ConsolePushTransport.cs`:
 
 ```csharp
 using System;
+using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
+using Schemata.Push.Foundation;
 using Schemata.Push.Skeleton;
 
-public sealed class ConsolePushTransport(IPushSubscriptionManager subscriptions) : IPushTransport
+public sealed class ConsolePushTransport(ISubscriptionTargets subscriptions, TimeProvider time) : IPushTransport
 {
-    public string Name => "console";
-
-    public async ValueTask<TransportResult> TrySendAsync(PushContext context, CancellationToken ct = default)
+    public async ValueTask<TransportResult> TrySendAsync(PushAttempt attempt, CancellationToken ct = default)
     {
-        if (context.Target is not RecipientTarget recipient)
+        var delivery = attempt.Delivery;
+        if (delivery.Content.Contract != PushConstants.Content.Text)
         {
-            return TransportResult.Skipped(Name);
+            return new PushNotSent(TransportStatus.Rejected, "unsupported_content");
         }
 
-        var sent = false;
-        await foreach (var subscription in subscriptions.GetForOwnerAsync(recipient.Subject, Name, ct))
+        var status = await subscriptions.CheckAsync(delivery.Endpoint, delivery.Audience, ct);
+        ct.ThrowIfCancellationRequested();
+        if (status is { } unavailable)
         {
-            Console.WriteLine($"[console:{subscription.ProviderKey}] {context.Message}");
-            sent = true;
+            return new PushNotSent(unavailable, "subscription_ineligible");
+        }
+        if (delivery.RemainingAt(time.GetUtcNow()) <= TimeSpan.Zero)
+        {
+            return new PushNotSent(TransportStatus.Expired, "ttl_elapsed");
         }
 
-        return sent ? TransportResult.Sent(Name) : TransportResult.Skipped(Name);
+        var text = Encoding.UTF8.GetString(delivery.Content.Bytes.Span);
+        Console.WriteLine($"[console:{delivery.Endpoint.Reference}] {text}");
+        return new TransportResult(TransportStatus.Accepted);
     }
 }
 ```
 
-The transport looks up `console` subscriptions for the exact recipient address. It writes a line per address but returns one transport outcome.
+The transport checks the exact binding and its original audience, then checks the remaining lifetime after that read.
 
 ## Enable push
 
 In the `UseSchemata` callback in `Program.cs`, register Push and the scoped transport:
 
 ```csharp
-schema.UsePush().AddTransport<ConsolePushTransport>();
+schema.UsePush()
+      .AddTransport<ConsolePushTransport>("console");
 ```
 
-`UsePush()` installs the local subscription and dispatch services. For browser delivery, use the optional [Web Push transport](../documents/push/dispatch.md#web-push-delivery). Remote management is a separate [control surface](../documents/push/control-plane.md); map and secure it only if clients need it.
+`UsePush()` installs the local subscription and delivery services. For browser delivery, use the optional [Web Push transport](../documents/push/dispatch.md#web-push-delivery). Remote management is a separate [control surface](../documents/push/control-plane.md); map and secure it only if clients need it.
 
 ## Verify
 
-Add `using Microsoft.AspNetCore.Http;` and `using Schemata.Push.Skeleton;` at the top of `Program.cs`. Add this temporary development-only endpoint after `builder.Build()` and before `app.Run()`:
+Add `using System.Text;`, `using Microsoft.AspNetCore.Http;`, and `using Schemata.Push.Skeleton;` at the top of `Program.cs`. Add this temporary development-only endpoint after `builder.Build()` and before `app.Run()`:
 
 ```csharp
 if (app.Environment.EnvironmentName == "Development")
@@ -126,12 +136,27 @@ if (app.Environment.EnvironmentName == "Development")
             return Results.Problem("The subscription write was not applied.", statusCode: 409);
         }
 
-        await foreach (var result in push.SendAsync(new PushContext("Welcome, Alice", new RecipientTarget(owner)), ct))
+        var notification = new PushNotification(
+            Id: $"welcome-{userId}",
+            Content: PushContent.FromBytes(
+                PushConstants.Content.Text,
+                PushConstants.MediaTypes.PlainText,
+                Encoding.UTF8.GetBytes("Welcome, Alice")),
+            Target: new RecipientTarget(owner),
+            Options: new PushOptions());
+
+        var result = await push.SendAsync(notification, ct);
+        if (result is not PushExecuted executed)
         {
-            Console.WriteLine($"{result.Transport}: {result.Status}");
+            return Results.Problem("Expected immediate execution.", statusCode: 500);
         }
 
-        return Results.Ok();
+        foreach (var outcome in executed.Report.Outcomes)
+        {
+            Console.WriteLine($"{outcome.Endpoint.Provider} ({outcome.Endpoint.Reference}): {outcome.Result.Status}");
+        }
+
+        return Results.Ok(new { report = executed.Report });
     });
 }
 ```
@@ -146,7 +171,7 @@ dotnet run --no-launch-profile -- --environment Development --urls http://localh
 curl -X POST http://localhost:5000/demo/notify/alice
 ```
 
-Look for the message with the address `console:desk-1` and a `Sent` transport outcome. A second call reuses the live subscription and performs a new send. The demonstration endpoint calls trusted application services directly; remove it before deploying.
+Look for `[console:pushSubscriptions/{generated-name}]` in the console, a JSON response whose `report.summary` is `all-accepted`, and one outcome entry with `status` equal to `accepted`. A second call reuses the live subscription with the same binding version and performs a new send. The demonstration endpoint calls trusted application services directly; remove it before deploying.
 
 ## Next steps
 

@@ -4,11 +4,14 @@ using System.IO;
 using System.Linq;
 using System.Net;
 using System.Net.Http;
+using System.Net.Http.Json;
 using System.Text;
 using System.Threading.Tasks;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Mvc.Testing;
 using Schemata.Abstractions.Linking;
+using Schemata.Common;
+using Schemata.Push.Skeleton.Models;
 using Schemata.Transport.Http.Linking;
 using Xunit;
 
@@ -58,8 +61,10 @@ public class LinkHeaderShould
             Json("""{"provider":"fcm","provider_key":"delete-secret"}"""));
         Assert.Equal(HttpStatusCode.Created, created.StatusCode);
 
+        var row = Assert.IsType<PushSubscriptionInfo>(await created.Content.ReadFromJsonAsync<PushSubscriptionInfo>(SchemataJson.Default));
         var deleted = await client.SendAsync(new(HttpMethod.Delete, "/v1/push/subscriptions") {
-            Content = Json("""{"provider":"fcm","provider_key":"delete-secret"}"""),
+            Content = JsonContent.Create(new DeletePushSubscriptionRequest(row.CanonicalName, row.BindingVersion, row.Timestamp),
+                options: SchemataJson.Default),
         });
 
         Assert.Equal(HttpStatusCode.NoContent, deleted.StatusCode);
@@ -89,7 +94,7 @@ public class LinkHeaderShould
         client.DefaultRequestHeaders.Add("X-Permissions", "push.send");
 
         var response = await client.PostAsync("/v1/push/subscriptions:send",
-            Json("""{"message":{"title":"links"},"target":{"kind":"broadcast"},"metadata":{}}"""));
+            Json("""{"id":"link-send","mode":"immediate","content":{"contract":"push.json.v1","media_type":"application/json","bytes":"eyJ0aXRsZSI6ImxpbmtzIn0="},"target":{"kind":"broadcast"}}"""));
 
         Assert.Equal(HttpStatusCode.OK, response.StatusCode);
         Assert.False(response.Headers.Contains(LinkHeader.Name));

@@ -5,14 +5,11 @@ using Schemata.Push.Skeleton;
 
 namespace Schemata.Push.Http.Models;
 
-/// <summary>
-///     The subscription list payload; the collection serializes under the <c>subscriptions</c>
-///     wire field.
-/// </summary>
-public sealed class PushSubscriptionListResponse(IReadOnlyList<PushSubscriptionInfo> subscriptions) : IPushLinkResult
+public sealed class PushSubscriptionListResponse(PushSubscriptionPage<PushSubscriptionInfo> page) : IPushLinkResult
 {
-    /// <summary>The caller's subscriptions matching the request filter.</summary>
-    public IReadOnlyList<PushSubscriptionInfo> Subscriptions { get; } = subscriptions;
+    public IReadOnlyList<PushSubscriptionInfo> Subscriptions { get; } = page.Subscriptions;
+
+    public string? NextPageToken { get; } = page.NextPageToken;
 
     IEnumerable<string> IPushLinkResult.GetLinkProviders() => Subscriptions.Select(subscription => subscription.Provider ?? string.Empty);
 }

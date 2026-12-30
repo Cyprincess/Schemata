@@ -1,11 +1,12 @@
 using System;
 using System.Collections.Generic;
+using System.Linq;
 using ProtoBuf;
 using ProtoBuf.WellKnownTypes;
-using Schemata.Push.Skeleton.Models;
-using Schemata.Push.Skeleton;
-using System.Linq;
+using Schemata.Abstractions.Resource;
 using Schemata.Core.Linking;
+using Schemata.Push.Skeleton;
+using Schemata.Push.Skeleton.Models;
 
 namespace Schemata.Push.Grpc;
 
@@ -13,32 +14,47 @@ namespace Schemata.Push.Grpc;
 [ProtoContract]
 public sealed class PushSubscriptionView
 {
-    /// <summary>The subscription unique identifier.</summary>
     [ProtoMember(1)]
     public string Uid { get; set; } = string.Empty;
 
-    /// <summary>The full subscription canonical name.</summary>
     [ProtoMember(2)]
     public string CanonicalName { get; set; } = string.Empty;
 
-    /// <summary>The transport provider name.</summary>
     [ProtoMember(3)]
     public string Provider { get; set; } = string.Empty;
 
-    /// <summary>When the subscription was created.</summary>
     [ProtoMember(4)]
     public DateTime? CreateTime { get; set; }
 
-    /// <summary>When the subscription was last updated.</summary>
     [ProtoMember(5)]
     public DateTime? UpdateTime { get; set; }
 
+    [ProtoMember(6)]
+    public string BindingVersion { get; set; } = string.Empty;
+
+    [ProtoMember(7)]
+    public string Timestamp { get; set; } = string.Empty;
+
+    [ProtoMember(8)]
+    public string[] Channels { get; set; } = [];
+
+    [ProtoMember(9)]
+    public string[] Topics { get; set; } = [];
+
+    [ProtoMember(10)]
+    public bool Paused { get; set; }
+
     internal static PushSubscriptionView From(PushSubscriptionInfo subscription) => new() {
-        Uid           = subscription.Uid.ToString(),
-        CanonicalName = subscription.CanonicalName ?? string.Empty,
-        Provider      = subscription.Provider ?? string.Empty,
-        CreateTime    = subscription.CreateTime,
-        UpdateTime    = subscription.UpdateTime,
+        Uid            = subscription.Uid.ToString(),
+        CanonicalName  = subscription.CanonicalName ?? string.Empty,
+        Provider       = subscription.Provider ?? string.Empty,
+        CreateTime     = subscription.CreateTime,
+        UpdateTime     = subscription.UpdateTime,
+        BindingVersion = subscription.BindingVersion.ToString(),
+        Timestamp      = subscription.Timestamp.ToString(),
+        Channels       = subscription.Channels,
+        Topics         = subscription.Topics,
+        Paused         = subscription.Paused,
     };
 }
 
@@ -46,26 +62,51 @@ public sealed class PushSubscriptionView
 [ProtoContract]
 public sealed class CreatePushSubscriptionCommand
 {
-    /// <summary>The transport provider name.</summary>
     [ProtoMember(1)]
     public string Provider { get; set; } = string.Empty;
 
-    /// <summary>The transport-specific endpoint identity; input-only and never returned.</summary>
     [ProtoMember(2)]
     public string ProviderKey { get; set; } = string.Empty;
 
-    /// <summary>Transport-specific metadata; input-only and never returned.</summary>
     [ProtoMember(3)]
     public Dictionary<string, string> Metadata { get; set; } = new();
+
+    [ProtoMember(4)]
+    public PushSubscriptionRegistrationMessage? Registration { get; set; }
+}
+
+/// <summary>Input-only material for a managed Push subscription.</summary>
+[ProtoContract]
+public sealed class PushSubscriptionRegistrationMessage
+{
+    [ProtoMember(1)]
+    public string Address { get; set; } = string.Empty;
+
+    [ProtoMember(2)]
+    public Dictionary<string, string> Credentials { get; set; } = new();
+
+    [ProtoMember(3)]
+    public string[] Channels { get; set; } = [];
+
+    [ProtoMember(4)]
+    public string[] Topics { get; set; } = [];
+
+    internal PushSubscriptionRegistration ToRegistration() => new(
+        new(Address, Credentials.ToDictionary(pair => pair.Key, pair => (string?)pair.Value)), Channels, Topics);
 }
 
 /// <summary>Wire request listing the calling owner's subscriptions.</summary>
 [ProtoContract]
 public sealed class ListPushSubscriptionsQuery : ILinkRequest
 {
-    /// <summary>The optional transport provider to filter on.</summary>
     [ProtoMember(1)]
     public string? Provider { get; set; }
+
+    [ProtoMember(2)]
+    public int PageSize { get; set; }
+
+    [ProtoMember(3)]
+    public string? PageToken { get; set; }
 
     string? ILinkRequest.GetInput(string name) => name == "provider" ? Provider : null;
 }
@@ -74,98 +115,208 @@ public sealed class ListPushSubscriptionsQuery : ILinkRequest
 [ProtoContract]
 public sealed class ListPushSubscriptionsResult : IPushLinkResult
 {
-    /// <summary>The calling owner's subscriptions.</summary>
     [ProtoMember(1)]
     public List<PushSubscriptionView> Subscriptions { get; set; } = [];
+
+    [ProtoMember(2)]
+    public string? NextPageToken { get; set; }
 
     IEnumerable<string> IPushLinkResult.GetLinkProviders() => Subscriptions.Select(subscription => subscription.Provider);
 }
 
-/// <summary>Wire request deleting one subscription by its addressing identity.</summary>
+/// <summary>Revokes one exact binding. Fields 1 and 2 are reserved for the former addressing identity.</summary>
 [ProtoContract]
 public sealed class DeletePushSubscriptionCommand
 {
-    /// <summary>The transport provider name.</summary>
-    [ProtoMember(1)]
-    public string Provider { get; set; } = string.Empty;
+    [ProtoMember(3)]
+    public string Subscription { get; set; } = string.Empty;
 
-    /// <summary>The transport-specific endpoint identity.</summary>
+    [ProtoMember(4)]
+    public string BindingVersion { get; set; } = string.Empty;
+
+    [ProtoMember(5)]
+    public string Timestamp { get; set; } = string.Empty;
+}
+
+[ProtoContract]
+public sealed class ChangePushSubscriptionCommand
+{
+    [ProtoMember(1)]
+    public string Subscription { get; set; } = string.Empty;
+
     [ProtoMember(2)]
-    public string ProviderKey { get; set; } = string.Empty;
+    public string BindingVersion { get; set; } = string.Empty;
+
+    [ProtoMember(3)]
+    public string Timestamp { get; set; } = string.Empty;
+
+    [ProtoMember(4)]
+    public PushSubscriptionRegistrationMessage? Registration { get; set; }
+
+    [ProtoMember(5)]
+    public Dictionary<string, string> Metadata { get; set; } = new();
+}
+
+/// <summary>Arguments shared by the four subscription membership RPCs.</summary>
+[ProtoContract]
+public sealed class ChangePushMembershipCommand
+{
+    [ProtoMember(1)]
+    public string Subscription { get; set; } = string.Empty;
+
+    [ProtoMember(2)]
+    public string BindingVersion { get; set; } = string.Empty;
+
+    [ProtoMember(3)]
+    public string Timestamp { get; set; } = string.Empty;
+
+    [ProtoMember(4)]
+    public string Value { get; set; } = string.Empty;
 }
 
 /// <summary>Wire response confirming removal; carries no payload.</summary>
 [ProtoContract]
 public sealed class DeletePushSubscriptionResult;
 
+/// <summary>Nonzero wire enum distinguishing missing mode from supplied delivery modes.</summary>
+public enum PushWireMode
+{
+    Unspecified = 0,
+    Immediate   = 1,
+    Queued      = 2,
+    Scheduled   = 3,
+}
 
 /// <summary>Selects the dispatch target shape; fields of the chosen shape must be set.</summary>
 public enum PushTargetKind
 {
-    /// <summary>No target chosen; defaults to broadcast.</summary>
-    Unspecified,
-
-    /// <summary>Every connection a transport holds.</summary>
-    Broadcast,
-
-    /// <summary>A publish/subscribe topic; set <see cref="SendPushCommand.Topic" />.</summary>
-    Topic,
-
-    /// <summary>A named channel; set <see cref="SendPushCommand.Channel" />.</summary>
-    Channel,
-
-    /// <summary>One recipient canonical name; set <see cref="SendPushCommand.Subject" />.</summary>
-    Recipient,
-
-    /// <summary>A transport-defined kind; set <see cref="SendPushCommand.CustomKind" />.</summary>
-    Custom,
+    Unspecified = 0,
+    Broadcast   = 1,
+    Topic       = 2,
+    Channel     = 3,
+    Recipient   = 4,
+    Custom      = 5,
+    Fixed       = 6,
 }
 
-/// <summary>Wire request for immediate fan-out through every registered transport.</summary>
+/// <summary>Wire DTO carrying closed versioned push content over gRPC.</summary>
+[ProtoContract]
+public sealed class PushContentMessage
+{
+    [ProtoMember(1)]
+    public string Contract { get; set; } = string.Empty;
+
+    [ProtoMember(2)]
+    public string MediaType { get; set; } = string.Empty;
+
+    [ProtoMember(3)]
+    public byte[]? Bytes { get; set; }
+}
+
+/// <summary>Wire DTO identifying one version-bound push endpoint.</summary>
+[ProtoContract]
+public sealed class PushEndpointMessage
+{
+    [ProtoMember(1)]
+    public string Provider { get; set; } = string.Empty;
+
+    [ProtoMember(2)]
+    public string Reference { get; set; } = string.Empty;
+
+    [ProtoMember(3)]
+    public string Version { get; set; } = string.Empty;
+
+    internal static PushEndpointMessage From(PushEndpoint endpoint) => new() {
+        Provider  = endpoint.Provider,
+        Reference = endpoint.Reference,
+        Version   = endpoint.Version.ToString(),
+    };
+}
+
+/// <summary>Wire DTO selecting a logical audience or fixed list of version-bound endpoints.</summary>
+[ProtoContract]
+public sealed class PushTargetMessage
+{
+    [ProtoMember(1)]
+    public PushTargetKind Kind { get; set; }
+
+    [ProtoMember(2)]
+    public string? Topic { get; set; }
+
+    [ProtoMember(3)]
+    public string? Channel { get; set; }
+
+    [ProtoMember(4)]
+    public string? Subject { get; set; }
+
+    [ProtoMember(5)]
+    public string? CustomKind { get; set; }
+
+    [ProtoMember(6)]
+    public List<PushParameter> Params { get; set; } = [];
+
+    [ProtoMember(8)]
+    public List<SubscriptionRefMessage> Endpoints { get; set; } = [];
+}
+
+/// <summary>Input-only versioned subscription reference.</summary>
+[ProtoContract]
+public sealed class SubscriptionRefMessage
+{
+    [ProtoMember(1)]
+    public string? Subscription { get; set; }
+
+    [ProtoMember(2)]
+    public string? BindingVersion { get; set; }
+}
+
+/// <summary>Custom target parameter, distinguishing an omitted value from an empty string.</summary>
+[ProtoContract]
+public sealed class PushParameter
+{
+    [ProtoMember(1)]
+    public string Key { get; set; } = string.Empty;
+
+    [ProtoMember(2)]
+    public string? Value { get; set; }
+}
+
+/// <summary>Wire request for unified push submission over gRPC.</summary>
 [ProtoContract]
 public sealed class SendPushCommand
 {
-    /// <summary>An arbitrary JSON value encoded as JSON text; absence is rejected by the control handler.</summary>
     [ProtoMember(1)]
-    public string? MessageJson { get; set; }
+    public string? Id { get; set; }
 
-    /// <summary>The dispatch target shape.</summary>
     [ProtoMember(2)]
-    public PushTargetKind TargetKind { get; set; }
+    public PushWireMode Mode { get; set; }
 
-    /// <summary>The topic for <see cref="PushTargetKind.Topic" />.</summary>
     [ProtoMember(3)]
-    public string? Topic { get; set; }
+    public DateTime? At { get; set; }
 
-    /// <summary>The channel for <see cref="PushTargetKind.Channel" />.</summary>
-    [ProtoMember(4)]
-    public string? Channel { get; set; }
-
-    /// <summary>The recipient canonical name for <see cref="PushTargetKind.Recipient" />.</summary>
     [ProtoMember(5)]
-    public string? Subject { get; set; }
+    public PushContentMessage? Content { get; set; }
 
-    /// <summary>The transport-defined kind for <see cref="PushTargetKind.Custom" />.</summary>
     [ProtoMember(6)]
-    public string? CustomKind { get; set; }
+    public PushTargetMessage? Target { get; set; }
 
-    /// <summary>Opaque parameters passed with a custom target.</summary>
     [ProtoMember(7)]
-    public Dictionary<string, string> CustomParams { get; set; } = new();
-
-    /// <summary>Presence preserves an explicitly selected Low priority.</summary>
-    [ProtoMember(8)]
     public SendPushOptions? Options { get; set; }
 
-    /// <summary>Transport-specific metadata keyed by transport-defined names.</summary>
-    [ProtoMember(12)]
-    public Dictionary<string, string> Metadata { get; set; } = new();
+    [ProtoMember(8)]
+    public string? Subject { get; set; }
+
+    [ProtoMember(10)]
+    public string? Source { get; set; }
+
+    [ProtoMember(11)]
+    public DateTime? OccurredAt { get; set; }
 }
 
 public sealed class SendPushOptions
 {
-    internal bool InvalidDuration { get; set; }
-    internal Duration? RawDuration { get; set; }
+    internal bool      InvalidDuration { get; set; }
+    internal Duration? RawDuration     { get; set; }
 
     public PushPriority? Priority { get; set; }
 
@@ -176,44 +327,187 @@ public sealed class SendPushOptions
     public string? DedupId { get; set; }
 }
 
-/// <summary>Outcome reported by one transport for one dispatch.</summary>
+/// <summary>Wire DTO projecting <see cref="OperationStatus" />.</summary>
 [ProtoContract]
-public sealed class TransportOutcome
+public sealed class PushOperationStatusMessage
 {
-    /// <summary>The reporting transport's name.</summary>
     [ProtoMember(1)]
-    public string Transport { get; set; } = string.Empty;
+    public int Code { get; set; }
 
-    /// <summary>The delivery outcome.</summary>
     [ProtoMember(2)]
-    public TransportStatus Status { get; set; }
+    public string? Message { get; set; }
 
-    /// <summary>The obfuscated delivery address, when applicable.</summary>
-    [ProtoMember(3)]
-    public string? Address { get; set; }
-
-    /// <summary>The backend-assigned message reference, when applicable.</summary>
-    [ProtoMember(4)]
-    public string? Provider { get; set; }
-
-    /// <summary>The failure reason when delivery failed.</summary>
-    [ProtoMember(5)]
-    public string? Error { get; set; }
-
-    internal static TransportOutcome From(Skeleton.TransportResult result) => new() {
-        Transport = result.Transport,
-        Status    = result.Status,
-        Address   = result.Address,
-        Provider  = result.Provider,
-        Error     = result.Error,
+    internal static PushOperationStatusMessage From(OperationStatus status) => new() {
+        Code    = status.Code,
+        Message = status.Message,
     };
 }
 
-/// <summary>Wire response reporting one outcome per transport.</summary>
+/// <summary>Wire DTO projecting <see cref="OperationResponse" />.</summary>
+[ProtoContract]
+public sealed class PushOperationResponseMessage
+{
+    [ProtoMember(1)]
+    public string? Output { get; set; }
+
+    internal static PushOperationResponseMessage From(OperationResponse response) => new() {
+        Output = response.Output,
+    };
+}
+
+/// <summary>Wire DTO projecting <see cref="OperationMetadata" />.</summary>
+[ProtoContract]
+public sealed class PushOperationMetadataMessage
+{
+    [ProtoMember(1)]
+    public string? Method { get; set; }
+
+    [ProtoMember(2)]
+    public string? Job { get; set; }
+
+    [ProtoMember(3)]
+    public string? Subject { get; set; }
+
+    [ProtoMember(4)]
+    public DateTime StartTime { get; set; }
+
+    [ProtoMember(5)]
+    public DateTime? EndTime { get; set; }
+
+    internal static PushOperationMetadataMessage From(OperationMetadata metadata) => new() {
+        Method    = metadata.Method,
+        Job       = metadata.Job,
+        Subject   = metadata.Subject,
+        StartTime = DateTime.SpecifyKind(metadata.StartTime, DateTimeKind.Utc),
+        EndTime   = metadata.EndTime is { } end ? DateTime.SpecifyKind(end, DateTimeKind.Utc) : null,
+    };
+}
+
+/// <summary>Wire DTO projecting <see cref="Operation" /> for accepted push jobs and retries.</summary>
+[ProtoContract]
+public sealed class PushOperationMessage
+{
+    [ProtoMember(1)]
+    public string? Name { get; set; }
+
+    [ProtoMember(2)]
+    public string? CanonicalName { get; set; }
+
+    [ProtoMember(3)]
+    public bool Done { get; set; }
+
+    [ProtoMember(4)]
+    public PushOperationStatusMessage? Error { get; set; }
+
+    [ProtoMember(5)]
+    public PushOperationResponseMessage? Response { get; set; }
+
+    [ProtoMember(6)]
+    public PushOperationMetadataMessage? Metadata { get; set; }
+
+    internal static PushOperationMessage From(Operation operation) => new() {
+        Name          = operation.Name,
+        CanonicalName = operation.CanonicalName,
+        Done          = operation.Done,
+        Error         = operation.Error is { } error ? PushOperationStatusMessage.From(error) : null,
+        Response      = operation.Response is { } response ? PushOperationResponseMessage.From(response) : null,
+        Metadata      = operation.Metadata is { } metadata ? PushOperationMetadataMessage.From(metadata) : null,
+    };
+}
+
+/// <summary>Single-layer per-endpoint delivery outcome over gRPC.</summary>
+[ProtoContract]
+public sealed class TransportOutcome
+{
+    [ProtoMember(1)]
+    public string DeliveryId { get; set; } = string.Empty;
+
+    [ProtoMember(2)]
+    public PushEndpointMessage? Endpoint { get; set; }
+
+    [ProtoMember(3)]
+    public int? Attempt { get; set; }
+
+    [ProtoMember(4)]
+    public DateTime? StartedAt { get; set; }
+
+    [ProtoMember(5)]
+    public TransportStatus Status { get; set; }
+
+    [ProtoMember(6)]
+    public string? Reason { get; set; }
+
+    [ProtoMember(7)]
+    public string? Receipt { get; set; }
+
+    [ProtoMember(8)]
+    public DateTime? RetryAt { get; set; }
+
+    [ProtoMember(9)]
+    public PushOperationMessage? Retry { get; set; }
+
+    [ProtoMember(10)]
+    public string? RetryReason { get; set; }
+
+    internal static TransportOutcome From(DeliveryOutcome outcome) => new() {
+        DeliveryId  = outcome.DeliveryId,
+        Endpoint    = PushEndpointMessage.From(outcome.Endpoint),
+        Attempt     = outcome.Attempt,
+        StartedAt   = outcome.StartedAt?.UtcDateTime,
+        Status      = outcome.Result.Status,
+        Reason      = outcome.Result.Reason,
+        Receipt     = outcome.Result.Receipt,
+        RetryAt     = outcome.Result.RetryAt?.UtcDateTime,
+        Retry       = outcome.Retry is { } retry ? PushOperationMessage.From(retry) : null,
+        RetryReason = outcome.RetryReason,
+    };
+}
+
+/// <summary>Wire DTO projecting <see cref="PushReport" />.</summary>
+[ProtoContract]
+public sealed class PushReportMessage
+{
+    [ProtoMember(1)]
+    public string NotificationId { get; set; } = string.Empty;
+
+    [ProtoMember(2)]
+    public PushSummary Summary { get; set; }
+
+    [ProtoMember(3)]
+    public List<TransportOutcome> Outcomes { get; set; } = [];
+
+    internal static PushReportMessage From(PushReport report) {
+        var message = new PushReportMessage {
+            NotificationId = report.NotificationId,
+            Summary        = report.Summary,
+        };
+        foreach (var outcome in report.Outcomes) {
+            message.Outcomes.Add(TransportOutcome.From(outcome));
+        }
+
+        return message;
+    }
+}
+
+/// <summary>Wire response carrying mutually exclusive <see cref="Report" /> or <see cref="Operation" />.</summary>
 [ProtoContract]
 public sealed class SendPushResult
 {
-    /// <summary>One outcome per registered transport, preserving partial failures.</summary>
     [ProtoMember(1)]
-    public List<TransportOutcome> Outcomes { get; set; } = [];
+    public string NotificationId { get; set; } = string.Empty;
+
+    [ProtoMember(2)]
+    public PushWireMode Requested { get; set; }
+
+    [ProtoMember(3)]
+    public PushWireMode Actual { get; set; }
+
+    [ProtoMember(4)]
+    public string? FallbackReason { get; set; }
+
+    [ProtoMember(5)]
+    public PushReportMessage? Report { get; set; }
+
+    [ProtoMember(6)]
+    public PushOperationMessage? Operation { get; set; }
 }

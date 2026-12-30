@@ -25,7 +25,7 @@ public sealed class SchemataPushFeature : FeatureBase
 /// <summary>
 ///     Registers the push service, subscription manager, and the request handlers closed on the
 ///     selected subscription entity. Transports are contributed through
-///     <see cref="SchemataPushBuilder.AddTransport{TTransport}" />. Subscription endpoints are
+///     <see cref="SchemataPushBuilder.AddTransport{TTransport}(string)" />. Subscription endpoints are
 ///     exposed by whatever resource transport (HTTP/gRPC) the host activates.
 /// </summary>
 /// <typeparam name="TPushSubscription">The persisted subscription entity type.</typeparam>
