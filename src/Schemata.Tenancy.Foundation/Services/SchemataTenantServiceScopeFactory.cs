@@ -64,28 +64,28 @@ public class SchemataTenantServiceScopeFactory<TTenant> : ITenantServiceScopeFac
         public IServiceProvider ServiceProvider => _inner.ServiceProvider;
 
         public void Dispose() {
-            if (Interlocked.CompareExchange(ref _disposed, 1, 0) != 0) return;
+            if (Volatile.Read(ref _disposed) != 0) return;
             Exception? failure = null;
-            try { _inner.Dispose(); }
-            catch (Exception error) { failure = error; }
-            try { _lease.Dispose(); }
-            catch (Exception cleanup) {
-                Interlocked.Exchange(ref _disposed, 2);
-                failure = failure is null ? cleanup : new AggregateException(failure, cleanup);
+            try {
+                _inner.Dispose();
+            } catch (InvalidOperationException) when (_inner is IAsyncDisposable) {
+                throw;
+            } catch (Exception error) {
+                failure = error;
             }
+            Volatile.Write(ref _disposed, 1);
+            try { _lease.Dispose(); }
+            catch (Exception cleanup) { failure = failure is null ? cleanup : new AggregateException(failure, cleanup); }
             if (failure is not null) ExceptionDispatchInfo.Capture(failure).Throw();
         }
 
         public async ValueTask DisposeAsync() {
-            var previous = Interlocked.Exchange(ref _disposed, 1);
-            if (previous == 1) return;
+            if (Interlocked.Exchange(ref _disposed, 1) != 0) return;
             Exception? failure = null;
-            if (previous == 0) {
-                try {
-                    if (_inner is IAsyncDisposable inner) await inner.DisposeAsync();
-                    else _inner.Dispose();
-                } catch (Exception error) { failure = error; }
-            }
+            try {
+                if (_inner is IAsyncDisposable inner) await inner.DisposeAsync();
+                else _inner.Dispose();
+            } catch (Exception error) { failure = error; }
             try { await _lease.DisposeAsync(); }
             catch (Exception cleanup) { failure = failure is null ? cleanup : new AggregateException(failure, cleanup); }
             if (failure is not null) ExceptionDispatchInfo.Capture(failure).Throw();

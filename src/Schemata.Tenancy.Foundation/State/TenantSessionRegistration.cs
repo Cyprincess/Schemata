@@ -43,7 +43,8 @@ internal static class TenantSessionRegistration
         services.AddSession(configure);
         services.AddSingleton<IPostConfigureOptions<SessionOptions>>(new PostConfigureOptions<SessionOptions>(
             Options.DefaultName,
-            options => options.Cookie.Name = profile.CookiePrefix + SessionDefaults.CookieName));
+            options => options.Cookie.Name = profile.CookiePrefix
+                + (string.IsNullOrEmpty(options.Cookie.Name) ? SessionDefaults.CookieName : options.Cookie.Name)));
 
         services.AddTenantStatePipelineProvider();
     }

@@ -59,11 +59,18 @@ public sealed class TenantStateBuilder<TTenant>
     /// <summary>
     ///     Declares a tenant-owned cookie scheme with profile-bound cookie name and data protection.
     /// </summary>
+    /// <param name="scheme">The tenant-owned authentication scheme.</param>
+    /// <param name="configure">Configures the cookie; leave <see cref="CookieAuthenticationOptions.SessionStore" /> unset.</param>
+    /// <param name="ticketStore">
+    ///     Optional factory for a ticket store bound to the supplied tenant ID. Use a dedicated store
+    ///     or a shared backend that partitions every ticket operation by tenant before using a local
+    ///     key. The store is application-owned; cookie handle framing does not partition storage.
+    /// </param>
     /// <exception cref="InvalidOperationException">
     ///     <see cref="CookiePrefix" /> was not set, or <paramref name="scheme" /> was
     ///     already declared by this profile.
     /// </exception>
-    public void UseCookie(string scheme, Action<CookieAuthenticationOptions> configure) {
+    public void UseCookie(string scheme, Action<CookieAuthenticationOptions> configure, Func<Guid, ITicketStore>? ticketStore = null) {
         ArgumentNullException.ThrowIfNull(configure);
         ArgumentException.ThrowIfNullOrWhiteSpace(scheme);
         if (string.IsNullOrWhiteSpace(CookiePrefix)) {
@@ -77,7 +84,7 @@ public sealed class TenantStateBuilder<TTenant>
 
         var profile = new TenantStateProfile(TenantUid, CookiePrefix);
         _schemes.Add(new(scheme, TenantAuthenticationRegistration.ServiceKey));
-        TenantCookieRegistration.Register(Services, Host, scheme, configure, profile);
+        TenantCookieRegistration.Register(Services, Host, scheme, configure, profile, ticketStore);
         Services.TryAddSingleton<IAuthenticationScopeProvider>(new TenantAuthenticationScope(_schemes));
     }
 

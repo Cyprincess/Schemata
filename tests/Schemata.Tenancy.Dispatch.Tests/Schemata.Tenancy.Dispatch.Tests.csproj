@@ -1,0 +1,6 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <ItemGroup>
+    <PackageReference Include="Moq" />
+    <ProjectReference Include="..\..\src\Schemata.Tenancy.Dispatch\Schemata.Tenancy.Dispatch.csproj" />
+  </ItemGroup>
+</Project>

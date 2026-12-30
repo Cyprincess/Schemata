@@ -24,7 +24,7 @@ internal sealed class TenantOpenGenericRegistry
     private readonly Dictionary<Type, List<int>>                                        _closedOrders;
     private readonly Dictionary<(Type ServiceType, object ServiceKey), List<int>>       _keyedClosedOrders;
     private readonly ConcurrentDictionary<(Type OpenImpl, Type ClosedService), Type?>   _closedTypes = new();
-    private readonly ConcurrentDictionary<Type, bool>                                   _hasServiceKeyCache = new();
+    private readonly ConcurrentDictionary<Type, bool>                                   _hasKeyAttributes = new();
 
     public TenantOpenGenericRegistry(
         IReadOnlyList<OpenGenericEntry>                              entries,
@@ -164,7 +164,10 @@ internal sealed class TenantOpenGenericRegistry
 
         List<(int Order, object Instance)>? results = null;
         foreach (var entry in candidates) {
-            if (!MatchesKey(entry.Descriptor, serviceKey)) {
+            var registeredKey = entry.Descriptor.ServiceKey;
+            if (Equals(registeredKey, KeyedService.AnyKey)
+             || (!Equals(serviceKey, registeredKey)
+              && !(registeredKey is not null && Equals(serviceKey, KeyedService.AnyKey)))) {
                 continue;
             }
 
@@ -172,7 +175,8 @@ internal sealed class TenantOpenGenericRegistry
                 continue;
             }
 
-            var instance = Activate(entry.Descriptor, closedElementType, closedImpl, serviceKey, root, scope);
+            var key = Equals(serviceKey, KeyedService.AnyKey) ? registeredKey : serviceKey;
+            var instance = Activate(entry.Descriptor, closedElementType, closedImpl, key, root, scope);
             (results ??= []).Add((entry.Order, instance));
         }
 
@@ -190,56 +194,39 @@ internal sealed class TenantOpenGenericRegistry
             return false;
         }
 
-        _keyedClosedOrders.TryGetValue((serviceType, serviceKey), out var exactList);
-        List<int>? anyList = null;
-        if (!Equals(serviceKey, KeyedService.AnyKey)) {
-            _keyedClosedOrders.TryGetValue((serviceType, KeyedService.AnyKey), out anyList);
+        if (Equals(serviceKey, KeyedService.AnyKey)) {
+            var all = new List<int>();
+            foreach (var ((type, key), indices) in _keyedClosedOrders) {
+                if (type == serviceType && !Equals(key, KeyedService.AnyKey)) all.AddRange(indices);
+            }
+            all.Sort();
+            orders = all;
+            return all.Count > 0;
         }
 
-        if (exactList is null && anyList is null) {
-            orders = null;
-            return false;
-        }
-
-        if (anyList is null) {
-            orders = exactList;
-            return orders is not null;
-        }
-
-        if (exactList is null) {
-            orders = anyList;
+        if (_keyedClosedOrders.TryGetValue((serviceType, serviceKey), out var exact)) {
+            orders = exact;
             return true;
         }
 
-        var merged = new List<int>(exactList.Count + anyList.Count);
-        var ei     = 0;
-        var ai     = 0;
-        while (ei < exactList.Count && ai < anyList.Count) {
-            if (exactList[ei] <= anyList[ai]) {
-                merged.Add(exactList[ei++]);
-            } else {
-                merged.Add(anyList[ai++]);
-            }
-        }
-        while (ei < exactList.Count) merged.Add(exactList[ei++]);
-        while (ai < anyList.Count) merged.Add(anyList[ai++]);
-        orders = merged;
-        return true;
+        orders = null;
+        return false;
     }
 
     internal object CreateInstance(IServiceProvider provider, Type closedImpl, object? serviceKey) {
-        if (!HasServiceKeyParameter(closedImpl)) {
+        if (!HasKeyAttributes(closedImpl)) {
             return ActivatorUtilities.CreateInstance(provider, closedImpl);
         }
 
-        return CreateInstanceWithServiceKey(provider, closedImpl, serviceKey);
+        return CreateInstanceWithKeyAttributes(provider, closedImpl, serviceKey);
     }
 
-    private bool HasServiceKeyParameter(Type closedImpl) {
-        return _hasServiceKeyCache.GetOrAdd(closedImpl, static type => {
+    private bool HasKeyAttributes(Type closedImpl) {
+        return _hasKeyAttributes.GetOrAdd(closedImpl, static type => {
             foreach (var ctor in type.GetConstructors(BindingFlags.Public | BindingFlags.Instance)) {
                 foreach (var param in ctor.GetParameters()) {
-                    if (param.IsDefined(typeof(ServiceKeyAttribute), false)) {
+                    if (param.IsDefined(typeof(ServiceKeyAttribute), false)
+                     || param.IsDefined(typeof(FromKeyedServicesAttribute), false)) {
                         return true;
                     }
                 }
@@ -249,7 +236,7 @@ internal sealed class TenantOpenGenericRegistry
         });
     }
 
-    private static object CreateInstanceWithServiceKey(IServiceProvider provider, Type closedImpl, object? serviceKey) {
+    private static object CreateInstanceWithKeyAttributes(IServiceProvider provider, Type closedImpl, object? serviceKey) {
         var constructors = closedImpl.GetConstructors(BindingFlags.Public | BindingFlags.Instance);
         if (constructors.Length == 0) {
             throw new InvalidOperationException($"A suitable constructor for type '{closedImpl}' could not be located.");
@@ -270,16 +257,13 @@ internal sealed class TenantOpenGenericRegistry
             return InvokeConstructor(preferred, provider, closedImpl, serviceKey);
         }
 
-        var serviceProbe      = TenantCompositeServiceProvider.GetServiceProbe(provider);
-        var keyedServiceProbe = TenantCompositeServiceProvider.GetKeyedServiceProbe(provider);
-
         ConstructorInfo? best      = null;
         var              bestArity = -1;
         var              ambiguous = false;
 
         foreach (var ctor in constructors) {
             var parameters = ctor.GetParameters();
-            if (!CanSatisfy(parameters, serviceKey, serviceProbe, keyedServiceProbe)) {
+            if (!CanSatisfy(parameters, provider, serviceKey)) {
                 continue;
             }
 
@@ -305,43 +289,51 @@ internal sealed class TenantOpenGenericRegistry
         return InvokeConstructor(best, provider, closedImpl, serviceKey);
     }
 
-    private static bool CanSatisfy(
-        ParameterInfo[]               parameters,
-        object?                       serviceKey,
-        IServiceProviderIsService?      serviceProbe,
-        IServiceProviderIsKeyedService? keyedServiceProbe
-    ) {
-        foreach (var param in parameters) {
-            if (param.IsDefined(typeof(ServiceKeyAttribute), false)) {
-                if (!IsServiceKeyCompatible(param.ParameterType, serviceKey)) {
-                    return false;
-                }
-                continue;
-            }
-
-            if (param.GetCustomAttribute<FromKeyedServicesAttribute>(false) is { } keyedAttr) {
-                if (keyedServiceProbe?.IsKeyedService(param.ParameterType, keyedAttr.Key) == true || param.HasDefaultValue) {
-                    continue;
-                }
+    private static bool CanSatisfy(ParameterInfo[] parameters, IServiceProvider provider, object? serviceKey) {
+        foreach (var parameter in parameters) {
+            if (!TryResolveParameter(parameter, provider, serviceKey, probe: true, out _)) {
                 return false;
             }
-
-            if (serviceProbe?.IsService(param.ParameterType) == true || param.HasDefaultValue) {
-                continue;
-            }
-
-            return false;
         }
 
         return true;
     }
 
-    private static bool IsServiceKeyCompatible(Type parameterType, object? serviceKey) {
-        if (serviceKey is null) {
-            return !parameterType.IsValueType || Nullable.GetUnderlyingType(parameterType) is not null;
+    private static bool TryResolveParameter(
+        ParameterInfo    parameter,
+        IServiceProvider provider,
+        object?          serviceKey,
+        bool             probe,
+        out object?      value
+    ) {
+        var parameterType = parameter.ParameterType;
+        if (serviceKey is not null && parameter.IsDefined(typeof(ServiceKeyAttribute), false)) {
+            value = serviceKey;
+            return parameterType.IsInstanceOfType(serviceKey);
         }
 
-        return parameterType.IsInstanceOfType(serviceKey);
+        var key = parameter.GetCustomAttribute<FromKeyedServicesAttribute>(false) switch {
+            { LookupMode: ServiceKeyLookupMode.InheritKey } => serviceKey,
+            { LookupMode: ServiceKeyLookupMode.ExplicitKey, Key: var explicitKey } => explicitKey,
+            _ => null,
+        };
+
+        if (probe) {
+            value = null;
+            return parameter.HasDefaultValue || ((IServiceProviderIsKeyedService)provider).IsKeyedService(parameterType, key);
+        }
+
+        value = ((IKeyedServiceProvider)provider).GetKeyedService(parameterType, key);
+        if (value is not null) {
+            return true;
+        }
+
+        if (parameter.HasDefaultValue) {
+            value = parameter.DefaultValue;
+            return true;
+        }
+
+        return false;
     }
 
     private static object InvokeConstructor(
@@ -354,50 +346,11 @@ internal sealed class TenantOpenGenericRegistry
         var arguments  = new object?[parameters.Length];
 
         for (var i = 0; i < parameters.Length; i++) {
-            var param = parameters[i];
-            if (param.IsDefined(typeof(ServiceKeyAttribute), false)) {
-                if (!IsServiceKeyCompatible(param.ParameterType, serviceKey)) {
-                    throw new InvalidOperationException(
-                        $"The type of the key used to lookup '{closedImpl}' ({serviceKey?.GetType().ToString() ?? "null"}) "
-                      + $"does not match the type of the parameter '{param.Name}' ({param.ParameterType}).");
-                }
-                arguments[i] = serviceKey;
-                continue;
-            }
-
-            if (param.GetCustomAttribute<FromKeyedServicesAttribute>(false) is { } keyedAttr) {
-                if (provider is not IKeyedServiceProvider keyedProvider) {
-                    throw new InvalidOperationException(
-                        $"Unable to resolve keyed service for type '{param.ParameterType}' while activating '{closedImpl}'.");
-                }
-
-                var keyedValue = keyedProvider.GetKeyedService(param.ParameterType, keyedAttr.Key);
-                if (keyedValue is null) {
-                    if (param.HasDefaultValue) {
-                        arguments[i] = param.DefaultValue;
-                        continue;
-                    }
-
-                    throw new InvalidOperationException(
-                        $"Unable to resolve keyed service for type '{param.ParameterType}' with key '{keyedAttr.Key}' while activating '{closedImpl}'.");
-                }
-
-                arguments[i] = keyedValue;
-                continue;
-            }
-
-            var value = provider.GetService(param.ParameterType);
-            if (value is null) {
-                if (param.HasDefaultValue) {
-                    arguments[i] = param.DefaultValue;
-                    continue;
-                }
-
+            var parameter = parameters[i];
+            if (!TryResolveParameter(parameter, provider, serviceKey, probe: false, out arguments[i])) {
                 throw new InvalidOperationException(
-                    $"Unable to resolve service for type '{param.ParameterType}' while attempting to activate '{closedImpl}'.");
+                    $"Unable to resolve parameter '{parameter.Name}' ({parameter.ParameterType}) while activating '{closedImpl}'.");
             }
-
-            arguments[i] = value;
         }
 
         try {

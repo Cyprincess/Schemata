@@ -5,37 +5,57 @@ using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Authorization.Policy;
 using Microsoft.AspNetCore.Http;
 using Microsoft.Extensions.DependencyInjection;
-using Schemata.Core;
-using Schemata.Core.Features;
+using Microsoft.Extensions.DependencyInjection.Extensions;
 using Schemata.Tenancy.Skeleton.Tenancy;
 
 namespace Schemata.Tenancy.Foundation.Middlewares;
 
 /// <summary>
 ///     Binds the tenant-resolved principal after authentication and runs authorization inside the
-///     request's tenant frame. The framework evaluator arrives through
-///     <see cref="SchemataAuthenticationFeature.PolicyEvaluatorServiceKey" />.
+///     request's tenant scope.
 /// </summary>
-internal sealed class TenantPolicyEvaluator(IPolicyEvaluator inner) : IPolicyEvaluator
+internal sealed class TenantPolicyEvaluator : IPolicyEvaluator
 {
+    private const string ServiceKey = "Schemata.Tenancy.PolicyEvaluator";
+
+    internal static void Install(IServiceCollection services) {
+        var serviceType = typeof(IPolicyEvaluator);
+        for (var i = services.Count - 1; i >= 0; i--) {
+            var descriptor = services[i];
+            if (descriptor.ServiceType != serviceType || descriptor.IsKeyedService) continue;
+            if (descriptor.ImplementationType == typeof(TenantPolicyEvaluator)) return;
+
+            // Retain the host's effective evaluator and lifetime as the fallback for tenant scopes.
+            var keyed = descriptor switch {
+                { ImplementationType: { } implementation } => new ServiceDescriptor(serviceType, ServiceKey, implementation, descriptor.Lifetime),
+                { ImplementationFactory: { } factory }     => new ServiceDescriptor(serviceType, ServiceKey, (sp, _) => factory(sp), descriptor.Lifetime),
+                { ImplementationInstance: { } instance }   => ServiceDescriptor.KeyedSingleton(serviceType, ServiceKey, instance),
+                _                                          => throw new InvalidOperationException("Unsupported IPolicyEvaluator service descriptor."),
+            };
+            services[i] = ServiceDescriptor.Singleton<IPolicyEvaluator, TenantPolicyEvaluator>();
+            services.TryAdd(keyed);
+            return;
+        }
+
+        // A later AddAuthorization keeps the unkeyed adapter. Create its native evaluator
+        // only when a policy runs, so Tenancy-only hosts need no authorization dependencies.
+        services.AddSingleton<IPolicyEvaluator, TenantPolicyEvaluator>();
+        services.TryAddKeyedTransient<IPolicyEvaluator>(ServiceKey,
+            static (sp, _) => new PolicyEvaluator(sp.GetRequiredService<IAuthorizationService>()));
+    }
+
     public async Task<AuthenticateResult> AuthenticateAsync(AuthorizationPolicy policy, HttpContext context) {
-        var result = await inner.AuthenticateAsync(policy, context);
+        var evaluator = context.RequestServices.GetRequiredKeyedService<IPolicyEvaluator>(ServiceKey);
+        var result = await evaluator.AuthenticateAsync(policy, context);
         if (context.Features.Get<ITenantRequestBinding>() is { } binding) await binding.BindPrincipalAsync(context);
         return result;
     }
 
-    public async Task<PolicyAuthorizationResult> AuthorizeAsync(AuthorizationPolicy policy, AuthenticateResult authenticationResult,
+    public Task<PolicyAuthorizationResult> AuthorizeAsync(AuthorizationPolicy policy, AuthenticateResult authenticationResult,
         HttpContext context, object? resource) {
-        var evaluator = context.RequestServices.GetRequiredKeyedService<IPolicyEvaluator>(
-            SchemataAuthenticationFeature.PolicyEvaluatorServiceKey);
-        return await evaluator.AuthorizeAsync(policy, authenticationResult, context, resource);
+        var evaluator = context.RequestServices.GetRequiredKeyedService<IPolicyEvaluator>(ServiceKey);
+        return evaluator.AuthorizeAsync(policy, authenticationResult, context, resource);
     }
-}
-
-/// <summary>Composes <see cref="TenantPolicyEvaluator" /> over the framework policy evaluator.</summary>
-internal sealed class TenantPolicyEvaluatorDecorator : IDecorator<IPolicyEvaluator>
-{
-    public IPolicyEvaluator Decorate(IPolicyEvaluator inner) { return new TenantPolicyEvaluator(inner); }
 }
 
 internal interface ITenantRequestBinding

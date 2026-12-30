@@ -23,7 +23,8 @@ internal static class TenantCookieRegistration
         IServiceProvider                    host,
         string                              scheme,
         Action<CookieAuthenticationOptions> configure,
-        TenantStateProfile                  profile
+        TenantStateProfile                  profile,
+        Func<Guid, ITicketStore>?           ticketStore
     ) {
         TenantAuthenticationRegistration.RegisterCore(services, host);
         services.AddAuthentication().AddCookie(scheme, configure);
@@ -38,8 +39,11 @@ internal static class TenantCookieRegistration
                     scheme,
                     "v2"));
                 options.CookieManager ??= new ChunkingCookieManager();
-                if (options.SessionStore is { } store && store is not TenantTicketStore) {
-                    options.SessionStore = new TenantTicketStore($"{profile.TenantUid:N}/", store);
+                if (options.SessionStore is not null) {
+                    throw new InvalidOperationException("Configure the tenant ticket store through UseCookie's tenant-bound ticket store factory.");
+                }
+                if (ticketStore is not null) {
+                    options.SessionStore = new TenantTicketHandleStore($"{profile.TenantUid:N}/", ticketStore(profile.TenantUid));
                 }
             });
         });
@@ -47,10 +51,9 @@ internal static class TenantCookieRegistration
 }
 
 /// <summary>
-///     Decorates a user-supplied <see cref="ITicketStore" /> so every key passes through
-///     the owning profile's namespace.
+///     Frames the cookie handle for a store already bound to the owning profile.
 /// </summary>
-internal sealed class TenantTicketStore(string prefix, ITicketStore store) : ITicketStore
+internal sealed class TenantTicketHandleStore(string prefix, ITicketStore store) : ITicketStore
 {
     public async Task<string> StoreAsync(AuthenticationTicket ticket) {
         return prefix + await store.StoreAsync(ticket);

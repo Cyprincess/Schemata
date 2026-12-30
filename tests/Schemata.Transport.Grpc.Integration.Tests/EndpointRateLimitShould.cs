@@ -163,7 +163,10 @@ public sealed class EndpointRateLimitShould
                 };
             }
         });
-        if (mixed) builder.Services.AddSchemataJsonSerializer(_ => { }).AddSchemataJsonTraits();
+        if (mixed) {
+            builder.Services.AddSchemataJsonSerializer(_ => { }).AddSchemataJsonTraits();
+            builder.Services.AddScoped<IRateLimitSubjectFormatter, EdgeSubject>();
+        }
 
         var app = builder.Build();
         if (mixed) app.UseSchemataExceptionHandler();
@@ -173,6 +176,12 @@ public sealed class EndpointRateLimitShould
         if (mixed) app.MapGet("/limited", () => "unexpected dispatch").RequireRateLimiting(Policy);
         await app.StartAsync();
         return app;
+    }
+
+    private sealed class EdgeSubject : IRateLimitSubjectFormatter
+    {
+        public int Order => 0;
+        public string Format(HttpContext context, string subject) => $"edge/{subject}";
     }
 
     private static Uri Address(WebApplication app) => new(app.Services.GetRequiredService<IServer>().Features

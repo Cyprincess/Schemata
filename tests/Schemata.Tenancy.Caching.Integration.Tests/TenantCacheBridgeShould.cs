@@ -89,11 +89,13 @@ public class TenantCacheBridgeShould
             Times.Once);
     }
 
-    [Fact]
-    public async Task Parameterless_UseCache_Isolates_Host_And_Tenants_On_One_Backend() {
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Parameterless_UseCache_Opts_Host_And_Tenants_Into_Key_Isolation(bool useCache) {
         await using var store = TenancyCacheStore.Create(
-            services => services.AddMemoryCacheProvider(),
-            builder => builder.UseCache());
+            services => services.AddMemoryCacheProvider().Configure<SchemataTenancyOptions>(_ => { }),
+            useCache ? builder => builder.UseCache() : null);
         var host = store.Root.GetRequiredService<ICacheProvider>();
         await using var a = await store.EnterAsync(TenantA);
         await using var b = await store.EnterAsync(TenantB);
@@ -102,15 +104,23 @@ public class TenantCacheBridgeShould
 
         await host.SetAsync("same", new byte[] { 0 }, new());
         await cacheA.SetAsync("same", new byte[] { 1 }, new());
-        await cacheB.SetAsync("same", new byte[] { 2 }, new());
-
-        Assert.Equal(new byte[] { 0 }, await host.GetAsync("same"));
-        Assert.Equal(new byte[] { 1 }, await cacheA.GetAsync("same"));
-        Assert.Equal(new byte[] { 2 }, await cacheB.GetAsync("same"));
-
         var backend = store.Root.GetRequiredService<MemoryCacheBackend>();
+        Assert.Equal(new byte[] { (byte)(useCache ? 0 : 1) }, await host.GetAsync("same"));
+        if (!useCache) Assert.Equal(new byte[] { 1 }, await backend.GetAsync("same"));
+
+        await cacheB.SetAsync("same", new byte[] { 2 }, new());
+        await host.SetAsync("same", new byte[] { 3 }, new());
+
+        Assert.Equal(new byte[] { 3 }, await host.GetAsync("same"));
+        Assert.Equal(new byte[] { (byte)(useCache ? 1 : 3) }, await cacheA.GetAsync("same"));
+        Assert.Equal(new byte[] { (byte)(useCache ? 2 : 3) }, await cacheB.GetAsync("same"));
+
+        if (!useCache) {
+            Assert.Equal(new byte[] { 3 }, await backend.GetAsync("same"));
+            return;
+        }
         Assert.Null(await backend.GetAsync("same"));
-        Assert.Equal(new byte[] { 0 }, await backend.GetAsync("v1\x1ehost\x1esame"));
+        Assert.Equal(new byte[] { 3 }, await backend.GetAsync("v1\x1ehost\x1esame"));
         Assert.Equal(new byte[] { 1 }, await backend.GetAsync($"v1\x1etenant\x1e{TenantA:N}\x1esame"));
         Assert.Equal(new byte[] { 2 }, await backend.GetAsync($"v1\x1etenant\x1e{TenantB:N}\x1esame"));
     }
@@ -128,21 +138,6 @@ public class TenantCacheBridgeShould
         var backend = store.Root.GetRequiredService<MemoryCacheBackend>();
         Assert.Equal(new byte[] { 1 }, await backend.GetAsync($"v1\x1etenant\x1e{TenantA:N}\x1ekey"));
         Assert.Null(await backend.GetAsync("key"));
-    }
-
-    [Fact]
-    public async Task Tenant_Without_UseCache_Resolves_The_Unframed_Host_Provider() {
-        await using var store = TenancyCacheStore.Create(services => services
-            .AddMemoryCacheProvider()
-            .Configure<SchemataTenancyOptions>(_ => { }));
-        var host = store.Root.GetRequiredService<ICacheProvider>();
-        await using var scope = await store.EnterAsync(TenantA);
-        var tenant = scope.ServiceProvider.GetRequiredService<ICacheProvider>();
-
-        Assert.Same(host, tenant);
-        await tenant.SetAsync("key", new byte[] { 1 }, new());
-        var backend = store.Root.GetRequiredService<MemoryCacheBackend>();
-        Assert.Equal(new byte[] { 1 }, await backend.GetAsync("key"));
     }
 
     [Fact]

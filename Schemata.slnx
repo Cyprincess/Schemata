@@ -183,8 +183,12 @@
     <Project Path="tests/Schemata.Modular.Tests/Schemata.Modular.Tests.csproj" />
     <Project Path="tests/Schemata.Security.Tests/Schemata.Security.Tests.csproj" />
     <Project Path="tests/Schemata.Tenancy.Caching.Integration.Tests/Schemata.Tenancy.Caching.Integration.Tests.csproj" />
-    <Project Path="tests/Schemata.Tenancy.Tests/Schemata.Tenancy.Tests.csproj" />
-    <Project Path="tests/Schemata.Tenancy.Integration.Tests/Schemata.Tenancy.Integration.Tests.csproj" />
+    <Project Path="tests/Schemata.Tenancy.Actor.Integration.Tests/Schemata.Tenancy.Actor.Integration.Tests.csproj" />
+    <Project Path="tests/Schemata.Tenancy.Caching.Tests/Schemata.Tenancy.Caching.Tests.csproj" />
+    <Project Path="tests/Schemata.Tenancy.Dispatch.Integration.Tests/Schemata.Tenancy.Dispatch.Integration.Tests.csproj" />
+    <Project Path="tests/Schemata.Tenancy.Dispatch.Tests/Schemata.Tenancy.Dispatch.Tests.csproj" />
+    <Project Path="tests/Schemata.Tenancy.Foundation.Integration.Tests/Schemata.Tenancy.Foundation.Integration.Tests.csproj" />
+    <Project Path="tests/Schemata.Tenancy.Foundation.Tests/Schemata.Tenancy.Foundation.Tests.csproj" />
     <Project Path="tests/Schemata.Transport.Grpc.Integration.Tests/Schemata.Transport.Grpc.Integration.Tests.csproj" />
     <Project Path="tests/Schemata.Transport.Grpc.Tests/Schemata.Transport.Grpc.Tests.csproj" />
     <Project Path="tests/Schemata.Transport.Http.Integration.Tests/Schemata.Transport.Http.Integration.Tests.csproj" />

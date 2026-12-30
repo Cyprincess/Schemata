@@ -9,6 +9,7 @@ using System.Reflection;
 using System.Runtime.CompilerServices;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Options;
+using Schemata.Common;
 using Schemata.Tenancy.Foundation.Handlers;
 using Schemata.Tenancy.Skeleton;
 using Schemata.Tenancy.Skeleton.Entities;
@@ -755,11 +756,11 @@ internal static class TenantSnapshotCloner
             return dict.Comparer;
         }
 
-        if (current.GetType().GetProperty("Comparer", BindingFlags.Instance | BindingFlags.Public)?.GetValue(current) is IEqualityComparer<TKey> comparer) {
+        if (AppDomainTypeCache.GetProperty(current.GetType(), "Comparer")?.GetValue(current) is IEqualityComparer<TKey> comparer) {
             return comparer;
         }
 
-        if (current.GetType().GetProperty("KeyComparer", BindingFlags.Instance | BindingFlags.Public)?.GetValue(current) is IEqualityComparer<TKey> keyComparer) {
+        if (AppDomainTypeCache.GetProperty(current.GetType(), "KeyComparer")?.GetValue(current) is IEqualityComparer<TKey> keyComparer) {
             return keyComparer;
         }
 

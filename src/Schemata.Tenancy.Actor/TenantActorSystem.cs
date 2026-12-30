@@ -12,7 +12,7 @@ using Schemata.Actor.Skeleton;
 using Schemata.Actor.Skeleton.Entities;
 using Schemata.Dispatch;
 using Schemata.Dispatch.Runtime;
-using Schemata.Tenancy.Foundation;
+using Schemata.Tenancy.Skeleton;
 using Schemata.Tenancy.Skeleton.Tenancy;
 
 namespace Schemata.Tenancy.Actor;

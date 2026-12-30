@@ -18,8 +18,8 @@ public sealed class GetTenantHostsHandler<TTenant, TTenantHost>(IRepository<TTen
         var builder = ImmutableArray.CreateBuilder<string>();
 
         await foreach (var row in hosts.ListAsync(q => q.Where(h => h.Parent == tenant.CanonicalName), ct)) {
-            if (!string.IsNullOrWhiteSpace(row.Host)) {
-                builder.Add(row.Host!);
+            if (row.Host is { } host && !string.IsNullOrWhiteSpace(host)) {
+                builder.Add(host);
             }
         }
 

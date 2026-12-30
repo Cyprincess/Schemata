@@ -5,6 +5,7 @@ using System.Threading.Tasks;
 using Microsoft.Extensions.DependencyInjection;
 using Schemata.Dispatch;
 using Schemata.Tenancy.Foundation;
+using Schemata.Tenancy.Skeleton;
 using Schemata.Tenancy.Skeleton.Tenancy;
 
 namespace Schemata.Tenancy.Dispatch;

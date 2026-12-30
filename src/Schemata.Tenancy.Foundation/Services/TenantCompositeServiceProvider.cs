@@ -67,11 +67,11 @@ internal sealed class TenantCompositeServiceProvider :
     internal TenantOpenGenericRegistry OpenGenerics => _openGenerics;
 
     public async ValueTask DisposeAsync() {
-        if (!Disposal.TryBegin(out var disposables)) {
+        if (!Disposal.TryBegin(out var drained)) {
             return;
         }
 
-        var failures = await TenantDisposal.DisposeAsync(disposables);
+        var failures = await Disposal.DisposeCapturedAsync(drained);
         try {
             await _overrides.DisposeAsync();
         } catch (Exception error) {
@@ -115,11 +115,8 @@ internal sealed class TenantCompositeServiceProvider :
         Disposal.ThrowIfDisposed();
         var hostFactory = _root.GetRequiredService<IServiceScopeFactory>();
         var host = hostFactory.CreateScope();
-        try {
-            var lease = LeaseSource?.Invoke();
-            try { return new CompositeScope(this, host, lease); }
-            catch { lease?.Dispose(); throw; }
-        } catch { host.Dispose(); throw; }
+        try { return new CompositeScope(this, host); }
+        catch { host.Dispose(); throw; }
     }
 
     #endregion
@@ -195,10 +192,7 @@ internal sealed class TenantCompositeServiceProvider :
     }
 
     internal object CreateTransient(Type closedImpl, object? serviceKey) {
-        Disposal.ThrowIfDisposed();
-        var instance = _openGenerics.CreateInstance(this, closedImpl, serviceKey);
-        Disposal.Capture(instance);
-        return instance;
+        return Disposal.Activate(() => _openGenerics.CreateInstance(this, closedImpl, serviceKey));
     }
 
     private object GetOrCreateCached(
@@ -213,12 +207,7 @@ internal sealed class TenantCompositeServiceProvider :
         var lazy = cache.GetOrAdd(
             key,
             _ => new Lazy<object>(
-                () => {
-                    Disposal.ThrowIfDisposed();
-                    var created = _openGenerics.CreateInstance(this, closedImpl, serviceKey);
-                    Disposal.Capture(created);
-                    return created;
-                },
+                () => CreateTransient(closedImpl, serviceKey),
                 LazyThreadSafetyMode.ExecutionAndPublication));
 
         try {

@@ -5,8 +5,6 @@ using Schemata.Abstractions.Errors;
 using System.Linq;
 using System.Text.Json;
 using System.Text.Json.Serialization;
-using Microsoft.AspNetCore.Authentication;
-using Microsoft.AspNetCore.Authorization.Policy;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Http;
@@ -21,7 +19,6 @@ using Schemata.Abstractions.Exceptions;
 using Schemata.Common;
 using Schemata.Core;
 using Schemata.Core.Building;
-using Schemata.Core.Features;
 using Schemata.Core.Json;
 
 // ReSharper disable once CheckNamespace
@@ -242,17 +239,13 @@ public static class ServiceCollectionExtensions
 
             var rejected = options.OnRejected;
             options.OnRejected = async (ctx, ct) => {
-                if (rejected is null) {
+                if (rejected is not null) {
+                    await rejected(ctx, ct);
+                }
+
+                if (!ctx.HttpContext.Response.HasStarted) {
                     throw QuotaExceeded(ctx);
                 }
-
-                await rejected(ctx, ct);
-
-                if (ctx.HttpContext.Response.HasStarted) {
-                    return;
-                }
-
-                throw QuotaExceeded(ctx);
             };
         });
 
@@ -260,18 +253,25 @@ public static class ServiceCollectionExtensions
 
         static QuotaExceededException QuotaExceeded(OnRejectedContext rejected) {
             var context = rejected.HttpContext;
-            var hasSubject = rejected.Lease.TryGetMetadata(RateLimitMetadata.Subject, out var supplied) && !string.IsNullOrWhiteSpace(supplied);
-            var subject = hasSubject ? supplied : null;
-            if (!hasSubject) {
+            var supplied = rejected.Lease.TryGetMetadata(RateLimitMetadata.Subject, out var subject)
+                        && !string.IsNullOrWhiteSpace(subject);
+            if (!supplied) {
                 foreach (var identity in context.User.Identities) {
                     if (!identity.IsAuthenticated) continue;
-                    subject = identity.FindFirst("sub")?.Value;
+                    subject = identity.FindFirst(SchemataConstants.IdentityClaims.Subject)?.Value;
                     if (string.IsNullOrWhiteSpace(subject)) subject = identity.FindFirst(ClaimTypes.NameIdentifier)?.Value;
                     if (string.IsNullOrWhiteSpace(subject)) subject = identity.Name;
                     if (!string.IsNullOrWhiteSpace(subject)) break;
                 }
+
+                if (string.IsNullOrWhiteSpace(subject)) {
+                    subject = $"client:{context.Connection.RemoteIpAddress}";
+                }
+
+                foreach (var formatter in context.RequestServices.GetServices<IRateLimitSubjectFormatter>().OrderBy(formatter => formatter.Order)) {
+                    subject = formatter.Format(context, subject);
+                }
             }
-            if (string.IsNullOrWhiteSpace(subject)) subject = $"client:{context.Connection.RemoteIpAddress}";
             var error = new QuotaExceededException([new() {
                 Subject = subject,
                 QuotaId = context.GetEndpoint()?.Metadata.GetMetadata<EnableRateLimitingAttribute>()?.PolicyName,
@@ -283,51 +283,4 @@ public static class ServiceCollectionExtensions
         }
     }
 
-    /// <summary>
-    ///     Registers the framework authentication service: the native <see cref="AuthenticationService" />
-    ///     and, as the public <see cref="IAuthenticationService" />, every registered
-    ///     <see cref="IDecorator{T}" /> composed over it.
-    /// </summary>
-    /// <param name="services">The service collection.</param>
-    /// <returns>The service collection for chaining.</returns>
-    public static IServiceCollection AddSchemataAuthenticationService(this IServiceCollection services) {
-        services.TryAddScoped<AuthenticationService>();
-        services.TryAddScoped<IAuthenticationService>(sp => {
-            IAuthenticationService service = sp.GetRequiredService<AuthenticationService>();
-            foreach (var decorator in sp.GetServices<IDecorator<IAuthenticationService>>()) {
-                service = decorator.Decorate(service);
-            }
-
-            return service;
-        });
-
-        return services;
-    }
-
-    /// <summary>
-    ///     Registers the framework policy evaluator: the native evaluator under
-    ///     <see cref="SchemataAuthenticationFeature.PolicyEvaluatorServiceKey" /> and, as the
-    ///     public <see cref="IPolicyEvaluator" />, every registered
-    ///     <see cref="IDecorator{T}" /> composed over it. The public composition is registered with
-    ///     <c>Add</c>, so it stays the last registration and owns resolution whether
-    ///     <c>AddAuthorization</c> ran before or after it.
-    /// </summary>
-    /// <param name="services">The service collection.</param>
-    /// <returns>The service collection for chaining.</returns>
-    public static IServiceCollection AddSchemataPolicyEvaluator(this IServiceCollection services) {
-        services.TryAddKeyedTransient<IPolicyEvaluator, PolicyEvaluator>(SchemataAuthenticationFeature.PolicyEvaluatorServiceKey);
-        services.AddTransient<IPolicyEvaluator>(sp => Compose<IPolicyEvaluator>(sp, SchemataAuthenticationFeature.PolicyEvaluatorServiceKey));
-
-        return services;
-    }
-
-    private static T Compose<T>(IServiceProvider services, object key)
-        where T : class {
-        var service = services.GetRequiredKeyedService<T>(key);
-        foreach (var decorator in services.GetServices<IDecorator<T>>()) {
-            service = decorator.Decorate(service);
-        }
-
-        return service;
-    }
 }

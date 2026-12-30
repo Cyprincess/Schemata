@@ -1,5 +1,7 @@
+using System;
+using System.Threading;
+using System.Threading.Tasks;
 using Microsoft.AspNetCore.Authentication;
-using Microsoft.AspNetCore.Authorization.Policy;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.Extensions.Configuration;
@@ -53,13 +55,9 @@ public sealed class SchemataTenancyFeature<TManager, TTenant, TTenantHost> : Fea
         IConfiguration      configuration,
         IWebHostEnvironment environment
     ) {
-        services.TryAddSingleton<IStatePipelineBranchProvider, TenantStatePipelineBranchProvider>();
-        services.AddTenantStatePipelineProvider();
-
         services.AddOptions<SchemataTenancyOptions>();
         services.TryAdd(ServiceDescriptor.Scoped(typeof(TenantIdentity), _ => TenantIdentity.Host));
-        services.TryAddEnumerable(ServiceDescriptor.Singleton<IDecorator<IPolicyEvaluator>, TenantPolicyEvaluatorDecorator>());
-        services.TryAddEnumerable(ServiceDescriptor.Singleton<IPostConfigureOptions<Microsoft.AspNetCore.RateLimiting.RateLimiterOptions>, TenantRateLimitOptions>());
+        services.TryAddEnumerable(ServiceDescriptor.Singleton<IRateLimitSubjectFormatter, TenantRateLimitSubjectFormatter>());
         services.TryAddScoped<CreateTenantHandler<TTenant, TTenantHost>>();
         services.TryAddScoped<UpdateTenantHandler<TTenant, TTenantHost>>();
         services.TryAddScoped<DeleteTenantHandler<TTenant, TTenantHost>>();
@@ -72,9 +70,8 @@ public sealed class SchemataTenancyFeature<TManager, TTenant, TTenantHost> : Fea
 
         services.TryAddScoped<ITenantManager<TTenant>, TManager>();
 
-        services.TryAddScoped<SchemataTenantContextAccessor<TTenant>>();
-        services.TryAddTransient<ITenantContextAccessor<TTenant>>(sp => sp.GetRequiredService<SchemataTenantContextAccessor<TTenant>>());
-        services.TryAddTransient<ITenantContextInitializer<TTenant>>(sp => sp.GetRequiredService<SchemataTenantContextAccessor<TTenant>>());
+        services.TryAddScoped<ITenantContextInitializer<TTenant>, SchemataTenantContextAccessor<TTenant>>();
+        services.TryAddScoped<ITenantContextAccessor<TTenant>, ContextView>();
 
         services.TryAddSingleton<ITenantServiceScopeFactory<TTenant>, SchemataTenantServiceScopeFactory<TTenant>>();
 
@@ -84,10 +81,7 @@ public sealed class SchemataTenancyFeature<TManager, TTenant, TTenantHost> : Fea
 
         services.TryAddSingleton<ITenantServiceProviderFactory<TTenant>>(sp => new SchemataTenantServiceProviderFactory<TTenant>(sp, sp.GetRequiredService<ITenantProviderCache>(), sp.GetRequiredService<IOptions<SchemataTenancyOptions>>()));
 
-        // Client/UA state-profile isolation: each authentication operation runs in the scope that
-        // owns its scheme. Core keeps the native IAuthenticationService; tenancy installs this
-        // facade only when tenancy is actually used. The keyed native host service is resolved
-        // lazily, after the authentication feature has registered its skeleton services.
+        // Resolve authentication handlers through the scheme owner's scope.
         services.TryAddKeyedScoped<IAuthenticationService>(
             ScopedAuthenticationService.HostServiceKey,
             (sp, _) => new AuthenticationService(
@@ -95,31 +89,50 @@ public sealed class SchemataTenancyFeature<TManager, TTenant, TTenantHost> : Fea
                 new ScopedAuthenticationHandlerProvider(sp, sp.GetRequiredService<IAuthenticationSchemeProvider>()),
                 sp.GetRequiredService<IClaimsTransformation>(),
                 sp.GetRequiredService<IOptions<AuthenticationOptions>>()));
-        services.TryAddEnumerable(ServiceDescriptor.Singleton<IDecorator<IAuthenticationService>, TenantAuthenticationServiceDecorator>());
-        services.TryAddScoped<IAuthenticationService, ScopedAuthenticationService>();
-    }
-
-    private sealed class TenantAuthenticationServiceDecorator : IDecorator<IAuthenticationService>
-    {
-        public IAuthenticationService Decorate(IAuthenticationService service) => new ScopedAuthenticationService();
+        services.Replace(ServiceDescriptor.Scoped<IAuthenticationService, ScopedAuthenticationService>());
     }
 
     /// <inheritdoc />
     public void FinalizeServices(
-        IServiceCollection  services,
-        SchemataOptions     schemata,
-        Configurators       configurators,
-        IConfiguration      configuration,
-        IWebHostEnvironment environment
+        IServiceCollection services, SchemataOptions schemata, Configurators configurators,
+        IConfiguration configuration, IWebHostEnvironment environment
     ) {
-        if (schemata.GetFeatures() is not { } features) {
-            return;
+        TenantPolicyEvaluator.Install(services);
+        if (schemata.GetFeatures() is not { } features) return;
+        foreach (var (key, feature) in features) {
+            if (feature is SchemataAntiforgeryFeature) {
+                features[key] = new StateFeature(feature.Priority, typeof(SchemataAntiforgeryFeature),
+                    static app => app.UseAntiforgery());
+                services.AddTenantStatePipelineProvider();
+            } else if (Type.GetTypeFromHandle(key) is { IsGenericType: true } type
+                    && type.GetGenericTypeDefinition() == typeof(SchemataSessionFeature<>)) {
+                features[key] = new StateFeature(feature.Priority, typeof(SchemataSessionFeature<>),
+                    static app => app.UseSession());
+                services.AddTenantStatePipelineProvider();
+            }
         }
 
         if (features.TryGetValue(typeof(SchemataAuthenticationFeature).TypeHandle, out var auth)) {
             features[typeof(SchemataAuthenticationFeature).TypeHandle] = new AuthenticationFeature(auth.Priority);
             features.Remove(typeof(SchemataTenantPrincipalFeature<TTenant>).TypeHandle);
         }
+    }
+
+    private sealed class StateFeature(int priority, Type key, Action<IApplicationBuilder> configure) : FeatureBase
+    {
+        public override int Priority => priority;
+
+        public override void ConfigureApplication(
+            IApplicationBuilder app, IConfiguration configuration, IWebHostEnvironment environment
+        ) => app.UseTenantStatePipeline(key, configure);
+    }
+
+    private sealed class ContextView(ITenantContextInitializer<TTenant> initializer) : ITenantContextAccessor<TTenant>
+    {
+        public TTenant? Tenant => initializer.Tenant;
+
+        public Task<IServiceProvider> GetBaseServiceProviderAsync(CancellationToken ct) =>
+            initializer.GetBaseServiceProviderAsync(ct);
     }
 
     private sealed class AuthenticationFeature(int priority) : FeatureBase

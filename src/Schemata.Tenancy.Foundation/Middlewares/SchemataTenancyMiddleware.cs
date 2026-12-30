@@ -1,9 +1,7 @@
 using System;
-using System.Collections.Generic;
 using System.Threading.Tasks;
 using Microsoft.AspNetCore.Http;
 using Microsoft.Extensions.DependencyInjection;
-using Schemata.Tenancy.Foundation.Services;
 using Schemata.Tenancy.Skeleton;
 using Schemata.Tenancy.Skeleton.Entities;
 using Schemata.Tenancy.Skeleton.Tenancy;
@@ -12,11 +10,11 @@ namespace Schemata.Tenancy.Foundation.Middlewares;
 
 public sealed class SchemataTenancyMiddleware<TTenant>(RequestDelegate next) where TTenant : SchemataTenant
 {
-    public async Task Invoke(HttpContext http, SchemataTenantContextAccessor<TTenant> accessor, ITenantServiceScopeFactory<TTenant> scopes) {
-        await accessor.InitializeAsync(TenantResolutionStage.Request, http.RequestAborted);
+    public async Task Invoke(HttpContext http, ITenantContextInitializer<TTenant> initializer, ITenantServiceScopeFactory<TTenant> scopes) {
+        await initializer.InitializeAsync(TenantResolutionStage.Request, http.RequestAborted);
         var original = http.RequestServices;
         var prior = http.Features.Get<ITenantRequestBinding>();
-        var binding = new TenantRequestBinding<TTenant>(accessor, scopes, original);
+        var binding = new TenantRequestBinding<TTenant>(initializer, scopes, original);
         await using var owned = binding;
         await binding.OpenAsync(http);
         http.Features.Set<ITenantRequestBinding>(binding);
@@ -32,35 +30,31 @@ public sealed class SchemataTenancyMiddleware<TTenant>(RequestDelegate next) whe
     }
 }
 
-internal sealed class TenantRequestBinding<TTenant>(SchemataTenantContextAccessor<TTenant> accessor, ITenantServiceScopeFactory<TTenant> scopes, IServiceProvider original)
+internal sealed class TenantRequestBinding<TTenant>(ITenantContextInitializer<TTenant> initializer, ITenantServiceScopeFactory<TTenant> scopes, IServiceProvider original)
     : ITenantRequestBinding, IAsyncDisposable where TTenant : SchemataTenant
 {
-    private readonly List<(TenantIdentity Identity, AsyncServiceScope Scope)> _scopes = [];
-    public TenantIdentity Identity { get; private set; } = new(accessor.Tenant?.Uid);
+    private AsyncServiceScope? _scope;
+    public TenantIdentity Identity { get; private set; } = new(initializer.Tenant?.Uid);
     public IServiceProvider Original { get; } = original;
 
     internal async Task OpenAsync(HttpContext http) {
+        if (Identity == TenantIdentity.Host) return;
+
         var scope = await scopes.CreateAsync(Identity, http.RequestAborted);
-        _scopes.Add((Identity, scope));
+        _scope = scope;
         http.RequestServices = scope.ServiceProvider;
     }
 
     public async Task BindPrincipalAsync(HttpContext http) {
-        await accessor.InitializeAsync(TenantResolutionStage.Principal, http.RequestAborted);
-        var selected = new TenantIdentity(accessor.Tenant?.Uid);
-        if (_scopes.Count > 0 && selected == Identity) return;
+        await initializer.InitializeAsync(TenantResolutionStage.Principal, http.RequestAborted);
+        var selected = new TenantIdentity(initializer.Tenant?.Uid);
+        if (selected == Identity || selected == TenantIdentity.Host) return;
+        if (Identity != TenantIdentity.Host) throw new TenantResolveException();
         Identity = selected;
         await OpenAsync(http);
     }
 
-    public async ValueTask DisposeAsync() {
-        List<Exception>? failures = null;
-        for (var i = _scopes.Count - 1; i >= 0; i--) {
-            try { await _scopes[i].Scope.DisposeAsync(); }
-            catch (Exception error) { (failures ??= []).Add(error); }
-        }
-        if (failures is not null) throw new AggregateException(failures);
-    }
+    public ValueTask DisposeAsync() => _scope?.DisposeAsync() ?? ValueTask.CompletedTask;
 }
 
 public sealed class SchemataTenantPrincipalMiddleware<TTenant>(RequestDelegate next) where TTenant : SchemataTenant
