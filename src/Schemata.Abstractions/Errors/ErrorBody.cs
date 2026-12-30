@@ -39,9 +39,11 @@ public class ErrorBody
     /// <summary>
     ///     Typed detail entries providing additional structured information
     ///     (field violations, quota failures, precondition violations, etc.).
-    ///     Per AIP-193, every error response SHOULD include an
-    ///     <see cref="ErrorInfoDetail" /> entry so callers can branch on
-    ///     <c>(reason, domain)</c> programmatically.
+    ///     AIP-193 requires one <see cref="ErrorInfoDetail" /> and at most one entry per detail
+    ///     type. The framework's default exception envelope ensures an ErrorInfo entry and
+    ///     preserves multiple caller-supplied entries of the same type in order.
+    ///     Protocol-specific envelopes and host-owned responses can have different contracts;
+    ///     gRPC passes application-supplied <c>RpcException</c> and cancellation through its own status path.
     /// </summary>
     public virtual List<IErrorDetail>? Details { get; set; }
 }

@@ -14,8 +14,9 @@ namespace Schemata.Abstractions.Exceptions;
 ///     HTTP 422 so that validation failures stay distinguishable from malformed requests.
 ///     <c>google.rpc.Code</c> maps <c>INVALID_ARGUMENT</c> to HTTP 400, which is the default
 ///     <see cref="InvalidArgumentException" /> uses.
-///     Attaches <see cref="ErrorReasons.ValidationFailed" /> on
-///     <see cref="BadRequestDetail.FieldViolations" />.
+///     Sets <see cref="ErrorInfoDetail.Reason" /> to <see cref="ErrorReasons.ValidationFailed" />
+///     for the request-level error. <see cref="BadRequestDetail.FieldViolations" /> carries the
+///     supplied violations, each with its own optional <see cref="ErrorFieldViolation.Reason" />.
 /// </remarks>
 public sealed class ValidationException : SchemataException
 {
@@ -29,7 +30,7 @@ public sealed class ValidationException : SchemataException
     ///     Initializes a validation failure carrying field-level violations.
     /// </summary>
     /// <param name="errors">Individual field violations.</param>
-    /// <param name="resourceKey">The message template; the reason stays <see cref="ErrorReasons.ValidationFailed" />.</param>
+    /// <param name="resourceKey">The message template for the request-level error.</param>
     /// <param name="args">Optional named arguments substituted into the template.</param>
     public ValidationException(
         IEnumerable<ErrorFieldViolation> errors,

@@ -1,48 +1,14 @@
 using System;
 using System.Collections.Generic;
-using System.Net;
-using System.Text.Json;
-using System.Text.Json.Serialization;
-using System.Threading.Tasks;
-using Microsoft.AspNetCore.Builder;
-using Microsoft.AspNetCore.Hosting;
-using Microsoft.AspNetCore.Http;
-using Microsoft.AspNetCore.HttpOverrides;
-using Microsoft.AspNetCore.Mvc;
-using Microsoft.Extensions.Configuration;
-using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
-using Microsoft.Extensions.Options;
 using Moq;
 using Schemata.Core.Features;
 using Xunit;
 
 namespace Schemata.Core.Tests.Core;
 
-public class ConfiguratorsShould
+public sealed class ConfiguratorsShould
 {
-    [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
-    [Trait("Layer", "Integration")]
-    public void Invoke_AppliesStagedAndDeferredOptionsOnce(bool withFeature) {
-        var services = new ServiceCollection();
-        var builder = new SchemataBuilder(new ConfigurationBuilder().Build(), Mock.Of<IWebHostEnvironment>());
-        if (withFeature) {
-            builder.AddFeature<SchemataRoutingFeature>();
-        }
-
-        builder.ConfigureServices(staged => staged.Configure<TestOptions>(options => options.Value += 21));
-        builder.Configure<TestOptions>(options => options.Value *= 2);
-
-        builder.Invoke(services);
-        builder.Invoke(services);
-
-        using var provider = services.BuildServiceProvider();
-
-        Assert.Equal(42, provider.GetRequiredService<IOptions<TestOptions>>().Value.Value);
-    }
-
     [Fact]
     public void Get_AfterSet_InvokesStoredAction() {
         var configurators = new Configurators();
@@ -101,57 +67,38 @@ public class ConfiguratorsShould
     [Fact]
     public void Pop_RemoveAndReturn() {
         var configurators = new Configurators();
-        configurators.Set<string>(_ => { });
+        var calls = new List<string>();
+        configurators.Set<string>(calls.Add);
 
         var action = configurators.Pop<string>();
+        action("popped");
 
-        Assert.NotNull(action);
+        Assert.Equal(["popped"], calls);
         Assert.False(configurators.TryGet<string>(out var _));
     }
 
     [Fact]
     public void PopOrDefault_Missing_ReturnNoOp() {
         var configurators = new Configurators();
+        var calls = new List<string>();
+        configurators.Set<string, int>((value, count) => calls.Add(value + count));
 
-        var action = configurators.PopOrDefault<string>();
+        configurators.PopOrDefault<string>()("ignored");
+        configurators.PopOrDefault<string, int>()("actual", 2);
 
-        Assert.NotNull(action);
-        action("test");
+        Assert.Equal(["actual2"], calls);
     }
 
     [Fact]
     public void PopOrDefault_TwoType_Missing_ReturnNoOp() {
         var configurators = new Configurators();
+        var calls = new List<string>();
+        configurators.Set<string>(calls.Add);
 
-        var action = configurators.PopOrDefault<string, int>();
+        configurators.PopOrDefault<string, int>()("ignored", 1);
+        configurators.PopOrDefault<string>()("actual");
 
-        Assert.NotNull(action);
-        action("test", 42);
-    }
-
-    [Fact]
-    public void Invoke_Rejects_An_Unconsumed_Two_Parameter_Configurator() {
-        var builder = new SchemataBuilder(new ConfigurationBuilder().Build(), Mock.Of<IWebHostEnvironment>());
-        builder.Configure<string, TestOptions>((_, _) => { });
-
-        var error = Assert.Throws<InvalidOperationException>(() => builder.Invoke(new ServiceCollection()));
-
-        Assert.Contains(typeof(TestOptions).FullName!, error.Message, StringComparison.Ordinal);
-    }
-
-    [Fact]
-    public void Invoke_Skips_A_Two_Parameter_Configurator_Consumed_By_Its_Feature() {
-        var services = new ServiceCollection();
-        var builder  = new SchemataBuilder(new ConfigurationBuilder().Build(), Mock.Of<IWebHostEnvironment>());
-        var applied  = false;
-        builder.Configure<string, TestOptions>((_, _) => applied = true);
-        builder.Configurators.PopOrDefault<string, TestOptions>();
-
-        builder.Invoke(services);
-
-        Assert.False(applied);
-        using var provider = services.BuildServiceProvider();
-        Assert.Equal(0, provider.GetRequiredService<IOptions<TestOptions>>().Value.Value);
+        Assert.Equal(["actual"], calls);
     }
 
     [Fact]
@@ -185,19 +132,6 @@ public class ConfiguratorsShould
     }
 
     [Fact]
-    public void AddSchemataJsonSerializer_Shapes_Mvc_Json_Options_Without_A_Controllers_Feature() {
-        var services = new ServiceCollection();
-
-        services.AddSchemataJsonSerializer(_ => { });
-        using var provider = services.BuildServiceProvider();
-
-        var options = provider.GetRequiredService<IOptions<JsonOptions>>().Value;
-        Assert.Equal(JsonNamingPolicy.SnakeCaseLower, options.JsonSerializerOptions.PropertyNamingPolicy);
-        Assert.Equal(JsonNamingPolicy.SnakeCaseLower, options.JsonSerializerOptions.DictionaryKeyPolicy);
-        Assert.Equal(JsonNumberHandling.AllowReadingFromString, options.JsonSerializerOptions.NumberHandling);
-    }
-
-    [Fact]
     public void ReplaceLoggerFactory_Retargets_The_Cached_Builder_Logger() {
         var options = new SchemataOptions();
         var factory = new Mock<ILoggerFactory>();
@@ -210,74 +144,6 @@ public class ConfiguratorsShould
         factory.Verify(f => f.CreateLogger(It.IsAny<string>()), Times.Once);
     }
 
-    [Trait("Layer", "Integration")]
-    [Fact]
-    public async Task Honor_Consumer_Proxy_Trust_Through_The_Middleware_Pipeline() {
-        var context = await InvokeForwardedHeaders(
-            options => {
-                options.ForwardedHeaders = ForwardedHeaders.XForwardedFor;
-                options.KnownProxies.Clear();
-                options.KnownProxies.Add(IPAddress.Parse("203.0.113.1"));
-                options.KnownIPNetworks.Clear();
-            },
-            request => request.Headers[ForwardedHeadersDefaults.XForwardedForHeaderName] = "198.51.100.7");
-
-        Assert.Equal(IPAddress.Loopback, context.Connection.RemoteIpAddress);
-    }
-
-    [Trait("Layer", "Integration")]
-    [Fact]
-    public async Task Honor_Consumer_Header_Selection_Through_The_Middleware_Pipeline() {
-        var context = await InvokeForwardedHeaders(
-            options => options.ForwardedHeaders = ForwardedHeaders.XForwardedFor,
-            request => {
-                request.Headers[ForwardedHeadersDefaults.XForwardedForHeaderName]   = "198.51.100.7";
-                request.Headers[ForwardedHeadersDefaults.XForwardedProtoHeaderName] = "https";
-            });
-
-        Assert.Equal(IPAddress.Parse("198.51.100.7"), context.Connection.RemoteIpAddress);
-        Assert.Equal("http", context.Request.Scheme);
-    }
-
-    [Trait("Layer", "Integration")]
-    [Fact]
-    public async Task Trust_Only_Loopback_Proxies_By_Default() {
-        var context = await InvokeForwardedHeaders(
-            null,
-            request => {
-                request.Headers[ForwardedHeadersDefaults.XForwardedForHeaderName]   = "198.51.100.7";
-                request.Headers[ForwardedHeadersDefaults.XForwardedProtoHeaderName] = "https";
-            });
-
-        Assert.Equal(IPAddress.Parse("198.51.100.7"), context.Connection.RemoteIpAddress);
-        Assert.Equal("https", context.Request.Scheme);
-    }
-
-    private static async Task<DefaultHttpContext> InvokeForwardedHeaders(
-        Action<ForwardedHeadersOptions>? configure,
-        Action<HttpRequest>                prepare
-    ) {
-        var configuration = new ConfigurationBuilder().Build();
-        var environment   = Mock.Of<IWebHostEnvironment>();
-        var services      = new ServiceCollection();
-        var builder       = new SchemataBuilder(configuration, environment);
-
-        builder.UseForwardedHeaders(configure);
-        builder.Invoke(services);
-        services.AddLogging();
-
-        using var provider = services.BuildServiceProvider();
-        var app = new ApplicationBuilder(provider);
-        new SchemataForwardedHeadersFeature().ConfigureApplication(app, configuration, environment);
-        var pipeline = app.Build();
-
-        var context = new DefaultHttpContext { Connection = { RemoteIpAddress = IPAddress.Loopback } };
-        context.Request.Scheme = "http";
-        prepare(context.Request);
-        await pipeline(context);
-        return context;
-    }
-
     public sealed class DependencyFeature : FeatureBase { }
 
     [DependsOn<DependencyFeature>]
@@ -285,9 +151,4 @@ public class ConfiguratorsShould
 
     [DependsOn("Schemata.Core.Tests.Core.ConfiguratorsShould+" + nameof(DependencyFeature) + ", Schemata.Core.Tests")]
     public sealed class NamedDependentFeature : FeatureBase { }
-
-    public sealed class TestOptions
-    {
-        public int Value { get; set; }
-    }
 }

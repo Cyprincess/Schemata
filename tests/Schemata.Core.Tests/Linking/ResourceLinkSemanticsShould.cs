@@ -87,12 +87,13 @@ public class ResourceLinkSemanticsShould
         var links = semantics.GetLinks(new(
             new ResourceInstanceTarget(typeof(Library), "libraries/one", "run"), result.Object,
             registry.GetResource(typeof(Library)))).ToArray();
-        Assert.All(links.Where(link => link.Relation is "self" or "canonical"), link => {
+        foreach (var relation in new[] { "self", "canonical" }) {
+            var link = Assert.Single(links, link => link.Relation == relation);
             var target = Assert.IsType<ResourceInstanceTarget>(link.Target);
             Assert.Equal(typeof(Book), target.Entity);
             Assert.Equal("libraries/one/books/two", target.CanonicalName);
             Assert.Null(target.Verb);
-        });
+        }
         Assert.Equal("libraries/one", Assert.IsType<ResourceInstanceTarget>(links.Single(link => link.Relation == "up").Target).CanonicalName);
     }
 

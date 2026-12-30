@@ -1,8 +1,4 @@
 using System;
-using Microsoft.Extensions.Configuration;
-using Microsoft.Extensions.DependencyInjection;
-using Microsoft.Extensions.FileProviders;
-using Microsoft.Extensions.Hosting;
 using Schemata.Abstractions.Entities;
 using Schemata.Abstractions.Resource;
 using Schemata.Core.Building;
@@ -10,8 +6,7 @@ using Xunit;
 
 namespace Schemata.Core.Tests.Building;
 
-[Trait("Layer", "Unit")]
-public class DefaultResourceTypeResolverShould
+public sealed class DefaultResourceTypeResolverShould
 {
     [Fact]
     public void ResolveCollection_MapsCollectionToEntity() {
@@ -93,30 +88,6 @@ public class DefaultResourceTypeResolverShould
         Assert.Null(resolver.Resolve("students//xyz"));
     }
 
-    [Fact]
-    public void AddSchemata_RegistersDefaultResourceTypeResolver() {
-        var services = new ServiceCollection();
-        services.AddSchemata(new ConfigurationBuilder().Build(), new FakeEnvironment(), builder => {
-            var registry = ResourceRegistry.GetOrAdd(builder.Options, builder.Services);
-            registry.Add(new(typeof(Student)), []);
-        });
-
-        using var provider = services.BuildServiceProvider();
-        var resolver = provider.GetRequiredService<IResourceTypeResolver>();
-
-        Assert.IsType<DefaultResourceTypeResolver>(resolver);
-        Assert.Equal(typeof(Student), resolver.Resolve("students/xyz"));
-    }
-
-    [Fact]
-    public void AddSchemata_WithoutCallbacks_RegistersDefaultResourceTypeResolver() {
-        var services = new ServiceCollection();
-        services.AddSchemata(new ConfigurationBuilder().Build(), new FakeEnvironment());
-
-        using var provider = services.BuildServiceProvider();
-        Assert.IsType<DefaultResourceTypeResolver>(provider.GetService<IResourceTypeResolver>());
-    }
-
     private static IResourceTypeResolver Resolver(params Type[] additional) {
         var registry = new ResourceRegistry();
         registry.Add(new(typeof(TrashStudent)), []);
@@ -142,14 +113,4 @@ public class DefaultResourceTypeResolverShould
 
     [CanonicalName("tenants/global/settings/{setting}")]
     private sealed class GlobalSetting;
-
-    private sealed class FakeEnvironment : Microsoft.AspNetCore.Hosting.IWebHostEnvironment
-    {
-        public string ApplicationName { get; set; } = "Test";
-        public IFileProvider ContentRootFileProvider { get; set; } = new NullFileProvider();
-        public string ContentRootPath { get; set; } = ".";
-        public string EnvironmentName { get; set; } = Environments.Development;
-        public IFileProvider WebRootFileProvider { get; set; } = new NullFileProvider();
-        public string WebRootPath { get; set; } = ".";
-    }
 }

@@ -18,7 +18,7 @@ public sealed class SchemataExtensionPart<T> : ApplicationPart, IApplicationPart
     /// </summary>
     public Assembly Assembly { get; } = typeof(T).Assembly;
 
-    public override string Name => Assembly.GetName().Name!;
+    public override string Name => Assembly.GetName().Name ?? typeof(T).Name;
 
     #region IApplicationPartTypeProvider Members
 

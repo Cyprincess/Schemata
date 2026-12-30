@@ -64,6 +64,12 @@ text it adds the localized detail using the error metadata as template arguments
 localize field violations by reason when a template needs no arguments. A missing locale or
 unresolvable resource leaves the relevant localized detail absent.
 
+Domain filling and field localization are response-local. The formatter preserves supplied
+`ErrorInfo` reason and metadata and fills a missing domain only when the exception supplies
+one. It preserves existing field-localized text and adds localized text for field reasons that
+resolve to a resource without placeholders. Rendering with a different locale does not mutate
+the original error or field-violation objects.
+
 Keyed exception constructors use invariant text for the developer-facing message and attach
 named arguments to `ErrorInfo.metadata` when present. Use those arguments for structured values
 that callers need; the framework does not extract values back out of free-form messages.
@@ -99,14 +105,18 @@ exceptions caught by the handler, the response takes the exception's `Code` and 
 response with the DI-configured `JsonSerializerOptions`, including the runtime detail shape for
 `IErrorDetail` entries. An unexpected exception is replaced with a generic 500 / `INTERNAL`
 envelope; the request trace identifier is attached without exposing the original message.
-A null response from `CreateErrorResponse` leaves the body empty. A retry delay on the first
-`RetryInfoDetail` becomes `Retry-After`, rounded up to seconds and clamped to the nonnegative
-`Int32` range.
+A null response from `CreateErrorResponse` leaves the body empty. The first valid retry delay
+becomes `Retry-After` in decimal seconds, rounded up without `Int32` truncation. Unspecified,
+negative, and unrepresentable delays are omitted from the shared error details; when none
+remain, the handler omits the header.
 
-`UseRateLimiting()` runs the application's rejection callback first. If the callback has not
-started the response, Core throws `QuotaExceededException`. It uses the explicit lease subject
-from `RateLimitMetadata.Subject` when present, otherwise the authenticated subject, name
-identifier or name, with a client IP fallback. Lease retry metadata becomes `RetryInfoDetail`.
+`UseRateLimiting()` runs the application's rejection callback first. If the callback returns
+without starting the response, Core throws `QuotaExceededException`. A nonblank lease subject
+from `RateLimitMetadata.Subject` passes through unchanged. Otherwise Core derives a subject from
+the authenticated subject claim, name identifier or name, with a client IP fallback.
+`IRateLimitSubjectFormatter` registrations from the current request scope then format that fallback
+in ascending `Order`, using service enumeration order for ties. The selected endpoint policy and
+lease retry metadata supply the quota ID and `RetryInfoDetail`.
 
 | Exception | HTTP code | Canonical status |
 | --- | --- | --- |
@@ -117,7 +127,8 @@ identifier or name, with a client IP fallback. Lease retry metadata becomes `Ret
 | `PermissionDeniedException` | 403 | `PERMISSION_DENIED` |
 | `UnauthenticatedException` | 401 | `UNAUTHENTICATED` |
 | `AbortedException` | 409 | `ABORTED` |
-| `FailedPreconditionException` | 412 | `FAILED_PRECONDITION` |
+| `FailedPreconditionException` (constructors and `SchemataResourceErrors.PreconditionFailed<TEntity>`) | 412 | `FAILED_PRECONDITION` |
+| `FailedPreconditionException.InvalidTransition` and `SchemataResourceErrors.InvalidTransition<TEntity>` | 400 | `FAILED_PRECONDITION` |
 | `QuotaExceededException` | 429 | `RESOURCE_EXHAUSTED` |
 | `NoContentException` | 204 | `OK` (success, not an error body) |
 
@@ -130,6 +141,11 @@ the canonical status name to a numeric code and packs the supported details as p
 exceptions are logged and mapped to an internal error. The interceptor derives locale from
 `Accept-Language` and request ID from the HTTP context, like the HTTP exception middleware.
 
+For a selected rate-limited gRPC endpoint, middleware rejection can occur before the interceptor
+runs. When the rejection callback leaves the response open and Core raises `QuotaExceededException`,
+the gRPC transport sends an HTTP 200 trailers-only gRPC response with `RESOURCE_EXHAUSTED` and
+`grpc-status-details-bin`. If the callback starts the response, the transport leaves it intact.
+
 ## Protocol requirements
 
 [AIP-193](https://google.aip.dev/193) distinguishes the [canonical status](https://github.com/googleapis/googleapis/blob/master/google/rpc/status.proto),
@@ -139,12 +155,17 @@ The comparison below covers the shared exception boundaries, not every source of
 
 | Requirement | HTTP | gRPC |
 | --- | --- | --- |
-| Use the canonical status with the transport-specific envelope | **Partial**: the JSON envelope uses an HTTP `code` and a canonical `status`, but uses 422 for validation and 412 for failed preconditions rather than the canonical 400 mappings. A raw exception can supply a noncanonical status string. | **Enforced** for mapped exceptions: uses the numeric canonical code and `google.rpc.Status`; an unknown name maps to `INTERNAL`. Pass-through `RpcException` and cancellation can lack a rich trailer. |
+| Use the canonical status with the transport-specific envelope | **Partial**: the JSON envelope uses an HTTP `code` and a canonical `status`. Validation uses 422 and ordinary failed preconditions use 412. A raw exception can supply a noncanonical status string. | **Enforced** for mapped exceptions: uses the numeric canonical code and `google.rpc.Status`; an unknown name maps to `INTERNAL`. Pass-through `RpcException` and cancellation can lack a rich trailer. |
+| Reject a disallowed business state transition ([AIP-216](https://google.aip.dev/216#state-transition-methods)) | **Enforced** for `InvalidTransition`: HTTP 400 and `FAILED_PRECONDITION`. | **Enforced** for `InvalidTransition`: gRPC `FAILED_PRECONDITION`. |
 | Include `ErrorInfo` and at most one detail of each type | **Partial**: the base envelope adds missing `ErrorInfo` and preserves duplicates supplied by producers. | **Partial**: the interceptor packs the base envelope's details without deduplicating them. |
 | Use typed detail payloads | **Partial**: standard type URLs are emitted, but fields use snake_case and the retry delay uses the CLR `TimeSpan` representation rather than [ProtoJSON](https://protobuf.dev/programming-guides/json/#wkt) `Duration`. | **Enforced** for the types in the table: the status builder packs each into its standard protobuf message. |
 | Keep reason/domain pairs stable and carry dynamic message parameters in metadata | **Application responsibility**: the base constructors and detail types support this; the producer chooses the identifiers, metadata and wording. JSON applies the configured dictionary key policy. | **Application responsibility**: the protobuf adapter copies metadata keys without applying the HTTP naming policy. |
 | Supply localized detail and actionable help where called for | **Extension point**: templates and `HelpDetail` are supported; the application decides when to provide localized text, links and metadata. | **Extension point**: the status builder packs the same detail types. |
 | Check permission before disclosing existence ([AIP-211](https://google.aip.dev/211)) | **Application responsibility** at the error boundary: factories shape errors, not authorization decisions. | **Application responsibility** at the error boundary; see [resource policy](../resource/aip-business-logic.md) for dispatch behavior. |
+
+The allowed business transitions are **Application responsibility** on both transports.
+See [AIP business logic](../resource/aip-business-logic.md#requirement-matrix) for where to
+check state and choose the error.
 
 `OAuthException` produces the top-level `error`, `error_description` and `error_uri` shape from
 [RFC 6749 §5.2](https://www.rfc-editor.org/rfc/rfc6749.html#section-5.2), with a Schemata `details`

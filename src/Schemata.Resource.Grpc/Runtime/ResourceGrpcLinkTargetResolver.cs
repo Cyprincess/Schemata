@@ -49,7 +49,7 @@ public sealed class ResourceGrpcLinkTargetResolver(ResourceRegistry registry) : 
         return new($"/{GrpcResourceNaming.ServiceFullName(resource.Entity)}/{method}", inputs);
     }
 
-    public SemanticTarget? GetTarget(string method, object request) {
+    public SemanticTarget? GetTarget(string method, object request, object? result) {
         foreach (var resource in registry.Resources) {
             if (!resource.IsEndpointEnabled(GrpcResourceAttribute.Name)) continue;
             var descriptor = ResourceNameDescriptor.ForType(resource.Entity);
@@ -65,6 +65,11 @@ public sealed class ResourceGrpcLinkTargetResolver(ResourceRegistry registry) : 
                         ["skip"] = list.Skip?.ToString(CultureInfo.InvariantCulture), ["order_by"] = list.OrderBy,
                         ["language"] = list.Language, ["show_deleted"] = list.ShowDeleted?.ToString().ToLowerInvariant(),
                     });
+            } else if ((rpc == GrpcResourceNaming.MethodName(descriptor, Operations.Create)
+                     || rpc == GrpcResourceNaming.MethodName(descriptor, Operations.Update)
+                     || rpc == GrpcResourceNaming.MethodName(descriptor, Operations.Delete))
+                    && result is ICanonicalName { CanonicalName: { Length: > 0 } canonical }) {
+                target = new ResourceInstanceTarget(resource.Entity, canonical);
             } else if (request is ICanonicalName named && (named.CanonicalName ?? named.Name) is { Length: > 0 } name) {
                 var verb = resource.Methods.FirstOrDefault(custom => GrpcResourceNaming.CustomMethodName(descriptor, custom.Verb) == rpc)?.Verb;
                 if (rpc == GrpcResourceNaming.MethodName(descriptor, Operations.Get) || verb is not null)

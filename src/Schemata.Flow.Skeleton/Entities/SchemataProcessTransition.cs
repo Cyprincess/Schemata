@@ -11,7 +11,7 @@ namespace Schemata.Flow.Skeleton.Entities;
 [Table("SchemataProcessTransitions")]
 [CanonicalName("processes/{process}/transitions/{transition}")]
 [PrimaryKey(nameof(Uid))]
-public class SchemataProcessTransition : IIdentifier, ICanonicalName, IConcurrency, ITransition, ITimestamp
+public class SchemataProcessTransition : IIdentifier, ICanonicalName, IConcurrency, ITimestamp
 {
     [ResourceReference(typeof(SchemataProcess))]
     public virtual string? Process { get; set; }
@@ -74,7 +74,7 @@ public class SchemataProcessTransition : IIdentifier, ICanonicalName, IConcurren
 
     #endregion
 
-    #region ITransition Members
+    #region Transition Details
 
     public virtual string Event { get; set; } = null!; // EF Core materializes this required column.
 

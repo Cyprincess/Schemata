@@ -2,8 +2,10 @@ using System.Linq;
 using Google.Protobuf.WellKnownTypes;
 using Google.Rpc;
 using Grpc.Core;
+using Microsoft.AspNetCore.Http;
 using Schemata.Abstractions.Errors;
 using Schemata.Abstractions.Exceptions;
+using Schemata.Abstractions.Globalization;
 using static Schemata.Abstractions.SchemataConstants;
 using Status = Google.Rpc.Status;
 
@@ -12,6 +14,11 @@ namespace Schemata.Transport.Grpc.Proto;
 /// <summary>Builds an AIP-193 <see cref="Google.Rpc.Status" /> from a <see cref="SchemataException" />.</summary>
 internal static class RpcStatusBuilder
 {
+    internal const string DetailsTrailer = "grpc-status-details-bin";
+
+    internal static Status Build(SchemataException error, HttpContext context) =>
+        Build(error, context.TraceIdentifier, AcceptLanguageParser.Parse(context.Request.Headers.AcceptLanguage)?.Name);
+
     /// <summary>
     ///     Builds a gRPC status message from a Schemata exception, request identifier, and
     ///     optional locale.
@@ -120,9 +127,8 @@ internal static class RpcStatusBuilder
                     }),
                 },
             }),
-            RetryInfoDetail d => Any.Pack(new RetryInfo {
-                RetryDelay = d.RetryDelay is { } delay ? Duration.FromTimeSpan(delay) : null,
-            }),
+            RetryInfoDetail { RetryDelay: { } delay } when RetryInfoDetail.IsRepresentable(delay) =>
+                Any.Pack(new RetryInfo { RetryDelay = Duration.FromTimeSpan(delay) }),
             DebugInfoDetail d => Any.Pack(new DebugInfo {
                 StackEntries = { d.StackEntries ?? [] },
                 Detail       = d.Detail ?? "",

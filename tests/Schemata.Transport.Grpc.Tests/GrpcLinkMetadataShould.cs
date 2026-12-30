@@ -38,18 +38,21 @@ public sealed class GrpcLinkMetadataShould
     [Theory]
     [InlineData("title")]
     [InlineData("input")]
+    [InlineData("unicode-title")]
+    [InlineData("unicode-input")]
+    [InlineData("tab-input")]
     public async Task Invalid_Ancillary_Metadata_Omits_Only_That_Link_And_Returns_Completed_Response(string invalid) {
         var valid = new DomainOperationTarget("valid");
         var bad = new DomainOperationTarget("bad");
         var contributor = new Mock<ILinkContributor>();
         contributor.Setup(value => value.GetLinks(It.IsAny<LinkContext>())).Returns(new[] {
-            new SemanticLink("related", bad, invalid == "title" ? "consumer\nlabel" : null),
+            new SemanticLink("related", bad, invalid switch { "title" => "consumer\nlabel", "unicode-title" => "項目", _ => null }),
             new SemanticLink("self", valid),
         });
         var resolver = new Mock<IGrpcLinkTargetResolver>();
         resolver.Setup(value => value.Resolve(valid)).Returns(new GrpcLinkTarget("/service/Read", new Dictionary<string, string?> { ["name"] = "items/one" }));
         resolver.Setup(value => value.Resolve(bad)).Returns(new GrpcLinkTarget("/service/Read", new Dictionary<string, string?> {
-            ["filter"] = invalid == "input" ? "value=one\n" : "value=one",
+            ["filter"] = invalid switch { "input" => "value=one\n", "unicode-input" => "value=項目", "tab-input" => "value=\tone", _ => "value=one" },
         }));
         using var services = new ServiceCollection().AddSingleton(resolver.Object)
             .AddSingleton<GrpcLinkProjector>().AddKeyedSingleton<ILinkContributor>(LinkTransports.Grpc, contributor.Object)
@@ -87,6 +90,7 @@ public sealed class GrpcLinkMetadataShould
             schema.Services.AddDbContextFactory<LinkDbContext>(options =>
                 options.UseSqlite(connectionString).ReplaceService<IModelCustomizer, SchemataModelCustomizer>());
             schema.Services.AddRepository<LinkEntry, EfCoreRepository<LinkDbContext, LinkEntry>>();
+            schema.Services.AddKeyedSingleton<ILinkContributor, UnicodeLinkContributor>(LinkTransports.Grpc);
         });
 
         await using var app = builder.Build();
@@ -120,6 +124,7 @@ public sealed class GrpcLinkMetadataShould
 
             var links = LinkHeader.Parse(Trailer(first.GetTrailers()));
             Assert.Contains(links, candidate => candidate.Rel == "self");
+            Assert.DoesNotContain(links, candidate => candidate.Title is "nested 項目" or "Unicode filter");
             var link = Assert.Single(links, candidate => candidate.Rel == "next");
             Assert.Equal(token, link.Extensions!["page_token"]);
             Assert.Equal($"/{service.FullName}/{list.Name}", link.Target);
@@ -132,6 +137,15 @@ public sealed class GrpcLinkMetadataShould
         } finally {
             await app.StopAsync();
         }
+    }
+
+    public sealed class UnicodeLinkContributor : ILinkContributor
+    {
+        public IEnumerable<SemanticLink> GetLinks(LinkContext context) =>
+            context.Target is ResourceCollectionTarget target
+                ? [new SemanticLink("related", target, "nested 項目"),
+                   new SemanticLink("related", target with { Filter = "name=\"項目\"" }, "Unicode filter")]
+                : [];
     }
 
     private static string Trailer(Metadata trailers) =>

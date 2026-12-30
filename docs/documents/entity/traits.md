@@ -31,8 +31,6 @@ an application resolver; resource naming still requires an application-supplied 
 | `IDescriptive`     | —                                     | —          | —           |
 | `IAnnotatable`     | —                                     | —          | —           |
 | `IStateful`        | —                                     | —          | —           |
-| `ITransition`      | —                                     | —          | —           |
-| `ISourceReference` | —                                     | —          | —           |
 
 Traits with no built-in advisor are data contracts: application code or other subsystems read and
 write their properties. `IConcurrency` enforcement on update is provider-level, not an advisor — see
@@ -285,38 +283,12 @@ public interface IStateful
 Declares a string-valued state for application or subsystem logic. The repository adds no state
 machine or enum contract.
 
-## ITransition
+## Component audit fields
 
-```csharp
-public interface ITransition
-{
-    string  Event     { get; set; }
-    string? Note      { get; set; }
-    string? UpdatedBy { get; set; }
-}
-```
-
-Records an audit event: `Event` is the event-type identifier (e.g., `created`, `updated`), `Note` an
-optional human-readable note, `UpdatedBy` the canonical name of the principal who triggered it. Pair
-with `ITimestamp` for a complete audit record. No built-in advisor.
-
-## ISourceReference
-
-```csharp
-using System;
-
-public interface ISourceReference
-{
-    string? SourceType      { get; set; }
-    string? Source          { get; set; }
-    Guid?   SourceTimestamp { get; set; }
-}
-```
-
-A weak-consistency reference from a derived row (event, audit entry) back to its originating entity:
-`SourceType` is the source CLR `Type.FullName`, `Source` its `ICanonicalName.CanonicalName`, and
-`SourceTimestamp` a snapshot of its `IConcurrency.Timestamp` at capture time. All three are nullable so
-rows with no semantic source leave them empty. No built-in repository advisor.
+[Flow transitions](../flow/runtime.md) store `Event`, `Note`, and `UpdatedBy` as concrete fields
+on `SchemataProcessTransition`. Event audit rows store `SourceType`, `Source`, and `SourceTimestamp`
+on `SchemataEvent`. The audit observer captures the source's CLR type name, canonical name when
+available, and concurrency stamp when available.
 
 ## Common combinations
 
@@ -326,7 +298,6 @@ rows with no semantic source leave them empty. No built-in repository advisor.
 | Concurrency-safe | adds `IConcurrency`                          |
 | Named resource   | adds `ICanonicalName`                        |
 | Owned resource   | adds `IOwnable`                              |
-| Audited resource | adds `ITransition`                           |
 
 ## JSON columns and declared conversions
 

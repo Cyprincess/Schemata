@@ -8,27 +8,26 @@ namespace Schemata.Advice.Generator;
 internal sealed class AdvisorInterfaceInfo : IEquatable<AdvisorInterfaceInfo>
 {
     public AdvisorInterfaceInfo(
-        string           interfaceFullyQualifiedName,
-        string           interfaceMinimalName,
-        string           constructedAdvisorType,
-        Location?        interfaceLocation,
-        string?          methodAccessibility
+        string    displayName,
+        string    hintName,
+        string    constructedAdvisorType,
+        Location? diagnosticLocation,
+        string?   methodAccessibility
     ) {
-        InterfaceFullyQualifiedName  = interfaceFullyQualifiedName;
-        InterfaceMinimalName         = interfaceMinimalName;
-        ConstructedAdvisorType       = constructedAdvisorType;
-        InterfaceLocation            = interfaceLocation;
-        MethodAccessibility          = methodAccessibility;
+        DisplayName            = displayName;
+        HintName               = hintName;
+        ConstructedAdvisorType = constructedAdvisorType;
+        DiagnosticLocation     = diagnosticLocation;
+        MethodAccessibility    = methodAccessibility;
     }
 
+    public string DisplayName { get; }
 
-    public string InterfaceFullyQualifiedName { get; }
-
-    public string InterfaceMinimalName { get; }
+    public string HintName { get; }
 
     public string ConstructedAdvisorType { get; }
 
-    public Location? InterfaceLocation { get; }
+    public Location? DiagnosticLocation { get; }
 
     /// <summary><see langword="null" /> when the declaration is inaccessible from generated
     /// top-level code and only merits a diagnostic.</summary>
@@ -43,10 +42,11 @@ internal sealed class AdvisorInterfaceInfo : IEquatable<AdvisorInterfaceInfo>
     public bool Equals(AdvisorInterfaceInfo? other) {
         if (other is null) return false;
         if (ReferenceEquals(this, other)) return true;
-        return InterfaceFullyQualifiedName  == other.InterfaceFullyQualifiedName
-            && InterfaceMinimalName         == other.InterfaceMinimalName
-            && ConstructedAdvisorType       == other.ConstructedAdvisorType
-            && MethodAccessibility          == other.MethodAccessibility
+        return DisplayName            == other.DisplayName
+            && HintName               == other.HintName
+            && ConstructedAdvisorType == other.ConstructedAdvisorType
+            && MethodAccessibility    == other.MethodAccessibility
+            && object.Equals(DiagnosticLocation, other.DiagnosticLocation)
             && InterfaceTypeParameters.SequenceEqual(other.InterfaceTypeParameters)
             && InterfaceTypeConstraints.SequenceEqual(other.InterfaceTypeConstraints)
             && AdvisorTypeArguments.SequenceEqual(other.AdvisorTypeArguments)
@@ -61,8 +61,10 @@ internal sealed class AdvisorInterfaceInfo : IEquatable<AdvisorInterfaceInfo>
     public override int GetHashCode() {
         unchecked {
             var hash = 17;
-            hash = hash * 31 + InterfaceFullyQualifiedName.GetHashCode();
-            hash = hash * 31 + InterfaceMinimalName.GetHashCode();
+            hash = hash * 31 + DisplayName.GetHashCode();
+            hash = hash * 31 + HintName.GetHashCode();
+            hash = hash * 31 + (MethodAccessibility?.GetHashCode() ?? 0);
+            hash = hash * 31 + (DiagnosticLocation?.GetHashCode() ?? 0);
             hash = hash * 31 + ContentHash(InterfaceTypeParameters);
             hash = hash * 31 + ContentHash(InterfaceTypeConstraints);
             hash = hash * 31 + ContentHash(AdvisorTypeArguments);

@@ -62,8 +62,54 @@ public class LinkHeaderShould
         var link = Assert.Single(LinkHeader.Parse("</items>; rel=next; hreflang=en; type=\"text/html\"", Context));
 
         Assert.Equal("next", link.Rel);
-        Assert.Equal("en", link.Hreflang);
+        Assert.Equal("en", Assert.Single(link.Hreflangs!));
         Assert.Equal("text/html", link.Type);
+    }
+
+    [Fact]
+    public void Parse_Repeated_Languages_And_Discard_Invalid_Later_Title_Star() {
+        var link = Assert.Single(LinkHeader.Parse(
+            "</items>; rel=related; hreflang=en; hreflang=fr; title*=UTF-8''valid; title*=\"invalid\"", Context));
+
+        Assert.Equal(new[] { "en", "fr" }, link.Hreflangs);
+        Assert.Equal("UTF-8''valid", link.TitleStar);
+        Assert.Equal("</items>; rel=\"related\"; hreflang=\"en\"; hreflang=\"fr\"",
+            LinkHeader.Serialize([new WebLink("/items", "related", Hreflangs: ["en", "fr"])]));
+    }
+
+    [Fact]
+    public void Preserve_The_Spelling_Of_An_Absolute_Extension_Relation() {
+        const string relation = "https://rels.example/CaseSensitive";
+        var link = Assert.Single(LinkHeader.Parse($"</items>; rel=\"{relation}\""));
+
+        Assert.Equal(relation, link.Rel);
+        Assert.Equal($"</items>; rel=\"{relation}\"", LinkHeader.Serialize([new WebLink("/items", relation)]));
+    }
+
+    [Theory]
+    [InlineData("../relation")]
+    [InlineData("x/y")]
+    [InlineData("next!")]
+    [InlineData("urn:bad[segment]")]
+    public void Reject_Invalid_Relations_In_Both_Directions(string relation) {
+        Assert.Empty(LinkHeader.Parse($"</items>; rel=\"{relation}\"", Context));
+        Assert.Throws<ArgumentException>(() => LinkHeader.Serialize([new WebLink("/items", relation)]));
+    }
+
+    [Fact]
+    public void Drop_A_Link_With_An_Unusable_Anchor_And_Keep_The_Next_Link() {
+        var link = Assert.Single(LinkHeader.Parse(
+            "</wrong>; rel=related; anchor=\"/path[invalid]\", </another>; rel=next", Context));
+
+        Assert.Equal("https://api.example.com/another", link.Target);
+    }
+
+    [Fact]
+    public void Resolve_An_Empty_Reference_Against_The_Representation() {
+        var link = Assert.Single(LinkHeader.Parse("<>; rel=self", Context));
+
+        Assert.Equal("https://api.example.com/items?page=1", link.Target);
+        Assert.Equal("<>; rel=\"self\"", LinkHeader.Serialize([new WebLink("", "self")]));
     }
 
     [Theory]
@@ -201,6 +247,9 @@ public class LinkHeaderShould
     [InlineData("/a`b")]
     [InlineData("/a b")]
     [InlineData("/a%zz")]
+    [InlineData("/a[b]")]
+    [InlineData("/a#b#c")]
+    [InlineData("a_b:c")]
     [InlineData("/日本語")]
     public void Reject_Targets_That_Are_Not_Uri_References(string target) {
         Assert.Throws<ArgumentException>(() => LinkHeader.Serialize([new WebLink(target, "self")]));

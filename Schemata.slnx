@@ -119,13 +119,15 @@
     <Project Path="tests/Schemata.Actor.Event.Tests/Schemata.Actor.Event.Tests.csproj" />
     <Project Path="tests/Schemata.Actor.Foundation.Tests/Schemata.Actor.Foundation.Tests.csproj" />
     <Project Path="tests/Schemata.Actor.Scheduling.Tests/Schemata.Actor.Scheduling.Tests.csproj" />
-    <Project Path="tests/Schemata.Advice.Generator.Tests/Schemata.Advice.Generator.Tests.csproj" />
+    <Project Path="tests/Schemata.Advice.Generator.Integration.Tests/Schemata.Advice.Generator.Integration.Tests.csproj" />
     <Project Path="tests/Schemata.Authorization.Integration.Tests/Schemata.Authorization.Integration.Tests.csproj" />
     <Project Path="tests/Schemata.Authorization.Scim.Integration.Tests/Schemata.Authorization.Scim.Integration.Tests.csproj" />
     <Project Path="tests/Schemata.Authorization.Tests/Schemata.Authorization.Tests.csproj" />
     <Project Path="tests/Schemata.Caching.Memory.Integration.Tests/Schemata.Caching.Memory.Integration.Tests.csproj" />
     <Project Path="tests/Schemata.Caching.Redis.Tests/Schemata.Caching.Redis.Tests.csproj" />
+    <Project Path="tests/Schemata.Common.Integration.Tests/Schemata.Common.Integration.Tests.csproj" />
     <Project Path="tests/Schemata.Common.Tests/Schemata.Common.Tests.csproj" />
+    <Project Path="tests/Schemata.Core.Integration.Tests/Schemata.Core.Integration.Tests.csproj" />
     <Project Path="tests/Schemata.Core.Tests/Schemata.Core.Tests.csproj" />
     <Project Path="tests/Schemata.Domain.Skeleton.Tests/Schemata.Domain.Skeleton.Tests.csproj" />
     <Project Path="tests/Schemata.Entity.Cache.Tests/Schemata.Entity.Cache.Tests.csproj" />
@@ -156,6 +158,7 @@
     <Project Path="tests/Schemata.Mapping.Tests/Schemata.Mapping.Tests.csproj" />
     <Project Path="tests/Schemata.Messaging.Skeleton.Tests/Schemata.Messaging.Skeleton.Tests.csproj" />
     <Project Path="tests/Schemata.Messaging.RabbitMq.Tests/Schemata.Messaging.RabbitMq.Tests.csproj" />
+    <Project Path="tests/Schemata.Modeling.Generator.Integration.Tests/Schemata.Modeling.Generator.Integration.Tests.csproj" />
     <Project Path="tests/Schemata.Modeling.Generator.Tests/Schemata.Modeling.Generator.Tests.csproj" />
     <Project Path="tests/Schemata.Push.Actor.Tests/Schemata.Push.Actor.Tests.csproj" />
     <Project Path="tests/Schemata.Push.Tests/Schemata.Push.Tests.csproj" />
@@ -175,6 +178,7 @@
     <Project Path="tests/Schemata.Scheduling.Integration.Tests/Schemata.Scheduling.Integration.Tests.csproj" />
     <Project Path="tests/Schemata.Scheduling.Tests/Schemata.Scheduling.Tests.csproj" />
     <Project Path="tests/Schemata.Scim.Tests/Schemata.Scim.Tests.csproj" />
+    <Project Path="tests/Schemata.Modular.Integration.Tests/Schemata.Modular.Integration.Tests.csproj" />
     <Project Path="tests/Schemata.Modular.Tests/Schemata.Modular.Tests.csproj" />
     <Project Path="tests/Schemata.Security.Tests/Schemata.Security.Tests.csproj" />
     <Project Path="tests/Schemata.Tenancy.Caching.Integration.Tests/Schemata.Tenancy.Caching.Integration.Tests.csproj" />

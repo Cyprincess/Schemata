@@ -1,6 +1,5 @@
 using System;
 using System.Collections.Generic;
-using System.Linq;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
@@ -34,15 +33,7 @@ public static class ApplicationBuilderExtensions
 
         var schemata = sp.GetRequiredService<SchemataOptions>();
 
-        var modules = schemata.GetFeatures();
-        if (modules is null) {
-            return app;
-        }
-
-        // OrderBy is a stable sort: features with equal Priority keep their registration order.
-        var features = modules.Values.OrderBy(f => f.Priority).ToList();
-
-        foreach (var feature in features) {
+        foreach (var feature in schemata.SelectedFeatures) {
             feature.ConfigureApplication(app, configuration, environment);
         }
 
@@ -50,7 +41,7 @@ public static class ApplicationBuilderExtensions
     }
 
     /// <summary>
-    ///     Removes the feature dictionary from <see cref="SchemataOptions" /> after
+    ///     Releases the feature composition from <see cref="SchemataOptions" /> after
     ///     pipeline configuration is complete, freeing memory for the remainder of
     ///     the application lifetime.
     /// </summary>
@@ -62,6 +53,7 @@ public static class ApplicationBuilderExtensions
         var schemata = sp.GetRequiredService<SchemataOptions>();
 
         schemata.Pop<Dictionary<RuntimeTypeHandle, ISimpleFeature>>(Keys.Features);
+        schemata.SelectedFeatures = [];
 
         return app;
     }

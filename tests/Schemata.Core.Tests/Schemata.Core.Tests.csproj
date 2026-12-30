@@ -6,19 +6,11 @@
 
   <ItemGroup>
     <PackageReference Include="Microsoft.AspNetCore.Mvc.Testing" />
-  </ItemGroup>
-
-  <ItemGroup>
     <PackageReference Include="Moq" />
   </ItemGroup>
 
   <ItemGroup>
-    <Compile Include="..\Schemata.Common.Tests\Fixtures\TypeDiscoveryAssembly.cs" Link="Fixtures\TypeDiscoveryAssembly.cs" />
-  </ItemGroup>
-
-  <ItemGroup>
     <ProjectReference Include="..\..\src\Schemata.Core\Schemata.Core.csproj" />
-    <ProjectReference Include="..\..\src\Schemata.Modular\Schemata.Modular.csproj" />
   </ItemGroup>
 
 </Project>

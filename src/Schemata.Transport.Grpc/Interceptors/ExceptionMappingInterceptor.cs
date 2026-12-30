@@ -6,7 +6,6 @@ using Grpc.Core.Interceptors;
 using Microsoft.Extensions.Logging;
 using Schemata.Abstractions;
 using Schemata.Abstractions.Exceptions;
-using Schemata.Abstractions.Globalization;
 using Schemata.Transport.Grpc.Proto;
 using static Schemata.Abstractions.SchemataConstants;
 
@@ -104,14 +103,8 @@ public class ExceptionMappingInterceptor(ILogger<ExceptionMappingInterceptor> lo
     }
 
     private static RpcException BuildRpcException(SchemataException ex, ServerCallContext context) {
-        var httpContext = context.GetHttpContext();
-        var requestId   = httpContext.TraceIdentifier;
-        var locale      = AcceptLanguageParser.Parse(httpContext.Request.Headers.AcceptLanguage)?.Name;
-
-        var rpcStatus = RpcStatusBuilder.Build(ex, requestId, locale);
-
-        var metadata = new Metadata { { "grpc-status-details-bin", rpcStatus.ToByteArray() } };
-
-        return new(new((StatusCode)rpcStatus.Code, ex.Message), metadata);
+        var rpcStatus = RpcStatusBuilder.Build(ex, context.GetHttpContext());
+        var metadata = new Metadata { { RpcStatusBuilder.DetailsTrailer, rpcStatus.ToByteArray() } };
+        return new(new((StatusCode)rpcStatus.Code, rpcStatus.Message), metadata);
     }
 }

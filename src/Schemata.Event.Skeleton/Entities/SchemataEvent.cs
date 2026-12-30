@@ -9,7 +9,7 @@ namespace Schemata.Event.Skeleton.Entities;
 [Table("SchemataEvents")]
 [PrimaryKey(nameof(Uid))]
 [CanonicalName("events/{event}")]
-public class SchemataEvent : IIdentifier, ICanonicalName, IConcurrency, ISourceReference, ITimestamp
+public class SchemataEvent : IIdentifier, ICanonicalName, IConcurrency, ITimestamp
 {
     /// <summary>Wire-format event type name.</summary>
     public virtual string? EventType { get; set; }
@@ -41,7 +41,7 @@ public class SchemataEvent : IIdentifier, ICanonicalName, IConcurrency, ISourceR
 
     #endregion
 
-    #region ISourceReference Members
+    #region Source Details
 
     public virtual string? SourceType { get; set; }
 

@@ -25,20 +25,18 @@ Dependencies affect registry insertion; they do not override the numeric phase o
 ## Lifecycle
 
 1. **`ConfigureServices`.** `SchemataBuilder.Invoke` copies staged descriptors to the host
-   before taking a feature snapshot sorted by `Order`. Each feature's hook gets the real host
-   service collection, shared options, configurators, application configuration and environment.
-2. **`FinalizeServices`.** The builder takes a fresh snapshot and runs `IFeatureFinalizer`
-   implementations in `Order` sequence. This is the phase for materializing declarations that
-   features collected during service setup. Resource uses it to emit registrations from the
-   shared registry. The builder then applies remaining configurators.
-3. **`ConfigureApplication`.** `SchemataStartup` runs a fresh `Priority`-ordered snapshot and
-   passes the application builder, configuration and environment to each feature.
+   before taking a feature snapshot sorted by `Order`. Each feature in that snapshot runs its
+   hook once, using the host service collection, options, configurators, configuration and environment.
+2. **`FinalizeServices`.** After the service hooks finish, the builder takes a fresh snapshot of
+   registered `IFeatureFinalizer` instances and runs each once in `Order` sequence. A feature added
+   during a service hook can finalize even though its own service hook did not run. Resource uses
+   finalization to emit registrations from the shared registry.
+3. **`ConfigureApplication`.** After finalization the builder freezes the effective features in
+   `Priority` order and applies the remaining configurators. `SchemataStartup` calls the frozen
+   features' application hooks.
 4. **`ConfigureEndpoints`.** When an `EndpointDataSource` is registered, the startup filter calls
-   the endpoint hooks inside `UseEndpoints`, using a fresh `Priority`-ordered snapshot. The
-   filter then removes the feature map from the options store.
-
-A feature added during a service hook misses the original service snapshot. It can still
-participate in the finalizer and later phases because those read the registry separately.
+   the same instances in the same order inside `UseEndpoints`. It then releases the feature map
+   and frozen sequence.
 
 ## Configurators
 

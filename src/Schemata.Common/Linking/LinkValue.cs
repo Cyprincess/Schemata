@@ -2,6 +2,8 @@ using System;
 using System.Collections.Generic;
 using System.Text;
 using System.Globalization;
+using System.Net;
+using System.Net.Sockets;
 using Schemata.Abstractions.Linking;
 
 namespace Schemata.Common.Linking;
@@ -56,9 +58,13 @@ public static class LinkValue
         builder.Append(ValidateTarget(link.Target));
         builder.Append('>');
 
+        if (!IsRelation(link.Rel)) throw new ArgumentException("The link relation must be a registered name or an absolute URI.", nameof(link));
+
         AppendParameter(builder, "rel", link.Rel);
-        AppendOptionalParameter(builder, "anchor", link.Anchor);
-        AppendOptionalParameter(builder, "hreflang", link.Hreflang);
+        if (link.Anchor is { } anchor) AppendParameter(builder, "anchor", ValidateTarget(anchor));
+        if (link.Hreflangs is { } languages) {
+            foreach (var language in languages) AppendParameter(builder, "hreflang", language);
+        }
         AppendOptionalParameter(builder, "media", link.Media);
         AppendOptionalParameter(builder, "title", link.Title);
         if (link.TitleStar is { } titleStar) AppendExtValue(builder, titleStar);
@@ -80,10 +86,13 @@ public static class LinkValue
     }
 
     public static bool IsRepresentable(WebLink link) {
-        if (NormalizeTarget(link.Target) is null || !IsParameterValue(link.Rel)
-         || !IsParameterValue(link.Anchor) || !IsParameterValue(link.Hreflang)
+        if (NormalizeTarget(link.Target) is null || !IsRelation(link.Rel)
+         || link.Anchor is { } anchor && NormalizeTarget(anchor) is null
          || !IsParameterValue(link.Media) || !IsParameterValue(link.Title)
          || !IsParameterValue(link.Type) || link.TitleStar is { } titleStar && !IsExtValue(titleStar)) return false;
+        if (link.Hreflangs is { } languages) {
+            foreach (var language in languages) if (!IsParameterValue(language)) return false;
+        }
         if (link.Extensions is null) return true;
         foreach (var extension in link.Extensions) {
             if (IsReservedParameter(extension.Key) || !IsToken(extension.Key) || !IsParameterValue(extension.Value)) return false;
@@ -138,6 +147,20 @@ public static class LinkValue
         } catch (DecoderFallbackException) {
             return false;
         }
+    }
+
+    /// <summary>Checks the syntax of one RFC 8288 relation type.</summary>
+    /// <param name="relation">A case-insensitive registered name or an absolute extension URI.</param>
+    /// <returns>Whether the relation has one of the permitted forms.</returns>
+    public static bool IsRelation(string relation) {
+        if (relation.Length == 0 || !IsAsciiLetter(relation[0])) return false;
+        if (HasScheme(relation)) {
+            return IsUriReference(relation, false) && Uri.TryCreate(relation, UriKind.Absolute, out _);
+        }
+        foreach (var c in relation.AsSpan(1)) {
+            if (!IsAsciiLetter(c) && c is not (>= '0' and <= '9' or '.' or '-')) return false;
+        }
+        return true;
     }
 
     /// <summary>
@@ -215,6 +238,68 @@ public static class LinkValue
             }
         }
 
+        var hierarchical = target.AsSpan();
+        var fragment = hierarchical.IndexOf('#');
+        if (fragment >= 0) {
+            var value = hierarchical[(fragment + 1)..];
+            if (value.IndexOfAny('#', '[', ']') >= 0) return false;
+            hierarchical = hierarchical[..fragment];
+        }
+        var query = hierarchical.IndexOf('?');
+        if (query >= 0) {
+            if (hierarchical[(query + 1)..].IndexOfAny('[', ']') >= 0) return false;
+            hierarchical = hierarchical[..query];
+        }
+        if (HasScheme(target)) {
+            hierarchical = hierarchical[(hierarchical.IndexOf(':') + 1)..];
+        } else if (!hierarchical.IsEmpty && hierarchical[0] != '/') {
+            var slash = hierarchical.IndexOf('/');
+            var firstSegment = slash < 0 ? hierarchical : hierarchical[..slash];
+            if (firstSegment.Contains(':')) return false;
+        }
+
+        if (hierarchical.StartsWith("//", StringComparison.Ordinal)) {
+            hierarchical = hierarchical[2..];
+            var slash = hierarchical.IndexOf('/');
+            var authority = slash < 0 ? hierarchical : hierarchical[..slash];
+            if (!IsAuthority(authority)) return false;
+            hierarchical = slash < 0 ? [] : hierarchical[slash..];
+        }
+
+        return hierarchical.IndexOfAny('[', ']') < 0;
+    }
+
+    private static bool IsAuthority(ReadOnlySpan<char> authority) {
+        var at = authority.IndexOf('@');
+        if (at >= 0) {
+            if (authority[..at].IndexOfAny('[', ']') >= 0) return false;
+            authority = authority[(at + 1)..];
+            if (authority.Contains('@')) return false;
+        }
+
+        if (!authority.IsEmpty && authority[0] == '[') {
+            var end = authority.IndexOf(']');
+            if (end < 0) return false;
+            var host = authority[1..end];
+            if (host.Length > 2 && host[0] is 'v' or 'V') {
+                var dot = host.IndexOf('.');
+                if (dot < 2 || dot == host.Length - 1) return false;
+                foreach (var c in host[1..dot]) if (!IsHexDigit(c)) return false;
+                foreach (var c in host[(dot + 1)..]) {
+                    if (!IsUriChar(c) || c is '@' or '[' or ']') return false;
+                }
+            } else if (!IPAddress.TryParse(host, out var address) || address.AddressFamily != AddressFamily.InterNetworkV6) {
+                return false;
+            }
+            authority = authority[(end + 1)..];
+            if (!authority.IsEmpty && authority[0] != ':') return false;
+        }
+
+        if (authority.IndexOfAny('[', ']') >= 0) return false;
+        var port = authority.IndexOf(':');
+        if (port >= 0) {
+            foreach (var c in authority[(port + 1)..]) if (c is not (>= '0' and <= '9')) return false;
+        }
         return true;
     }
 
@@ -222,7 +307,6 @@ public static class LinkValue
         ?? throw new ArgumentException("The link target is not a representable URI-Reference.", nameof(target));
 
     private static string? NormalizeTarget(string target) {
-        if (string.IsNullOrEmpty(target)) return null;
         if (!HasScheme(target)) return IsUriReference(target, false) ? target : null;
         if (!IsUriReference(target, true)) return null;
         if (IsDrivePath(target)) return target;

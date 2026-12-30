@@ -96,7 +96,7 @@ public class FieldParserShould
         var input  = "string password [required] {\n  Length 128\n}";
         var result = Parser.Field.Parse(input);
         Assert.NotNull(result);
-        Assert.Single(result.Options);
+        Assert.Equal(FieldOption.Required, Assert.Single(result.Options));
         Assert.Single(result.Properties);
         Assert.Equal("Length", result.Properties[0].Key);
         var num = Assert.IsType<NumberLiteral>(result.Properties[0].Value);
@@ -126,15 +126,6 @@ public class FieldParserShould
         Assert.NotNull(result);
         Assert.Equal("Post.Status", result.Type);
         Assert.Equal("status", result.Name);
-    }
-
-    [Fact]
-    public void Parse_FieldWithOptionAndProperty_RegistersBoth() {
-        var input  = "string password [required] {\n  Length 128\n}";
-        var result = Parser.Field.Parse(input);
-        Assert.NotNull(result);
-        Assert.Single(result.Options);
-        Assert.Single(result.Properties);
     }
 
     [Fact]

@@ -1,4 +1,5 @@
 using System;
+using System.Globalization;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 using Schemata.Abstractions;
@@ -30,7 +31,7 @@ public class JsonStringNumberConverter : JsonConverter<long>
             case JsonTokenType.String:
             {
                 var value = reader.GetString();
-                if (long.TryParse(value, out var result)) {
+                if (long.TryParse(value, NumberStyles.Integer, CultureInfo.InvariantCulture, out var result)) {
                     return result;
                 }
 
@@ -50,6 +51,6 @@ public class JsonStringNumberConverter : JsonConverter<long>
     }
 
     public override void Write(Utf8JsonWriter writer, long value, JsonSerializerOptions options) {
-        writer.WriteStringValue(value.ToString());
+        writer.WriteStringValue(value.ToString(CultureInfo.InvariantCulture));
     }
 }

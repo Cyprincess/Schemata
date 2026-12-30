@@ -104,8 +104,11 @@ public class SchemataException : Exception
         var status  = Status ?? ErrorCodes.Internal;
         var details = new List<IErrorDetail>();
 
-        if (Details is { Count: > 0 }) {
-            details.AddRange(Details);
+        if (Details is { } supplied) {
+            foreach (var detail in supplied) {
+                if (detail is RetryInfoDetail retry && !RetryInfoDetail.IsRepresentable(retry.RetryDelay)) continue;
+                details.Add(detail);
+            }
         }
 
         EnsureErrorInfo(details, status, Domain);
@@ -131,12 +134,11 @@ public class SchemataException : Exception
     /// <param name="domain">Logical service domain assigned to the inserted detail.</param>
     protected static void EnsureErrorInfo(List<IErrorDetail> details, string reason, string? domain) {
         var hasErrorInfo = false;
-        foreach (var detail in details) {
-            if (detail is not ErrorInfoDetail info) {
-                continue;
+        for (var index = 0; index < details.Count; index++) {
+            if (details[index] is not ErrorInfoDetail info) continue;
+            if (info.Domain is null && domain is not null) {
+                details[index] = new ErrorInfoDetail { Domain = domain, Reason = info.Reason, Metadata = info.Metadata };
             }
-
-            info.Domain ??= domain;
             hasErrorInfo = true;
         }
 
@@ -245,22 +247,28 @@ public class SchemataException : Exception
             return;
         }
 
-        foreach (var violation in details.OfType<BadRequestDetail>()
-                                        .SelectMany(d => d.FieldViolations ?? [])
-                                        .Where(v => v.LocalizedMessage is null)) {
-            var template = TryGetResource(violation.Reason, culture);
-            if (LocalizedMessageFormatter.HasPlaceholders(template)) {
-                continue;
+        for (var index = 0; index < details.Count; index++) {
+            if (details[index] is not BadRequestDetail { FieldViolations: { } violations }) continue;
+
+            List<ErrorFieldViolation>? localized = null;
+            for (var i = 0; i < violations.Count; i++) {
+                var violation = violations[i];
+                if (violation.LocalizedMessage is not null) continue;
+                var template = TryGetResource(violation.Reason, culture);
+                if (LocalizedMessageFormatter.HasPlaceholders(template)) continue;
+                var message = LocalizedMessageFormatter.Format(template, null, culture);
+                if (string.IsNullOrEmpty(message)) continue;
+
+                localized ??= [.. violations];
+                localized[i] = new() {
+                    Field = violation.Field,
+                    Reason = violation.Reason,
+                    Description = violation.Description,
+                    LocalizedMessage = new() { Locale = locale, Message = message },
+                };
             }
 
-            var message = LocalizedMessageFormatter.Format(template, null, culture);
-            if (string.IsNullOrEmpty(message)) {
-                continue;
-            }
-            violation.LocalizedMessage = new() {
-                Locale  = locale,
-                Message = message,
-            };
+            if (localized is not null) details[index] = new BadRequestDetail { FieldViolations = localized };
         }
     }
 

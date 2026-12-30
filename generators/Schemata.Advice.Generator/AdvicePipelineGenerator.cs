@@ -14,7 +14,7 @@ public class AdvicePipelineGenerator : IIncrementalGenerator
     private static readonly DiagnosticDescriptor InaccessibleAdvisor = new(
         "SKA001",
         "Advisor interface is inaccessible to generated pipelines",
-        "The advisor interface '{0}' is not accessible from top-level generated code; declare it public or internal",
+        "The advisor interface '{0}' must be accessible from another file; give the interface and its containing types public or internal visibility",
         "Advice",
         DiagnosticSeverity.Error,
         true
@@ -146,15 +146,18 @@ public class AdvicePipelineGenerator : IIncrementalGenerator
             return ImmutableArray<AdvisorInterfaceInfo>.Empty;
         }
 
-        var seen = new HashSet<string>(System.StringComparer.Ordinal);
+        var hints = new HashSet<string>(System.StringComparer.Ordinal);
+        HashSet<Location>? locations = null;
         var result = ImmutableArray.CreateBuilder<AdvisorInterfaceInfo>(infos.Length);
 
         foreach (var info in infos) {
-            if (info is null || !seen.Add(info.InterfaceMinimalName)) {
+            if (info is null) {
                 continue;
             }
 
-            result.Add(info);
+            if (info.DiagnosticLocation is { } location ? (locations ??= []).Add(location) : hints.Add(info.HintName)) {
+                result.Add(info);
+            }
         }
 
         return result.ToImmutable();
@@ -264,11 +267,12 @@ public class AdvicePipelineGenerator : IIncrementalGenerator
             runnerTypeArgs.Add(ResolveTypeArgDisplay(t, names));
         }
 
-        var result = new AdvisorInterfaceInfo(symbol.ToDisplayString(FullyQualified),
+        var accessibility = ResolveMethodAccessibility(symbol);
+        var result = new AdvisorInterfaceInfo(symbol.ToDisplayString(SymbolDisplayFormat.CSharpErrorMessageFormat),
                                               BuildSymbolKeyName(symbol),
                                               constructedAdvisorType,
-                                              symbol.Locations.FirstOrDefault(),
-                                              ResolveMethodAccessibility(symbol));
+                                              accessibility is null ? symbol.Locations.FirstOrDefault() : null,
+                                              accessibility);
 
         result.InterfaceTypeParameters.AddRange(typeParams);
         result.InterfaceTypeConstraints.AddRange(typeConstraints);
@@ -294,13 +298,16 @@ public class AdvicePipelineGenerator : IIncrementalGenerator
     }
 
     /// <summary>
-    ///     Accessibility the generated same-assembly extension may use: internal levels cap it at
-    ///     <c>internal</c>; protected/private declarations are unreachable from the generated
-    ///     top-level class and yield <see langword="null" /> (diagnostic only).
+    ///     The extension is emitted into a different source file in the same assembly. File-local
+    ///     and otherwise inaccessible declarations yield <see langword="null" /> (diagnostic only).
     /// </summary>
     private static string? ResolveMethodAccessibility(INamedTypeSymbol symbol) {
         var methodAccessibility = "public";
         for (var current = symbol; current is not null; current = current.ContainingType) {
+            if (current.IsFileLocal) {
+                return null;
+            }
+
             switch (current.DeclaredAccessibility) {
                 case Accessibility.Public:
                     continue;
@@ -362,7 +369,7 @@ public class AdvicePipelineGenerator : IIncrementalGenerator
 
     private static void GenerateSource(SourceProductionContext spc, AdvisorInterfaceInfo info) {
         if (info.MethodAccessibility is null) {
-            spc.ReportDiagnostic(Diagnostic.Create(InaccessibleAdvisor, info.InterfaceLocation, info.InterfaceMinimalName));
+            spc.ReportDiagnostic(Diagnostic.Create(InaccessibleAdvisor, info.DiagnosticLocation, info.DisplayName));
             return;
         }
 
@@ -398,6 +405,6 @@ public class AdvicePipelineGenerator : IIncrementalGenerator
 
         sb.AppendLine("}");
 
-        spc.AddSource($"{info.InterfaceMinimalName}.g.cs", sb.ToString());
+        spc.AddSource($"{info.HintName}.g.cs", sb.ToString());
     }
 }

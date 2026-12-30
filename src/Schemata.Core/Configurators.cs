@@ -103,8 +103,8 @@ public sealed class Configurators
     /// <typeparam name="T">The options type.</typeparam>
     /// <returns>The registered action.</returns>
     public Action<T> Get<T>() {
-        if (TryGet<T>(out var action)) {
-            return action!;
+        if (TryGet<T>(out var action) && action is not null) {
+            return action;
         }
 
         throw new KeyNotFoundException($"No configurator for {typeof(T)}");
@@ -116,8 +116,8 @@ public sealed class Configurators
     /// </summary>
     /// <returns>The registered action.</returns>
     public Action<T1, T2> Get<T1, T2>() {
-        if (TryGet<T1, T2>(out var action)) {
-            return action!;
+        if (TryGet<T1, T2>(out var action) && action is not null) {
+            return action;
         }
 
         throw new KeyNotFoundException($"No configurator for ({typeof(T1)}, {typeof(T2)})");
@@ -152,13 +152,13 @@ public sealed class Configurators
     /// <typeparam name="T">The options type.</typeparam>
     /// <returns>The registered action, or a no-op.</returns>
     public Action<T> PopOrDefault<T>() {
-        if (!TryGet<T>(out var action)) {
+        if (!TryGet<T>(out var action) || action is null) {
             return _ => { };
         }
 
         _configurators.Remove(typeof(T));
 
-        return action!;
+        return action;
     }
 
     /// <summary>
@@ -167,13 +167,13 @@ public sealed class Configurators
     /// </summary>
     /// <returns>The registered action, or a no-op.</returns>
     public Action<T1, T2> PopOrDefault<T1, T2>() {
-        if (!TryGet<T1, T2>(out var action)) {
+        if (!TryGet<T1, T2>(out var action) || action is null) {
             return (_, _) => { };
         }
 
         _configurators.Remove(typeof((T1, T2)));
 
-        return action!;
+        return action;
     }
 
     /// <summary>
@@ -202,7 +202,8 @@ public sealed class Configurators
             var icg = ic.MakeGenericType(type);
             var tcg = tc.MakeGenericType(type);
 
-            var instance = Activator.CreateInstance(tcg, Options.DefaultName, configure)!;
+            var instance = Activator.CreateInstance(tcg, Options.DefaultName, configure)
+                        ?? throw new InvalidOperationException($"Failed to create options configurator for {type}.");
             services.AddSingleton(icg, _ => instance);
         }
 

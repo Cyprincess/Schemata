@@ -15,6 +15,7 @@ using Microsoft.AspNetCore.Mvc.ApplicationParts;
 using Microsoft.AspNetCore.RateLimiting;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection.Extensions;
+using Microsoft.Extensions.Options;
 using Schemata.Abstractions;
 using Schemata.Abstractions.Exceptions;
 using Schemata.Common;
@@ -102,11 +103,15 @@ public static class ServiceCollectionExtensions
         Action<SchemataBuilder>? schema,
         Action<SchemataOptions>? configure
     ) {
+        if (services.Any(descriptor => descriptor.ServiceType == typeof(SchemataOptions) && !descriptor.IsKeyedService)) {
+            throw new InvalidOperationException("Schemata is already registered for this host. Configure all features in one AddSchemata call.");
+        }
+
         var builder = new SchemataBuilder(configuration, environment);
 
         services.TryAddEnumerable(ServiceDescriptor.Transient<IStartupFilter, SchemataStartup>(_ => SchemataStartup.Create(configuration, environment)));
 
-        services.TryAddSingleton(builder.Options);
+        services.AddSingleton(builder.Options);
         services.TryAddSingleton(TimeProvider.System);
 
         schema?.Invoke(builder);
@@ -125,27 +130,67 @@ public static class ServiceCollectionExtensions
     ///     and to MVC options whenever MVC is part of the application.
     /// </summary>
     /// <param name="services">The service collection.</param>
-    /// <param name="configure">Applied last, so a caller can override any of it.</param>
+    /// <param name="configure">Optional configuration applied after the shared defaults.</param>
     /// <returns>The service collection for chaining.</returns>
     public static IServiceCollection AddSchemataJsonSerializer(
-        this IServiceCollection             services,
-        Action<JsonSerializerOptions> configure
+        this IServiceCollection        services,
+        Action<JsonSerializerOptions>? configure = null
     ) {
         services.AddOptions();
-        services.Configure<JsonSerializerOptions>(Apply);
+        AddJsonDefaults<JsonSerializerOptions>(services);
+        AddJsonDefaults<Microsoft.AspNetCore.Http.Json.JsonOptions>(services);
+        AddJsonDefaults<JsonOptions>(services);
 
-        services.Configure<Microsoft.AspNetCore.Http.Json.JsonOptions>(options => { Apply(options.SerializerOptions); });
-
-        services.Configure<JsonOptions>(options => { Apply(options.JsonSerializerOptions); });
+        if (configure is not null) {
+            services.Configure(configure);
+            services.Configure<Microsoft.AspNetCore.Http.Json.JsonOptions>(options => configure(options.SerializerOptions));
+            services.Configure<JsonOptions>(options => configure(options.JsonSerializerOptions));
+        }
 
         return services;
+    }
 
-        void Apply(JsonSerializerOptions options) {
+    private static void AddJsonDefaults<T>(IServiceCollection services) where T : class {
+        var descriptor = ServiceDescriptor.Singleton(typeof(IConfigureOptions<T>), typeof(SchemataJsonDefaults));
+        if (!services.Any(existing => !existing.IsKeyedService
+                                   && existing.ServiceType == descriptor.ServiceType
+                                   && existing.ImplementationType == descriptor.ImplementationType)) {
+            services.Insert(0, descriptor);
+            services.TryAddEnumerable(ServiceDescriptor.Singleton(typeof(IPostConfigureOptions<T>), typeof(SchemataJsonDefaults)));
+        }
+    }
+
+    private sealed class SchemataJsonDefaults :
+        IConfigureOptions<JsonSerializerOptions>,
+        IConfigureOptions<Microsoft.AspNetCore.Http.Json.JsonOptions>,
+        IConfigureOptions<JsonOptions>,
+        IPostConfigureOptions<JsonSerializerOptions>,
+        IPostConfigureOptions<Microsoft.AspNetCore.Http.Json.JsonOptions>,
+        IPostConfigureOptions<JsonOptions>
+    {
+        public void Configure(Microsoft.AspNetCore.Http.Json.JsonOptions options) => Configure(options.SerializerOptions);
+
+        public void Configure(JsonOptions options) => Configure(options.JsonSerializerOptions);
+
+        public void Configure(JsonSerializerOptions options) {
             SchemataJson.ConfigureDefaults(options);
             options.DictionaryKeyPolicy = JsonNamingPolicy.SnakeCaseLower;
             options.Converters.Add(JsonStringNumberConverter.Instance);
+        }
 
-            configure(options);
+        public void PostConfigure(string? name, Microsoft.AspNetCore.Http.Json.JsonOptions options) =>
+            PostConfigure(name, options.SerializerOptions);
+
+        public void PostConfigure(string? name, JsonOptions options) => PostConfigure(name, options.JsonSerializerOptions);
+
+        public void PostConfigure(string? name, JsonSerializerOptions options) {
+            // Host converters registered through any configuration callback precede the shared defaults.
+            if (options.Converters.Remove(SchemataJson.EnumConverter)) {
+                options.Converters.Add(SchemataJson.EnumConverter);
+            }
+            if (options.Converters.Remove(JsonStringNumberConverter.Instance)) {
+                options.Converters.Add(JsonStringNumberConverter.Instance);
+            }
         }
     }
 
@@ -227,7 +272,10 @@ public static class ServiceCollectionExtensions
                 }
             }
             if (string.IsNullOrWhiteSpace(subject)) subject = $"client:{context.Connection.RemoteIpAddress}";
-            var error = new QuotaExceededException([new() { Subject = subject }]);
+            var error = new QuotaExceededException([new() {
+                Subject = subject,
+                QuotaId = context.GetEndpoint()?.Metadata.GetMetadata<EnableRateLimitingAttribute>()?.PolicyName,
+            }]);
             if (rejected.Lease.TryGetMetadata(MetadataName.RetryAfter, out var delay)) {
                 (error.Details ??= []).Add(new RetryInfoDetail { RetryDelay = delay });
             }

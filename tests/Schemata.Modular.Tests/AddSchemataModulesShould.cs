@@ -5,13 +5,11 @@ using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Moq;
 using Schemata.Core;
-using Schemata.Modular;
-using Schemata.Modular.Features;
 using Xunit;
 
 namespace Schemata.Modular.Tests;
 
-public class AddSchemataModulesShould
+public sealed class AddSchemataModulesShould
 {
     private static readonly IConfiguration Configuration = new ConfigurationBuilder().Build();
 
@@ -73,28 +71,13 @@ public class AddSchemataModulesShould
         var schemata  = new SchemataOptions();
 
         services.AddSchemataModules<TestProvider, TestRunner>(schemata, Configuration, Environment);
-        schemata.SetModules([new("Committed", typeof(AddSchemataModulesShould).Assembly, typeof(AddSchemataModulesShould), typeof(TestProvider))]);
 
         Assert.Throws<InvalidOperationException>(
             () => services.AddSchemataModules<OtherProvider, OtherRunner>(schemata, Configuration, Environment));
 
         var modules = schemata.GetModules();
         Assert.NotNull(modules);
-        Assert.Equal("Committed", Assert.Single(modules).Name);
-    }
-
-    [Fact]
-    public void Use_The_Supplied_Instance_For_Every_Selection_Decision() {
-        TestRunner.Reset();
-        var services = new ServiceCollection();
-        var schemata  = new SchemataOptions();
-        var runner    = new TestRunner();
-
-        var committed = services.AddSchemataModules<TestProvider, TestRunner>(schemata, Configuration, Environment, runner);
-
-        Assert.Same(runner, committed);
-        Assert.Equal(1, TestRunner.Calls);
-        Assert.Same(runner, services.BuildServiceProvider().GetRequiredService<IModulesRunner>());
+        Assert.Equal("Discovered", Assert.Single(modules).Name);
     }
 
     [Fact]
@@ -125,59 +108,13 @@ public class AddSchemataModulesShould
         Assert.Equal(1, TestRunner.Calls);
     }
 
-    [Trait("Layer", "Component")]
-    [Fact]
-    public void Run_The_Runtime_Phases_On_The_DI_Registered_Runner() {
-        TestRunner.Reset();
-        var services = new ServiceCollection();
-        var schemata  = new SchemataOptions();
-        var feature   = new SchemataModulesFeature<TestProvider, TestRunner>();
-
-        feature.ConfigureServices(services, schemata, new Configurators(), Configuration, Environment);
-
-        using var provider = services.BuildServiceProvider();
-        var app = new Mock<Microsoft.AspNetCore.Builder.IApplicationBuilder>();
-        app.SetupGet(value => value.ApplicationServices).Returns(provider);
-        var endpoints = new Mock<Microsoft.AspNetCore.Routing.IEndpointRouteBuilder>();
-
-        feature.ConfigureApplication(app.Object, Configuration, Environment);
-        feature.ConfigureEndpoints(app.Object, endpoints.Object, Configuration, Environment);
-
-        var committed = provider.GetRequiredService<IModulesRunner>();
-        Assert.Equal(1, ((TestRunner)committed).ApplicationCalls);
-        Assert.Equal(1, ((TestRunner)committed).EndpointsCalls);
-        Assert.Equal(1, TestRunner.Calls);
-    }
-
-    [Trait("Layer", "Component")]
-    [Fact]
-    public void Keep_Runtime_Phases_Working_After_A_Repeated_ConfigureServices() {
-        TestRunner.Reset();
-        var services = new ServiceCollection();
-        var schemata  = new SchemataOptions();
-
-        new SchemataModulesFeature<TestProvider, TestRunner>()
-           .ConfigureServices(services, schemata, new Configurators(), Configuration, Environment);
-        var feature = new SchemataModulesFeature<TestProvider, TestRunner>();
-        feature.ConfigureServices(services, schemata, new Configurators(), Configuration, Environment);
-
-        using var provider = services.BuildServiceProvider();
-        var app = new Mock<Microsoft.AspNetCore.Builder.IApplicationBuilder>();
-        app.SetupGet(value => value.ApplicationServices).Returns(provider);
-
-        feature.ConfigureApplication(app.Object, Configuration, Environment);
-
-        Assert.Equal(1, TestRunner.Calls);
-        Assert.Equal(1, ((TestRunner)provider.GetRequiredService<IModulesRunner>()).ApplicationCalls);
-    }
-
     private sealed class TestProvider : IModulesProvider
     {
         public static int Discoveries { get; set; }
 
         public IEnumerable<ModuleDescriptor> GetModules() {
             Discoveries++;
-            return [];
+            return [new("Discovered", typeof(TestProvider).Assembly, typeof(TestRunner), typeof(TestProvider))];
         }
     }
 
@@ -192,10 +129,6 @@ public class AddSchemataModulesShould
 
         public static int Calls => _calls;
 
-        public int ApplicationCalls { get; private set; }
-
-        public int EndpointsCalls { get; private set; }
-
         public static void Reset() { _calls = 0; }
 
         public void ConfigureServices(IServiceCollection services, IConfiguration configuration, IWebHostEnvironment environment) {
@@ -203,11 +136,9 @@ public class AddSchemataModulesShould
         }
 
         public void ConfigureApplication(Microsoft.AspNetCore.Builder.IApplicationBuilder app, IConfiguration configuration, IWebHostEnvironment environment) {
-            ApplicationCalls++;
         }
 
         public void ConfigureEndpoints(Microsoft.AspNetCore.Builder.IApplicationBuilder app, Microsoft.AspNetCore.Routing.IEndpointRouteBuilder endpoints, IConfiguration configuration, IWebHostEnvironment environment) {
-            EndpointsCalls++;
         }
     }
 

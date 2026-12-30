@@ -27,7 +27,7 @@ public class LocalizedErrorResponseShould
             Assert.NotNull(details);
             var localized = Assert.Single(details.OfType<LocalizedMessageDetail>());
             Assert.Equal("zh-CN", localized.Locale);
-            Assert.NotEqual(exception.Message, localized.Message);
+            Assert.Equal("未找到所请求的资源。", localized.Message);
         } finally {
             CultureInfo.CurrentUICulture = previous;
         }
@@ -71,7 +71,45 @@ public class LocalizedErrorResponseShould
         var violation = Assert.Single(badRequest.FieldViolations);
         Assert.NotNull(violation.LocalizedMessage);
         Assert.Equal("zh-CN", violation.LocalizedMessage.Locale);
-        Assert.NotEqual(violation.Description, violation.LocalizedMessage.Message);
+        Assert.Equal("分页令牌无效或已过期。", violation.LocalizedMessage.Message);
+    }
+
+    [Fact]
+    public void Reused_Exception_Renders_Field_Messages_Independently() {
+        var violation = new ErrorFieldViolation {
+            Field = "page_token", Reason = SchemataResources.INVALID_PAGE_TOKEN,
+            Description = "The page token is invalid or has expired.",
+        };
+        var supplied = new ErrorFieldViolation {
+            Field = "filter", LocalizedMessage = new() { Locale = "de-DE", Message = "Eigener Text" },
+        };
+        var exception = new ValidationException([violation, supplied]);
+        var previous = CultureInfo.CurrentUICulture;
+        CultureInfo.CurrentUICulture = CultureInfo.InvariantCulture;
+        try {
+            var english = Render("en-US");
+            var chinese = Render("zh-CN");
+            var unlocalized = Render(null);
+
+            Assert.Equal("en-US", english[0].LocalizedMessage?.Locale);
+            Assert.Equal("zh-CN", chinese[0].LocalizedMessage?.Locale);
+            Assert.NotEqual(english[0].LocalizedMessage?.Message, chinese[0].LocalizedMessage?.Message);
+            Assert.Null(unlocalized[0].LocalizedMessage);
+            Assert.Null(violation.LocalizedMessage);
+            Assert.All(new[] { english, chinese, unlocalized }, fields => {
+                Assert.Equal(SchemataResources.INVALID_PAGE_TOKEN, fields[0].Reason);
+                Assert.Equal("Eigener Text", fields[1].LocalizedMessage?.Message);
+                Assert.Equal("de-DE", fields[1].LocalizedMessage?.Locale);
+            });
+        } finally {
+            CultureInfo.CurrentUICulture = previous;
+        }
+
+        List<ErrorFieldViolation> Render(string? locale) {
+            var response = Assert.IsType<ErrorResponse>(exception.CreateErrorResponse(locale: locale));
+            var detail = Assert.Single(response.Error!.Details!.OfType<BadRequestDetail>());
+            return Assert.IsType<List<ErrorFieldViolation>>(detail.FieldViolations);
+        }
     }
 
     [Fact]

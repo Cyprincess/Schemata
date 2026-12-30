@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using Microsoft.Extensions.Logging;
+using Schemata.Core.Features;
 
 namespace Schemata.Core;
 
@@ -13,6 +14,8 @@ public sealed class SchemataOptions
 {
     private readonly Dictionary<string, object> _options = [];
     private          ILogger<SchemataBuilder>?  _logger;
+
+    internal ISimpleFeature[] SelectedFeatures { get; set; } = [];
 
     /// <summary>
     ///     Logger factory that creates loggers for features and infrastructure

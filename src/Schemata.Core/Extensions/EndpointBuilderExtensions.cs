@@ -1,4 +1,3 @@
-using System.Linq;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Routing;
 using Microsoft.Extensions.Configuration;
@@ -34,15 +33,7 @@ public static class EndpointBuilderExtensions
 
         var schemata = sp.GetRequiredService<SchemataOptions>();
 
-        var modules = schemata.GetFeatures();
-        if (modules is null) {
-            return endpoints;
-        }
-
-        // OrderBy is a stable sort: features with equal Priority keep their registration order.
-        var features = modules.Values.OrderBy(f => f.Priority).ToList();
-
-        foreach (var feature in features) {
+        foreach (var feature in schemata.SelectedFeatures) {
             feature.ConfigureEndpoints(app, endpoints, configuration, environment);
         }
 
@@ -60,8 +51,8 @@ public static class EndpointBuilderExtensions
         this IEndpointRouteBuilder endpoints,
         WellKnownOptions           options
     ) {
-        foreach (var (suffix, handler) in options.Endpoints) {
-            endpoints.MapGet($"/.well-known/{suffix}", handler)
+        foreach (var (route, handler) in options.Endpoints) {
+            endpoints.MapGet(route, handler)
                      .AllowAnonymous();
         }
 

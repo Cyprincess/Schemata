@@ -41,7 +41,7 @@ public sealed class ResourceRegistry
     public IReadOnlyList<ResourceRegistration> Resources {
         get {
             Seal();
-            return _snapshot!;
+            return _snapshot ?? [];
         }
     }
 
@@ -282,7 +282,7 @@ public sealed class ResourceRegistry
         var patternOwner    = pattern is null ? null : _patterns.GetValueOrDefault(pattern);
         var collectionOwner = collection.Length == 0 ? null : _collections.GetValueOrDefault(collection);
         if (patternOwner is not null) {
-            throw Conflict(entity, "canonical pattern", descriptor.Pattern!, patternOwner);
+            throw Conflict(entity, "canonical pattern", descriptor.Pattern ?? pattern ?? string.Empty, patternOwner);
         }
         if (collectionOwner is not null) {
             throw Conflict(entity, "collection name", collection, collectionOwner);

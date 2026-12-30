@@ -166,6 +166,19 @@ public sealed class CanonicalParentReferenceShould
         Assert.Equal(field, violation.Field);
     }
 
+    [Theory]
+    [InlineData(null)]
+    [InlineData("")]
+    [InlineData(" ")]
+    public void Omitted_Parent_Does_Not_Stand_For_An_Explicit_ReadAcross_Wildcard(string? parent) {
+        var error = Assert.Throws<ValidationException>(
+            () => ResourceIdentifiers.ApplyParent(new ResourceRequestContainer<ProjectItem>(), parent));
+
+        var violation = Assert.Single(Assert.Single(error.Details!.OfType<BadRequestDetail>()).FieldViolations!);
+        Assert.Equal("parent", violation.Field);
+        Assert.Equal(SchemataResources.INVALID_PARENT, violation.Reason);
+    }
+
     [Fact]
     public void Reject_A_Canonical_Reference_That_Contradicts_The_Ancestor_Field() {
         var descriptor = ResourceNameDescriptor.ForType<ProjectItem>();
@@ -186,17 +199,24 @@ public sealed class CanonicalParentReferenceShould
     }
 
     [Theory]
-    [InlineData(null)]
-    [InlineData("")]
-    [InlineData("   ")]
-    [InlineData("one")]
-    [InlineData("other/one")]
-    [InlineData("Parents/one")]
-    [InlineData("parents/")]
-    [InlineData("parents/-")]
-    [InlineData("parents/one/extra")]
-    public void Reject_An_Invalid_Stored_Parent_Reference_Without_Rewriting_It(string? parent) {
-        Assert.Throws<ValidationException>(() => ResourceNameDescriptor.ForType<ReferencedItem>().Resolve(new ReferencedItem { Name = "item", Parent = parent }));
+    [InlineData(null, SchemataResources.NOT_EMPTY)]
+    [InlineData("", SchemataResources.NOT_EMPTY)]
+    [InlineData("   ", SchemataResources.NOT_EMPTY)]
+    [InlineData("one", SchemataResources.INVALID_PARENT)]
+    [InlineData("other/one", SchemataResources.INVALID_PARENT)]
+    [InlineData("Parents/one", SchemataResources.INVALID_PARENT)]
+    [InlineData("parents/", SchemataResources.INVALID_PARENT)]
+    [InlineData("parents/-", SchemataResources.INVALID_PARENT)]
+    [InlineData("parents/one/extra", SchemataResources.INVALID_PARENT)]
+    public void Reject_An_Invalid_Stored_Parent_Reference_Without_Rewriting_It(string? parent, string reason) {
+        var item = new ReferencedItem { Name = "item", Parent = parent };
+        var exception = Assert.Throws<ValidationException>(() => ResourceNameDescriptor.ForType<ReferencedItem>().Resolve(item));
+
+        var details = Assert.Single(exception.Details!.OfType<BadRequestDetail>());
+        var field = Assert.Single(details.FieldViolations!);
+        Assert.Equal("parent", field.Field);
+        Assert.Equal(reason, field.Reason);
+        Assert.Equal(parent, item.Parent);
     }
 
     [Theory]

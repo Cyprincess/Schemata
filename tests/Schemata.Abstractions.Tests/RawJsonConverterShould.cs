@@ -42,6 +42,22 @@ public class RawJsonConverterShould
     }
 
     [Fact]
+    public void Operation_Response_Writes_A_Stored_Result_As_A_Json_Object() {
+        var operation = new Operation {
+            Name = "abc",
+            CanonicalName = "operations/abc",
+            Done = true,
+            Response = new() { Output = """{"ok":true}""" },
+        };
+
+        using var document = JsonDocument.Parse(JsonSerializer.Serialize(operation));
+        var output = document.RootElement.GetProperty("Response").GetProperty("Output");
+
+        Assert.Equal(JsonValueKind.Object, output.ValueKind);
+        Assert.True(output.GetProperty("ok").GetBoolean());
+    }
+
+    [Fact]
     public void InvalidJsonValue_IsEmittedAsPlainString() {
         var json   = JsonSerializer.Serialize(new OperationResponse { Output = "not json" });
         var output = JsonDocument.Parse(json).RootElement.GetProperty("Output");

@@ -1,12 +1,15 @@
+#:include PrecisData.cs
+#nullable enable
+
 using System;
 using System.Collections.Generic;
-using System.Globalization;
 using System.IO;
 using System.Linq;
 using System.Net.Http;
 using System.Security.Cryptography;
 using System.Text;
-using System.Xml.Linq;
+using Schemata.Tools;
+using static Schemata.Tools.PrecisData;
 
 const string iana = "https://www.iana.org/assignments/precis-tables-6.3.0/precis-tables-6.3.0.xml";
 const string unicodeData = "https://www.unicode.org/Public/6.3.0/ucd/UnicodeData.txt";
@@ -23,7 +26,7 @@ foreach (var uri in new[] { iana, unicodeData, specialCasing, scripts, joining }
     Console.WriteLine($"{uri} SHA256 {Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(sources[uri])))}");
 }
 
-var properties = Merge(ParsePrecis(sources[iana]));
+var properties = Merge(ParseProperties(sources[iana]));
 var widths = new SortedDictionary<int, string>();
 var lowercase = new SortedDictionary<int, string>();
 var bidi = new List<Range<PrecisBidi>>();
@@ -96,32 +99,12 @@ var joins = ParseHashRanges(sources[joining], value => value switch {
 var output = args.Length > 0
     ? Path.GetFullPath(args[0])
     : Path.GetFullPath("src/Schemata.Identity.Skeleton/Services/PrecisTables.cs");
-Directory.CreateDirectory(Path.GetDirectoryName(output)!);
+if (Path.GetDirectoryName(output) is { Length: > 0 } directory) {
+    Directory.CreateDirectory(directory);
+}
 var text = Generate(properties, widths, lowercase, Merge(bidi), Merge(virama), Merge(script), Merge(joins));
 await File.WriteAllTextAsync(output, text, new UTF8Encoding(false));
 Console.WriteLine($"Wrote {output}");
-
-static List<Range<PrecisProperty>> ParsePrecis(string source) {
-    XNamespace ns = "http://www.iana.org/assignments";
-    var document = XDocument.Parse(source);
-    var result = new List<Range<PrecisProperty>>();
-    foreach (var record in document.Descendants(ns + "record")) {
-        var property = record.Element(ns + "property")?.Value switch {
-            "PVALID" => PrecisProperty.Valid,
-            "CONTEXTO" => PrecisProperty.ContextO,
-            "CONTEXTJ" => PrecisProperty.ContextJ,
-            _ => PrecisProperty.Disallowed,
-        };
-        if (property == PrecisProperty.Disallowed) {
-            continue;
-        }
-
-        var (start, end) = Range(record.Element(ns + "codepoint")!.Value);
-        result.Add(new(start, end, property));
-    }
-
-    return result;
-}
 
 static IEnumerable<Range<T>> ParseHashRanges<T>(string source, Func<string, T> convert) {
     foreach (var line in Lines(source)) {
@@ -130,7 +113,7 @@ static IEnumerable<Range<T>> ParseHashRanges<T>(string source, Func<string, T> c
             continue;
         }
 
-        var (start, end) = Range(parts[0]);
+        var (start, end) = ParseRange(parts[0]);
         yield return new(start, end, convert(parts[1]));
     }
 }
@@ -138,22 +121,6 @@ static IEnumerable<Range<T>> ParseHashRanges<T>(string source, Func<string, T> c
 static IEnumerable<string> Lines(string source) {
     return source.Split('\n').Select(line => line.Split('#')[0].Trim()).Where(line => line.Length > 0);
 }
-
-static (int Start, int End) Range(string value) {
-    var separator = value.IndexOf('-');
-    if (separator >= 0) {
-        return (ParseHex(value[..separator]), ParseHex(value[(separator + 1)..]));
-    }
-
-    separator = value.IndexOf("..", StringComparison.Ordinal);
-    if (separator >= 0) {
-        return (ParseHex(value[..separator]), ParseHex(value[(separator + 2)..]));
-    }
-
-    return (ParseHex(value), ParseHex(value));
-}
-
-static int ParseHex(string value) => int.Parse(value, NumberStyles.HexNumber, CultureInfo.InvariantCulture);
 
 static string Codepoints(string value) {
     return string.Concat(value.Split(' ', StringSplitOptions.RemoveEmptyEntries)
@@ -272,8 +239,6 @@ static string Literal(string value) {
         : $"\\u{rune.Value:X4}")) + "\"";
 }
 
-internal enum PrecisProperty { Disallowed, Valid, ContextO, ContextJ }
 internal enum PrecisBidi { Other, Left, Right, ArabicLetter, EuropeanNumber, EuropeanSeparator, EuropeanTerminator, ArabicNumber, CommonSeparator, BoundaryNeutral, NonSpacingMark, OtherNeutral }
 internal enum PrecisJoining { Other, Left, Right, Dual, Transparent }
 internal enum PrecisScript { Other, Greek, Hebrew, Hiragana, Katakana, Han }
-internal readonly record struct Range<T>(int Start, int End, T Value);
