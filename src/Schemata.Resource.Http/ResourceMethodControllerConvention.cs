@@ -100,7 +100,7 @@ public sealed class ResourceMethodControllerConvention(
 
             // Carry the verb to runtime so the shared controller dispatches the matched endpoint
             // to the correct custom method.
-            selector.EndpointMetadata.Add(new ResourceMethodVerbMetadata(method.Verb));
+            selector.EndpointMetadata.Add(new ResourceMethodVerbMetadata(method.Verb, method.Scope));
         }
 
         if (method.Method == ResourceHttpMethod.Get) {

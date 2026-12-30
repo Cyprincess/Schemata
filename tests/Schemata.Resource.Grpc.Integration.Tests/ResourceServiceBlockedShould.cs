@@ -1,38 +1,41 @@
 using System.Threading.Tasks;
 using ProtoBuf.Grpc.Client;
+using Schemata.Abstractions.Resource;
 using Schemata.Resource.Grpc.Integration.Tests.Fixtures;
 using Xunit;
 
 namespace Schemata.Resource.Grpc.Integration.Tests;
 
 [Collection("GrpcIntegration")]
-[Trait("Category", "Integration")]
-public class ResourceServiceBlockedShould
+public sealed class ResourceServiceBlockedShould(WebAppFactory factory)
 {
-    private readonly WebAppFactory _factory;
-
-    public ResourceServiceBlockedShould(WebAppFactory factory) { _factory = factory; }
-
     [Fact]
-    public async Task List_DefaultAdvisors_ReturnsNonNullResult() {
-        // With no blocking advisors and no data in DB, list returns an empty but non-null result.
-        var (channel, clientFactory) = _factory.CreateGrpcChannelWithClient();
-        var client = channel.CreateGrpcService<IResourceService<Student, Student, Student, Student>>(clientFactory);
+    public async Task List_Default_Advisors_Return_The_Requested_Empty_Collection() {
+        await using var empty = new WebAppFactory();
+        var (channel, clients) = empty.CreateGrpcChannelWithClient();
+        using var ownedChannel = channel;
+        var client = channel.CreateGrpcService<IResourceService<Student, Student, Student, Student>>(clients);
 
-        var result = await client.ListAsync(new());
+        var page = await client.ListAsync(new());
 
-        Assert.NotNull(result);
+        Assert.NotNull(page);
+        Assert.Empty(page.Entities ?? []);
+        Assert.Null(page.NextPageToken);
     }
 
     [Fact]
-    public async Task Create_DefaultAdvisors_Succeeds() {
-        // With no blocking advisors, create should succeed and return the created entity.
-        var (channel, clientFactory) = _factory.CreateGrpcChannelWithClient();
-        var client = channel.CreateGrpcService<IResourceService<Student, Student, Student, Student>>(clientFactory);
+    public async Task Create_Default_Advisors_Return_The_Stored_Resource() {
+        var (channel, clients) = factory.CreateGrpcChannelWithClient();
+        using var ownedChannel = channel;
+        var client = channel.CreateGrpcService<IResourceService<Student, Student, Student, Student>>(clients);
+        const string label = "DefaultAdvisors";
 
-        var created = await client.CreateAsync(new() { FullName = "DefaultAdvisors" });
+        var created = Assert.IsType<Student>(await client.CreateAsync(new() { FullName = label }));
+        Assert.NotNull(created.CanonicalName);
+        var stored = Assert.IsType<Student>(await client.GetAsync(new GetRequest { CanonicalName = created.CanonicalName }));
 
-        Assert.NotNull(created);
-        Assert.False(string.IsNullOrWhiteSpace(created.CanonicalName));
+        Assert.Equal(created.CanonicalName, stored.CanonicalName);
+        Assert.Equal(created.Uid, stored.Uid);
+        Assert.Equal(label, stored.FullName);
     }
 }

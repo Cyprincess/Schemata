@@ -178,7 +178,10 @@
     <Project Path="tests/Schemata.Report.Tests/Schemata.Report.Tests.csproj" />
     <Project Path="tests/Schemata.Resource.Grpc.Integration.Tests/Schemata.Resource.Grpc.Integration.Tests.csproj" />
     <Project Path="tests/Schemata.Resource.Http.Integration.Tests/Schemata.Resource.Http.Integration.Tests.csproj" />
-    <Project Path="tests/Schemata.Resource.Tests/Schemata.Resource.Tests.csproj" />
+    <Project Path="tests/Schemata.Resource.Foundation.Integration.Tests/Schemata.Resource.Foundation.Integration.Tests.csproj" />
+    <Project Path="tests/Schemata.Resource.Foundation.Tests/Schemata.Resource.Foundation.Tests.csproj" />
+    <Project Path="tests/Schemata.Resource.Grpc.Tests/Schemata.Resource.Grpc.Tests.csproj" />
+    <Project Path="tests/Schemata.Resource.Http.Tests/Schemata.Resource.Http.Tests.csproj" />
     <Project Path="tests/Schemata.Scheduling.Event.Integration.Tests/Schemata.Scheduling.Event.Integration.Tests.csproj" />
     <Project Path="tests/Schemata.Scheduling.Foundation.Integration.Tests/Schemata.Scheduling.Foundation.Integration.Tests.csproj" />
     <Project Path="tests/Schemata.Scheduling.Foundation.Tests/Schemata.Scheduling.Foundation.Tests.csproj" />

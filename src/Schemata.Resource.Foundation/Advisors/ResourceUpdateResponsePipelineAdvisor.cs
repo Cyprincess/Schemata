@@ -32,7 +32,12 @@ public sealed class ResourceUpdateResponsePipelineAdvisor<TEntity, TRequest, TDe
         CancellationToken                                     ct
     ) {
         var response = await next(ct);
-        ResourceDetailResponsePipelineAdvisor.Shape<TEntity, TDetail>(ctx, response.Detail);
+        ResourceDetailResponsePipelineAdvisor.ShapeParent(response.Detail, typeof(TEntity));
+        if (request.Request is not IValidation { ValidateOnly: true }
+         && response is not ResourceDetailResponsePipelineAdvisor.AuthoritativeUpdateResult<TDetail>) {
+            ResourceDetailResponsePipelineAdvisor.FillTag<TEntity, TDetail>(ctx, response.Detail);
+        }
+
         return response;
     }
 

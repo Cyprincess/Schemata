@@ -60,7 +60,7 @@ public class ResourceController<TEntity, TRequest, TDetail, TSummary> : Controll
     /// <param name="request">The <see cref="ListRequest" />.</param>
     [HttpGet]
     public virtual async Task<IActionResult> ListAsync([FromQuery] ListRequest request) {
-        request.Parent ??= ResourceNameDescriptor.ForType<TEntity>().ResolveParent(HttpContext.Request.RouteValues);
+        request.Parent = ResourceNameDescriptor.ForType<TEntity>().ResolveParent(HttpContext.Request.RouteValues);
 
         var dispatcher = Services.GetRequiredService<IRequestDispatcher>();
         var result = await dispatcher.SendAsync<ListResourceQueryRequest<TEntity, TSummary>, ListResultBase<TEntity, TSummary>>(
@@ -98,9 +98,11 @@ public class ResourceController<TEntity, TRequest, TDetail, TSummary> : Controll
         var result = await dispatcher.SendAsync<CreateResourceRequest<TEntity, TRequest, TDetail>, CreateResultBase<TDetail>>(
             new(request, HttpContext.User), HttpContext.RequestAborted);
         if (result.Detail is null) {
-            // The mutation was handled without a write; an empty response reports that
-            // outcome instead of a created resource.
             return NoContent();
+        }
+
+        if (request is IValidation { ValidateOnly: true }) {
+            return new JsonResult(result.Detail, JsonOptions);
         }
 
         HttpContext.Response.Headers.Location = Url.Action("Get", new { name = result.Detail.Name });

@@ -36,7 +36,7 @@ public class ResourceGrpcContinuationBindingShould(WebAppFactory factory)
 
         var (channel, clientFactory) = factory.CreateGrpcChannelWithClient();
         var client = channel.CreateGrpcService<IResourceService<LockedStudent, LockedStudent, LockedStudent, LockedStudent>>(clientFactory);
-        var filter = $"full_name:\"{prefix}\"";
+        var filter = $"full_name=\"{prefix}\"";
         var first  = await client.ListAsync(new() { Filter = filter, PageSize = 1 }, Authenticate("alice"));
         Assert.False(string.IsNullOrEmpty(first.NextPageToken));
 
@@ -50,10 +50,10 @@ public class ResourceGrpcContinuationBindingShould(WebAppFactory factory)
         var (channel, clientFactory) = factory.CreateGrpcChannelWithClient();
         var client = channel.CreateGrpcService<IResourceService<Student, Student, Student, Student>>(clientFactory);
         var prefix = $"BindingTenant{Guid.NewGuid():n}";
-        await client.CreateAsync(new() { FullName = $"{prefix}-00" });
-        await client.CreateAsync(new() { FullName = $"{prefix}-01" });
+        await client.CreateAsync(new() { FullName = prefix });
+        await client.CreateAsync(new() { FullName = prefix });
 
-        var filter = $"full_name:\"{prefix}\"";
+        var filter = $"full_name=\"{prefix}\"";
         var first  = await client.ListAsync(new() { Filter = filter, PageSize = 1 }, Tenant(TenantA));
         Assert.False(string.IsNullOrEmpty(first.NextPageToken));
 
@@ -67,14 +67,14 @@ public class ResourceGrpcContinuationBindingShould(WebAppFactory factory)
         var (channel, clientFactory) = factory.CreateGrpcChannelWithClient();
         var client = channel.CreateGrpcService<IResourceService<Student, Student, Student, Student>>(clientFactory);
         var prefix = $"BindingFilter{Guid.NewGuid():n}";
-        await client.CreateAsync(new() { FullName = $"{prefix}-00" });
-        await client.CreateAsync(new() { FullName = $"{prefix}-01" });
+        await client.CreateAsync(new() { FullName = prefix });
+        await client.CreateAsync(new() { FullName = prefix });
 
-        var first = await client.ListAsync(new() { Filter = $"full_name:\"{prefix}\"", PageSize = 1 });
+        var first = await client.ListAsync(new() { Filter = $"full_name=\"{prefix}\"", PageSize = 1 });
         Assert.False(string.IsNullOrEmpty(first.NextPageToken));
 
         var replayed = await Assert.ThrowsAsync<RpcException>(async () => await client.ListAsync(
-            new() { Filter = $"full_name:\"{prefix}-altered\"", PageSize = 1, PageToken = first.NextPageToken }));
+            new() { Filter = $"full_name=\"{prefix}-altered\"", PageSize = 1, PageToken = first.NextPageToken }));
         AssertInvalidPageToken(replayed);
     }
 
@@ -89,7 +89,7 @@ public class ResourceGrpcContinuationBindingShould(WebAppFactory factory)
         string? token = null;
         do {
             var page = await client.ListAsync(new() {
-                Filter = $"full_name:\"{prefix}\"", OrderBy = "name asc", PageSize = 1, PageToken = token,
+                Filter = $"full_name=\"{prefix}\"", OrderBy = "name asc", PageSize = 1, PageToken = token,
             }, Scope("alice", TenantA));
             visited.AddRange(page.Entities!.Select(row => row.CanonicalName));
             token = page.NextPageToken;
@@ -100,6 +100,33 @@ public class ResourceGrpcContinuationBindingShould(WebAppFactory factory)
         Assert.Equal(visited.Count, visited.Distinct().Count());
     }
 
+    [Fact]
+    public async Task List_Continuation_Is_Bound_To_The_Collection_But_Not_The_Page_Size() {
+        var prefix = $"BindingCollection{Guid.NewGuid():n}";
+        await SeedLockedStudentsAsync(prefix, 1);
+        var (channel, clientFactory) = factory.CreateGrpcChannelWithClient();
+        using var ownedChannel = channel;
+        var students = channel.CreateGrpcService<IResourceService<Student, Student, Student, Student>>(clientFactory);
+        var locked = channel.CreateGrpcService<IResourceService<LockedStudent, LockedStudent, LockedStudent, LockedStudent>>(clientFactory);
+        var expected = new List<string?>();
+        for (var i = 0; i < 3; i++) {
+            var created = await students.CreateAsync(new() { FullName = prefix });
+            expected.Add(created?.CanonicalName);
+        }
+
+        var filter = $"full_name=\"{prefix}\"";
+        var caller = Authenticate("alice");
+        var first = await students.ListAsync(new() { Filter = filter, OrderBy = "name asc", PageSize = 1 }, caller);
+        Assert.False(string.IsNullOrEmpty(first.NextPageToken));
+        var continuation = new ListRequest { Filter = filter, OrderBy = "name asc", PageSize = 2, PageToken = first.NextPageToken };
+        var rejected = await Assert.ThrowsAsync<RpcException>(async () => await locked.ListAsync(continuation, caller));
+        AssertInvalidPageToken(rejected);
+
+        var rest = await students.ListAsync(continuation, caller);
+        var visited = first.Entities!.Concat(rest.Entities!).Select(row => row.CanonicalName).ToArray();
+        Assert.Equal(expected.OrderBy(name => name, StringComparer.Ordinal), visited);
+    }
+
     private async Task<List<string>> SeedLockedStudentsAsync(string prefix, int count) {
         using var scope = factory.Services.CreateScope();
         await using var db = await scope.ServiceProvider.GetRequiredService<IDbContextFactory<TestDbContext>>()
@@ -107,7 +134,7 @@ public class ResourceGrpcContinuationBindingShould(WebAppFactory factory)
         var names = new List<string>();
         for (var i = 0; i < count; i++) {
             var name = $"lockedStudents/{prefix}-{i:d2}";
-            db.LockedStudents.Add(new() { FullName = $"{prefix}-{i:d2}", Name = name, CanonicalName = name });
+            db.LockedStudents.Add(new() { FullName = prefix, Name = name, CanonicalName = name });
             names.Add(name);
         }
 

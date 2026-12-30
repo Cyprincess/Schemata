@@ -39,10 +39,9 @@ public class ResourceCommitOwnershipShould : IClassFixture<WebAppFactory>
         var       name   = await CreateTrashAsync(client, "rollback-delete");
 
         faults.FailDetail = true;
-        var response = await client.DeleteAsync($"/v1/{name}");
+        using var response = await client.DeleteAsync($"/v1/{name}");
 
-        Assert.True((int)response.StatusCode >= 500,
-            $"A failed tombstone projection must surface as a server error, not {response.StatusCode}.");
+        Assert.Equal(HttpStatusCode.InternalServerError, response.StatusCode);
         var row = await FindTrashAsync(host, name, includeDeleted: true);
         Assert.NotNull(row);
         Assert.Null(row.DeleteTime);
@@ -59,11 +58,10 @@ public class ResourceCommitOwnershipShould : IClassFixture<WebAppFactory>
         Assert.NotNull((await FindTrashAsync(host, name, includeDeleted: true))?.DeleteTime);
 
         faults.FailDetail = true;
-        var response = await client.PostAsync(
+        using var response = await client.PostAsync(
             $"/v1/{name}:undelete", new StringContent("{}", Encoding.UTF8, "application/json"));
 
-        Assert.True((int)response.StatusCode >= 500,
-            $"A failed restored-detail projection must surface as a server error, not {response.StatusCode}.");
+        Assert.Equal(HttpStatusCode.InternalServerError, response.StatusCode);
         var row = await FindTrashAsync(host, name, includeDeleted: true);
         Assert.NotNull(row);
         Assert.NotNull(row.DeleteTime);

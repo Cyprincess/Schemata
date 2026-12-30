@@ -6,11 +6,11 @@ using System.Threading;
 using System.Threading.Tasks;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Options;
+using Schemata.Abstractions.Advisors;
 using Schemata.Abstractions.Entities;
 using Schemata.Abstractions.Resource;
 using Schemata.Common;
 using Schemata.Entity.Repository;
-using Schemata.Abstractions.Advisors;
 using Schemata.Scheduling.Skeleton;
 
 namespace Schemata.Resource.Foundation;
@@ -31,26 +31,27 @@ public sealed class PurgeJob<TEntity> : IScheduledJob
     private const int PageSize = 100;
 
     private readonly IRepository<TEntity> _repository;
-    private readonly IServiceProvider     _services;
 
     /// <summary>Initializes the durable purge executor.</summary>
     /// <param name="repository">The repository of the purged resource.</param>
-    /// <param name="services">The service provider for resolving expression compilers.</param>
-    public PurgeJob(IRepository<TEntity> repository, IServiceProvider services) {
+    public PurgeJob(IRepository<TEntity> repository) {
         _repository = repository;
-        _services   = services;
     }
 
     #region IScheduledJob Members
 
-    public async Task ExecuteAsync(JobContext context, AdviceContext advice, CancellationToken ct) {
-        var serializerOptions = _services.GetRequiredService<IOptions<JsonSerializerOptions>>().Value;
+    public async Task ExecuteAsync(JobContext context, AdviceContext parent, CancellationToken ct) {
+        ArgumentNullException.ThrowIfNull(context);
+        ArgumentNullException.ThrowIfNull(parent);
+
+        var services          = parent.ServiceProvider;
+        var serializerOptions = services.GetRequiredService<IOptions<JsonSerializerOptions>>().Value;
         var args = context.ArgsJson is { } json
             ? JsonSerializer.Deserialize<PurgeOperationArgs>(json, serializerOptions)
             : null;
 
-        var filter = PurgeFilter.Compile<TEntity>(_services, args?.Filter, args?.Language);
-        var result = await ExecuteAsync(filter, args?.Parent, args?.Force ?? false, ct);
+        var predicate = PurgeFilter.Compile<TEntity>(services, args?.Filter, args?.Language);
+        var result = await ExecuteAsync(services, predicate, args?.Parent, args?.Force ?? false, ct);
 
         if (context.Execution is { } execution) {
             execution.Output = JsonSerializer.Serialize(result, serializerOptions);
@@ -60,22 +61,24 @@ public sealed class PurgeJob<TEntity> : IScheduledJob
     #endregion
 
     private async Task<PurgeResponse> ExecuteAsync(
-        Expression<Func<TEntity, bool>>? filter,
+        IServiceProvider                 services,
+        Expression<Func<TEntity, bool>>? predicate,
         string?                          parent,
         bool                             force,
         CancellationToken                ct
     ) {
         var container  = new ResourceRequestContainer<TEntity>();
-        ResourceIdentifiers.ApplyParent(container, parent);
+        ResourceIdentifiers.ApplyParent(container, parent, allowReadAcross: false);
 
-        var options = new QueryOptions(IgnoreSoftDelete: true);
+        var options = new QueryOptions(IgnoreSoftDelete: true, IgnoreCache: true);
+        var filter = PurgeFilter.Prepare(_repository, predicate);
 
         var result = new PurgeResponse {
-            PurgeCount = await _repository.LongCountAsync(Query, ct, options),
+            PurgeCount = await _repository.LongCountAsync(q => Query(q, filter), ct, options),
         };
 
         if (!force) {
-            await foreach (var row in _repository.ListAsync(q => Query(q).Take(SampleLimit), ct, options)) {
+            await foreach (var row in _repository.ListAsync(q => Query(q, filter).Take(SampleLimit), ct, options)) {
                 var item = row.CanonicalName;
                 if (!string.IsNullOrWhiteSpace(item)) {
                     result.PurgeSample.Add(item);
@@ -88,12 +91,10 @@ public sealed class PurgeJob<TEntity> : IScheduledJob
         string? cursor = null;
         while (true) {
             ct.ThrowIfCancellationRequested();
-            await using var scope = _services.CreateAsyncScope();
+            await using var scope = services.CreateAsyncScope();
             var repository = scope.ServiceProvider.GetRequiredService<IRepository<TEntity>>();
-            var mutation   = scope.ServiceProvider.GetRequiredService<IResourceMutation<TEntity>>();
-
             var page = await repository.ListAsync(q => {
-                var query = Query(q);
+                var query = Query(q, filter);
                 if (cursor is not null) {
                     query = query.Where(row => string.Compare(row.CanonicalName, cursor) > 0);
                 }
@@ -105,6 +106,7 @@ public sealed class PurgeJob<TEntity> : IScheduledJob
             }
 
             cursor = page[^1].CanonicalName;
+            var mutation = scope.ServiceProvider.GetRequiredService<IResourceMutation<TEntity>>();
             await using var unit = repository.Begin(mutation.GetIsolationLevel(Operations.Purge));
             foreach (var row in page) {
                 ct.ThrowIfCancellationRequested();
@@ -116,9 +118,9 @@ public sealed class PurgeJob<TEntity> : IScheduledJob
 
         return result;
 
-        IQueryable<TEntity> Query(IQueryable<TEntity> q) {
+        IQueryable<TEntity> Query(IQueryable<TEntity> q, Expression<Func<TEntity, bool>>? prepared) {
             var eligible = container.Query(q.Where(row => row.DeleteTime != null));
-            return filter is null ? eligible : eligible.Where(filter);
+            return prepared is null ? eligible : eligible.Where(prepared);
         }
     }
 }

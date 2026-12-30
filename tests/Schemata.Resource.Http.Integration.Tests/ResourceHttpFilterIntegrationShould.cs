@@ -42,40 +42,89 @@ public class ResourceHttpFilterIntegrationShould : IClassFixture<WebAppFactory>
     }
 
     [Theory]
-    [InlineData("tags == other_tags")]
-    [InlineData("tags == ['a']")]
-    public async Task Cel_Collection_Equality_Filters_SQLite_Rows_Locally(string equality) {
+    [InlineData("tags == other_tags", false)]
+    [InlineData("tags == ['a']", false)]
+    [InlineData("tags == other_tags", true)]
+    [InlineData("tags == ['a']", true)]
+    public async Task Cel_Collection_Equality_Filters_SQLite_Rows_Locally(string equality, bool paged) {
         using var factory = new WebAppFactory();
         using var client = factory.CreateClient();
-        foreach (var (name, age, tags) in new[] { ("match", 20, new[] { "a" }), ("different", 20, new[] { "b" }), ("young", 10, new[] { "a" }) }) {
+        (string Name, int Age, string[] Tags)[] rows = paged
+            ? [("wrong-case", 19, ["A"]), ("young", 10, ["a"]), ("first", 20, ["a"]), ("second", 21, ["a"])]
+            : [("match", 20, ["a"]), ("different", 20, ["b"]), ("young", 10, ["a"])];
+        foreach (var (name, age, tags) in rows) {
             using var created = await client.PostAsJsonAsync("/v1/students", new {
                 full_name = name, age, tags, other_tags = new[] { "a" },
             });
             Assert.Equal(HttpStatusCode.Created, created.StatusCode);
         }
-        using var response = await client.GetAsync("/v1/students?language=cel&filter=" + Uri.EscapeDataString("age > 18 && " + equality));
+        var filter = Uri.EscapeDataString("age > 18 && " + equality);
+        if (!paged) {
+            using var unpaged = await client.GetAsync("/v1/students?language=cel&filter=" + filter);
+            Assert.Equal(HttpStatusCode.OK, unpaged.StatusCode);
+            Assert.Equal("match", Assert.Single(GetStudents(await unpaged.Content.ReadFromJsonAsync<JsonElement>()))
+                .GetProperty("full_name").GetString());
+            return;
+        }
+
+        var url = "/v1/students?language=cel&order_by=age&page_size=1&filter=" + filter;
+        using var response = await client.GetAsync(url);
         Assert.Equal(HttpStatusCode.OK, response.StatusCode);
         var body = await response.Content.ReadFromJsonAsync<JsonElement>();
-        Assert.Equal("match", Assert.Single(GetStudents(body)).GetProperty("full_name").GetString());
+        Assert.Equal("first", Assert.Single(GetStudents(body)).GetProperty("full_name").GetString());
+        Assert.Equal(2, body.GetProperty("total_size").GetInt32());
+        var token = body.GetProperty("next_page_token").GetString();
+        Assert.False(string.IsNullOrWhiteSpace(token));
+
+        using var next = await client.GetAsync(url + "&page_token=" + Uri.EscapeDataString(token!));
+        Assert.Equal(HttpStatusCode.OK, next.StatusCode);
+        var last = await next.Content.ReadFromJsonAsync<JsonElement>();
+        Assert.Equal("second", Assert.Single(GetStudents(last)).GetProperty("full_name").GetString());
+        Assert.Equal(2, last.GetProperty("total_size").GetInt32());
+        Assert.False(last.TryGetProperty("next_page_token", out var continuation) && continuation.ValueKind == JsonValueKind.String);
     }
 
     [Fact]
     public async Task Filter_ByAge_ReturnsOnlyMatchingStudents() {
-        var client = _factory.CreateClient();
-        await SeedAsync(client);
+        using var factory = new WebAppFactory();
+        using var client = factory.CreateClient();
+        foreach (var (name, age) in new[] { ("Alice", 18), ("Bob", 25), ("Carol", 9) }) {
+            using var created = await client.PostAsJsonAsync("/v1/students", new { full_name = name, age });
+            Assert.Equal(HttpStatusCode.Created, created.StatusCode);
+        }
 
-        var response = await client.GetAsync("/v1/students?filter=age%20%3C%2020");
+        using var response = await client.GetAsync("/v1/students?filter=age%20%3C%2020");
         Assert.Equal(HttpStatusCode.OK, response.StatusCode);
 
         var body     = await response.Content.ReadFromJsonAsync<JsonElement>();
         var students = GetStudents(body);
 
-        Assert.NotEmpty(students);
-        foreach (var s in students) {
-            if (s.TryGetProperty("age", out var ageProp) || s.TryGetProperty("Age", out ageProp)) {
-                Assert.True(ageProp.GetInt32() < 20);
+        var ages = students.Select(student => {
+            Assert.True(student.TryGetProperty("age", out var age));
+            return age.GetInt32();
+        });
+        Assert.Equal([9, 18], ages.Order());
+    }
+
+    [Fact]
+    [Trait("Layer", "Integration")]
+    public async Task Aip_Residual_Substring_Combines_With_The_Native_Age_Filter() {
+        using var factory = new WebAppFactory();
+        using var client = factory.CreateClient();
+        string? expected = null;
+        foreach (var (name, age) in new[] { ("Alice", 20), ("Alicia", 10), ("alice", 20), ("Bob", 20) }) {
+            using var created = await client.PostAsJsonAsync("/v1/students", new { full_name = name, age });
+            Assert.Equal(HttpStatusCode.Created, created.StatusCode);
+            if (name == "Alice") {
+                expected = (await created.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("name").GetString();
             }
         }
+
+        using var response = await client.GetAsync("/v1/students?order_by=age%20desc,full_name&filter="
+            + Uri.EscapeDataString("age >= 18 AND full_name:\"Ali\""));
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        var student = Assert.Single(GetStudents(await response.Content.ReadFromJsonAsync<JsonElement>()));
+        Assert.Equal(expected, student.GetProperty("name").GetString());
     }
 
     [Fact]

@@ -21,8 +21,7 @@ public Guid Timestamp { get; set; }
 public CoursePublicationState State { get; set; } = CoursePublicationState.Draft;
 ```
 
-Import `System.ComponentModel.DataAnnotations` for `ConcurrencyCheck`. Apply the schema change before use;
-recreate the sample database only when you can discard its contents. Keep publication state off `CourseRequest`.
+Import `System.ComponentModel.DataAnnotations` for `ConcurrencyCheck`. Start with a fresh sample database initialized with the current `Course` model. Keep publication state off `CourseRequest`.
 Add `public CoursePublicationState State { get; set; }` to `CourseDetail` and `CourseSummary`.
 
 Add `IFreshness` and `IConcurrency` to `CourseDetail` and add these fields. The standard Course mapping must carry `Timestamp` from the entity so that `DefaultEntityTagProvider` can populate `EntityTag` on a Get response. The serializers hide `Timestamp` through `[JsonIgnore]` while exposing the string tag as `etag`.
@@ -92,7 +91,7 @@ public sealed class PublishCourseHandler(IRepository<Course> courses, IResourceM
             throw SchemataResourceErrors.NotFound<Course>(request.CanonicalName);
 
         if (course.State != CoursePublicationState.Draft)
-            throw SchemataResourceErrors.PreconditionFailed<Course>(
+            throw SchemataResourceErrors.InvalidTransition<Course>(
                 course.CanonicalName, subject: "state",
                 description: "Only draft courses can be published.", reason: "COURSE_NOT_DRAFT");
 
@@ -116,7 +115,7 @@ public sealed class PublishCourseHandler(IRepository<Course> courses, IResourceM
 }
 ```
 
-With no caller-owned transaction, `IResourceMutation<Course>` commits its own unit of work. Check its return value before reporting the new state; an advisor can stop the write without throwing. An invalid transition produces `FAILED_PRECONDITION`, which this framework maps to HTTP 412 rather than [AIP-216's](https://google.aip.dev/216#state-transition-methods) HTTP 400. This handler leaves the response concurrency stamp empty, so clients should Get the course again when they need its new ETag.
+With no caller-owned transaction, `IResourceMutation<Course>` commits its own unit of work. Check its return value before reporting the new state; an advisor can stop the write without throwing. A state rejection returns HTTP 400 or gRPC `FAILED_PRECONDITION` with `COURSE_NOT_DRAFT`. A vetoed write still returns HTTP 412 or gRPC `FAILED_PRECONDITION` with `COURSE_NOT_PUBLISHED`. This handler leaves the response concurrency stamp empty, so clients should Get the course again when they need its new ETag. See [AIP business logic](../documents/resource/aip-business-logic.md#requirement-matrix) for the distinction between transition rules and their transport errors.
 
 ## Step 3: Activate policy and replay
 

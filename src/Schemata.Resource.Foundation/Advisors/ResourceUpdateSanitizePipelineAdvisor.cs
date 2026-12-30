@@ -38,7 +38,7 @@ public sealed class ResourceUpdateSanitizePipelineAdvisor<TEntity, TRequest, TDe
     ) {
         ResourceSanitizePipelineAdvisor.ClearSystemFields(request.Request, ResourceSanitizePipelineAdvisor.UpdateSystemFields);
 
-        if (request.Request is IUpdateMask { UpdateMask: { } mask } mut) {
+        if (request.Request is IUpdateMask { UpdateMask: { Length: > 0 } mask } mut) {
             var remaining = mask.Split(',')
                                 .Select(f => f.Trim())
                                 .Where(f => f.Length != 0 && !ResourceSanitizePipelineAdvisor.UpdateSystemFields.Contains(ResourceWireNameRules.ResolveClrName(typeof(TRequest), f.Split('.')[0])));

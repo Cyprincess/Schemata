@@ -9,10 +9,7 @@ namespace Schemata.Resource.Foundation.Advisors;
 ///     per <seealso href="https://google.aip.dev/155">AIP-155: Request identification</seealso>.
 ///     The cache key partitions on entity type, operation, and caller so distinct
 ///     resources, verbs, or principals sharing the same client-supplied
-///     <paramref name="RequestId" /> never observe each other's results. The
-///     <paramref name="PayloadHash" /> travels with the cached value (see
-///     <see cref="IdempotencyEnvelope{TResult}" />) so a replay with a different
-///     payload is rejected.
+///     <paramref name="RequestId" /> never observe each other's results.
 /// </summary>
 /// <param name="RequestId">The client-supplied request identifier.</param>
 /// <param name="Operation">The operation token --
@@ -24,14 +21,12 @@ namespace Schemata.Resource.Foundation.Advisors;
 /// <param name="Principal">The caller identifier from <see cref="IdempotencyHelper.PrincipalId" />.</param>
 /// <param name="CanonicalName">The target resource name (empty for a server-named create), so
 ///     the same <paramref name="RequestId" /> against distinct resources never shares a key.</param>
-/// <param name="PayloadHash">The request payload hash from <see cref="IdempotencyHelper.HashPayload{TRequest}" />.</param>
 internal sealed record PendingIdempotencyKey(
     string RequestId,
     string Operation,
     string EntityType,
     string Principal,
-    string CanonicalName,
-    string PayloadHash
+    string CanonicalName
 )
 {
     /// <summary>

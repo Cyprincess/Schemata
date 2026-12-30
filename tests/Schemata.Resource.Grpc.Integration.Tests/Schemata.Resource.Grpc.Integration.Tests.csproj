@@ -7,13 +7,25 @@
   <ItemGroup>
     <PackageReference Include="Microsoft.AspNetCore.Mvc.Testing" />
     <PackageReference Include="Microsoft.EntityFrameworkCore.Sqlite" />
+    <PackageReference Include="Moq" />
     <PackageReference Include="Grpc.Net.Client" />
     <PackageReference Include="SQLitePCLRaw.bundle_e_sqlite3" />
     <PackageReference Include="protobuf-net.Reflection" Aliases="ProtoReflection" />
   </ItemGroup>
 
   <ItemGroup>
+    <Compile Include="..\Schemata.Dispatch.RabbitMq.Integration.Tests\Fixtures\BrokerPair.cs" Link="Fixtures\BrokerPair.cs" />
+    <Compile Include="..\Shared\BrokerWebAppFactory.cs" Link="Fixtures\BrokerWebAppFactory.cs" />
+    <Compile Include="..\Shared\ParentedRecord.cs" Link="Fixtures\SharedParentedRecord.cs" />
+    <Compile Include="..\Shared\ParentedRecordActions.cs" Link="Fixtures\ParentedRecordActions.cs" />
+    <Compile Include="..\Shared\DeclaredResource.cs" Link="Fixtures\DeclaredResource.cs" />
+    <Compile Include="..\Shared\ResourcePreview.cs" Link="Fixtures\ResourcePreview.cs" />
+    <Compile Include="..\Shared\ReturnRecord.cs" Link="Fixtures\ReturnRecord.cs" />
+    <Compile Include="..\Shared\ReflectionClient.cs" Link="Fixtures\ReflectionClient.cs" />
+    <Compile Include="..\Schemata.Dispatch.RabbitMq.Integration.Tests\Fixtures\ControllableTime.cs" Link="Fixtures\ControllableTime.cs" />
+    <ProjectReference Include="..\..\src\Schemata.Dispatch.RabbitMq\Schemata.Dispatch.RabbitMq.csproj" />
     <ProjectReference Include="..\..\src\Schemata.Resource.Grpc\Schemata.Resource.Grpc.csproj" />
+    <ProjectReference Include="..\..\src\Schemata.Resource.Http\Schemata.Resource.Http.csproj" />
     <ProjectReference Include="..\..\src\Schemata.Expressions.Aip\Schemata.Expressions.Aip.csproj" />
     <ProjectReference Include="..\..\src\Schemata.Expressions.Order\Schemata.Expressions.Order.csproj" />
     <ProjectReference Include="..\..\src\Schemata.Mapping.Mapster\Schemata.Mapping.Mapster.csproj" />
@@ -27,6 +39,7 @@
     <ProjectReference Include="..\..\src\Schemata.Scheduling.Foundation\Schemata.Scheduling.Foundation.csproj" />
     <ProjectReference Include="..\..\src\Schemata.Scheduling.Grpc\Schemata.Scheduling.Grpc.csproj" />
     <ProjectReference Include="..\..\src\Schemata.Scheduling.Skeleton\Schemata.Scheduling.Skeleton.csproj" />
+    <ProjectReference Include="..\..\src\Schemata.Security.Foundation\Schemata.Security.Foundation.csproj" />
     <ProjectReference Include="..\..\src\Schemata.Transport.Grpc\Schemata.Transport.Grpc.csproj" />
     <ProjectReference Include="..\..\src\Schemata.Transport.Http\Schemata.Transport.Http.csproj" />
   </ItemGroup>

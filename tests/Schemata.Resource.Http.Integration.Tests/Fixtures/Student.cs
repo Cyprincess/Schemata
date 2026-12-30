@@ -3,13 +3,14 @@ using System.Collections.Generic;
 using System.ComponentModel.DataAnnotations;
 using Schemata.Abstractions.Entities;
 using Schemata.Abstractions.Resource;
+using Schemata.Tests.ResourceTransport;
 
 namespace Schemata.Resource.Http.Integration.Tests.Fixtures;
 
 [CanonicalName("students/{student}")]
 [Microsoft.EntityFrameworkCore.PrimaryKey(nameof(Uid))]
-[ResourceMethod("preview", typeof(PreviewHandler), Method = ResourceHttpMethod.Get)]
-public class Student : IIdentifier, ICanonicalName, IConcurrency, IFreshness, IValidation, IUpdateMask
+[ResourceMethod("preview", typeof(PreviewHandler<Student>), Method = ResourceHttpMethod.Get)]
+public class Student : IIdentifier, IReturnRecordSource, IConcurrency, IFreshness, IValidation, IUpdateMask, ITimestamp, IAllowMissing
 {
     public string? FullName { get; set; }
     public int     Age      { get; set; }
@@ -54,4 +55,8 @@ public class Student : IIdentifier, ICanonicalName, IConcurrency, IFreshness, IV
     public bool ValidateOnly { get; set; }
 
     #endregion
+
+    public DateTime? CreateTime { get; set; }
+    public DateTime? UpdateTime { get; set; }
+    public bool AllowMissing { get; set; }
 }

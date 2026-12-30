@@ -371,11 +371,11 @@ public sealed class ResourceNameDescriptor
         }
 
         var all = MatchSegments(_segments, canonicalName.Split('/'));
-        if (all is null || !all.TryGetValue(leaf.Placeholder!, out var leafName)) {
+        if (all is null || leaf.Placeholder is not { } leafPlaceholder || !all.TryGetValue(leafPlaceholder, out var leafName)) {
             return null;
         }
 
-        all.Remove(leaf.Placeholder!);
+        all.Remove(leafPlaceholder);
 
         return (all, leafName);
     }
@@ -444,8 +444,8 @@ public sealed class ResourceNameDescriptor
         if (_parentSegments.Length == 0) return null;
         var values = new Dictionary<string, string>();
         foreach (var seg in _parentSegments) {
-            if (seg.IsPlaceholder && routeValues.TryGetValue(seg.Placeholder!, out var value) && value is string text) {
-                values[seg.Placeholder!] = text;
+            if (seg.Placeholder is { } placeholder && routeValues.TryGetValue(placeholder, out var value) && value is string text) {
+                values[placeholder] = text;
             }
         }
 
@@ -611,7 +611,7 @@ public sealed class ResourceNameDescriptor
 
         foreach (var seg in _parentSegments) {
             if (!seg.IsPlaceholder) continue;
-            if (!properties.TryGetValue(seg.Property!, out var property)) continue;
+            if (seg.Property is not { } propertyName || !properties.TryGetValue(propertyName, out var property) || !property.CanWrite) continue;
             property.SetValue(target, null);
         }
 

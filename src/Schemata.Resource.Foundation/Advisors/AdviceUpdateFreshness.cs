@@ -5,7 +5,6 @@ using Schemata.Abstractions.Advisors;
 using Schemata.Abstractions.Entities;
 using Schemata.Abstractions.Exceptions;
 using Schemata.Abstractions.Resource;
-using Schemata.Common.Errors;
 using Schemata.Resource.Skeleton.Advisors;
 
 namespace Schemata.Resource.Foundation.Advisors;
@@ -25,16 +24,9 @@ public static class AdviceUpdateFreshness
 /// <summary>
 ///     Enforces optimistic concurrency for update operations
 ///     per <seealso href="https://google.aip.dev/154">AIP-154: Resource freshness validation</seealso> by comparing the
-///     request ETag with the entity's concurrency timestamp.
+///     supplied ETag with the tag computed by the configured <see cref="IEntityTagProvider" />.
+///     A mismatch raises <see cref="AbortedException" />.
 /// </summary>
-/// <remarks>
-///     <para>
-///         The check fires whenever the request implements <see cref="IFreshness" /> and supplies a
-///         non-empty ETag: any value that differs from the entity's current weak tag — including
-///         strong-format or malformed tags — raises <see cref="AbortedException" /> with the
-///         <c>CONCURRENCY_MISMATCH</c> reason. Only an absent or whitespace tag opts out.
-///     </para>
-/// </remarks>
 /// <typeparam name="TEntity">The entity type.</typeparam>
 /// <typeparam name="TRequest">The request DTO type.</typeparam>
 /// <typeparam name="TDetail">The detail DTO type.</typeparam>
@@ -55,20 +47,7 @@ public sealed class AdviceUpdateFreshness<TEntity, TRequest, TDetail> : IResourc
         HandledResponse<UpdateResultBase<TDetail>> handled,
         CancellationToken ct = default
     ) {
-        if (!FreshnessHelper.TryGetEntityTag(entity, out var expected)) {
-            return Task.FromResult(AdviseResult.Continue);
-        }
-
-        var tag = request is IFreshness freshness ? freshness.EntityTag : null;
-
-        if (string.IsNullOrWhiteSpace(tag)) {
-            return Task.FromResult(AdviseResult.Continue);
-        }
-
-        if (tag != expected) {
-            throw SchemataResourceErrors.Aborted<TEntity>(entity.CanonicalName);
-        }
-
+        FreshnessHelper.Validate(ctx, entity, (request as IFreshness)?.EntityTag);
         return Task.FromResult(AdviseResult.Continue);
     }
 

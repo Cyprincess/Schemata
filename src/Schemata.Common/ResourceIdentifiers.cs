@@ -38,23 +38,30 @@ public static class ResourceIdentifiers
         container.ApplyWhere(parentPredicate);
     }
 
-    /// <summary>Applies a parent-scope predicate for an optional resource parent path.</summary>
-    public static void ApplyParent<TEntity>(ResourceRequestContainer<TEntity> container, string? parent)
+    /// <summary>Applies the required parent scope for nested collections. Root collections have no parent.</summary>
+    public static void ApplyParent<TEntity>(ResourceRequestContainer<TEntity> container, string? parent, bool allowReadAcross = true)
         where TEntity : class, ICanonicalName {
-        if (string.IsNullOrWhiteSpace(parent)) {
+        var descriptor = ResourceNameDescriptor.ForType<TEntity>();
+        if (!descriptor.HasParent && string.IsNullOrWhiteSpace(parent)) {
             return;
         }
 
-        var descriptor = ResourceNameDescriptor.ForType<TEntity>();
-        var parsed     = descriptor.ParseParent(parent);
+        var parsed = descriptor.ParseParent(parent);
         if (parsed is null) {
-            throw new ValidationException([new() {
-                Field       = "parent",
-                Description = LocalizedMessageFormatter.FormatInvariant(SchemataResources.INVALID_PARENT, new Dictionary<string, string?> { ["parent"] = parent }),
-                Reason      = SchemataResources.INVALID_PARENT,
-            }]);
+            throw InvalidParent(parent, SchemataResources.INVALID_PARENT);
+        }
+        if (!allowReadAcross && parsed.ContainsValue("-")) {
+            throw InvalidParent(parent, SchemataResources.CROSS_PARENT_UNSUPPORTED);
         }
 
         container.ApplyWhere(descriptor.BuildParentPredicate<TEntity>(parsed, nameof(parent), parent));
+    }
+
+    private static ValidationException InvalidParent(string? parent, string reason) {
+        return new([new() {
+            Field       = nameof(parent),
+            Description = LocalizedMessageFormatter.FormatInvariant(reason, new Dictionary<string, string?> { [nameof(parent)] = parent }),
+            Reason      = reason,
+        }]);
     }
 }

@@ -1,5 +1,6 @@
 using System.Threading;
 using System.Threading.Tasks;
+using Microsoft.Extensions.DependencyInjection;
 using Schemata.Abstractions.Advisors;
 using Schemata.Abstractions.Entities;
 using Schemata.Abstractions.Resource;
@@ -35,7 +36,14 @@ public sealed class ResourceMethodResponsePipelineAdvisor<TEntity, TRequest, TRe
         CancellationToken                                   ct
     ) {
         var response = await next(ct);
-        ResourceDetailResponsePipelineAdvisor.Shape<TEntity, TResponse>(ctx, response);
+        if (response is IChild) {
+            var entity = response.CanonicalName is { Length: > 0 } canonical
+                ? ctx.ServiceProvider.GetService<IResourceTypeResolver>()?.Resolve(canonical)
+                : null;
+            ResourceDetailResponsePipelineAdvisor.ShapeParent(response, entity ?? typeof(TEntity));
+        }
+
+        ResourceDetailResponsePipelineAdvisor.ShapeTag<TEntity, TResponse>(ctx, response, response as IFreshness);
         return response;
     }
 

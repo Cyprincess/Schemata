@@ -2,12 +2,13 @@ using System;
 using System.ComponentModel.DataAnnotations;
 using Schemata.Abstractions.Entities;
 using Schemata.Abstractions.Resource;
+using Schemata.Tests.ResourceTransport;
 
 namespace Schemata.Resource.Grpc.Integration.Tests.Fixtures;
 
 [CanonicalName("students/{Student}")]
 [Microsoft.EntityFrameworkCore.PrimaryKey(nameof(Uid))]
-public class Student : IIdentifier, ICanonicalName, IConcurrency, IFreshness, IValidation, IUpdateMask
+public class Student : IIdentifier, IReturnRecordSource, IConcurrency, IFreshness, IValidation, IUpdateMask, ITimestamp, IAllowMissing
 {
     public string? FullName { get; set; }
     public int     Age      { get; set; }
@@ -50,4 +51,8 @@ public class Student : IIdentifier, ICanonicalName, IConcurrency, IFreshness, IV
     public bool ValidateOnly { get; set; }
 
     #endregion
+
+    public DateTime? CreateTime { get; set; }
+    public DateTime? UpdateTime { get; set; }
+    public bool AllowMissing { get; set; }
 }

@@ -70,6 +70,7 @@ public sealed partial class ResourceOperationHandler<TEntity, TRequest, TDetail,
             () => Advisor.For<IResourceGetRequestAdvisor<TEntity, TDetail>>()
                          .RunAsync(ctx, request, container, principal, requestOutput, ct.Value), () => ResourceNotFound(name));
         if (requestResult is not null) {
+            ResourceDetailResponsePipelineAdvisor.FillTag<TEntity, TDetail>(ctx, requestResult.Detail);
             return requestResult;
         }
 
@@ -94,11 +95,13 @@ public sealed partial class ResourceOperationHandler<TEntity, TRequest, TDetail,
             () => Advisor.For<IResourceGetAdvisor<TEntity, TDetail>>().RunAsync(ctx, request, entity, principal, entityOutput, ct.Value),
             () => ResourceNotFound(name));
         if (entityResult is not null) {
+            ResourceDetailResponsePipelineAdvisor.FillTag<TEntity, TDetail>(ctx, entityResult.Detail);
             return entityResult;
         }
 
         var detail = RequireDetail(_mapper.Map<TEntity, TDetail>(entity));
+        ResourceDetailResponsePipelineAdvisor.SetEntityTag(ctx, entity, detail);
 
-        return new() { Detail = detail };
+        return new ResourceDetailResponsePipelineAdvisor.AuthoritativeGetResult<TDetail> { Detail = detail };
     }
 }

@@ -25,11 +25,8 @@ public sealed class ResourceUpdateAccessAdvisor<TEntity, TRequest, TDetail>(IAcc
         HandledResponse<UpdateResultBase<TDetail>> handled,
         CancellationToken                          ct = default
     ) {
-        if (!AnonymousAccess.IsAnonymous<TEntity>(nameof(Operations.Update))) {
-            await AuthorizeHelper.EnsureAsync(access, permissions, entity,
-                                              new() { Operation = nameof(Operations.Update), Request = request, Stage = AccessStage.Instance, Name = entity.CanonicalName },
-                                              entity.CanonicalName ?? string.Empty, principal, ct);
-        }
+        await ResourceAccessStage.EnsureInstanceAsync(access, permissions, entity,
+            nameof(Operations.Update), request, principal, ct);
 
         return AdviseResult.Continue;
     }

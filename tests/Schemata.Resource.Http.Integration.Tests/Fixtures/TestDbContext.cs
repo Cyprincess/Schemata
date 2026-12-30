@@ -1,4 +1,6 @@
 using Microsoft.EntityFrameworkCore;
+using Schemata.Resource.Integration.Tests.Fixtures;
+using Schemata.Tests.ResourceTransport;
 
 namespace Schemata.Resource.Http.Integration.Tests.Fixtures;
 
@@ -21,20 +23,12 @@ public class TestDbContext : DbContext
 
     public DbSet<IdempotentOrder> IdempotentOrders { get; set; } = null!;
 
+    public DbSet<Course> Courses { get; set; } = null!;
+
     public DbSet<HttpNote> HttpNotes { get; set; } = null!;
     public DbSet<GrpcNote> GrpcNotes { get; set; } = null!;
 
     public DbSet<Scheduling.Skeleton.Entities.SchemataJob> Jobs { get; set; } = null!;
 
     public DbSet<Scheduling.Skeleton.Entities.SchemataJobExecution> Executions { get; set; } = null!;
-
-    public DbSet<Flow.Skeleton.Entities.SchemataProcess> Processes { get; set; } = null!;
-
-    public DbSet<Flow.Skeleton.Entities.SchemataProcessToken> ProcessTokens { get; set; } = null!;
-
-    public DbSet<Flow.Skeleton.Entities.SchemataProcessTransition> ProcessTransitions { get; set; } = null!;
-
-    public DbSet<Flow.Skeleton.Entities.SchemataProcessSource> ProcessSources { get; set; } = null!;
-
-    public DbSet<Flow.Skeleton.Entities.SchemataProcessCompensation> ProcessCompensations { get; set; } = null!;
 }

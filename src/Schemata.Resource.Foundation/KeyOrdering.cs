@@ -71,16 +71,20 @@ internal static class KeyOrdering<TEntity>
         (LambdaExpression Selector, Type KeyType) key
     ) {
         var method = open.MakeGenericMethod(typeof(TEntity), key.KeyType);
-        return (IOrderedQueryable<TEntity>)method.Invoke(null, [query, key.Selector])!;
+        if (method.Invoke(null, [query, key.Selector]) is not IOrderedQueryable<TEntity> ordered) {
+            throw new InvalidOperationException($"Ordering invocation for '{typeof(TEntity).FullName}' did not return an ordered query.");
+        }
+
+        return ordered;
     }
 
     private static IReadOnlyList<(LambdaExpression, Type)> Build() {
         IEnumerable<PropertyInfo> properties = RepositoryBase.KeyPropertiesCache(typeof(TEntity));
         if (!properties.Any()) {
-            properties = [
-                AppDomainTypeCache.GetProperty(typeof(TEntity), nameof(ICanonicalName.Name))
-             ?? AppDomainTypeCache.GetProperty(typeof(ICanonicalName), nameof(ICanonicalName.Name))!,
-            ];
+            var fallback = AppDomainTypeCache.GetProperty(typeof(TEntity), nameof(ICanonicalName.Name))
+                        ?? AppDomainTypeCache.GetProperty(typeof(ICanonicalName), nameof(ICanonicalName.Name))
+                        ?? throw new InvalidOperationException($"Missing canonical Name property on '{typeof(TEntity).FullName}'.");
+            properties = [fallback];
         }
 
         var keys = new List<(LambdaExpression, Type)>();

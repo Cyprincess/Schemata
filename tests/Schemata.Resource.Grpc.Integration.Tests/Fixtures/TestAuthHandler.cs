@@ -25,7 +25,10 @@ public sealed class TestAuthHandler(
          && (!Context.Request.Headers.TryGetValue("X-Test-Scheme", out var requested) || requested == base.Scheme.Name)) {
             var identity = new System.Security.Claims.ClaimsIdentity(base.Scheme.Name);
             if (Context.Request.Headers.TryGetValue("X-Test-Subject", out var subject) && !string.IsNullOrWhiteSpace(subject)) {
-                identity.AddClaim(new(System.Security.Claims.ClaimTypes.NameIdentifier, subject.ToString()));
+                var issuer = Context.Request.Headers["X-Test-Issuer"].ToString();
+                identity.AddClaim(new(System.Security.Claims.ClaimTypes.NameIdentifier, subject.ToString(),
+                    System.Security.Claims.ClaimValueTypes.String,
+                    string.IsNullOrEmpty(issuer) ? System.Security.Claims.ClaimsIdentity.DefaultIssuer : issuer));
             }
 
             var principal = new System.Security.Claims.ClaimsPrincipal(identity);

@@ -21,7 +21,9 @@ internal sealed class AdviceAddStudentName : IResourceCreateAdvisor<Student, Stu
         CancellationToken                        ct = default
     ) {
         if (string.IsNullOrWhiteSpace(entity.Name)) {
-            entity.Name = Guid.NewGuid().ToString("n");
+            entity.Name = request is { AllowMissing: true, CanonicalName: { } address }
+                ? address[(address.LastIndexOf('/') + 1)..]
+                : Guid.NewGuid().ToString("n");
         }
 
         return Task.FromResult(AdviseResult.Continue);

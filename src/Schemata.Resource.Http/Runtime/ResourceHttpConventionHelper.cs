@@ -111,6 +111,12 @@ internal static class ResourceHttpConventionHelper
             }
         }
 
-        return OperationByStandardMethod.TryGetValue(action.ActionMethod.Name, out operation!);
+        if (OperationByStandardMethod.TryGetValue(action.ActionMethod.Name, out var resolved)) {
+            operation = resolved;
+            return true;
+        }
+
+        operation = null;
+        return false;
     }
 }

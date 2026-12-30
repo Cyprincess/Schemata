@@ -9,20 +9,18 @@ using System.Text.Json;
 using System.Threading.Tasks;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.AspNetCore.DataProtection;
+using Microsoft.AspNetCore.Http;
+using Microsoft.Extensions.Options;
+using Schemata.Abstractions.Linking;
 using Schemata.Abstractions.Resource;
 using Schemata.Core.Building;
-using Schemata.Resource.Http.Integration.Tests.Fixtures;
-using Schemata.Abstractions.Linking;
-using Schemata.Transport.Http.Linking;
-using Xunit;
-using Microsoft.AspNetCore.DataProtection;
-using Microsoft.Extensions.Options;
+using Schemata.Core.Linking;
 using Schemata.Resource.Foundation.Linking;
 using Schemata.Resource.Foundation.Models;
-using Schemata.Common;
-using Microsoft.AspNetCore.Http;
-using Schemata.Core.Linking;
-
+using Schemata.Resource.Http.Integration.Tests.Fixtures;
+using Schemata.Transport.Http.Linking;
+using Xunit;
 
 namespace Schemata.Resource.Http.Integration.Tests;
 
@@ -34,12 +32,11 @@ public class LinkHeaderShould : IClassFixture<WebAppFactory>
     public LinkHeaderShould(WebAppFactory factory) { _factory = factory; }
 
     [Fact]
-    public void Resource_Adapters_Resolve_Standard_Semantics_From_The_Final_Request_Provider() {
+    public void Resource_Adapter_Resolves_Standard_Semantics_From_The_Final_Request_Provider() {
         var registry = new ResourceRegistry();
         registry.Add(new Schemata.Abstractions.Resource.ResourceAttribute<Student>(), []);
         var accessor = new HttpContextAccessor();
         var http = new Schemata.Resource.Http.Linking.ResourceLinkContributor(accessor);
-        var grpc = new Schemata.Transport.Grpc.Linking.ResourceLinkContributor(accessor);
         var protection = new EphemeralDataProtectionProvider();
         var protector = protection.CreateProtector(PageToken.ProtectionPurpose);
         var token = new PageToken { PageSize = 1, Skip = 1 }.ToString(protector);
@@ -47,42 +44,38 @@ public class LinkHeaderShould : IClassFixture<WebAppFactory>
             new ListResultBase<Student, Student> { NextPageToken = token, TotalSize = 3 },
             registry.GetResource(typeof(Student)));
         Assert.Empty(http.GetLinks(context));
-        Assert.Empty(grpc.GetLinks(context));
         var policy = new ResourceLinkPolicy(protection, Options.Create(new SchemataResourceOptions()));
         using var services = new ServiceCollection().AddSingleton(registry)
             .AddSingleton<IResourceLinkPolicy>(policy).AddTransient<ResourceLinkSemantics>().BuildServiceProvider();
         accessor.HttpContext = new DefaultHttpContext { RequestServices = services };
         try {
             Assert.Equal(new[] { "self", "next", "last" }, http.GetLinks(context).Select(link => link.Relation));
-            var last = grpc.GetLinks(context).Single(link => link.Relation == "last").Target.Parameters!["page_token"];
-            Assert.Equal(2, PageToken.FromString(last, protector)?.Skip);
         } finally {
             accessor.HttpContext = null;
         }
     }
 
     [Fact]
-    public void Paging_Adapter_Preserves_Protected_Continuation_Fields() {
-        var protection = new EphemeralDataProtectionProvider();
-        var protector = protection.CreateProtector(PageToken.ProtectionPurpose);
-        var original = new PageToken {
-            Filter = "full_name=one", Language = "aip", Parent = "schools/one", OrderBy = "name desc",
-            Caller = new ProtectedContinuationCaller(true, "test", "users/one", null),
-            ShowDeleted = true, PageSize = 7, Skip = 14,
-        };
-        var policy = new ResourceLinkPolicy(protection, Options.Create(new SchemataResourceOptions()));
-        var basis = policy.ReadPage(original.ToString(protector));
-        Assert.NotNull(basis);
-        var first = PageToken.FromString(policy.WritePage(basis, 0), protector);
-        Assert.NotNull(first);
-        Assert.Equal(0, first.Skip);
-        Assert.Equal(7, first.PageSize);
-        Assert.Equal(original.Filter, first.Filter);
-        Assert.Equal(original.Language, first.Language);
-        Assert.Equal(original.Parent, first.Parent);
-        Assert.Equal(original.OrderBy, first.OrderBy);
-        Assert.Equal(original.ShowDeleted, first.ShowDeleted);
-        Assert.Equal(original.Caller, first.Caller);
+    public async Task Create_And_Update_Link_To_The_Actual_Readable_Resource() {
+        using var client = _factory.CreateClient();
+        using var created = await client.PostAsJsonAsync("/v1/students", new { full_name = $"Links-{Guid.NewGuid():n}" });
+        Assert.Equal(HttpStatusCode.Created, created.StatusCode);
+        var resource = await created.Content.ReadFromJsonAsync<JsonElement>();
+        var path = $"/v1/{resource.GetProperty("name").GetString()}";
+        using var updated = await client.PatchAsJsonAsync(path, new { full_name = "Linked", update_mask = "full_name" });
+        Assert.Equal(HttpStatusCode.OK, updated.StatusCode);
+
+        foreach (var response in new[] { created, updated }) {
+            var links = Links(response);
+            Assert.Equal(new[] { "self", "canonical", "related" }, links.Select(link => link.Rel));
+            Assert.All(links.Where(link => link.Rel is "self" or "canonical"),
+                link => Assert.EndsWith(path, link.Target, StringComparison.Ordinal));
+            var notes = Assert.Single(links, link => link.Rel == "related");
+            Assert.EndsWith($"{path}/notes", notes.Target, StringComparison.Ordinal);
+        }
+        using var fetched = await client.GetAsync(Links(updated).Single(link => link.Rel == "canonical").Target);
+        Assert.Equal(HttpStatusCode.OK, fetched.StatusCode);
+        Assert.Equal("Linked", (await fetched.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("full_name").GetString());
     }
 
     [Fact]
@@ -214,27 +207,39 @@ public class LinkHeaderShould : IClassFixture<WebAppFactory>
                 options => options.TotalSize = TotalSizeMode.Estimated));
         });
         var name = $"GlobalEstimated{Guid.NewGuid():n}";
+        const int age = 12_345;
         using (var scope = factory.Services.CreateScope()) {
             var database = scope.ServiceProvider.GetRequiredService<TestDbContext>();
             for (var i = 0; i < 2; i++) {
                 var key = $"{name}-{i}";
                 database.Students.Add(new Student {
-                    Uid = Guid.NewGuid(), Name = key, CanonicalName = $"students/{key}", FullName = name,
+                    Uid = Guid.NewGuid(), Name = key, CanonicalName = $"students/{key}", FullName = name, Age = age,
                 });
             }
 
             await database.SaveChangesAsync();
         }
 
-        var query = "/v1/students?filter=" + Uri.EscapeDataString($"full_name=\"{name}\"") + "&page_size=1";
+        var query = "/v1/students?filter=" + Uri.EscapeDataString($"age={age}") + "&order_by=name&page_size=1";
         var response = await factory.CreateClient().GetAsync(query);
         Assert.Equal(HttpStatusCode.OK, response.StatusCode);
         var body = await response.Content.ReadFromJsonAsync<JsonElement>();
         Assert.Equal(2, body.GetProperty("total_size").GetInt32());
+        Assert.Equal($"students/{name}-0", Assert.Single(body.GetProperty("students").EnumerateArray()).GetProperty("name").GetString());
 
         var links = Links(response);
         Assert.Single(links, link => link.Rel == "next");
         Assert.DoesNotContain(links, link => link.Rel == "last");
+
+        var nameQuery = "/v1/students?filter=" + Uri.EscapeDataString($"full_name=\"{name}\"") + "&page_size=1";
+        using var filtered = await factory.CreateClient().GetAsync(nameQuery);
+        Assert.Equal(HttpStatusCode.OK, filtered.StatusCode);
+        var filteredBody = await filtered.Content.ReadFromJsonAsync<JsonElement>();
+        Assert.Equal(2, filteredBody.GetProperty("total_size").GetInt32());
+        Assert.Equal(name, Assert.Single(filteredBody.GetProperty("students").EnumerateArray()).GetProperty("full_name").GetString());
+        var filteredLinks = Links(filtered);
+        Assert.Single(filteredLinks, link => link.Rel == "next");
+        Assert.DoesNotContain(filteredLinks, link => link.Rel == "last");
     }
 
     [Fact]

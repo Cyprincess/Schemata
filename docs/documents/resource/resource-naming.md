@@ -143,10 +143,9 @@ on the entity, so every operation derives names, routes, and parent predicates f
 
 ## Caveats
 
-- For List, HTTP supplies the route parent only when the bound request omits `parent`. The standard
-  List handler applies the resulting parent value; a blank parent leaves that filter absent. On gRPC
-  the parent comes from the request message. Require a concrete parent in application policy if the
-  API does not permit an unscoped List.
+- HTTP List replaces the bound query parent with the route parent. gRPC List receives the parent from
+  the message. The shared List handler requires an explicit parent for a nested collection and accepts
+  wildcard parents only where the entity's `[ReadAcross]` policy permits them. See [List](read-pipeline.md#list).
 
 - `Singular` and `Plural` throw `InvalidOperationException` on a pattern without a terminal placeholder. Error
   factories use the descriptor's singular only for addressable types and otherwise report the CLR type name.

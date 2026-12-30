@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Diagnostics.CodeAnalysis;
 using System.Linq;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
@@ -52,6 +53,31 @@ public sealed class ResourceRegistry
 
     public IReadOnlyList<ResourceMethodRegistration> GetMethods(Type entity) => GetResource(entity)?.Methods
         ?? EmptyMethods;
+
+    /// <summary>Tests whether any mounted verb uses the selected closed handler interface.</summary>
+    public bool HasMethod(Type entity, Type handlerInterface) {
+        foreach (var method in GetMethods(entity)) {
+            if (ResourceMethodHandlerHelper.FindHandlerInterface(method.Handler) == handlerInterface) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /// <summary>Finds the registration for an actual verb and its selected closed handler interface.</summary>
+    public bool TryResolveMethod(Type entity, Type handlerInterface, string verb,
+        [NotNullWhen(true)] out ResourceMethodRegistration? method) {
+        foreach (var candidate in GetMethods(entity)) {
+            if (string.Equals(candidate.Verb, verb, StringComparison.Ordinal)
+             && ResourceMethodHandlerHelper.FindHandlerInterface(candidate.Handler) == handlerInterface) {
+                method = candidate;
+                return true;
+            }
+        }
+
+        method = null;
+        return false;
+    }
 
     public void Add(ResourceAttribute resource, IReadOnlyList<ResourceMethodAttribute> methods) => Merge(resource, methods);
 

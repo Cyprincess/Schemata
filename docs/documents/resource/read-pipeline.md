@@ -9,13 +9,15 @@ List and Get dispatch `ListResourceQueryRequest<TEntity,TSummary>` and `GetResou
 
 ## List
 
-Request advisors receive the container before parent, filter, order and page inputs are applied. List access receives the request with a null entity. The handler queries the scoped collection, maps eligible rows to summaries, and returns `ListResultBase<TEntity,TSummary>`. The response wrap derives the output parent on each summary implementing `IChild`. Use [Filtering](filtering.md#pagination) for token scope, continuation rules, ordering and count modes.
+The handler validates and applies the collection parent before request-container advisors run. HTTP always derives that parent from the route; a query `parent` cannot replace it. gRPC reads `parent` from the message and requires an explicit supported parent for nested collections. The handler applies filter, order and page inputs after the request-container stage. List access receives the request with a null entity. The handler maps eligible rows to summaries and returns `ListResultBase<TEntity,TSummary>`; the response wrap derives the parent on summaries implementing `IChild`. See [Filtering](filtering.md#pagination) for continuation rules, ordering and count modes.
 
 Null summary mappings are skipped; look-ahead and advancement count source rows before summary mapping, or residual-matching rows when a residual predicate is active. Clients must follow `next_page_token` rather than infer completion from the number of mapped summaries. The static summary DTO is the List result schema; there is no per-request response trimming stage.
 
 ## Get
 
-The handler uses `GetRequest.CanonicalName ?? GetRequest.Name` to build name predicates, applies request-container advisors, and loads with `QueryOptions(IgnoreSoftDelete: true)`. It can return a soft-deleted resource if the configured access policy allows it. Entity advisors inspect the loaded row before the mapper produces the detail. After mapping, `IEntityTagProvider` can shape `IFreshness.EntityTag`. The default provider needs a detail that also implements `IConcurrency` and carries a nonempty stamp. `WithoutFreshness()` omits the default provider and freshness advisors.
+The handler uses `GetRequest.CanonicalName ?? GetRequest.Name` to build name predicates, applies request-container advisors, and loads with `QueryOptions(IgnoreSoftDelete: true)`. It can return a soft-deleted resource if the configured access policy allows it. Entity advisors inspect the loaded row before the mapper produces the detail.
+
+The default Get computes `IFreshness.EntityTag` from the loaded entity. The default provider uses the entity's nonempty `IConcurrency.Timestamp`; the detail does not need to expose that stamp. For a replacement Get handler or a Get advisor returning `Handle`, the framework preserves a supplied tag and uses the returned detail to fill a missing tag when a provider is registered. This also applies when a replacement handler delegates to the built-in handler and returns a detail without a tag. `WithoutFreshness()` omits the default provider and freshness checks; a host can still register its own tag provider.
 
 ## Access and missing targets
 

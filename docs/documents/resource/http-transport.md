@@ -31,10 +31,10 @@ The sealed resource registration supplies DTO types, allowed operations, authent
 
 | Method | Relative route | Request | Response |
 | --- | --- | --- | --- |
-| `GET` | `{collectionPath}` | `ListRequest` from the query. An explicit `parent` takes precedence over a parent resolved from the route. | List result object, including the resource plural and paging fields. |
-| `POST` | `{collectionPath}` | Bare `TRequest` JSON. Structural parent values from the route replace the corresponding body inputs. | `201` plus bare `TDetail`; the action attempts to generate a `Location` to Get. `204` if there is no detail. |
+| `GET` | `{collectionPath}` | `ListRequest` from the query, with `parent` derived from the route. A query `parent` cannot override it. | List result object, including the resource plural and paging fields. |
+| `POST` | `{collectionPath}` | Bare `TRequest` JSON. Structural parent values from the route replace the corresponding body inputs. DTOs implementing `IValidation` accept `validate_only`. | Live Create with a detail returns `201` and a Get `Location` when the route is available. Preview with a detail returns `200` without `Location`. A result with no detail returns `204`. |
 | `GET` | `{collectionPath}/{name}` | Route target, no body. | Bare `TDetail`. |
-| `PATCH` | `{collectionPath}/{name}` | Bare `TRequest` JSON, including `update_mask` or `allow_missing` if the DTO has the corresponding trait. | Bare `TDetail` or `204` with no detail. |
+| `PATCH` | `{collectionPath}/{name}` | Bare `TRequest` JSON, including `update_mask`, `allow_missing` or `validate_only` when the DTO implements the corresponding trait. | `200` with bare `TDetail` for a live result or preview, including the current detail for an empty effective mask. A result with no detail returns `204`. |
 | `DELETE` | `{collectionPath}/{name}` | Route target, optional `etag` and `allow_missing` query inputs, no body. | Soft-delete detail with `200` when present; otherwise `204`. |
 
 Every action dispatches with the HTTP caller and request cancellation. Update uses a nonblank body `etag` first when `TRequest` implements `IFreshness`, then the `etag` query value, then `If-Match`. Delete uses query `etag` then `If-Match`. The controller treats the header as one tag string; it does not interpret lists, `*`, or strong comparison as specified by [RFC 9110 §13.1.1](https://www.rfc-editor.org/rfc/rfc9110#section-13.1.1). See [freshness and the database write guard](../../guides/concurrency-and-freshness.md).
@@ -43,9 +43,11 @@ Every action dispatches with the HTTP caller and request cancellation. Update us
 
 ### Custom methods
 
-The adapter synthesizes `ResourceMethodController<TEntity,TRequest,TResponse>` for each registered type combination and clones actions per verb. Instance actions use `{collectionPath}/{name}:{verb}`; collection actions use `{collectionPath}:{verb}`. `POST` binds a bare JSON body. Declaring `ResourceHttpMethod.Get` changes the action to `GET` with query binding. Route metadata supplies the verb to dispatch, even when multiple verbs use the same controller type. A collection custom method does not automatically copy the route parent into its request. See [Custom Methods](custom-methods.md).
+The adapter synthesizes `ResourceMethodController<TEntity,TRequest,TResponse>` for each registered type combination and clones actions per verb. Instance actions use `{collectionPath}/{name}:{verb}`; collection actions use `{collectionPath}:{verb}`. `POST` binds a bare JSON body. Declaring `ResourceHttpMethod.Get` changes the action to `GET` with query binding. Route metadata supplies the verb even when several verbs share a controller. A nested collection action carries the route parent in its dispatcher envelope for authorization and binds it into supported request shapes (`IChild` or the built-in Purge request). See [Custom methods](custom-methods.md).
 
 ## Request and response wire format
+
+For `PATCH`, `"update_mask": ""` is a present empty mask. Omitting `update_mask` or supplying JSON `null` uses merge semantics. A stale tag on an empty-mask request still returns `409` with `ABORTED` when freshness is active. See [update masks](update-pipeline.md#field-masks).
 
 Default JSON options use snake_case properties and dictionary keys, kebab-case enum strings, string-encoded `long` values, and omit nulls. The Resource type-info modifier applies these aliases:
 

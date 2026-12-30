@@ -82,7 +82,7 @@ public class ResourceService<TEntity, TRequest, TDetail, TSummary>
         var result = await dispatcher.SendAsync<GetResourceQueryRequest<TEntity, TDetail>, GetResultBase<TDetail>>(
             new(request, Http?.User), context.CancellationToken);
 
-        return result.Detail!;
+        return result.Detail ?? throw new InvalidOperationException("Resource get handler returned no detail.");
     }
 
     public virtual async ValueTask<TDetail?> CreateAsync(TRequest request, CallContext context = default) {

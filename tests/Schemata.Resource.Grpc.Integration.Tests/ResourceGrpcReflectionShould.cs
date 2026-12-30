@@ -1,3 +1,5 @@
+using System;
+using System.Collections.Generic;
 using Grpc.Core;
 using ProtoBuf;
 using ProtoBuf.Meta;
@@ -11,6 +13,7 @@ using Google.Protobuf;
 using Google.Protobuf.Reflection;
 using Grpc.Reflection.V1Alpha;
 using Schemata.Resource.Grpc.Integration.Tests.Fixtures;
+using Schemata.Tests.Fixtures;
 using Xunit;
 
 namespace Schemata.Resource.Grpc.Integration.Tests;
@@ -72,6 +75,35 @@ public class ResourceGrpcReflectionShould
     }
 
     [Fact]
+    public async Task Invoke_Reflected_Get_With_The_Persisted_Canonical_Name() {
+        using var channel = _factory.CreateGrpcChannel();
+        var invoker = channel.CreateCallInvoker();
+        var service = await ReflectionClient.Discover(invoker, "Schemata.Resource.Grpc.Integration.Tests.Fixtures.StudentService");
+        var model = RuntimeTypeModel.Create();
+        model.DefaultCompatibilityLevel = CompatibilityLevel.Level300;
+        SchemataProtoModelConfigurator.ConfigureType(model, typeof(Student));
+        var student = GrpcMarshallers.Create<Student>(model);
+        var create = new Method<Student, Student>(MethodType.Unary, service.FullName, "CreateStudent", student, student);
+        using var write = invoker.AsyncUnaryCall(create, null, new(deadline: DateTime.UtcNow.AddSeconds(10)),
+            new() { FullName = "Reflected student" });
+        var persisted = await write.ResponseAsync;
+
+        var get = service.Methods.Single(method => method.Name == "GetStudent");
+        using var read = invoker.AsyncUnaryCall(ReflectionClient.Method(get), null, new(deadline: DateTime.UtcNow.AddSeconds(10)),
+            ReflectionClient.Encode(get.InputType, new Dictionary<string, object?> { ["name"] = persisted.CanonicalName }));
+        var response = await read.ResponseAsync;
+        var field = get.OutputType.FindFieldByName("full_name");
+        var reader = new CodedInputStream(response);
+        var values = new List<string>();
+        uint tag;
+        while ((tag = reader.ReadTag()) != 0) {
+            if (WireFormat.GetTagFieldNumber(tag) == field.FieldNumber) values.Add(reader.ReadString());
+            else reader.SkipLastField();
+        }
+        Assert.Equal("Reflected student", Assert.Single(values));
+    }
+
+    [Fact]
     public async Task FileDescriptor_Uses_Stable_BuiltIn_Request_Names_And_Omits_Principal() {
         var channel = _factory.CreateGrpcChannel();
         var client  = new ServerReflection.ServerReflectionClient(channel);
@@ -100,7 +132,7 @@ public class ResourceGrpcReflectionShould
     }
 
     [Fact]
-    public async Task FileDescriptor_Annotates_RequestId_With_Uuid4_Format() {
+    public async Task FileDescriptor_Advertises_Opaque_Request_Ids_As_Strings() {
         var channel = _factory.CreateGrpcChannel();
         var client  = new ServerReflection.ServerReflectionClient(channel);
 
@@ -120,13 +152,8 @@ public class ResourceGrpcReflectionShould
                            .SelectMany(file => file.MessageType)
                            .Single(descriptor => descriptor.Name == "IdempotentOrderRequest");
         var field = Assert.Single(message.Field, field => field.Name == "request_id");
-        var info = field.Options.GetExtension(Google.Api.FieldInfoExtensions.FieldInfo);
-        Assert.NotNull(info);
-        Assert.Equal(Google.Api.FieldInfo.Types.Format.Uuid4, info.Format);
-
-        var declaring = files.Single(file => file.MessageType.Contains(message));
-        Assert.Contains("google/api/field_info.proto", declaring.Dependency);
-        Assert.Contains(files, file => file.Name == "google/api/field_info.proto");
+        Assert.Equal(FieldDescriptorProto.Types.Type.String, field.Type);
+        Assert.Null(field.Options?.GetExtension(Google.Api.FieldInfoExtensions.FieldInfo));
     }
 
 }

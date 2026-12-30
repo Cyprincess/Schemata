@@ -1,3 +1,5 @@
+using Schemata.Abstractions.Resource;
+
 namespace Schemata.Resource.Http.Runtime;
 
 /// <summary>
@@ -6,4 +8,5 @@ namespace Schemata.Resource.Http.Runtime;
 ///     registered for several verbs, and the action reads its verb from this metadata at runtime.
 /// </summary>
 /// <param name="Verb">The lowerCamelCase custom-method verb.</param>
-internal sealed record ResourceMethodVerbMetadata(string Verb);
+/// <param name="Scope">The kind of target addressed by the route.</param>
+internal sealed record ResourceMethodVerbMetadata(string Verb, ResourceMethodScope Scope);

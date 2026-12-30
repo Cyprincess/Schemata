@@ -32,13 +32,15 @@ The first enabled language supplies the default. A nonblank `filter` resolves th
 
 ## Filter and order semantics
 
-`UseAip()` provides [AIP-160](https://google.aip.dev/160)-style expressions. A filter such as `age >= 18 AND full_name:"Ali"` combines comparison and substring matching. `field:*` checks presence, not a string glob. The compiler accepts `=`, `!=`, `<`, `<=`, `>`, `>=`, `:`, grouping, `AND`, `OR`, and negation with `NOT` or `-`. String relations use ordinal comparison in the generated expression; provider evaluation depends on translation. For grammar, typed literals and function support see [AIP Expressions](../expressions/aip.md). `UseCel()` adds [CEL expressions](../expressions/cel.md) as a separate language.
+`UseAip()` provides [AIP-160](https://google.aip.dev/160)-style expressions. A filter such as `age >= 18 AND full_name:"Ali"` combines comparison and substring matching. `field:*` checks presence, not a string glob. For grammar, typed literals, and string semantics see [AIP Expressions](../expressions/aip.md). `UseCel()` adds [CEL expressions](../expressions/cel.md) as a separate language.
 
-The effective mode comes from the language descriptor, module profile and entry. Any explicit `Strict` wins over `Residual`; the all-default result is strict. Strict mode pushes the full compiled predicate to the repository. In residual mode, the keyed planner uses `ExpressionCapabilities.Relational` to split backend and local work. The handler compiles both parts as needed and uses the expression cache for the residual delegate. `ResidualPage.ScanAsync` applies the local predicate before skipping and collecting matches. The effective `MaxResidualScanRows` bounds the source scan (10,000 by default). If that cap is exceeded before the required page or exact count is known, the handler returns `FAILED_PRECONDITION` (HTTP `412`, gRPC `FailedPrecondition`).
+The effective mode comes from the language descriptor, module profile and entry. Any explicit `Strict` wins over `Residual`; the all-default result is strict. Strict List rejects a filter unless the active [repository provider](../repository/providers.md) prepares the entire predicate for equivalent native selection. Fully prepared filters run in the repository without a residual scan limit.
+
+In residual mode, the keyed planner can identify a native candidate. List uses that candidate only if the repository prepares the combined predicate; otherwise it evaluates the original predicate locally. The handler applies the residual to the scoped candidates before paging and exact counting. The effective `MaxResidualScanRows` bounds the candidate scan (10,000 by default). If the cap is exceeded before the required page or exact count is known, the handler returns `FAILED_PRECONDITION` (HTTP `412`, gRPC `FailedPrecondition`).
 
 `order_by` accepts the [AIP-132 ordering convention](https://google.aip.dev/132#ordering): comma-separated fields, ascending by default, with `desc` for descending. The compiler accepts `asc` and case-insensitive direction tokens as extensions. `KeyOrdering<TEntity>` appends repository keys as tie-breakers, falling back to the leaf name when keys are unavailable. Without `order_by`, those keys or the leaf name supply the order. With `[ReadAcross]`, cross-parent ordering is best effort across calls; offset pagination does not hold a snapshot or prevent changes in results when rows are mutated.
 
-When the parser or compiler rejects an expression, resource validation identifies `filter`, `language`, or `order_by` with reason `INVALID_FILTER` or `INVALID_ORDER_BY`. The resulting `ValidationException` maps to HTTP `422` and gRPC `InvalidArgument`. Acceptance is not a full syntax check: see the [AIP-160 comparison](aip-interactions.md) for the validation and traversal limits.
+Parser and compiler failures and strict-mode predicate rejection produce field violations on `filter`, `language`, or `order_by` with reason `INVALID_FILTER` or `INVALID_ORDER_BY`. The resulting `ValidationException` maps to HTTP `422` and gRPC `InvalidArgument`. See the [AIP-160 comparison](aip-interactions.md) for the language's validation and traversal limits.
 
 ## Pagination
 
@@ -55,9 +57,9 @@ When the parser or compiler rejects an expression, resource validation identifie
 
 `PageToken` writes internal JSON through Brotli, then uses ASP.NET Core Data Protection and URL-safe Base64 under `Schemata.Resource.Foundation.PageToken`. It records the effective page size and offset and binds the five query values above plus the caller's authentication identity. The caller key uses the authenticated identity's authentication type and identifier claim (or identity name); anonymous callers share the anonymous binding. A token is not an authorization credential. Access and entitlements still apply to each read.
 
-The token contains no explicit expiration or resource-type discriminator. Treat it as opaque and reuse it only with the originating List method and request scope. Hosts that accept each other's tokens need compatible Data Protection providers, a persistent shared key ring and a matching application discriminator.
+The token binds the originating resource collection and has no explicit expiration. Treat it as opaque and reuse it only with that collection and the same request scope. Hosts that accept each other's tokens need compatible Data Protection providers, a persistent shared key ring and a matching application discriminator.
 
-Token parsing rejects negative stored offsets, malformed encoding, invalid protection and malformed compressed or JSON payloads. A caller or scope mismatch returns the same `INVALID_PAGE_TOKEN` validation violation on `page_token`.
+Token parsing rejects negative stored offsets, malformed encoding, invalid protection and malformed compressed or JSON payloads. A collection, caller or scope mismatch returns the same `INVALID_PAGE_TOKEN` validation violation on `page_token`.
 
 ### Counts and navigation
 
@@ -79,6 +81,8 @@ Semantic paging links use the same protection boundary as the active resource in
 
 - Implement `IResourceListRequestAdvisor<TEntity,TSummary>` to apply domain predicates before filtering.
 - Register an `IExpressionCompiler` for a new language and an `IExpressionPushdownPlanner` if that language can divide backend-safe from local work.
+- See [predicate preparation](../repository/providers.md) for the optional native-query capability for custom repositories.
+- [Purge](custom-methods.md#built-in-actions-and-operations) uses the same preparation contract and always requires native selection for a filter other than `*`.
 
 ## See also
 

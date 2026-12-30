@@ -45,8 +45,6 @@ public static class ServiceCollectionExtensions
 
         services.TryAddScoped(typeof(ResourceOperationHandler<,,,>));
         services.TryAddScoped(typeof(ResourceMethodOperationHandler<,,>));
-        services.TryAddScoped<ResourceDispatchExecutionAccessor>();
-        services.TryAddScoped<ResourceMethodDispatchAccessor>();
 
         services.AddHttpContextAccessor();
         services.AddDataProtection();
@@ -146,16 +144,48 @@ public static class ServiceCollectionExtensions
         var deleteRequest  = typeof(DeleteResourceRequest<,>).MakeGenericType(entity, detail);
         var deleteResponse = typeof(DeleteResultBase<>).MakeGenericType(detail);
         services.TryAddEnumerable(ServiceDescriptor.Scoped(typeof(IRequestPipelineAdvisor<,>).MakeGenericType(deleteRequest, deleteResponse), typeof(ResourceDeleteResponsePipelineAdvisor<,>).MakeGenericType(entity, detail)));
+
+        var collection = ResourceNameDescriptor.ForType(entity).CollectionPath;
+        if (!string.IsNullOrWhiteSpace(collection)) {
+            RegisterStandardContract(services, resource.Operations, Operations.Get, getRequest, getResponse,
+                typeof(GetResourceQueryRequestCodec<,>).MakeGenericType(entity, detail),
+                $"resource.v1.{collection}.get");
+            RegisterStandardContract(services, resource.Operations, Operations.List, listRequest, listResponse,
+                typeof(ListResourceQueryRequestCodec<,>).MakeGenericType(entity, summary),
+                $"resource.v1.{collection}.list");
+            RegisterStandardContract(services, resource.Operations, Operations.Create, createRequest, createResponse,
+                typeof(CreateResourceRequestCodec<,,>).MakeGenericType(entity, request, detail),
+                $"resource.v1.{collection}.create");
+            RegisterStandardContract(services, resource.Operations, Operations.Update, updateRequest, updateResponse,
+                typeof(UpdateResourceRequestCodec<,,>).MakeGenericType(entity, request, detail),
+                $"resource.v1.{collection}.update");
+            RegisterStandardContract(services, resource.Operations, Operations.Delete, deleteRequest, deleteResponse,
+                typeof(DeleteResourceRequestCodec<,>).MakeGenericType(entity, detail),
+                $"resource.v1.{collection}.delete");
+        }
+    }
+
+    private static void RegisterStandardContract(
+        IServiceCollection         services,
+        IReadOnlyList<Operations>? allowed,
+        Operations                 operation,
+        Type                       request,
+        Type                       response,
+        Type                       codec,
+        string                     name
+    ) {
+        if (allowed is not null && !allowed.Contains(operation)) {
+            return;
+        }
+
+        services.AddRequestContract(request, response, name);
+        services.TryAddScoped(typeof(IRequestCodec<,>).MakeGenericType(request, response), codec);
     }
 
     /// <summary>
-    ///     Registers the closed execution graph of one resource — the standard operation handler
-    ///     slots, the closed <c>ResourceOperationHandler&lt;TEntity, TRequest, TDetail, TSummary&gt;</c>, the in-process dispatcher, and each custom method's
-    ///     closed handler, envelope dispatcher, and operation handler — into
-    ///     <paramref name="services" />. The global resource wiring calls this entry, and a tenant
-    ///     execution configure calls the same entry so tenant requests resolve these services from
-    ///     the tenant boundary; pipeline advisors are deliberately not part of the entry because
-    ///     enumerable advisor stages stay host-owned single executions.
+    ///     Registers the standard operation handlers and the handler, envelope dispatcher and operation
+    ///     handler for each custom method of one resource. The host owns public request dispatch and
+    ///     the shared pipeline advisors.
     /// </summary>
     /// <param name="services">The service collection.</param>
     /// <param name="resource">The prepared resource registration.</param>
@@ -174,7 +204,7 @@ public static class ServiceCollectionExtensions
                     + "where TRequest implements IRequest<TResponse> and IRequestPrincipal.");
             }
 
-            AddMethodExecution(services, resource.Entity, descriptor);
+            AddMethodExecution(services, resource.Entity, method, descriptor);
         }
 
         return services;
@@ -186,8 +216,6 @@ public static class ServiceCollectionExtensions
         var detail  = resource.Detail;
         var summary = resource.Summary;
 
-        services.AddDispatch();
-        services.TryAddScoped<ResourceDispatchExecutionAccessor>();
         services.TryAddScoped<IResourceLinkPolicy, ResourceLinkPolicy>();
         services.TryAddScoped<ResourceLinkSemantics>();
 
@@ -198,14 +226,14 @@ public static class ServiceCollectionExtensions
     private static void AddMethodExecution(
         IServiceCollection              services,
         Type                            entity,
+        ResourceMethodRegistration      method,
         ResourceMethodHandlerDescriptor descriptor
     ) {
-        var handlerInterface = ResourceMethodHandlerHelper.FindHandlerInterface(descriptor.Handler)!;
+        var handlerInterface = typeof(IRequestHandler<,>).MakeGenericType(descriptor.Request, descriptor.Response);
         var envelope         = typeof(ResourceMethodRequest<,,>).MakeGenericType(entity, descriptor.Request, descriptor.Response);
-        services.TryAdd(ServiceDescriptor.Scoped(handlerInterface, descriptor.Handler));
-        services.TryAdd(ServiceDescriptor.Scoped(
-            typeof(IRequestHandler<,>).MakeGenericType(envelope, descriptor.Response),
-            typeof(ResourceMethodDispatchHandler<,,>).MakeGenericType(entity, descriptor.Request, descriptor.Response)));
+        services.TryAddKeyedScoped(handlerInterface, (entity, method.Verb), method.Handler);
+        AddHandler(services, typeof(IRequestHandler<,>).MakeGenericType(envelope, descriptor.Response),
+            typeof(ResourceMethodDispatchHandler<,,>).MakeGenericType(entity, descriptor.Request, descriptor.Response));
         var operationHandler = typeof(ResourceMethodOperationHandler<,,>).MakeGenericType(entity, descriptor.Request, descriptor.Response);
         services.TryAdd(ServiceDescriptor.Scoped(operationHandler, operationHandler));
     }
@@ -232,16 +260,13 @@ public static class ServiceCollectionExtensions
         ResourcePipelineStageOptions stages
     ) {
         var entity     = resource.Entity;
-        var descriptor = ResourceMethodHandlerHelper.Describe(entity, method.Handler)!;
-        AddMethodExecution(services, entity, descriptor);
+        var descriptor = ResourceMethodHandlerHelper.Describe(entity, method.Handler)
+                      ?? throw new InvalidOperationException($"Invalid resource method handler '{method.Handler.FullName}'.");
+        AddMethodExecution(services, entity, method, descriptor);
 
         var methodRequest  = descriptor.Request;
         var methodResponse = descriptor.Response;
         var envelope       = typeof(ResourceMethodRequest<,,>).MakeGenericType(entity, methodRequest, methodResponse);
-
-        services.TryAddEnumerable(ServiceDescriptor.Scoped(
-            typeof(IRequestPipelineAdvisor<,>).MakeGenericType(methodRequest, methodResponse),
-            typeof(ResourceMethodReachedPipelineAdvisor<,>).MakeGenericType(methodRequest, methodResponse)));
 
         services.TryAddEnumerable(ServiceDescriptor.Scoped(
             typeof(IRequestPipelineAdvisor<,>).MakeGenericType(envelope, methodResponse),
@@ -258,6 +283,21 @@ public static class ServiceCollectionExtensions
                     typeof(IResourceMethodAdvisor<,,>).MakeGenericType(entity, methodRequest, methodResponse),
                     typeof(AdviceMethodFreshness<,,>).MakeGenericType(entity, methodRequest, methodResponse)));
             }
+        }
+
+        var collection = ResourceNameDescriptor.ForType(entity).CollectionPath;
+        if (!string.IsNullOrWhiteSpace(collection)) {
+            var closureVerbs = resource.Methods
+                .Where(candidate => ResourceMethodHandlerHelper.Describe(entity, candidate.Handler) is { } current
+                                 && current.Request == methodRequest
+                                 && current.Response == methodResponse)
+                .Select(candidate => candidate.Verb)
+                .Order(StringComparer.Ordinal);
+            var role = string.Join('+', closureVerbs);
+
+            services.AddRequestContract(envelope, methodResponse, $"resource.v1.{collection}.method.{role}");
+            AddHandler(services, typeof(IRequestCodec<,>).MakeGenericType(envelope, methodResponse),
+                typeof(ResourceMethodRequestCodec<,,>).MakeGenericType(entity, methodRequest, methodResponse));
         }
     }
 

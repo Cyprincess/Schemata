@@ -1,0 +1,16 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <SignAssembly>true</SignAssembly>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Moq" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\..\src\Schemata.Resource.Foundation\Schemata.Resource.Foundation.csproj" />
+    <Compile Include="..\Shared\ResourceTests\Course.cs;..\Shared\ResourceTests\ResourceMutationMock.cs;..\Shared\ResourceTests\Student.cs;..\Shared\ResourceTests\StudentProfile.cs;..\Shared\ResourceTests\TrashStudent.cs;..\Shared\ResourceTests\UnitOfWorkMock.cs" Link="Fixtures\%(Filename)%(Extension)" />
+  </ItemGroup>
+
+</Project>

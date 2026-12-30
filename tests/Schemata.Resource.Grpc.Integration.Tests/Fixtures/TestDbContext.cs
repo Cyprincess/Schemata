@@ -1,4 +1,6 @@
 using Microsoft.EntityFrameworkCore;
+using Schemata.Resource.Integration.Tests.Fixtures;
+using Schemata.Tests.ResourceTransport;
 
 namespace Schemata.Resource.Grpc.Integration.Tests.Fixtures;
 
@@ -13,6 +15,11 @@ public class TestDbContext : DbContext
     public DbSet<Trash> Trashes { get; set; } = null!;
 
     public DbSet<IdempotentOrder> IdempotentOrders { get; set; } = null!;
+
+    public DbSet<ParentedRecord> ParentedRecords { get; set; } = null!;
+
+    public DbSet<HttpNote> HttpNotes { get; set; } = null!;
+    public DbSet<GrpcNote> GrpcNotes { get; set; } = null!;
 
     public DbSet<Scheduling.Skeleton.Entities.SchemataJob> Jobs { get; set; } = null!;
 

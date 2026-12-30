@@ -1,6 +1,7 @@
 #nullable enable
 
 using System;
+using System.Diagnostics.CodeAnalysis;
 using Microsoft.Extensions.DependencyInjection;
 using Schemata.Abstractions.Entities;
 using Schemata.Core.Building;
@@ -30,13 +31,26 @@ public static class ResourceMethodBinding
         _ => null,
     };
 
+    internal static bool TryResolve<TEntity, TRequest, TResponse>(
+        IServiceProvider                             services,
+        string                                       verb,
+        [NotNullWhen(true)] out ResourceMethodRegistration? registration
+    )
+        where TEntity : class, ICanonicalName
+        where TRequest : IRequest<TResponse> {
+        if (services.GetService<ResourceRegistry>() is { } registry) {
+            return registry.TryResolveMethod(typeof(TEntity), typeof(IRequestHandler<TRequest, TResponse>), verb, out registration);
+        }
+
+        registration = null;
+        return false;
+    }
+
     internal static ResourceMethodRegistration Resolve<TEntity, TRequest, TResponse>(IServiceProvider services, string verb)
         where TEntity : class, ICanonicalName
         where TRequest : IRequest<TResponse> {
-        foreach (var method in services.GetRequiredService<ResourceRegistry>().GetMethods(typeof(TEntity))) {
-            if (method.Verb == verb && typeof(IRequestHandler<TRequest, TResponse>).IsAssignableFrom(method.Handler)) {
-                return method;
-            }
+        if (TryResolve<TEntity, TRequest, TResponse>(services, verb, out var method)) {
+            return method;
         }
 
         throw new InvalidOperationException(

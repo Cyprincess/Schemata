@@ -94,12 +94,12 @@ public class ResourceRegistrationSnapshotShould : IClassFixture<WebAppFactory>
 
         http.DefaultRequestHeaders.Add("X-Test-Auth", "valid");
         http.DefaultRequestHeaders.Add("X-Test-Scheme", "SnapshotScheme");
-        var names = new List<string>();
+        var createdStudents = new List<(Guid Uid, string Name)>();
         for (var i = 0; i < 5; i++) {
             using var created = await http.PostAsJsonAsync("/v1/students", new { full_name = $"Snapshot{i}" });
             Assert.Equal(HttpStatusCode.Created, created.StatusCode);
             var body = await created.Content.ReadFromJsonAsync<JsonElement>();
-            names.Add(body.GetProperty("name").GetString()!);
+            createdStudents.Add((body.GetProperty("uid").GetGuid(), body.GetProperty("name").GetString()!));
         }
 
         var input = factory.Services.GetRequiredService<ResourceAttribute>();
@@ -109,35 +109,35 @@ public class ResourceRegistrationSnapshotShould : IClassFixture<WebAppFactory>
         input.Endpoints!.Clear();
         input.Methods!.Clear();
 
+        var expected = createdStudents.OrderBy(student => student.Uid).Select(student => student.Name).ToArray();
+        var firstName = createdStudents[0].Name;
         using var listed = await http.GetAsync("/v1/students?order_by=uid asc");
         Assert.Equal(HttpStatusCode.OK, listed.StatusCode);
         var httpPage = await listed.Content.ReadFromJsonAsync<JsonElement>();
-        Assert.Equal(2, httpPage.GetProperty("students").GetArrayLength());
         Assert.False(httpPage.TryGetProperty("total_size", out _));
-        var httpNames = httpPage.GetProperty("students").EnumerateArray()
-                                .Select(row => row.GetProperty("name").GetString()).ToArray();
+        Assert.False(string.IsNullOrEmpty(httpPage.GetProperty("next_page_token").GetString()));
+        Assert.Equal(expected.Take(2), httpPage.GetProperty("students").EnumerateArray().Select(row => row.GetProperty("name").GetString()));
         var grpcPage = await client.ListAsync(new() { OrderBy = "uid asc" });
-        Assert.Equal(httpNames, grpcPage.Entities!.Select(row => row.CanonicalName).ToArray());
+        Assert.Equal(expected.Take(2), grpcPage.Entities!.Select(row => row.CanonicalName));
         Assert.Null(grpcPage.TotalSize);
         Assert.False(string.IsNullOrEmpty(grpcPage.NextPageToken));
 
         using var capped = await http.GetAsync("/v1/students?page_size=100&order_by=uid asc");
         Assert.Equal(HttpStatusCode.OK, capped.StatusCode);
         var cappedBody = await capped.Content.ReadFromJsonAsync<JsonElement>();
-        Assert.Equal(3, cappedBody.GetProperty("students").GetArrayLength());
+        Assert.Equal(expected.Take(3), cappedBody.GetProperty("students").EnumerateArray().Select(row => row.GetProperty("name").GetString()));
         var grpcCapped = await client.ListAsync(new() { PageSize = 100, OrderBy = "uid asc" });
-        Assert.Equal(cappedBody.GetProperty("students").EnumerateArray().Select(row => row.GetProperty("name").GetString()),
-            grpcCapped.Entities!.Select(row => row.CanonicalName));
+        Assert.Equal(expected.Take(3), grpcCapped.Entities!.Select(row => row.CanonicalName));
 
-        using var inspected = await http.GetAsync($"/v1/{names[0]}:inspect");
+        using var inspected = await http.GetAsync($"/v1/{firstName}:inspect");
         Assert.Equal(HttpStatusCode.OK, inspected.StatusCode);
         var inspectedBody = await inspected.Content.ReadFromJsonAsync<JsonElement>();
-        Assert.Equal(names[0], inspectedBody.GetProperty("name").GetString());
-        using var wrongMethod = await http.PostAsJsonAsync($"/v1/{names[0]}:inspect", new { });
+        Assert.Equal(firstName, inspectedBody.GetProperty("name").GetString());
+        using var wrongMethod = await http.PostAsJsonAsync($"/v1/{firstName}:inspect", new { });
         Assert.Equal(HttpStatusCode.MethodNotAllowed, wrongMethod.StatusCode);
-        using var disabled = await http.DeleteAsync($"/v1/{names[0]}");
+        using var disabled = await http.DeleteAsync($"/v1/{firstName}");
         Assert.Equal(HttpStatusCode.MethodNotAllowed, disabled.StatusCode);
-        var get = await client.GetAsync(new() { CanonicalName = names[0] });
+        var get = await client.GetAsync(new() { CanonicalName = firstName });
         Assert.Equal("Snapshot0", get.FullName);
 
         Assert.Equal(new[] { "CreateStudent", "GetStudent", "InspectStudent", "ListStudents", "PreviewStudent" },

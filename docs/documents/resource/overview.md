@@ -65,14 +65,14 @@ Resource registration adds the following wraps for the closed request envelopes.
 | `Authorization` | Matches the verb and resource permission for non-anonymous operations. | |
 | `Sanitize` | Clears server-managed fields from Create and Update payloads. | |
 | `Validation` | Runs Create and Update request validation. | |
-| `Idempotency` | Reserves or replays an AIP-155 request. | Commits the fully shaped payload. |
+| `Idempotency` | Checks request identification. Live requests may reserve or replay. | Settles live reservations with the fully shaped payload when available. |
 | `ResponseFamily` | | Shapes list summaries and detail responses. |
 
 The idempotency advisor holds its reservation in local invocation state. Registration selects whether the wrap is installed; cache identity and serialized payloads stay in the reservation and request objects, not in `AdviceContext`.
 
-The idempotency wrap associates a `ResourceDispatchExecution` with the identified dispatch. Create and Update register commit and rollback callbacks on their handler-owned unit of work before staging the mutation; the callbacks distinguish the write outcome from response preparation. Custom methods mark a non-null return from inner dispatch as committed and a null return as not written. See [custom methods](custom-methods.md) and [idempotency](create-pipeline.md#idempotency) for replay and settlement conditions.
+The idempotency wrap associates a `ResourceDispatchExecution` with an identified live dispatch. Standard Create and Update previews check the request ID, caller and any retained payload conflict without reserving or replaying. Live Create and Update record commit and rollback on their unit of work. For custom methods, a non-null business-handler response counts as completion for replay. A null response after the handler starts leaves completion unknown. See [custom methods](custom-methods.md) and [idempotency](create-pipeline.md#idempotency) for settlement conditions.
 
-Detail-response wraps derive `IChild.Parent` from the response detail's canonical name and consult `IEntityTagProvider` when the detail implements `IFreshness`. The default provider requires the mapped detail to implement both `IFreshness` and `IConcurrency` and to carry a nonempty `Timestamp`; it then emits a weak tag. List-response wraps derive parent values for summaries.
+Detail shaping derives `IChild.Parent` from the returned canonical name. Default Get and live Update with an empty effective mask compute the tag from the loaded entity, even if the detail omits its concurrency stamp. Default live Create and Update that write use the returned detail as the tag source; the default provider needs a nonempty concurrency stamp on that detail. Previews omit the stored or prospective freshness fields from the mapped detail. List-response wraps derive parent values for summaries.
 
 ## Handler stages
 
@@ -91,7 +91,7 @@ Access advisors pass the mapped entity on Create and the loaded entity on Get, U
 
 ## Custom methods
 
-`ResourceMethodOperationHandler<TEntity,TRequest,TResponse>` constructs `ResourceMethodRequest<TEntity,TRequest,TResponse>` with the verb, target name, payload, and principal and dispatches it. The envelope makes the verb available to Authentication, Authorization, response, and idempotency wraps. Its Resource dispatch handler then runs method request and entity stages, loads an instance target when needed, and dispatches the inner method request. Collection-scoped methods skip instance entitlement generation while retaining their other advisor and dispatcher stages.
+`ResourceMethodOperationHandler<TEntity,TRequest,TResponse>` dispatches a `ResourceMethodRequest<TEntity,TRequest,TResponse>` with the verb, payload, caller, and the addressed instance name or collection parent. Authentication, authorization, response shaping and idempotency use that envelope. The Resource dispatch handler then runs method advisors, loads an instance target when needed, and dispatches the inner method request. Collection methods skip instance entitlement generation while retaining collection authorization.
 
 ## Security behavior
 

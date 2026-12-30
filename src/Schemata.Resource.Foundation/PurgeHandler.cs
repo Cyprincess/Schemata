@@ -10,6 +10,7 @@ using Schemata.Abstractions.Exceptions;
 using Schemata.Abstractions.Resource;
 using Schemata.Common;
 using Schemata.Dispatch;
+using Schemata.Entity.Repository;
 using Schemata.Resource.Skeleton.Commands;
 using Schemata.Scheduling.Skeleton;
 using static Schemata.Abstractions.SchemataConstants;
@@ -39,9 +40,11 @@ public sealed class PurgeHandler<TEntity> : IRequestHandler<PurgeResourceRequest
         AdviceContext                 advice,
         CancellationToken             ct = default
     ) {
-        _ = PurgeFilter.Compile<TEntity>(_services, request.Filter, request.Language);
+        if (PurgeFilter.Compile<TEntity>(_services, request.Filter, request.Language) is { } predicate) {
+            _ = PurgeFilter.Prepare(_services.GetRequiredService<IRepository<TEntity>>(), predicate);
+        }
 
-        var scheduler = _services.GetService<IScheduler>();
+        var scheduler = advice.ServiceProvider.GetService<IScheduler>();
         if (scheduler is null) {
             throw new FailedPreconditionException([
                 new PreconditionViolation {
@@ -67,7 +70,7 @@ public sealed class PurgeHandler<TEntity> : IRequestHandler<PurgeResourceRequest
             ArgsJson     = args,
         };
 
-        var execution = await scheduler.TriggerAsync<PurgeJob<TEntity>>(context, ct);
+        var execution = await scheduler.TriggerAsync<PurgeJob<TEntity>>(context, advice, ct);
 
         return OperationMapper.FromExecution(execution);
     }

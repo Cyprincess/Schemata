@@ -17,7 +17,7 @@ Add `IOwnable` from `Schemata.Abstractions.Entities` to the existing `Student` i
 public string? Owner { get; set; }
 ```
 
-Apply the schema change before startup. For a disposable sample database, recreate it using the context initialization in Getting Started. A canonical owner looks like `users/<leaf-id>`; the application chooses the underlying user names. Standard Resource Create clears a client-supplied `Owner` before mapping.
+Start with a fresh sample database initialized after `Student` includes `Owner`. A canonical owner looks like `users/<leaf-id>`; the application chooses the underlying user names. Standard Resource Create clears a client-supplied `Owner` before mapping.
 
 ## Step 2: Resolve the current canonical owner
 

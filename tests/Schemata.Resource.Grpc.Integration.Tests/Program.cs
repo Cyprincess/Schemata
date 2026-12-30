@@ -15,15 +15,18 @@ using Schemata.Expressions.Aip;
 using Schemata.Expressions.Order;
 using Schemata.Resource.Skeleton.Advisors;
 using Schemata.Resource.Grpc.Integration.Tests.Fixtures;
+using Schemata.Resource.Integration.Tests.Fixtures;
 using Schemata.Flow.Skeleton.Entities;
 using Schemata.Tenancy.Skeleton;
 using Schemata.Tenancy.Skeleton.Entities;
 using Schemata.Scheduling.Skeleton.Entities;
+using Schemata.Tests.ResourceTransport;
 
 var options = new WebApplicationOptions { Args = args };
 
 var builder = WebApplication.CreateBuilder(options);
-var connectionString = $"Data Source=resource-grpc-{Guid.NewGuid():n};Mode=Memory;Cache=Shared;Default Timeout=30";
+var connectionString = builder.Configuration["SqliteConnectionString"]
+                    ?? $"Data Source=resource-grpc-{Guid.NewGuid():n};Mode=Memory;Cache=Shared;Default Timeout=30";
 using var connection = new SqliteConnection(connectionString);
 connection.Open();
 
@@ -59,15 +62,52 @@ builder.UseSchemata(schema => {
         input.MaxPageSize = 99;
         input.Operations = [];
         schema.Services.AddSingleton(input);
+    } else if (builder.Configuration["ForeignMethod"] == "true") {
+        resource.MapHttp().MapGrpc().Use<Student, Student, Student, Student>(null, registration =>
+            registration.Methods = [new("returnRecord", typeof(ReturnRecordHandler<TestDbContext, Student>))]);
     } else {
-        resource.MapGrpc().Use<Student, Student, Student, Student>();
+        resource.MapGrpc().Use<Student, Student, Student, Student>(null, registration => {
+            if (builder.Configuration["FreshnessPreview"] == "true") {
+                registration.Methods = [
+                    new("preview", typeof(PreviewHandler<Student>)) { Method = ResourceHttpMethod.Get },
+                ];
+            }
+        });
     }
     resource.MapGrpc().Use<Trash, Trash, Trash, Trash>();
     resource.MapGrpc().Use<LockedStudent, LockedStudent, LockedStudent, LockedStudent>();
     resource.MapGrpc().Use<IdempotentOrder, IdempotentOrderRequest, IdempotentOrder, IdempotentOrder>();
+    if (builder.Configuration["GrpcResourceDeclaration"] == "true") {
+        resource.MapHttp().MapGrpc().AddResource<HttpNote>();
+        resource.AddResource<GrpcNote>();
+        schema.UseMapster().Map<HttpNote, HttpNote>().Map<GrpcNote, GrpcNote>();
+        schema.Services.AddRepository<HttpNote, EfCoreRepository<TestDbContext, HttpNote>>();
+        schema.Services.AddRepository<GrpcNote, EfCoreRepository<TestDbContext, GrpcNote>>();
+        schema.Services.TryAddEnumerable(ServiceDescriptor.Scoped<IRepositoryAddAdvisor<HttpNote>, AdviceAddResourceName<HttpNote>>());
+        schema.Services.TryAddEnumerable(ServiceDescriptor.Scoped<IRepositoryAddAdvisor<GrpcNote>, AdviceAddResourceName<GrpcNote>>());
+    }
+    var parentActions = builder.Configuration["ParentActions"];
+    if (builder.Configuration["ParentPreview"] == "true" || builder.Configuration["ForeignMethod"] == "true" || parentActions is not null) {
+        schema.UseMapster().Map<ParentedRecordRequest, ParentedRecord>().Map<ParentedRecord, ParentedRecord>();
+        resource.MapGrpc().Use<ParentedRecord, ParentedRecordRequest, ParentedRecord, ParentedRecord>(null, registration => {
+            if (parentActions is null) return;
+            registration.AuthenticationScheme = TestAuthHandler.TestAuthScheme;
+            registration.Methods = ParentedRecordActions.Methods<TestDbContext>(parentActions == "reverse");
+        });
+        if (parentActions is not null) {
+            resource.WithAuthorization<ParentedRecord>();
+            ParentedRecordActions.AddPolicy(schema.Services);
+        }
+        schema.Services.AddParentedRecordCreateAccess();
+        schema.Services.AddRepository<ParentedRecord, EfCoreRepository<TestDbContext, ParentedRecord>>();
+        schema.Services.TryAddEnumerable(ServiceDescriptor.Scoped<IRepositoryAddAdvisor<ParentedRecord>, AdviceAddResourceName<ParentedRecord>>());
+    }
 
     // Disable validation so freshness behavior remains isolated.
     resource.WithoutCreateValidation().WithoutUpdateValidation();
+    if (builder.Configuration["WithoutFreshness"] == "true" || builder.Configuration["ForeignMethod"] == "true") {
+        resource.WithoutFreshness();
+    }
 
     schema.UseAuthentication(auth => auth.AddScheme<Microsoft.AspNetCore.Authentication.AuthenticationSchemeOptions, TestAuthHandler>(TestAuthHandler.TestAuthScheme, null));
     schema.UseAuthentication(auth => auth.AddScheme<Microsoft.AspNetCore.Authentication.AuthenticationSchemeOptions, TestAuthHandler>("SnapshotScheme", null));
@@ -89,7 +129,6 @@ builder.UseSchemata(schema => {
     schema.Services.AddRepository<SchemataProcessCompensation, EfCoreRepository<TestDbContext, SchemataProcessCompensation>>();
     schema.Services.AddRepository<SchemataJobExecution, EfCoreRepository<TestDbContext, SchemataJobExecution>>();
     schema.Services.AddScoped<IUnitOfWork<TestDbContext>, EfCoreUnitOfWork<TestDbContext>>();
-    schema.Services.AddScheduledJob<ProbeJob>();
     schema.Services.TryAddEnumerable(ServiceDescriptor.Scoped<IRepositoryAddAdvisor<Trash>, AdviceAddTrashName>());
     schema.Services.TryAddEnumerable(ServiceDescriptor.Scoped<IRepositoryAddAdvisor<Trash>, AdviceNoWriteTrash>());
     schema.Services.TryAddEnumerable(ServiceDescriptor.Scoped<IRepositoryUpdateAdvisor<Trash>, AdviceNoWriteTrash>());
@@ -118,7 +157,8 @@ builder.UseSchemata(schema => {
 
 var app = builder.Build();
 
-using (var scope = app.Services.CreateScope()) {
+if (builder.Configuration["Test:DispatchClient"] != "true") {
+    using var scope = app.Services.CreateScope();
     var database = scope.ServiceProvider.GetRequiredService<TestDbContext>();
     database.Database.EnsureCreated();
 }
