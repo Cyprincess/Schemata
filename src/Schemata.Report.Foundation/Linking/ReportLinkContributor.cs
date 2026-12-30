@@ -1,3 +1,4 @@
+using System;
 using System.Collections.Generic;
 using System.Text.Json;
 using Schemata.Abstractions.Entities;
@@ -9,14 +10,18 @@ using static Schemata.Abstractions.SchemataConstants;
 
 namespace Schemata.Report.Foundation.Linking;
 
-public sealed class ReportLinkContributor(ReportSchedulingRegistration? scheduling = null) : ILinkContributor
+public sealed class ReportLinkContributor(
+    IServiceProvider              services,
+    ReportSchedulingRegistration? scheduling = null
+) : ILinkContributor
 {
     public IEnumerable<SemanticLink> GetLinks(LinkContext context) {
         if (context.Target is null) yield break;
         if (scheduling is not null
          && context.Result is SchemataReport report
          && report.Periodic
-         && (report is not ISoftDelete deleted || deleted.DeleteTime is null)) {
+         && (report is not ISoftDelete deleted || deleted.DeleteTime is null)
+         && services.GetService(scheduling.SchedulerType) is not null) {
             yield return new(LinkRelations.Related, new ResourceCollectionTarget(scheduling.JobType,
                 Filter: "key=" + JsonSerializer.Serialize(ReportJobKeyResolver.Slot(report))), "schedule");
         }

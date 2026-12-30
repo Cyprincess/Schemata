@@ -15,7 +15,11 @@ public static class RowMaterializer
 {
     public static IReadOnlyDictionary<string, object?> NormalizeRow(
         IReadOnlyDictionary<string, object?> row, IReadOnlyList<FieldDescriptor>? schema = null) {
-        return (IReadOnlyDictionary<string, object?>)NormalizeValue(row, null, schema, new(ReferenceEqualityComparer.Instance))!;
+        if (NormalizeValue(row, null, schema, new(ReferenceEqualityComparer.Instance)) is not IReadOnlyDictionary<string, object?> normalized) {
+            throw new InvalidOperationException("Normalized row must be a dictionary.");
+        }
+
+        return normalized;
     }
 
     private static object? NormalizeValue(object? value, FieldDescriptor? field,
@@ -26,7 +30,7 @@ public static class RowMaterializer
             InsightValueModel.NormalizeScalar(value);
             return value;
         }
-        if (!active.Add(value)) throw new InsightValidationException(InsightReasons.InvalidArgument,
+        if (!active.Add(value)) throw new InsightValidationException(InsightConstants.Reasons.InvalidArgument,
             InsightResources.INSIGHT_PUBLIC_FIELD_INVALID, new Dictionary<string, string?> { ["field"] = "cyclic row" });
         try {
             if (value is IReadOnlyDictionary<string, object?> map) {
@@ -91,8 +95,9 @@ public static class RowMaterializer
     }
 
     public static IReadOnlyDictionary<string, object?> ToRow<TPublic>(TPublic value, ImmutableArray<SelectionItem> items, string alias) {
+        ArgumentNullException.ThrowIfNull(value);
         var model = PublicModel.For(typeof(TPublic));
-        var publicRow = model.Materialize(value!);
+        var publicRow = model.Materialize(value);
         if (items.IsDefaultOrEmpty) return publicRow;
         var row = new Dictionary<string, object?>(StringComparer.Ordinal);
         var nested = false;
@@ -116,7 +121,7 @@ public static class RowMaterializer
         foreach (var child in children) {
             if (child is null) continue;
             if (child is not IReadOnlyDictionary<string, object?> row) {
-                throw new InsightValidationException(InsightReasons.InvalidArgument, InsightResources.INSIGHT_NESTED_PUBLIC_MODEL_REQUIRED);
+                throw new InsightValidationException(InsightConstants.Reasons.InvalidArgument, InsightResources.INSIGHT_NESTED_PUBLIC_MODEL_REQUIRED);
             }
             rows.Add(row);
         }
@@ -128,7 +133,7 @@ public static class RowMaterializer
             if (value is null) return null;
             if (value is IReadOnlyDictionary<string, object?> row && row.TryGetValue(segment, out var member)) value = member;
             else if (value is IList list && int.TryParse(segment, out var index) && index >= 0 && index < list.Count) value = list[index];
-            else throw new InsightValidationException(InsightReasons.InvalidArgument, InsightResources.INSIGHT_PUBLIC_FIELD_INVALID,
+            else throw new InsightValidationException(InsightConstants.Reasons.InvalidArgument, InsightResources.INSIGHT_PUBLIC_FIELD_INVALID,
                 new Dictionary<string, string?> { ["field"] = path });
         }
         return value;

@@ -31,8 +31,8 @@ public static class SchemaBuilder
                 case SelectionKind.Expression:
                     selected.Add(new(item.Alias, FieldType.Dynamic, null, false, []));
                     break;
-                case SelectionKind.Nested when !string.IsNullOrWhiteSpace(item.FieldPath):
-                    selected.Add(NestedDescriptor(entityType, item, alias));
+                case SelectionKind.Nested when item.FieldPath is { } fieldPath && !string.IsNullOrWhiteSpace(fieldPath):
+                    selected.Add(NestedDescriptor(entityType, item, fieldPath, alias));
                     break;
             }
         }
@@ -40,8 +40,8 @@ public static class SchemaBuilder
         return selected;
     }
 
-    private static FieldDescriptor NestedDescriptor(Type parentType, SelectionItem item, string alias) {
-        var type = ResolveType(parentType, StripAlias(item.FieldPath!, alias));
+    private static FieldDescriptor NestedDescriptor(Type parentType, SelectionItem item, string fieldPath, string alias) {
+        var type = ResolveType(parentType, StripAlias(fieldPath, alias));
         var childType = PublicModel.Element(type);
         var childAlias = item.Nested is null ? item.Alias : SourceAlias(item.Nested);
         var children = childType is null ? [] : item.Nested is null

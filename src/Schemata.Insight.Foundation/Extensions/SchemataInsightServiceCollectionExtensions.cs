@@ -27,6 +27,8 @@ public static class SchemataInsightServiceCollectionExtensions
         services.TryAddEnumerable(ServiceDescriptor.Singleton<IInsightSourceCatalog, InMemoryInsightSourceCatalog>());
 
         services.AddDispatch();
+        services.AddRequestContract<QueryInsightRequest, QueryInsightResponse>(InsightConstants.Contracts.Query);
+        services.TryAddScoped<IRequestCodec<QueryInsightRequest, QueryInsightResponse>, QueryInsightRequestCodec>();
         AddInsightExecution(services);
 
         return services;
@@ -45,14 +47,10 @@ public static class SchemataInsightServiceCollectionExtensions
         services.TryAddSingleton<LocalPipelineExecutor>();
 
         // Scoped, not singleton: PlanExecutor.OpenSourceAsync resolves IInsightSourceAdvisor from its
-        // captured IServiceProvider. DefaultQueryInsightHandler is a transient resolved inside the
-        // per-call request scope (see DefaultInsightService.QueryAsync), and DefaultReportService is
-        // scoped too, so both constructor-inject PlanExecutor from that same live scope. A singleton
-        // PlanExecutor would instead capture the root provider once at first resolution, so a scoped
-        // (or request-context-reading) source advisor would either fail scope validation or silently
-        // run against the wrong (root) scope.
+        // captured IServiceProvider, and DefaultInsightService resolves IRequestDispatcher directly
+        // from the active call scope so caller-scoped context and cancellation stay bound to that scope.
         services.TryAddScoped<PlanExecutor>();
-        services.TryAddSingleton<IInsightService, DefaultInsightService>();
+        services.TryAddScoped<IInsightService, DefaultInsightService>();
 
         services.TryAddKeyedTransient<
             IRequestHandler<QueryInsightRequest, QueryInsightResponse>,

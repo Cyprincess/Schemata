@@ -42,9 +42,8 @@ public sealed class RepositorySourceResult : ISourceResult
 
     public IReadOnlyList<FieldDescriptor> Schema { get; }
 
-    internal bool PageApplied { get; init; }
-
-    internal int? TotalSize { get; init; }
+    /// <inheritdoc />
+    public SourcePage? Page { get; internal init; }
 
     /// <summary>Disposes the execution scope retained for lazy repository row enumeration.</summary>
     public ValueTask DisposeAsync() { return _scope?.DisposeAsync() ?? ValueTask.CompletedTask; }

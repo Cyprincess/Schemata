@@ -2,12 +2,13 @@ using Microsoft.AspNetCore.Hosting;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
-using Microsoft.Extensions.Hosting;
 using Schemata.Core;
 using Schemata.Core.Features;
 using Schemata.Entity.Repository.Advisors;
 using Schemata.Report.Foundation.Advisors;
+using Schemata.Report.Foundation.Runtime;
 using Schemata.Report.Skeleton.Entities;
+using Schemata.Scheduling.Skeleton;
 using Schemata.Scheduling.Skeleton.Entities;
 
 namespace Schemata.Report.Foundation.Features;
@@ -38,9 +39,6 @@ public sealed class SchemataReportSchedulingFeature<TReport, TSnapshot, TChunk, 
         IConfiguration      configuration,
         IWebHostEnvironment environment
     ) {
-        services.TryAddSingleton<ReportSchedulingInitializer<TJob, TExecution>>();
-        services.TryAddEnumerable(ServiceDescriptor.Singleton<IHostedService, ReportSchedulingInitializer<TJob, TExecution>>());
-
         var selected = schemata.Get<ReportRegistration>(ReportRegistration.SelectionKey);
         if (selected?.Report != typeof(TReport)
          || selected.Snapshot != typeof(TSnapshot)
@@ -48,7 +46,14 @@ public sealed class SchemataReportSchedulingFeature<TReport, TSnapshot, TChunk, 
             return;
         }
 
-        services.TryAddSingleton(new ReportSchedulingRegistration(typeof(TJob)));
-        services.TryAddEnumerable(ServiceDescriptor.Scoped<IResourceMutationCommittedAdvisor<TReport>, AdviceReportScheduleSync<TReport, TJob, TExecution>>());
+        services.TryAddEnumerable(ServiceDescriptor.Scoped<
+            IScheduleStartupSource<TJob, TExecution>,
+            ReportScheduleStartupSource<TJob, TExecution>>());
+        services.TryAddSingleton(new ReportSchedulingRegistration(typeof(TJob), typeof(IScheduler<TJob, TExecution>)) {
+            ReadJob = ReportSchedule<TJob, TExecution>.ReadJobAsync,
+        });
+        services.TryAddEnumerable(ServiceDescriptor.Scoped<
+            IResourceMutationCommittedAdvisor<TReport>,
+            AdviceReportScheduleSync<TReport, TJob, TExecution>>());
     }
 }

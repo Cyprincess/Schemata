@@ -2,7 +2,9 @@ using ProtoBuf;
 using Grpc.Core;
 using ProtoBuf.Meta;
 using Schemata.Insight.Grpc.Wire;
+using Schemata.Insight.Skeleton.Queries;
 using Schemata.Transport.Grpc;
+using Schemata.Transport.Grpc.Proto;
 
 namespace Schemata.Insight.Grpc;
 
@@ -19,16 +21,16 @@ public static class InsightGrpcMethods
     private static RuntimeTypeModel CreateModel() {
         var model = RuntimeTypeModel.Create();
         model.DefaultCompatibilityLevel = CompatibilityLevel.Level300;
-        model.Add(typeof(QueryInsightGrpcRequest), true);
+        SchemataProtoModelConfigurator.ConfigureType(model, typeof(QueryInsightRequest));
         model.Add(typeof(QueryInsightGrpcResponse), true);
         return model;
     }
 
     /// <summary>The unary query method.</summary>
-    public static readonly Method<QueryInsightGrpcRequest, QueryInsightGrpcResponse> Query = new(
+    public static readonly Method<QueryInsightRequest, QueryInsightGrpcResponse> Query = new(
         MethodType.Unary,
         ServiceName,
         "Query",
-        GrpcMarshallers.Create<QueryInsightGrpcRequest>(Model),
+        GrpcMarshallers.Create<QueryInsightRequest>(Model),
         GrpcMarshallers.Create<QueryInsightGrpcResponse>(Model));
 }

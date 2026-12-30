@@ -13,7 +13,7 @@ uses those aliases in expressions and selections.
 
 - The EF Core Student app from [Getting Started](../guides/getting-started.md).
 - The packages and existing `UseInsight()` registration from [Insight](../guides/insight.md).
-- A fresh development database or a migration that adds the three entities below.
+- A fresh development database for the three entities below.
 
 ## Step 1: Add the entities
 
@@ -69,8 +69,8 @@ public DbSet<Customer> Customers => Set<Customer>();
 public DbSet<Purchase> Purchases => Set<Purchase>();
 ```
 
-Import `Microsoft.EntityFrameworkCore` in the context file. Apply the migration or use a fresh
-database for the startup `EnsureCreated` call.
+Import `Microsoft.EntityFrameworkCore` in the context file. The startup `EnsureCreated` call
+creates the tables in the empty database.
 
 ## Step 3: Register Insight sources
 
@@ -178,13 +178,11 @@ Content-Type: application/json
     { "left": "c", "right": "p", "kind": "inner", "on": { "source": "c.id == p.customer_id", "language": "cel" } }
   ],
   "transformations": [
-    { "filter": { "predicate": { "source": "p.status == 'paid'", "language": "cel" } } },
+    { "filter": { "source": "p.status == 'paid'", "language": "cel" } },
     {
-      "compute": {
-        "fields": [
-          { "alias": "gross", "expression": { "source": "double(p.amount) * 11.0 / 10.0", "language": "cel" } }
-        ]
-      }
+      "compute": [
+        { "alias": "gross", "expression": { "source": "double(p.amount) * 11.0 / 10.0", "language": "cel" } }
+      ]
     },
     {
       "group_by": {
@@ -195,7 +193,7 @@ Content-Type: application/json
         ]
       }
     },
-    { "order_by": { "order_by": "gross_total desc" } }
+    { "order_by": "gross_total desc, full_name" }
   ]
 }
 ```
@@ -221,9 +219,9 @@ Content-Type: application/json
       "field": "c.orders",
       "alias": "paid_orders",
       "transformations": [
-        { "filter": { "predicate": { "source": "o.status = 'paid'" } } },
-        { "order_by": { "order_by": "o.placed desc" } },
-        { "top": { "count": 2 } }
+        { "filter": { "source": "o.status = 'paid'" } },
+        { "order_by": "o.placed desc, o.number" },
+        { "top": 2 }
       ],
       "selections": [
         { "field": "o.number", "alias": "number" },

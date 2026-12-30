@@ -156,6 +156,6 @@ internal sealed class PublicModel
         return For(declared).Materialize(value, active);
     }
 
-    private static InsightValidationException Invalid(string field) => new(InsightReasons.InvalidArgument,
+    private static InsightValidationException Invalid(string field) => new(InsightConstants.Reasons.InvalidArgument,
         InsightResources.INSIGHT_PUBLIC_FIELD_INVALID, new Dictionary<string, string?> { ["field"] = field });
 }

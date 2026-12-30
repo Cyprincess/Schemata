@@ -50,7 +50,11 @@ public sealed class ReportAggregationBuilder
     }
 
     private ReportAggregationBuilder Add(string field, AggregationFunction function, string into) {
-        _aggregations.Add(new(RequireText(field, nameof(field)), function, RequireText(into, nameof(into))));
+        _aggregations.Add(new() {
+            Field    = RequireText(field, nameof(field)),
+            Function = function,
+            Alias    = RequireText(into, nameof(into)),
+        });
         return this;
     }
 

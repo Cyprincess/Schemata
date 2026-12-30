@@ -1,4 +1,5 @@
 using System;
+using Schemata.Insight.Skeleton;
 using System.IO;
 using System.Security.Claims;
 using System.Security.Cryptography;
@@ -24,7 +25,6 @@ internal sealed record InsightPageToken(string Binding, ProtectedContinuationCal
             request.Selections,
             request.Language,
             Skip = skip,
-            PageSize = pageSize,
             options.TotalSize,
             options.Expressions,
         }, serializerOptions);
@@ -52,7 +52,7 @@ internal sealed record InsightPageToken(string Binding, ProtectedContinuationCal
 
             return payload.Skip;
         } catch (Exception ex) when (ex is FormatException or CryptographicException or JsonException or IOException or InvalidDataException) {
-            throw new InsightValidationException(InsightReasons.InvalidArgument,
+            throw new InsightValidationException(InsightConstants.Reasons.InvalidArgument,
                 SchemataResources.INVALID_PAGE_TOKEN, innerException: ex);
         }
     }
@@ -65,7 +65,7 @@ internal sealed record InsightPageToken(string Binding, ProtectedContinuationCal
         try {
             return checked(skip + pageSize);
         } catch (OverflowException ex) {
-            throw new InsightValidationException(InsightReasons.InvalidArgument,
+            throw new InsightValidationException(InsightConstants.Reasons.InvalidArgument,
                 SchemataResources.INVALID_PAGE_TOKEN, innerException: ex);
         }
     }
@@ -87,6 +87,6 @@ internal sealed record InsightPageToken(string Binding, ProtectedContinuationCal
         }
     }
 
-    private static InsightValidationException Invalid() => new(InsightReasons.InvalidArgument,
+    private static InsightValidationException Invalid() => new(InsightConstants.Reasons.InvalidArgument,
         SchemataResources.INVALID_PAGE_TOKEN);
 }

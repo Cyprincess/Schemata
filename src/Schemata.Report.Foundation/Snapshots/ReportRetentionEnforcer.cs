@@ -1,3 +1,4 @@
+#nullable enable
 using System;
 using System.Collections.Generic;
 using System.Linq;
@@ -6,7 +7,9 @@ using System.Threading.Tasks;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Options;
 using Schemata.Abstractions.Entities;
+using Schemata.Abstractions.Exceptions;
 using Schemata.Entity.Repository;
+using Schemata.Report.Skeleton;
 using Schemata.Report.Skeleton.Entities;
 using Schemata.Report.Skeleton.Enums;
 using Schemata.Report.Skeleton.Models;
@@ -26,22 +29,22 @@ public sealed class ReportRetentionEnforcer<TSnapshot, TChunk>
 {
     private readonly TimeSpan             _incompleteGracePeriod;
     private readonly IServiceScopeFactory _scopes;
-    private readonly ReportRegistration   _registration;
     private readonly TimeProvider         _time;
+
+    static ReportRetentionEnforcer() {
+        ReportLocalization.EnsureRegistered();
+    }
 
     /// <summary>Creates a write-path retention enforcer.</summary>
     /// <param name="scopes">Factory creating isolated cleanup scopes.</param>
     /// <param name="options">Retention cleanup settings.</param>
-    /// <param name="registration">Shared entity-triple selection checked before cleanup I/O.</param>
     /// <param name="time">Clock used to evaluate retention ages.</param>
     public ReportRetentionEnforcer(
         IServiceScopeFactory            scopes,
         IOptions<SchemataReportOptions> options,
-        ReportRegistration             registration,
         TimeProvider?                   time = null
     ) {
         _scopes                 = scopes;
-        _registration           = registration;
         _incompleteGracePeriod  = options.Value.IncompleteSnapshotGracePeriod;
         _time                   = time ?? TimeProvider.System;
     }
@@ -49,10 +52,8 @@ public sealed class ReportRetentionEnforcer<TSnapshot, TChunk>
     /// <summary>Applies the parent report's retention policy to its persisted snapshots.</summary>
     /// <param name="report">Parent definition of the newly persisted snapshot.</param>
     /// <param name="ct">Cancellation token observed before each victim cleanup starts.</param>
-    public async ValueTask EnforceAsync(SchemataReport? report, CancellationToken ct = default) {
-        _registration.EnsureSingleTriple<SchemataReport>();
-
-        if (report?.Retention is null || string.IsNullOrWhiteSpace(report.Name)) {
+    public async ValueTask EnforceAsync(SchemataReport report, CancellationToken ct = default) {
+        if (report.Retention is null || string.IsNullOrWhiteSpace(report.Name)) {
             return;
         }
 
@@ -123,15 +124,21 @@ public sealed class ReportRetentionEnforcer<TSnapshot, TChunk>
 
             var chunkMutation = scope.ServiceProvider.GetRequiredService<IResourceMutation<TChunk>>();
             foreach (var chunk in related) {
-                await chunkMutation.DeleteAsync(chunk, unit, Operations.Delete, CancellationToken.None);
+                RequireDelete(await chunkMutation.DeleteAsync(chunk, unit, Operations.Delete, CancellationToken.None));
             }
 
-            await scope.ServiceProvider.GetRequiredService<IResourceMutation<TSnapshot>>()
-                         .DeleteAsync(snapshot, unit, Operations.Delete, CancellationToken.None);
+            var snapshotMutation = scope.ServiceProvider.GetRequiredService<IResourceMutation<TSnapshot>>();
+            RequireDelete(await snapshotMutation.DeleteAsync(snapshot, unit, Operations.Delete, CancellationToken.None));
             await unit.CommitAsync(CancellationToken.None);
         } catch {
             await unit.RollbackAsync(CancellationToken.None);
             throw;
+        }
+    }
+
+    private static void RequireDelete(MutationResult result) {
+        if (result != MutationResult.Applied) {
+            throw new FailedPreconditionException(ReportResources.REPORT_SNAPSHOT_RETENTION_NOT_APPLIED);
         }
     }
 

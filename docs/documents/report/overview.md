@@ -65,13 +65,11 @@ host-level guard.
 
 Custom capability implementations are selected explicitly on the builder:
 `UseService<TService>()` selects an `IReportService` implementation and
-`UseSnapshotStore<TStore>()` selects an `IReportSnapshotStore` implementation; the last
-selection wins. Resolve the public `IReportService` and `IReportSnapshotStore` interfaces.
-Foundation registers their guarded outer implementations; builder selections occupy keyed inner
-slots. Custom implementations are guarded before construction and execution. The default service
-keeps the resource-method envelope and reaches the command guard before handler construction.
-Applications that register a public-interface replacement own its full contract; Foundation
-preserves those registrations instead of removing descriptors.
+`UseSnapshotStore<TStore>()` selects an `IReportSnapshotStore` implementation by replacing any
+earlier builder selection (`TryAddScoped` registers the Foundation default when neither builder
+selection nor an explicit DI registration is present). Applications registering their own
+`IReportService` or `IReportSnapshotStore` directly in DI own its full contract and are preserved
+without descriptor cleanup.
 
 `ReportRegistration` is the single entity-triple selection and guard result shared by the service,
 resource advisors, command pipeline, stores, generation job, writer, and retention boundary.

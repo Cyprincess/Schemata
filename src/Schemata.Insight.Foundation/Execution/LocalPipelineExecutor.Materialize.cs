@@ -62,7 +62,13 @@ public sealed partial class LocalPipelineExecutor
         SelectionItem                        item,
         CancellationToken                    ct
     ) {
-        var (childAlias, childStages, driverName) = LowerChild(item.Nested!);
+        if (item.Nested is not { } nested) {
+            throw new InsightValidationException(InsightConstants.Reasons.Unimplemented,
+                                                 InsightResources.INSIGHT_NESTED_STAGE_REQUIRED,
+                                                 new Dictionary<string, string?> { ["node"] = item.Alias });
+        }
+
+        var (childAlias, childStages, driverName) = LowerChild(nested);
         var rawChildren = FindChildren(parent, item, driverName);
 
         var projected = new List<IReadOnlyDictionary<string, object?>>(rawChildren.Count);
@@ -85,7 +91,7 @@ public sealed partial class LocalPipelineExecutor
                 ComputeNode compute     => compute.Input,
                 GroupNode group         => group.Input,
                 SelectionNode selection => selection.Input,
-                var _ => throw new InsightValidationException(InsightReasons.Unimplemented,
+                var _ => throw new InsightValidationException(InsightConstants.Reasons.Unimplemented,
                                                              InsightResources.INSIGHT_NESTED_STAGE_REQUIRED, new Dictionary<string, string?> { ["node"] = node.GetType().Name }),
             };
         }
@@ -110,7 +116,7 @@ public sealed partial class LocalPipelineExecutor
             return ToChildRows(resolved, item, driverName);
         }
 
-        throw new InsightValidationException(InsightReasons.Unimplemented,
+        throw new InsightValidationException(InsightConstants.Reasons.Unimplemented,
                                              InsightResources.INSIGHT_NESTED_COLLECTION_MISSING,
                                              new Dictionary<string, string?> {
                                                  ["driver"] = driverName,
@@ -142,11 +148,11 @@ public sealed partial class LocalPipelineExecutor
             }
         }
 
-        if (count == 1) {
-            return (single!, path);
+        if (count == 1 && single is not null) {
+            return (single, path);
         }
 
-        throw new InsightValidationException(InsightReasons.InvalidArgument,
+        throw new InsightValidationException(InsightConstants.Reasons.InvalidArgument,
                                              InsightResources.INSIGHT_NESTED_ANCHOR_INVALID,
                                              new Dictionary<string, string?> {
                                                  ["alias"]  = item.Alias,
@@ -166,7 +172,7 @@ public sealed partial class LocalPipelineExecutor
     }
 
     private static InsightValidationException NonCollection(SelectionItem item) {
-        return new(InsightReasons.InvalidArgument,
+        return new(InsightConstants.Reasons.InvalidArgument,
                    InsightResources.INSIGHT_NESTED_NOT_COLLECTION,
                    new Dictionary<string, string?> {
                        ["alias"]  = item.Alias,

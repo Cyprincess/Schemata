@@ -1,4 +1,5 @@
 using System;
+using Schemata.Insight.Skeleton;
 using System.Collections.Generic;
 using Schemata.Abstractions.Errors;
 using Schemata.Abstractions.Exceptions;
@@ -14,7 +15,7 @@ public sealed class InsightValidationException : SchemataException
     }
 
     /// <summary>Creates a rejection.</summary>
-    /// <param name="reason">A well-known <see cref="InsightReasons" /> code.</param>
+    /// <param name="reason">A well-known <see cref="InsightConstants.Reasons" /> code.</param>
     /// <param name="resourceKey">The message template in <c>InsightResources</c>.</param>
     /// <param name="metadata">Optional structured metadata (e.g. the offending name or language).</param>
     /// <param name="innerException">Diagnostic cause excluded from the public response envelope.</param>
@@ -41,14 +42,14 @@ public sealed class InsightValidationException : SchemataException
     public override string? Domain => "schemata.insight";
 
     private static int CodeFor(string reason) => reason switch {
-        InsightReasons.UnknownSourceName => 404,
-        InsightReasons.Unimplemented => 501,
+        InsightConstants.Reasons.UnknownSourceName => 404,
+        InsightConstants.Reasons.Unimplemented => 501,
         _ => 400,
     };
 
     private static string StatusFor(string reason) => reason switch {
-        InsightReasons.UnknownSourceName => ErrorCodes.NotFound,
-        InsightReasons.Unimplemented => ErrorCodes.Unimplemented,
+        InsightConstants.Reasons.UnknownSourceName => ErrorCodes.NotFound,
+        InsightConstants.Reasons.Unimplemented => ErrorCodes.Unimplemented,
         _ => ErrorCodes.InvalidArgument,
     };
 }

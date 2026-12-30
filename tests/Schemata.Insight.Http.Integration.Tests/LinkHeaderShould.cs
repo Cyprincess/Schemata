@@ -21,7 +21,7 @@ public class LinkHeaderShould : IClassFixture<WebAppFactory>
         """
         {
             "sources": [{ "alias": "s", "name": "students" }],
-            "transformations": [{ "order_by": { "order_by": "age asc" } }],
+            "transformations": [{ "order_by": "age asc" }],
             "selections": [{ "field": "s.full_name" }],
             "page_size": 1
         }
@@ -31,7 +31,7 @@ public class LinkHeaderShould : IClassFixture<WebAppFactory>
         """
         {
             "sources": [{ "alias": "s", "name": "students" }],
-            "transformations": [{ "order_by": { "order_by": "age asc" } }],
+            "transformations": [{ "order_by": "age asc" }],
             "selections": [{ "field": "s.full_name" }],
             "skip": 1,
             "page_size": 1

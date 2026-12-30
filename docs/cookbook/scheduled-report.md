@@ -35,8 +35,8 @@ reports.UseScheduling();
 
 Start the application. Find the `SchemataJob` row with `Key = report:student-roster` and
 `JobKey = schemata.report.generate`. Its canonical name comes from the application's naming advisor;
-the slot key is not the name or URL. The initializer passes `student-roster` to the report job as
-its `report` variable.
+the slot key is not the name or URL. During startup, Scheduling's initializer consumes the Report
+startup source and passes `student-roster` to the report job as its `report` variable.
 
 After the next fire, check for a snapshot header with `Report = student-roster`,
 `RunKind = ReportRunKind.Scheduled`, and `State = SnapshotState.Succeeded`. A nonempty result also
@@ -53,10 +53,13 @@ names to confirm they were removed. Restore the daily schedule and desired reten
 
 ## Common pitfalls
 
-- **Enable both scheduling registrations.** `schema.UseScheduling()` supplies the scheduler;
-  `reports.UseScheduling()` creates the periodic jobs from Report definitions.
-- **Create all tables before hosted services start.** The periodic initializer also enumerates the
-  database definition store, even if the report in this recipe is configured in code.
+- **Enable both scheduling registrations.** `schema.UseScheduling()` installs the Scheduling
+  runtime; `reports.UseScheduling()` registers the Report startup source and committed-mutation
+  sync bridge. Without `schema.UseScheduling()`, the host starts cleanly without arming periodic
+  schedules.
+- **Create all tables before hosted services start.** When Scheduling is installed, its startup
+  initializer consumes the Report startup source, which also enumerates the database definition
+  store even if the report in this recipe is configured in code.
 - **Use standard [Cronos syntax](https://github.com/HangfireIO/Cronos#cron-format).** The wrapper
   uses five-field expressions in UTC, without opting into the seconds field.
 - **Check retention after a successful write.** Retention, including delayed cleanup of failed and

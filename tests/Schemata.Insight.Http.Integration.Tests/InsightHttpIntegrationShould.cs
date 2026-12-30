@@ -1,4 +1,5 @@
 using System;
+using System.Linq;
 using System.Net;
 using System.Net.Http;
 using System.Net.Http.Json;
@@ -27,30 +28,35 @@ public class InsightHttpIntegrationShould : IClassFixture<WebAppFactory>
 
     public InsightHttpIntegrationShould(WebAppFactory factory) { _factory = factory; }
 
-    [Fact]
-    public async Task Query_ConfiguredScheme_Returns401WithoutCredentials() {
-        using var factory = _factory.WithAuthentication().WithServices(ConfigureAuthentication);
-        var client = factory.CreateClient(new() { AllowAutoRedirect = false });
-
-        var response = await Query(client, """{"sources":[{"alias":"s","name":"students"}]}""");
-
-        Assert.Equal(HttpStatusCode.Unauthorized, response.StatusCode);
-    }
-
-    [Fact]
-    public async Task Query_ConfiguredScheme_PopulatesPrincipalForAuthenticatedRequest() {
+    [Theory]
+    [InlineData(false, TestAuthenticationHandler.TestScheme, TestAuthenticationHandler.OtherScheme)]
+    [InlineData(true, TestAuthenticationHandler.OtherScheme, TestAuthenticationHandler.TestScheme)]
+    public async Task Query_Selects_The_Explicit_Or_Default_Authentication_Scheme(
+        bool useDefaultScheme, string acceptedScheme, string rejectedScheme
+    ) {
+        const string request = """{"sources":[{"alias":"s","name":"students"}]}""";
         ClaimsPrincipal? principal = null;
-        using var factory = _factory.WithAuthentication().WithServices(services => {
-            ConfigureAuthentication(services);
+        using var factory = _factory.WithAuthentication(useDefaultScheme).WithServices(services => {
+            services.AddAuthentication(TestAuthenticationHandler.OtherScheme)
+                    .AddScheme<AuthenticationSchemeOptions, TestAuthenticationHandler>(TestAuthenticationHandler.TestScheme, _ => { })
+                    .AddScheme<AuthenticationSchemeOptions, TestAuthenticationHandler>(TestAuthenticationHandler.OtherScheme, _ => { });
             services.AddScoped<IInsightSourceAdvisor>(_ => new PrincipalProbeAdvisor(value => principal = value));
         });
-        var client = factory.CreateClient();
-        client.DefaultRequestHeaders.Authorization = new(TestAuthenticationHandler.TestScheme);
+        using var client = factory.CreateClient(new() { AllowAutoRedirect = false });
 
-        var response = await Query(client, """{"sources":[{"alias":"s","name":"students"}]}""");
+        using var unauthenticated = await Query(client, request);
+        Assert.Equal(HttpStatusCode.Unauthorized, unauthenticated.StatusCode);
 
+        client.DefaultRequestHeaders.Authorization = new(rejectedScheme);
+        using var wrongScheme = await Query(client, request);
+        Assert.Equal(HttpStatusCode.Unauthorized, wrongScheme.StatusCode);
+        Assert.Null(principal);
+
+        client.DefaultRequestHeaders.Authorization = new(acceptedScheme);
+        using var response = await Query(client, request);
         Assert.Equal(HttpStatusCode.OK, response.StatusCode);
         Assert.Equal("insight-test-user", principal?.Identity?.Name);
+        Assert.Equal(acceptedScheme, principal?.Identity?.AuthenticationType);
     }
 
     [Fact]
@@ -73,8 +79,8 @@ public class InsightHttpIntegrationShould : IClassFixture<WebAppFactory>
         {
             "sources": [{ "alias": "s", "name": "students" }],
             "transformations": [
-                { "filter": { "predicate": { "source": "age > 20" } } },
-                { "order_by": { "order_by": "age desc" } }
+                { "filter": { "source": "age > 20" } },
+                { "order_by": "s.age desc, s.full_name" }
             ],
             "selections": [{ "field": "s.full_name" }],
             "page_size": 1
@@ -92,6 +98,92 @@ public class InsightHttpIntegrationShould : IClassFixture<WebAppFactory>
         Assert.Equal(JsonValueKind.String, body.GetProperty("next_page_token").ValueKind);
     }
 
+    [Trait("Layer", "Integration")]
+    [Theory]
+    [InlineData("null")]
+    [InlineData("{}")]
+    [InlineData("""{"filter":{"source":"age > 20"},"order_by":"age"}""")]
+    [InlineData("""{"filter":{"predicate":{"source":"age > 20"}}}""")]
+    [InlineData("""{"filter":{}}""")]
+    [InlineData("""{"filter":{"source":" "}}""")]
+    [InlineData("""{"filter":"age > 20"}""")]
+    [InlineData("""{"order_by":{"order_by":"age"}}""")]
+    [InlineData("""{"order_by":" "}""")]
+    [InlineData("""{"order_by":", ,"}""")]
+    [InlineData("""{"order_by":"age down"}""")]
+    [InlineData("""{"compute":[]}""")]
+    [InlineData("""{"compute":{"fields":[]}}""")]
+    [InlineData("""{"compute":[{}]}""")]
+    [InlineData("""{"compute":[{"alias":"a"}]}""")]
+    [InlineData("""{"compute":[{"alias":" ","expression":{"source":"1","language":"cel"}}]}""")]
+    [InlineData("""{"top":-1}""")]
+    [InlineData("""{"skip":-1}""")]
+    [InlineData("""{"compute":[{"alias":"a","expression":{"source":" "}}]}""")]
+    public async Task Query_Rejects_Invalid_Transformation(string operation) {
+        using var client = _factory.CreateClient();
+        using var response = await Query(client, $$"""
+            {"sources":[{"alias":"s","name":"students"}],"transformations":[{{operation}}]}
+            """);
+        Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
+    }
+
+    [Trait("Layer", "Integration")]
+    [Theory]
+    [InlineData("""{"aggregations":[{"field":"age","alias":"total"}]}""")]
+    [InlineData("""{"aggregations":[{"field":"age","function":99,"alias":"total"}]}""")]
+    [InlineData("""{"keys":[null],"aggregations":[]}""")]
+    [InlineData("""{"keys":[" "],"aggregations":[]}""")]
+    [InlineData("""{"keys":[],"aggregations":[null]}""")]
+    [InlineData("""{"keys":[],"aggregations":[{"field":"age","function":"sum","alias":" "}]}""")]
+    [InlineData("""{"keys":[],"aggregations":[{"field":" ","function":"sum","alias":"total"}]}""")]
+    public async Task Query_Rejects_Invalid_Group_Members(string group) {
+        using var client = _factory.CreateClient();
+        using var response = await Query(client, $$"""
+            {"sources":[{"alias":"s","name":"students"}],"transformations":[{"group_by":{{group}} }]}
+            """);
+
+        Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
+        var body = await response.Content.ReadFromJsonAsync<JsonElement>();
+        Assert.Equal("INVALID_ARGUMENT", body.GetProperty("error").GetProperty("status").GetString());
+    }
+
+    [Trait("Layer", "Integration")]
+    [Theory]
+    [InlineData("""{"top":-1}""")]
+    [InlineData("""{"skip":-1}""")]
+    [InlineData("""{"top":1,"skip":0}""")]
+    [InlineData("""{"top":{"count":1}}""")]
+    [InlineData("""{"skip":{"count":1}}""")]
+    public async Task Query_Rejects_Invalid_Nested_Limit(string operation) {
+        using var client = _factory.CreateClient();
+        using var response = await Query(client, $$"""
+            {"sources":[{"alias":"c","name":"customers"}],"selections":[
+                {"field":"c.orders","transformations":[{{operation}}],"selections":[{"field":"o.number"}]}
+            ]}
+            """);
+        Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
+    }
+
+    [Trait("Layer", "Integration")]
+    [Theory]
+    [InlineData("""{"top":0}""", new int[] { })]
+    [InlineData("""{"skip":0}""", new[] { 4, 3, 1, 2 })]
+    [InlineData("""{"skip":1},{"top":2}""", new[] { 3, 1 })]
+    [InlineData("""{"top":2},{"skip":1}""", new[] { 3 })]
+    public async Task Query_Applies_Nested_Limits_In_Order(string limits, int[] expected) {
+        using var client = _factory.CreateClient();
+        using var response = await Query(client, $$"""
+            {"sources":[{"alias":"c","name":"customers"}],"selections":[
+                {"field":"c.orders","transformations":[{"order_by":"o.status desc, o.number desc"},{{limits}}],
+                 "selections":[{"field":"o.number"}]}
+            ]}
+            """);
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        var body = await response.Content.ReadFromJsonAsync<JsonElement>();
+        var orders = Assert.Single(body.GetProperty("rows").EnumerateArray()).GetProperty("orders");
+        Assert.Equal(expected, orders.EnumerateArray().Select(order => order.GetProperty("number").GetInt32()));
+    }
+
     [Fact]
     public async Task Query_UnknownSource_Returns404() {
         var client = _factory.CreateClient();
@@ -99,6 +191,22 @@ public class InsightHttpIntegrationShould : IClassFixture<WebAppFactory>
         var response = await Query(client, """{"sources":[{"alias":"x","name":"missing"}]}""");
 
         Assert.Equal(HttpStatusCode.NotFound, response.StatusCode);
+    }
+
+    [Trait("Layer", "Integration")]
+    [Fact]
+    public async Task Query_Rejects_Join_Without_Predicate() {
+        using var client = _factory.CreateClient();
+        using var response = await Query(client, """
+            {
+              "sources": [{"alias":"b","name":"buyers"},{"alias":"p","name":"purchases"}],
+              "joins": [{"left":"b","right":"p","kind":1}]
+            }
+            """);
+
+        Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
+        var body = await response.Content.ReadFromJsonAsync<JsonElement>();
+        Assert.Equal("INVALID_ARGUMENT", body.GetProperty("error").GetProperty("status").GetString());
     }
 
     [Fact]
@@ -131,9 +239,9 @@ public class InsightHttpIntegrationShould : IClassFixture<WebAppFactory>
                     "field": "c.orders",
                     "alias": "recent_paid_orders",
                     "transformations": [
-                        { "filter": { "predicate": { "source": "o.status = 'paid'" } } },
-                        { "order_by": { "order_by": "o.placed desc" } },
-                        { "top": { "count": 2 } }
+                        { "filter": { "source": "o.status = 'paid'" } },
+                        { "order_by": "o.placed desc" },
+                        { "top": 2 }
                     ],
                     "selections": [
                         { "field": "o.number", "alias": "number" },
@@ -175,7 +283,7 @@ public class InsightHttpIntegrationShould : IClassFixture<WebAppFactory>
                 { "left": "b", "right": "p", "kind": 1, "on": { "source": "b.id == p.buyer_id", "language": "cel" } }
             ],
             "transformations": [
-                { "filter": { "predicate": { "source": "p.status == 'paid'", "language": "cel" } } }
+                { "filter": { "source": "p.status == 'paid'", "language": "cel" } }
             ],
             "selections": [
                 { "field": "b.full_name", "alias": "full_name" },
@@ -212,11 +320,6 @@ public class InsightHttpIntegrationShould : IClassFixture<WebAppFactory>
                         r => r.GetProperty("full_name").GetString() == "Ada");
     }
 
-    private static void ConfigureAuthentication(IServiceCollection services) {
-        services.AddAuthentication()
-                .AddScheme<AuthenticationSchemeOptions, TestAuthenticationHandler>(TestAuthenticationHandler.TestScheme, _ => { });
-    }
-
     private sealed class PrincipalProbeAdvisor(Action<ClaimsPrincipal?> probe) : IInsightSourceAdvisor
     {
         public int Order => 0;
@@ -240,14 +343,15 @@ public class InsightHttpIntegrationShould : IClassFixture<WebAppFactory>
     ) : AuthenticationHandler<AuthenticationSchemeOptions>(options, logger, encoder)
     {
         public const string TestScheme = "InsightTest";
+        public const string OtherScheme = "OtherInsightTest";
 
         protected override Task<AuthenticateResult> HandleAuthenticateAsync() {
-            if (Request.Headers.Authorization != TestScheme) {
+            if (Request.Headers.Authorization != Scheme.Name) {
                 return Task.FromResult(AuthenticateResult.NoResult());
             }
 
-            var principal = new ClaimsPrincipal(new ClaimsIdentity([new(ClaimTypes.Name, "insight-test-user")], TestScheme));
-            return Task.FromResult(AuthenticateResult.Success(new(principal, TestScheme)));
+            var principal = new ClaimsPrincipal(new ClaimsIdentity([new(ClaimTypes.Name, "insight-test-user")], Scheme.Name));
+            return Task.FromResult(AuthenticateResult.Success(new(principal, Scheme.Name)));
         }
     }
 

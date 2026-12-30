@@ -40,12 +40,29 @@ subject to the execution barriers below.
 
 `PlanExecutor` removes the top-level paging limit first. For a single source, it walks from the
 source outward, pushing a contiguous prefix up to the first unsupported stage. Computed selections
-and nested child pipelines run locally. A fully pushed repository plan can apply the outer page
-in the backend; otherwise the executor pages the resulting stream.
+and nested child pipelines run locally.
 
 When a driver advertises `Nested`, the splitter also sends a nested-only selection in the pushed prefix
 so the driver can materialize the child collection. A driver without `Nested` leaves the terminal
 selection local and supplies a child collection in its raw parent rows when it supports nested data.
+
+### Paging
+
+When a single-source plan has no local stages, `SubPlan.Page` carries a `SourcePageRequest`. It
+contains the offset, a take of the page size plus one lookahead row, and the requested total-size
+mode. Its limit references the same source aliases as `SubPlan.Root`. An implicit selection of all
+flat source fields does not require the driver to support projection. Apply the page after source
+and row authorization and after the full `SubPlan.Root` has been evaluated.
+The lookahead stays in the stream so Insight can decide whether another page exists.
+
+A driver that applies this window returns `ISourceResult.Page` with a `SourcePage`, even when the
+total is unavailable or the mode requests none. Insight uses that signal to avoid applying the
+offset a second time. The total, when supplied, describes the complete authorized result before
+paging. Insight omits it from the response in `TotalSizeMode.None`.
+A driver that cannot apply the window safely returns `Page = null`
+and streams the final rows without the requested offset or take. Insight then applies the page to
+that stream. Drivers receive no page request for multi-source execution, local stages, or unpaged
+materialization.
 
 ## Local pipeline
 
@@ -110,9 +127,11 @@ For each source, the closed repository binding supplies a projected query to
 
 1. `InsightSecurityGate.AuthorizeAsync<TEntity>` obtains entity row entitlement.
 2. The entity query applies entitlement with `Where`, then the registered `Select` projection.
-3. Pushed filters compile against `TPublic` and remain in the backend query.
-4. Residual filters compile against the validated public model and run on projected rows.
-5. Ordering compiles against `TPublic`; the projection supplies nested navigation data.
+3. Prepared filters and ordering run against `TPublic` in the backend query.
+4. If every filter was prepared, an optional page can run against that authorized and filtered
+   query. The driver obtains requested totals before applying the offset and take.
+5. When a filter has a residual, the driver reads the backend candidates within the scan cap and
+   applies the residual before returning rows for local paging.
 6. `RowMaterializer` recursively converts only declared public members into rows.
 
 ### Nested selections

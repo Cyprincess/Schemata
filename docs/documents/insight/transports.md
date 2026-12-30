@@ -7,7 +7,7 @@ boundary. HTTP JSON and gRPC status trailers retain its reason, domain and metad
 ## Where the code lives
 
 - `src/Schemata.Insight.Http/InsightController.cs` binds HTTP requests and encodes result rows.
-- `src/Schemata.Insight.Grpc/InsightGrpcMethods.cs` and `InsightServiceMethodProvider.cs` bind the unary RPC; `Mapping/InsightStructMapper.cs` adapts the transport messages.
+- `src/Schemata.Insight.Grpc/InsightGrpcMethods.cs` and `InsightServiceMethodProvider.cs` bind the unary RPC; `Mapping/InsightStructMapper.cs` encodes the response.
 - `src/Schemata.Transport.Grpc/DynamicValueMapper.cs` maps dynamic values; `src/Schemata.Insight.Foundation/Linking/InsightLinkContributor.cs` contributes navigation.
 
 ## Feature priorities
@@ -45,8 +45,8 @@ the host JSON options. Insight normalizes enum values to their declared names wi
 {
   "sources": [{ "alias": "s", "name": "students" }],
   "transformations": [
-    { "filter": { "predicate": { "source": "age > 20" } } },
-    { "order_by": { "order_by": "age desc" } }
+    { "filter": { "source": "age > 20" } },
+    { "order_by": "s.age desc, s.full_name" }
   ],
   "selections": [{ "field": "s.full_name" }],
   "page_size": 1
@@ -55,6 +55,7 @@ the host JSON options. Insight normalizes enum values to their declared names wi
 
 The default Schemata JSON settings use snake_case names, so `PageSize` is `page_size`,
 `NextPageToken` is `next_page_token`, and `TotalSize` is `total_size`.
+Use one operation per [transformation](planning.md#transformation-pipeline) at every depth.
 
 With HTTP link projection active, the response uses the [`Link` header syntax](https://www.rfc-editor.org/rfc/rfc8288#section-3).
 `self` identifies the query endpoint. `next` carries the new continuation as a `page_token` target
@@ -88,23 +89,19 @@ with `endpoints.MapGrpcService<InsightGrpcService>()`.
 | ------------ | ------------------------------------ |
 | service name | `schemata.insight.v1.InsightService` |
 | method name  | `Query`                              |
-| request      | `QueryInsightGrpcRequest`            |
+| request      | `QueryInsightRequest`                |
 | response     | `QueryInsightGrpcResponse`           |
 
 ## gRPC wire messages
 
-The gRPC request mirrors the core request with protobuf-net message classes:
+HTTP, the Insight RPC and Report's inline `GenerateReportRequest.Query` use `QueryInsightRequest`.
+`SchemataProtoModelConfigurator` registers its public fields for gRPC. The server supplies
+`Principal` from the current request; it is absent from the JSON and protobuf contracts.
 
-| Core type             | gRPC type                  |
-| --------------------- | -------------------------- |
-| `InsightExpression`   | `InsightExpressionMessage` |
-| `SourceBinding`       | `SourceBindingMessage`     |
-| `JoinSpec`            | `JoinSpecMessage`          |
-| `TransformationSpec`  | `TransformationMessage`    |
-| `ComputedFieldSpec`   | `ComputedFieldMessage`     |
-| `AggregationSpec`     | `AggregationMessage`       |
-| `SelectionSpec`       | `SelectionMessage`         |
-| `QueryInsightRequest` | `QueryInsightGrpcRequest`  |
+Root and nested `transformations` use `TransformationSpec`. Set one operation per item:
+`filter` takes an expression, `compute` takes computed fields, `group_by` takes a group with
+`keys` and `aggregations`, and `order_by` takes a string. Nested `skip` and `top` distinguish
+zero from omission. See [Transformation pipeline](planning.md#transformation-pipeline).
 
 The gRPC response uses `DynamicStruct` and `DynamicValue` from `Schemata.Transport.Grpc.Wire`
 for dynamic rows. Scalar slots cover string, number, integer, bool and null. `ListValue` is a
@@ -112,14 +109,8 @@ for dynamic rows. Scalar slots cover string, number, integer, bool and null. `Li
 empty maps. `DynamicFieldDescriptor<FieldType>` carries the domain field labels, including
 `Element` for nested sequence ranks. Report snapshot pages use the same wire shapes.
 
-### Request and response mapping
-
-`InsightStructMapper` maps the edge messages to the core wire types:
-
-- `ToRequest(QueryInsightGrpcRequest)` copies sources, joins, transformations, selections, paging, and
-  request language into `QueryInsightRequest`.
-- `ToResponse(QueryInsightResponse)` maps rows through `DynamicValueMapper` and maps the schema
-  into `DynamicFieldDescriptor<FieldType>` values.
+`InsightStructMapper.ToResponse` encodes the rows of `QueryInsightResponse` through
+`DynamicValueMapper` and maps its schema to `DynamicFieldDescriptor<FieldType>` values.
 
 ### Dynamic value table
 
@@ -184,10 +175,6 @@ gRPC Dynamic leaves retain the existing scalar slots and add optional `DynamicVa
 matching slot. Null and container values carry no scalar label. The reflected proto2 descriptor
 publishes enum presence, and `DynamicValueMapper.FromDynamic` rejects conflicting labels or slots.
 
-`TransformationMessage` uses nullable members for filter, compute, order, top, and skip. Group-by uses
-`IsGroupBy` plus `GroupByKeys` and `GroupByAggregations` so an empty aggregation list can still mean a
-requested group-by.
-
 ## Reflection
 
 `InsightServiceMethodProvider` binds the concrete server method with `InsightGrpcMethods.Query`.
@@ -200,9 +187,8 @@ that descriptor when given the host's address.
 `Schemata.Insight.Foundation/Linking/InsightLinkContributor.cs` supplies query navigation for both
 `IInsightLinkResult` response shapes. HTTP uses `/v1/insight:query`; gRPC uses
 `/schemata.insight.v1.InsightService/Query`. Continuations travel as `page_token` target attributes
-and remain in the response body. Explicit `ILinkRequest` adapters supply the incoming continuation
-without request-static state. Query target adapters register with their transport; unregistered
-operations produce no links.
+and remain in the response body. The HTTP result supplies the incoming token through `ILinkRequest`;
+the gRPC resolver reads it from the query. The `self` link omits the token in both transports.
 
 ## gRPC errors
 
@@ -210,6 +196,14 @@ The shared `ExceptionMappingInterceptor` consumes the domain exception and write
 `grpc-status-details-bin` containing `google.rpc.Status`. Its `ErrorInfo` carries the same reason,
 domain and metadata as the HTTP envelope. `RpcStatusBuilder` maps the canonical `UNIMPLEMENTED`
 status to gRPC `Unimplemented`.
+
+## Transformation presence
+
+A transformation selects exactly one operation. An empty `compute` array is treated as absent,
+matching gRPC omission of an empty repeated field. Alone it is invalid; alongside a single
+other operation it leaves that operation selected. A populated `compute` selects Compute,
+so a second operation in the same transformation is invalid. `InsightPlanBuilder` enforces
+the shared rule. `CanonicalWireShould` compares HTTP JSON with descriptor-built gRPC requests.
 
 ## Protocol requirements
 
@@ -220,7 +214,7 @@ The cited AIPs are approved. These classifications cover the mapped Insight quer
 | [AIP-136](https://google.aip.dev/136): HTTP method and colon verb | **Enforced**: `POST` accepts the potentially large query body and the URI ends in `:query`. | **Not applicable** to the RPC itself. |
 | AIP-136: recommended stateless method naming | **Partial**: `/v1/insight:query` uses a prefix and a verb instead of a `:verbNoun` suffix. | **Partial**: the unary `Query` omits the recommended noun. |
 | [AIP-158](https://google.aip.dev/158): bounded pages, opaque token, and terminal token | **Enforced**: `page_size` and `page_token` in the request, no usable next token at the end. | **Enforced**: equivalent fields on unary messages. |
-| AIP-158: negative size rejection and page-size change on resumption | **Not implemented**: negative size selects the default; a different effective page size invalidates the token. | **Not implemented**: same executor policy. |
+| AIP-158: negative size rejection and page-size change on resumption | **Enforced**: negative values are rejected, absent or zero selects the default, and a different size can resume from the saved offset. | **Enforced**: same executor policy. |
 | AIP-158: token grants no authorization | **Enforced**: the request re-enters source policy. | **Enforced**: same dispatcher and source checks, with the server principal. |
 | [AIP-217](https://google.aip.dev/217): partial results with per-page unreachable names | **Not implemented**: the response carries an `unreachable` field, but the executor does not populate it or offer a partial-success request mode. | **Not implemented**: the adapter copies the field but does not produce partial results. |
 | [AIP-193](https://google.aip.dev/193): canonical status and `ErrorInfo` for Insight validation exceptions | **Enforced** for these exceptions through the JSON error envelope. | **Enforced** for these exceptions through `google.rpc.Status` trailers. |

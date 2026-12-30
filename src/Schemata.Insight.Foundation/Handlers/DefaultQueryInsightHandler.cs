@@ -22,11 +22,12 @@ internal sealed class DefaultQueryInsightHandler(
         AdviceContext       context,
         CancellationToken   ct = default
     ) {
-        var rewrite = new InsightPlanContext(request, await planner.BuildAsync(request, ct));
+        var built = await planner.BuildAsync(request, ct);
+        var rewrite = new InsightPlanContext(request, built);
         await Advisor.For<IInsightPlanAdvisor>().RunAsync(context, rewrite, ct);
 
-        var response = await executor.ExecuteAsync(rewrite.Plan, request, request.Principal, context, ct);
-
-        return response;
+        return ReferenceEquals(rewrite.Plan, built)
+            ? await executor.ExecuteBoundAsync(rewrite.Plan, request, request.Principal, context, ct)
+            : await executor.ExecuteAsync(rewrite.Plan, request, request.Principal, context, ct);
     }
 }

@@ -1,8 +1,10 @@
 namespace Schemata.Insight.Skeleton.Models;
 
-/// <summary>A cross-source join. Carried on the wire now; execution arrives in a later phase.</summary>
-/// <param name="Left">The left source alias.</param>
-/// <param name="Right">The right source alias.</param>
-/// <param name="Kind">The join kind.</param>
-/// <param name="On">The join predicate.</param>
-public sealed record JoinSpec(string Left, string Right, JoinKind Kind, InsightExpression On);
+/// <summary>Joins two source aliases using a predicate evaluated over both sides.</summary>
+public sealed record JoinSpec
+{
+    public string             Left  { get; init; } = string.Empty;
+    public string             Right { get; init; } = string.Empty;
+    public JoinKind           Kind  { get; init; }
+    public InsightExpression? On    { get; init; }
+}

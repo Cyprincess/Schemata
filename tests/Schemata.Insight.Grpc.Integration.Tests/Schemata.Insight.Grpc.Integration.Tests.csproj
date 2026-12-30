@@ -7,12 +7,19 @@
   <ItemGroup>
     <PackageReference Include="Microsoft.AspNetCore.Mvc.Testing" />
     <PackageReference Include="Microsoft.EntityFrameworkCore.Sqlite" />
+    <PackageReference Include="Moq" />
+    <PackageReference Include="protobuf-net.Reflection" Aliases="ProtoReflection" />
     <PackageReference Include="Grpc.Net.Client" />
     <PackageReference Include="SQLitePCLRaw.bundle_e_sqlite3" />
     <PackageReference Include="protobuf-net.Grpc" />
   </ItemGroup>
 
   <ItemGroup>
+    <Compile Include="..\Schemata.Dispatch.RabbitMq.Integration.Tests\Fixtures\BrokerPair.cs" Link="Fixtures\BrokerPair.cs" />
+    <Compile Include="..\Shared\BrokerWebAppFactory.cs" Link="Fixtures\BrokerWebAppFactory.cs" />
+    <Compile Include="..\Shared\ReflectionClient.cs" Link="Fixtures\ReflectionClient.cs" />
+    <Compile Include="..\Shared\InsightWireBuyerQuery.cs;..\Shared\InsightWireValueQuery.cs" Link="Fixtures\%(Filename)%(Extension)" />
+    <ProjectReference Include="..\..\src\Schemata.Dispatch.RabbitMq\Schemata.Dispatch.RabbitMq.csproj" />
     <ProjectReference Include="..\..\src\Schemata.Insight.Grpc\Schemata.Insight.Grpc.csproj" />
     <ProjectReference Include="..\..\src\Schemata.Insight.Http\Schemata.Insight.Http.csproj" />
     <ProjectReference Include="..\..\src\Schemata.Expressions.Aip\Schemata.Expressions.Aip.csproj" />

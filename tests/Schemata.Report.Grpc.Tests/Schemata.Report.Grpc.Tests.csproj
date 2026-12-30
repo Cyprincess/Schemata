@@ -1,0 +1,5 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <ItemGroup>
+    <ProjectReference Include="..\..\src\Schemata.Report.Grpc\Schemata.Report.Grpc.csproj" />
+  </ItemGroup>
+</Project>

@@ -5,7 +5,6 @@ using System.Threading;
 using System.Threading.Tasks;
 using Microsoft.Extensions.DependencyInjection;
 using Schemata.Abstractions;
-using Schemata.Abstractions.Resource;
 using Schemata.Insight.Foundation.Planning;
 using Schemata.Insight.Skeleton.Catalog;
 using Schemata.Insight.Skeleton.Drivers;
@@ -47,11 +46,6 @@ public sealed class RepositoryDriver(IServiceProvider services) : ISourceDriver
         return source.ExecuteAsync(services, subPlan, request, principal, ct);
     }
 
-    internal ValueTask<ISourceResult> ExecutePageAsync(
-        SubPlan plan, QueryInsightRequest request, ClaimsPrincipal? principal, LimitNode limit,
-        TotalSizeMode mode, CancellationToken ct
-    ) => Resolve(services, plan.Config).ExecuteAsync(services, plan with { Root = limit }, request, principal, ct, mode);
-
     /// <summary>
     ///     Validates the source parameters carry a binding name and resolves the registered
     ///     <see cref="RepositorySource" /> for it.
@@ -66,14 +60,14 @@ public sealed class RepositoryDriver(IServiceProvider services) : ISourceDriver
     internal static RepositorySource Resolve(IServiceProvider services, SourceConfig config) {
         if (!config.Params.TryGetValue("binding", out var value) || value is not string binding) {
             throw new InsightValidationException(
-                InsightReasons.InvalidArgument,
+                InsightConstants.Reasons.InvalidArgument,
                 InsightResources.INSIGHT_SOURCE_REQUIRES_RESOURCE);
         }
 
         var source = services.GetKeyedService<RepositorySource>(binding);
         if (source is null) {
             throw new InsightValidationException(
-                InsightReasons.UnknownSourceName,
+                InsightConstants.Reasons.UnknownSourceName,
                 InsightResources.INSIGHT_UNKNOWN_SOURCE,
                 new Dictionary<string, string?> { ["name"] = binding });
         }

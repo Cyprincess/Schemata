@@ -22,11 +22,27 @@ public class PublicModelShould(WebAppFactory factory) : IClassFixture<WebAppFact
     public async Task EntityEntitlement_RemainsBeforePublicProjection() {
         using var host = factory.WithServices(s => s.AddSingleton<IEntitlementProvider<Student, QueryInsightRequest>, AdultStudents>());
         using var client = host.CreateClient();
-        using var response = await client.PostAsJsonAsync("/v1/insight:query", new { sources = new[] { new { alias = "s", name = "students" } } });
+        var request = new {
+            sources = new[] { new { alias = "s", name = "students" } },
+            transformations = new[] { new { order_by = "s.age" } },
+            page_size = 1,
+            page_token = (string?)null,
+        };
+
+        using var response = await client.PostAsJsonAsync("/v1/insight:query", request);
         Assert.Equal(HttpStatusCode.OK, response.StatusCode);
-        var body = await response.Content.ReadFromJsonAsync<JsonElement>();
-        Assert.Equal(2, body.GetProperty("rows").GetArrayLength());
-        Assert.DoesNotContain(body.GetProperty("rows").EnumerateArray(), row => row.GetProperty("full_name").GetString() == "Bob");
+        var first = await response.Content.ReadFromJsonAsync<JsonElement>();
+        Assert.Equal("Cleo", Assert.Single(first.GetProperty("rows").EnumerateArray()).GetProperty("full_name").GetString());
+        Assert.Equal(2, first.GetProperty("total_size").GetInt32());
+        var token = first.GetProperty("next_page_token").GetString();
+        Assert.False(string.IsNullOrWhiteSpace(token));
+
+        using var next = await client.PostAsJsonAsync("/v1/insight:query", request with { page_token = token });
+        Assert.Equal(HttpStatusCode.OK, next.StatusCode);
+        var last = await next.Content.ReadFromJsonAsync<JsonElement>();
+        Assert.Equal("Ada", Assert.Single(last.GetProperty("rows").EnumerateArray()).GetProperty("full_name").GetString());
+        Assert.Equal(2, last.GetProperty("total_size").GetInt32());
+        Assert.False(last.TryGetProperty("next_page_token", out var terminal) && terminal.ValueKind == JsonValueKind.String);
     }
 
     private sealed class AdultStudents : IEntitlementProvider<Student, QueryInsightRequest> {
@@ -35,14 +51,14 @@ public class PublicModelShould(WebAppFactory factory) : IClassFixture<WebAppFact
     }
 
     [Theory]
-    [InlineData("\"transformations\":[{\"order_by\":{\"order_by\":\"secret\"}}]")]
+    [InlineData("\"transformations\":[{\"order_by\":\"years, secret desc\"}]")]
     [InlineData("\"transformations\":[{\"group_by\":{\"keys\":[\"p.secret\"],\"aggregations\":[]}}]")]
     [InlineData("\"transformations\":[{\"group_by\":{\"keys\":[],\"aggregations\":[{\"field\":\"p.secret\",\"function\":1,\"alias\":\"total\"}]}}]")]
-    [InlineData("\"selections\":[{\"field\":\"p.children\",\"transformations\":[{\"filter\":{\"predicate\":{\"source\":\"has(c.detail.secret)\",\"language\":\"cel\"}}}],\"selections\":[{\"field\":\"c.number\"}]}]")]
-    [InlineData("\"selections\":[{\"field\":\"p.children\",\"transformations\":[{\"order_by\":{\"order_by\":\"c.detail.secret\"}}],\"selections\":[{\"field\":\"c.number\"}]}]")]
-    [InlineData("\"transformations\":[{\"compute\":{\"fields\":[{\"alias\":\"m\",\"expression\":{\"source\":\"{1:p.children[0].detail,'1':p.children[0]}\",\"language\":\"cel\"}}]}},{\"filter\":{\"predicate\":{\"source\":\"has(m[1].secret)\",\"language\":\"cel\"}}}]")]
+    [InlineData("\"selections\":[{\"field\":\"p.children\",\"transformations\":[{\"filter\":{\"source\":\"has(c.detail.secret)\",\"language\":\"cel\"}}],\"selections\":[{\"field\":\"c.number\"}]}]")]
+    [InlineData("\"selections\":[{\"field\":\"p.children\",\"transformations\":[{\"order_by\":\"c.detail.secret\"}],\"selections\":[{\"field\":\"c.number\"}]}]")]
+    [InlineData("\"transformations\":[{\"compute\":[{\"alias\":\"m\",\"expression\":{\"source\":\"{1:p.children[0].detail,'1':p.children[0]}\",\"language\":\"cel\"}}]},{\"filter\":{\"source\":\"has(m[1].secret)\",\"language\":\"cel\"}}]")]
     [InlineData("\"selections\":[{\"alias\":\"leak\",\"expression\":{\"source\":\"p.secret\",\"language\":\"cel\"}}]")]
-    [InlineData("\"transformations\":[{\"compute\":{\"fields\":[{\"alias\":\"copy\",\"expression\":{\"source\":\"p.children[0].detail\",\"language\":\"cel\"}}]}},{\"filter\":{\"predicate\":{\"source\":\"has(copy.secret)\",\"language\":\"cel\"}}}]")]
+    [InlineData("\"transformations\":[{\"compute\":[{\"alias\":\"copy\",\"expression\":{\"source\":\"p.children[0].detail\",\"language\":\"cel\"}}]},{\"filter\":{\"source\":\"has(copy.secret)\",\"language\":\"cel\"}}]")]
     [InlineData("\"selections\":[{\"field\":\"p.children\",\"selections\":[{\"field\":\"c.detail.secret\"}]}]")]
     public async Task RejectHiddenField_InEveryLocalStage(string fragment) {
         using var client = factory.CreateClient();
@@ -51,6 +67,35 @@ public class PublicModelShould(WebAppFactory factory) : IClassFixture<WebAppFact
         Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
         var body = await response.Content.ReadAsStringAsync();
         Assert.Contains("public query model", body);
+    }
+
+    [Trait("Layer", "Integration")]
+    [Theory]
+    [InlineData("secret")]
+    [InlineData("missing")]
+    public async Task Rejects_Nonpublic_Order_Field_Even_When_It_Names_The_Source(string alias) {
+        using var client = factory.CreateClient();
+        using var response = await client.PostAsJsonAsync("/v1/insight:query", new {
+            sources = new[] { new { alias, name = "protected" } },
+            transformations = new[] { new { order_by = alias } },
+        });
+
+        Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
+        Assert.Contains("public query model", await response.Content.ReadAsStringAsync());
+    }
+
+    [Trait("Layer", "Integration")]
+    [Fact]
+    public async Task Rejects_An_Order_Path_The_Repository_Cannot_Bind() {
+        using var client = factory.CreateClient();
+        using var response = await client.PostAsJsonAsync("/v1/insight:query", new {
+            sources = new[] { new { alias = "p", name = "protected" } },
+            transformations = new[] { new { order_by = "p.children.0.number" } },
+        });
+
+        Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
+        var result = await response.Content.ReadFromJsonAsync<JsonElement>();
+        Assert.Equal("INVALID_ARGUMENT", result.GetProperty("error").GetProperty("status").GetString());
     }
 
     [Fact]
@@ -78,7 +123,7 @@ public class PublicModelShould(WebAppFactory factory) : IClassFixture<WebAppFact
         using var client = factory.CreateClient();
         var request = JsonSerializer.Serialize(new {
             sources = new[] { new { alias = "p", name = "protected" } },
-            transformations = new[] { new { filter = new { predicate = new { source = expression, language } } } },
+            transformations = new[] { new { filter = new { source = expression, language } } },
         });
         using var response = await client.PostAsync("/v1/insight:query", new System.Net.Http.StringContent(request, Encoding.UTF8, "application/json"));
         Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
@@ -88,7 +133,7 @@ public class PublicModelShould(WebAppFactory factory) : IClassFixture<WebAppFact
     [InlineData("p.secret")]
     [InlineData("p.full_name")]
     [InlineData("p.children.0.detail.secret")]
-    public async Task RejectHiddenOrEntityOnlySelection(string field) {
+    public async Task Reject_Hidden_Or_Entity_Only_Selection(string field) {
         using var client = factory.CreateClient();
         using var response = await client.PostAsJsonAsync("/v1/insight:query", new {
             sources = new[] { new { alias = "p", name = "protected" } },

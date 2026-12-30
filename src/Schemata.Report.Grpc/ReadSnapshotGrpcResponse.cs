@@ -53,7 +53,7 @@ public sealed class ReadSnapshotGrpcResponse
         if (value.BoolValue is { } boolean) return boolean;
         if (value.NumberValue is { } number) return number;
         if (value.IntValue is { } integer) return field?.Type == FieldType.UInt64 ? (object)(ulong)integer : integer;
-        var text = value.StringValue!;
+        if (value.StringValue is not { } text) return null;
         return field?.Type switch {
             FieldType.UInt64 => ulong.Parse(text, CultureInfo.InvariantCulture),
             FieldType.Decimal => decimal.Parse(text, CultureInfo.InvariantCulture),

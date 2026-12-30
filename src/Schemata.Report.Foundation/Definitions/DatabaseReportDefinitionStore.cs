@@ -18,7 +18,7 @@ namespace Schemata.Report.Foundation.Definitions;
 
 /// <summary>Resolves persisted report definitions through a fresh repository scope per call.</summary>
 /// <typeparam name="TReport">Persisted report-definition entity type.</typeparam>
-public sealed class DatabaseReportDefinitionStore<TReport> : IReportDefinitionSource
+public sealed class DatabaseReportDefinitionStore<TReport> : IReportMutationSource<TReport>
     where TReport : SchemataReport
 {
     private readonly IServiceScopeFactory _scopes;
@@ -32,14 +32,29 @@ public sealed class DatabaseReportDefinitionStore<TReport> : IReportDefinitionSo
         CancellationToken ct
     ) {
         await using var scope = _scopes.CreateAsyncScope();
-        var repository = scope.ServiceProvider.GetRequiredService<IRepository<TReport>>();
-        var report = await repository.FirstOrDefaultAsync(
-                         query => query.Where(candidate => candidate.CanonicalName == name || candidate.Name == name), ct);
-        if (report is null) {
-            return null;
-        }
+        var report = await FindAsync(scope.ServiceProvider, name, default, ct);
+        return report is null ? null : (report, await ResolveQueryAsync(scope.ServiceProvider, report, ct));
+    }
 
-        return (report, await ResolveQueryAsync(scope.ServiceProvider, report, ct));
+    async ValueTask<QueryInsightRequest> IReportDefinitionSource.ResolveQueryAsync(SchemataReport report, CancellationToken ct) {
+        await using var scope = _scopes.CreateAsyncScope();
+        return await ResolveQueryAsync(scope.ServiceProvider, report, ct);
+    }
+
+    async ValueTask<SchemataReport?> IReportDefinitionSource.FindAsync(string name, QueryOptions options, CancellationToken ct) {
+        await using var scope = _scopes.CreateAsyncScope();
+        return await FindAsync(scope.ServiceProvider, name, options, ct);
+    }
+
+    async ValueTask<SchemataReport?> IReportMutationSource<TReport>.FindByUidAsync(Guid uid, CancellationToken ct) {
+        await using var scope = _scopes.CreateAsyncScope();
+        return await scope.ServiceProvider.GetRequiredService<IRepository<TReport>>().FirstOrDefaultAsync(
+            query => query.Where(candidate => candidate.Uid == uid), ct, new(IgnoreCache: true, IgnoreSoftDelete: true));
+    }
+
+    private static ValueTask<TReport?> FindAsync(IServiceProvider services, string name, QueryOptions options, CancellationToken ct) {
+        return services.GetRequiredService<IRepository<TReport>>().FirstOrDefaultAsync(
+            query => query.Where(candidate => candidate.CanonicalName == name || candidate.Name == name), ct, options);
     }
 
     public async IAsyncEnumerable<SchemataReport> ListPeriodicAsync(
@@ -54,7 +69,7 @@ public sealed class DatabaseReportDefinitionStore<TReport> : IReportDefinitionSo
 
     private static async ValueTask<QueryInsightRequest> ResolveQueryAsync(
         IServiceProvider serviceProvider,
-        TReport          report,
+        SchemataReport   report,
         CancellationToken ct
     ) {
         if (report.SourceKind is ReportSourceKind.Program) {

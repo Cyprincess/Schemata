@@ -3,6 +3,12 @@ namespace Schemata.Report.Skeleton;
 /// <summary>Report domain constants.</summary>
 public static class ReportConstants
 {
+    public static class Contracts
+    {
+        public const string Run = "resource.v1.reports.method.run";
+        public const string Generate = "resource.v1.reports.method.generate";
+    }
+
     /// <summary>Well-known request-handler registration keys.</summary>
     public static class Handlers
     {
@@ -10,20 +16,16 @@ public static class ReportConstants
         public const string Default = "default";
     }
 
-    /// <summary>Advisor ordering anchors for the Report capability.</summary>
-    public static class AdvisorOrders
+    /// <summary>Well-known reason codes emitted by report contracts.</summary>
+    public static class Reasons
     {
-        /// <summary>Capability-state guard runs before security and persistence advisors.</summary>
-        public const int CapabilityGuard = 0;
-    }
+        /// <summary>The supplied operation has not reached a terminal state.</summary>
+        public const string OperationNotComplete = "OPERATION_NOT_COMPLETE";
 
-    /// <summary>Well-known keyed-service slots for Report capability implementations.</summary>
-    public static class Services
-    {
-        /// <summary>The Foundation default implementation a facade delegates to.</summary>
-        public const string Default = "default";
+        /// <summary>The supplied operation completed with an error status.</summary>
+        public const string OperationFailed = "OPERATION_FAILED";
 
-        /// <summary>The explicitly selected custom implementation; the last builder selection wins.</summary>
-        public const string Selected = "selected";
+        /// <summary>The completed operation omitted or contained an invalid report output payload.</summary>
+        public const string InvalidOperationOutput = "INVALID_OPERATION_OUTPUT";
     }
 }

@@ -1,3 +1,4 @@
+#nullable enable
 using System;
 using System.Collections.Generic;
 using System.Runtime.CompilerServices;
@@ -6,7 +7,7 @@ using System.Threading;
 using System.Threading.Tasks;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Options;
-using Schemata.Common;
+using Schemata.Entity.Repository;
 using Schemata.Insight.Skeleton.Queries;
 using Schemata.Report.Skeleton;
 using Schemata.Report.Skeleton.Entities;
@@ -36,22 +37,42 @@ public sealed class ConfigurationReportDefinitionStore : IReportDefinitionSource
         CancellationToken ct
     ) {
         var registration = Find(name);
-        if (registration is null) {
-            return null;
-        }
+        if (registration is null) return null;
 
         await using var scope = _scopes.CreateAsyncScope();
         var serializerOptions = scope.ServiceProvider.GetRequiredService<IOptions<JsonSerializerOptions>>().Value;
         var report = ToReport(registration, serializerOptions);
-        if (registration.SourceKind is ReportSourceKind.Expression) {
+        return (report, await ResolveQueryAsync(scope.ServiceProvider, report, serializerOptions, ct));
+    }
+
+    async ValueTask<QueryInsightRequest> IReportDefinitionSource.ResolveQueryAsync(SchemataReport report, CancellationToken ct) {
+        await using var scope = _scopes.CreateAsyncScope();
+        var serializerOptions = scope.ServiceProvider.GetRequiredService<IOptions<JsonSerializerOptions>>().Value;
+        return await ResolveQueryAsync(scope.ServiceProvider, report, serializerOptions, ct);
+    }
+
+    private static async ValueTask<QueryInsightRequest> ResolveQueryAsync(
+        IServiceProvider services, SchemataReport report, JsonSerializerOptions serializerOptions, CancellationToken ct
+    ) {
+        if (report.SourceKind is ReportSourceKind.Expression) {
             return report.Definition is { } definition
-                ? (report, Materialize(definition, name, serializerOptions))
-                : throw new InvalidOperationException($"Report '{name}' has no expression definition.");
+                ? Materialize(definition, report.Name, serializerOptions)
+                : throw new InvalidOperationException($"Report '{report.Name}' has no expression definition.");
         }
-        var key = registration.Provider ?? registration.Name;
-        var provider = scope.ServiceProvider.GetKeyedService<IReportDefinitionProvider>(key)
+
+        var key = report.Provider ?? report.Name;
+        var provider = services.GetKeyedService<IReportDefinitionProvider>(key)
                        ?? throw new InvalidOperationException($"Report provider '{key}' is not registered.");
-        return (report, await provider.GetDefinitionAsync(ct));
+        return await provider.GetDefinitionAsync(ct);
+    }
+
+    async ValueTask<SchemataReport?> IReportDefinitionSource.FindAsync(string name, QueryOptions options, CancellationToken ct) {
+        var registration = Find(name);
+        if (registration is null) return null;
+
+        await using var scope = _scopes.CreateAsyncScope();
+        var serializerOptions = scope.ServiceProvider.GetRequiredService<IOptions<JsonSerializerOptions>>().Value;
+        return ToReport(registration, serializerOptions);
     }
 
     public async IAsyncEnumerable<SchemataReport> ListPeriodicAsync(
@@ -59,9 +80,10 @@ public sealed class ConfigurationReportDefinitionStore : IReportDefinitionSource
     ) {
         await using var scope = _scopes.CreateAsyncScope();
         var serializerOptions = scope.ServiceProvider.GetRequiredService<IOptions<JsonSerializerOptions>>().Value;
+        var seen = new HashSet<string>(StringComparer.Ordinal);
         foreach (var registration in _options.Definitions) {
             ct.ThrowIfCancellationRequested();
-            if (registration.Periodic) {
+            if (seen.Add(registration.Name) && registration.Periodic) {
                 yield return ToReport(registration, serializerOptions);
             }
 
@@ -95,7 +117,7 @@ public sealed class ConfigurationReportDefinitionStore : IReportDefinitionSource
         };
     }
 
-    private static QueryInsightRequest Materialize(string definition, string name, JsonSerializerOptions serializerOptions) {
+    private static QueryInsightRequest Materialize(string definition, string? name, JsonSerializerOptions serializerOptions) {
         return JsonSerializer.Deserialize<QueryInsightRequest>(definition, serializerOptions)
                ?? throw new InvalidOperationException($"Report '{name}' has an invalid expression definition.");
     }

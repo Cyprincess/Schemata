@@ -1,7 +1,7 @@
 using System.Linq;
 using System.Threading.Tasks;
 using Schemata.Insight.Grpc.Integration.Tests.Fixtures;
-using Schemata.Insight.Grpc.Wire;
+using Schemata.Insight.Skeleton.Queries;
 using Schemata.Transport.Http.Linking;
 using Xunit;
 
@@ -14,7 +14,7 @@ public class LinkHeaderShould(WebAppFactory factory) : IClassFixture<WebAppFacto
     public async Task Query_Projects_FullRpc_And_Replayable_Continuation() {
         using var channel = factory.CreateGrpcChannel();
         var invoker = channel.CreateCallInvoker();
-        var request = new QueryInsightGrpcRequest { Sources = { new() { Alias = "b", Name = "buyers" } }, PageSize = 1 };
+        var request = new QueryInsightRequest { Sources = [new() { Alias = "b", Name = "buyers" }], PageSize = 1 };
         using var first = invoker.AsyncUnaryCall(InsightGrpcMethods.Query, null, new(), request);
         var response = await first.ResponseAsync;
         var links = LinkHeader.Parse(first.GetTrailers().Single(entry => entry.Key == "link").Value);

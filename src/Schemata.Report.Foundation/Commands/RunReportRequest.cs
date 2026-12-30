@@ -6,6 +6,7 @@ using System.Threading.Tasks;
 using Schemata.Dispatch;
 using Schemata.Report.Skeleton.Enums;
 using Schemata.Report.Skeleton.Models;
+using Schemata.Scheduling.Skeleton.Entities;
 
 namespace Schemata.Report.Foundation.Commands;
 
@@ -29,4 +30,6 @@ public sealed record RunReportRequest(ReportRequest Request, ClaimsPrincipal? Pr
 
     [JsonIgnore]
     public Func<CancellationToken, ValueTask<bool>>? IsCancelled { get; init; }
+
+    internal SchemataJob? PeriodicJob { get; init; }
 }

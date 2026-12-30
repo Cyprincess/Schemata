@@ -17,10 +17,17 @@ public class TestDbContext : DbContext
 
     public DbSet<SchemataInsightSource> InsightSources { get; set; } = null!;
 
+    public DbSet<TransportSource> TransportSources { get; set; } = null!;
+
     protected override void OnModelCreating(ModelBuilder modelBuilder) {
         // SchemataModelCustomizer wires JSON converters for DisplayNames / Descriptions
         // when registered via ReplaceService<IModelCustomizer>; this DbContext only needs
         // to declare keys explicitly.
         modelBuilder.Entity<SchemataInsightSource>().HasKey(s => s.Uid);
+        modelBuilder.Entity<TransportSource>().HasBaseType((System.Type?)null).HasKey(s => s.Uid);
     }
 }
+
+[Schemata.Abstractions.Entities.CanonicalName("customSources/{custom_source}")]
+[System.ComponentModel.DataAnnotations.Schema.Table("transport_sources")]
+public sealed class TransportSource : SchemataInsightSource;

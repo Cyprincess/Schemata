@@ -1,3 +1,4 @@
+#nullable enable
 using System;
 using System.Collections;
 using System.Collections.Generic;
@@ -51,6 +52,28 @@ public static class InsightValueModel
     /// <summary>Selects the first exact-name or wildcard entry in schema order.</summary>
     public static FieldDescriptor? FindField(IEnumerable<FieldDescriptor> fields, string name)
         => fields.FirstOrDefault(item => item.Name == name || item.Name == "*");
+
+    /// <summary>Encodes an Insight response for JSON without altering the materialized rows.</summary>
+    /// <param name="response">The materialized response with its completed schema.</param>
+    /// <returns>The original response when all rows are already wire-ready; otherwise a wire copy.</returns>
+    public static QueryInsightResponse EncodeResponse(QueryInsightResponse response) {
+        List<IReadOnlyDictionary<string, object?>>? encoded = null;
+        for (var i = 0; i < response.Rows.Count; i++) {
+            var row = response.Rows[i];
+            var value = EncodeRow(row, response.Schema);
+            if (ReferenceEquals(row, value)) continue;
+            encoded ??= new(response.Rows);
+            encoded[i] = value;
+        }
+
+        return encoded is null ? response : new() {
+            Rows          = encoded,
+            Schema        = response.Schema,
+            NextPageToken = response.NextPageToken,
+            TotalSize     = response.TotalSize,
+            Unreachable   = response.Unreachable,
+        };
+    }
 
     public static IReadOnlyDictionary<string, object?> EncodeRow(IReadOnlyDictionary<string, object?> row,
         IReadOnlyList<FieldDescriptor> schema) {
@@ -150,16 +173,22 @@ public static class InsightValueModel
             return result;
         }
         return field?.Type switch {
-            FieldType.UInt64 => value.ValueKind == JsonValueKind.String ? ulong.Parse(value.GetString()!, CultureInfo.InvariantCulture) : value.GetUInt64(),
-            FieldType.Decimal => value.ValueKind == JsonValueKind.String ? decimal.Parse(value.GetString()!, CultureInfo.InvariantCulture) : value.GetDecimal(),
-            FieldType.Int64 => value.GetInt64(),
+            FieldType.UInt64 => value.ValueKind == JsonValueKind.String ? ulong.Parse(RequireString(value), CultureInfo.InvariantCulture) : value.GetUInt64(),
+            FieldType.Decimal => value.ValueKind == JsonValueKind.String ? decimal.Parse(RequireString(value), CultureInfo.InvariantCulture) : value.GetDecimal(),
+            FieldType.Int64 => value.ValueKind == JsonValueKind.String
+                ? (object)long.Parse(RequireString(value), CultureInfo.InvariantCulture)
+                : value.TryGetInt32(out var i32)
+                    ? (object)i32
+                    : value.TryGetUInt32(out var u32)
+                        ? (object)u32
+                        : (object)value.GetInt64(),
             FieldType.Double => value.GetDouble(),
             FieldType.Bool => value.GetBoolean(),
             FieldType.Bytes => value.GetBytesFromBase64(),
             FieldType.Guid => value.GetGuid(),
             FieldType.Timestamp => value.GetDateTime(),
             FieldType.DateTimeOffset => value.GetDateTimeOffset(),
-            FieldType.Duration => TimeSpan.ParseExact(value.GetString()!, "c", CultureInfo.InvariantCulture),
+            FieldType.Duration => TimeSpan.ParseExact(RequireString(value), "c", CultureInfo.InvariantCulture),
             FieldType.Char => value.GetString()?[0],
             FieldType.String or FieldType.Enum => value.GetString(),
             _ => value.ValueKind switch {
@@ -172,5 +201,8 @@ public static class InsightValueModel
                 _ => throw InsightValueModel.Unsupported(typeof(JsonElement)),
             },
         };
+
+        static string RequireString(JsonElement element) =>
+            element.GetString() ?? throw InsightValueModel.Unsupported(typeof(JsonElement));
     }
 }

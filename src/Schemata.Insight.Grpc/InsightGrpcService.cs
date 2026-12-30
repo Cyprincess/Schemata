@@ -30,15 +30,13 @@ public sealed class InsightGrpcService
 
     /// <summary>Executes the query as the current caller.</summary>
     public async ValueTask<QueryInsightGrpcResponse> QueryAsync(
-        QueryInsightGrpcRequest request,
-        CallContext             context = default
+        QueryInsightRequest request,
+        CallContext         context = default
     ) {
-        var query     = InsightStructMapper.ToRequest(request);
-        var principal = _accessor.HttpContext?.User;
-        query.Principal = principal;
+        request.Principal = _accessor.HttpContext?.User;
 
         var dispatcher = _services.GetRequiredService<IRequestDispatcher>();
-        var response = await dispatcher.SendAsync<QueryInsightRequest, QueryInsightResponse>(query, context.CancellationToken);
+        var response = await dispatcher.SendAsync<QueryInsightRequest, QueryInsightResponse>(request, context.CancellationToken);
 
         return InsightStructMapper.ToResponse(response);
     }

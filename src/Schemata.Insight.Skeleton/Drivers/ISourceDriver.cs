@@ -22,7 +22,12 @@ public interface ISourceDriver
     /// <summary>The operators this driver can push.</summary>
     DriverCapabilities Capabilities { get; }
 
-    /// <summary>Lowers and executes the subtree, streaming the filtered, projected rows.</summary>
+    /// <summary>
+    ///     Executes the subtree and streams the filtered, projected rows. Apply
+    ///     <see cref="SubPlan.Page" /> only after row entitlement and all filters and stages
+    ///     can be honored for both the window and any reported total. Report application through
+    ///     <see cref="ISourceResult.Page" />; otherwise return the complete result stream.
+    /// </summary>
     /// <param name="subPlan">The single-source subtree to lower.</param>
     /// <param name="request">The originating request (for security context).</param>
     /// <param name="principal">The caller principal.</param>

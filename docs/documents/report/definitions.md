@@ -21,8 +21,21 @@ The built-in `IReportDefinitionSource` registrations have this precedence:
 
 `CompositeReportDefinitionStore` resolves sources in DI registration order and returns the first
 result. A configuration definition wins when both sources resolve the same lookup name.
-Periodic enumeration also suppresses duplicate names and consults earlier sources for shadowing,
-including an earlier definition that is not periodic.
+Periodic enumeration also consults earlier sources, including nonperiodic definitions that
+shadow periodic definitions of the same name. For a job targeting a canonical Report subject
+(`reports/{report}`), startup reconciliation and periodic generation look up the public leaf name
+through the same store and check whether the winner matches the job's slot.
+
+A host can replace `IReportDefinitionStore` through dependency injection. The replacement
+determines both named generation and scheduling; return the same current effective definitions
+from `ResolveAsync` and `ListPeriodicAsync`. A replacement can return projections without
+persistence metadata. A persisted UID identifies the definition; a concurrency token allows
+Report to compare its revision with the committed mutation. The application owns the ambiguity
+when a projection omits the UID: Report uses the projection as returned and cannot distinguish
+a same-name recreation from a fallback. For a Report-owned occurrence, the default store checks
+current metadata before resolving the eligible winner's query. A replacement supplies metadata
+and query together through its existing `ResolveAsync` method. See
+[Definition changes](scheduling.md#definition-changes).
 
 Program-backed definitions are held by `ConfigurationReportDefinitionStore`. `Define` registers an
 `IReportDefinitionProvider` under the report name and writes a program registration into
@@ -59,7 +72,7 @@ builder.UseSchemata(schema => {
     schema.UseReport(options => options.Definitions.Add(new() {
         Name = "student-roster",
         Query = new QueryInsightRequest {
-            Sources = [new("student", "students")],
+            Sources = [new() { Alias = "student", Name = "students" }],
             Selections = [new() { Field = "full_name" }],
         },
     }));
@@ -107,6 +120,8 @@ Configuration-supplied program registrations can name a different provider key.
 `IRepository<TReport>`. An expression-backed row deserializes `Definition` as `QueryInsightRequest`;
 a program-backed row resolves its `Provider` as keyed `IReportDefinitionProvider`. A missing
 repository fails when this source resolves a definition, rather than during Report startup.
+
+Inline and stored queries use the same [transformation pipeline](../insight/planning.md#transformation-pipeline).
 
 ## See also
 

@@ -30,7 +30,7 @@ internal static class InsightLanguagePolicy
             return ExpressionLanguageResolver.Resolve(options.Expressions, requested, services.GetKeyedService<ExpressionLanguageDescriptor>);
         } catch (UnknownExpressionLanguageException ex) {
             throw new InsightValidationException(
-                InsightReasons.UnknownExpressionLanguage,
+                InsightConstants.Reasons.UnknownExpressionLanguage,
                 InsightResources.INSIGHT_EXPRESSION_LANGUAGE_UNKNOWN,
                 new Dictionary<string, string?> { ["language"] = ex.Requested ?? string.Empty }, ex);
         }

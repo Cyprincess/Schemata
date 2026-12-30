@@ -15,12 +15,12 @@ public sealed class InsightLinkContributor(IDataProtectionProvider protection) :
     public IEnumerable<SemanticLink> GetLinks(LinkContext context) {
         if (context.Result is not IInsightLinkResult response || context.Target is not DomainOperationTarget target
          || target.Operation != InsightConstants.Operations.Insight) yield break;
+        var current = context.Request?.GetInput(Pagination.PageToken) ?? target.Parameters?.GetValueOrDefault(Pagination.PageToken);
         target = target with { Parameters = null };
         yield return new(LinkRelations.Self, target);
         if (response.NextPageToken is { Length: > 0 } next)
             yield return new(LinkRelations.Next, target with { Parameters = Token(next) });
-        if (context.Request?.GetInput(Pagination.PageToken) is { Length: > 0 } current
-         && InsightPageToken.EncodePrevious(_protector, current) is { } previous)
+        if (current is { Length: > 0 } && InsightPageToken.EncodePrevious(_protector, current) is { } previous)
             yield return new(LinkRelations.Prev, target with { Parameters = Token(previous) });
     }
 

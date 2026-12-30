@@ -18,7 +18,7 @@ public sealed class DefaultInsightService : IInsightService
     private readonly IServiceProvider _services;
 
     /// <summary>Creates the facade over the registered request dispatcher.</summary>
-    /// <param name="services">The provider resolving a per-call scope for the request dispatcher.</param>
+    /// <param name="services">The call scope resolving the request dispatcher.</param>
     public DefaultInsightService(IServiceProvider services) {
         _services = services;
     }
@@ -31,8 +31,7 @@ public sealed class DefaultInsightService : IInsightService
         CancellationToken   ct = default
     ) {
         request.Principal = principal;
-        using var scope      = _services.CreateScope();
-        var       dispatcher = scope.ServiceProvider.GetRequiredService<IRequestDispatcher>();
+        var dispatcher = _services.GetRequiredService<IRequestDispatcher>();
         return await dispatcher.SendAsync<QueryInsightRequest, QueryInsightResponse>(request, ct);
     }
 

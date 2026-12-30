@@ -40,7 +40,7 @@ public sealed partial class LocalPipelineExecutor
         var scanned = 0;
         await foreach (var row in rows.WithCancellation(ct)) {
             if (scanned >= cap) {
-                throw new InsightValidationException(InsightReasons.InvalidArgument,
+                throw new InsightValidationException(InsightConstants.Reasons.InvalidArgument,
                     InsightResources.INSIGHT_SCAN_LIMIT_EXCEEDED,
                     new Dictionary<string, string?> { ["cap"] = cap.ToString(CultureInfo.InvariantCulture) });
             }
@@ -80,7 +80,7 @@ public sealed partial class LocalPipelineExecutor
             OrderNode order         => Order(rows, order, ct),
             LimitNode limit         => Limit(rows, limit, ct),
             SelectionNode selection => Select(rows, selection, ct),
-            var _ => throw new InsightValidationException(InsightReasons.Unimplemented,
+            var _ => throw new InsightValidationException(InsightConstants.Reasons.Unimplemented,
                                                          InsightResources.INSIGHT_LOCAL_STAGE_REQUIRED, new Dictionary<string, string?> { ["stage"] = stage.GetType().Name }),
         };
     }
@@ -114,17 +114,19 @@ public sealed partial class LocalPipelineExecutor
         return TryResolve(row, path, out var value) ? value : null;
     }
 
-    private static bool TryResolve(IReadOnlyDictionary<string, object?> row, string path, out object? value) {
-        var segments = path.Split('.', StringSplitOptions.RemoveEmptyEntries);
+    private static bool TryResolve(IReadOnlyDictionary<string, object?> row, string path, out object? value) =>
+        TryResolve(row, path.Split('.', StringSplitOptions.RemoveEmptyEntries), out value);
+
+    private static bool TryResolve(IReadOnlyDictionary<string, object?> row, IReadOnlyList<string> segments, out object? value) {
         var first = 0;
         value = row;
-        if (segments.Length > 1 && row is IQualifiedExpressionContext context
+        if (segments.Count > 1 && row is IQualifiedExpressionContext context
             && context.TryGetQualifiedMember(segments[0], segments[1], out var qualifiedValue)) {
             if (DynamicValues.IsMissing(qualifiedValue)) return false;
             value = qualifiedValue;
             first = 2;
         }
-        for (var index = first; index < segments.Length; index++) {
+        for (var index = first; index < segments.Count; index++) {
             var segment = segments[index];
             if (value is not IReadOnlyDictionary<string, object?> map || !map.TryGetValue(segment, out value)) {
                 value = null;
@@ -151,7 +153,7 @@ public sealed partial class LocalPipelineExecutor
             AggregationFunction.Avg           => values.Length == 0 ? null : values.Average(ToDouble),
             AggregationFunction.Min           => values.Length == 0 ? null : values.Min(RowComparer.Instance),
             AggregationFunction.Max           => values.Length == 0 ? null : values.Max(RowComparer.Instance),
-            var _ => throw new InsightValidationException(InsightReasons.InvalidArgument,
+            var _ => throw new InsightValidationException(InsightConstants.Reasons.InvalidArgument,
                                                          InsightResources.INSIGHT_AGGREGATION_UNSUPPORTED, new Dictionary<string, string?> { ["function"] = aggregation.Function.ToString() }),
         };
     }

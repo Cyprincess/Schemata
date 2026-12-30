@@ -19,16 +19,17 @@ In `Program.cs`, add the imports and update the Resource registration inside the
 using Microsoft.AspNetCore.Builder;
 using Schemata.Expressions.Aip;
 using Schemata.Expressions.Order;
+using Schemata.Expressions.Skeleton;
 
 // Inside the existing UseSchemata callback:
 schema.UseResource()
-      .UseAip()
+      .UseAip(entry => entry.Filtering = FilteringMode.Residual)
       .UseOrdering()
       .MapHttp()
       .Use<Student, StudentRequest, StudentDetail, StudentSummary>();
 ```
 
-If using the single-type Getting Started branch, keep `.Use<Student>()` as the last call. `UseAip()` selects the default filter language when it is enabled first. `UseOrdering()` supplies the compiler for `order_by`. Pagination works independently of both options.
+If using the single-type Getting Started branch, keep `.Use<Student>()` as the last call. AIP is the default filter language when enabled first. Residual mode lets the Student walkthrough evaluate substring matches within the scan limit when the repository cannot prepare them. `UseOrdering()` supplies the compiler for `order_by`.
 
 ## Filter and sort
 

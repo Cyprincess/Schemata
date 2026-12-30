@@ -1,3 +1,4 @@
+#nullable enable
 using System;
 using System.Collections.Generic;
 using System.Collections.Immutable;
@@ -13,7 +14,6 @@ using Schemata.Abstractions;
 using Schemata.Abstractions.Advisors;
 using Schemata.Abstractions.Errors;
 using Schemata.Abstractions.Resource;
-using Schemata.Insight.Foundation.Drivers;
 using Schemata.Insight.Foundation.Materialization;
 using Schemata.Advice;
 using Schemata.Expressions.Skeleton;
@@ -34,7 +34,7 @@ namespace Schemata.Insight.Foundation.Execution;
 ///     total-size mode are applied through <see cref="ResidualPage" />.
 /// </summary>
 /// <remarks>
-///     Repository sources can page a fully translated top-level query. Expression-selection values
+///     A driver can page a fully evaluated single-source query. Expression-selection values
 ///     are evaluated by the local pipeline; source materialization supplies their input fields.
 /// </remarks>
 public sealed class PlanExecutor
@@ -64,14 +64,21 @@ public sealed class PlanExecutor
     }
 
     /// <summary>Executes the plan and builds the response.</summary>
-    public async ValueTask<QueryInsightResponse> ExecuteAsync(
+    public ValueTask<QueryInsightResponse> ExecuteAsync(
+        PlanNode            plan,
+        QueryInsightRequest request,
+        ClaimsPrincipal?    principal,
+        AdviceContext       context,
+        CancellationToken   ct
+    ) => ExecuteBoundAsync(new PublicPlanValidator(_services).Bind(plan), request, principal, context, ct);
+
+    internal async ValueTask<QueryInsightResponse> ExecuteBoundAsync(
         PlanNode            plan,
         QueryInsightRequest request,
         ClaimsPrincipal?    principal,
         AdviceContext       context,
         CancellationToken   ct
     ) {
-        new PublicPlanValidator(_services).Validate(plan);
         int? requestedSkip = null;
         int? requestedTake = null;
         var  root          = plan;
@@ -118,8 +125,16 @@ public sealed class PlanExecutor
         AdviceContext       context,
         bool                enforceSecurity = true,
         CancellationToken   ct = default
+    ) => MaterializeBoundAsync(new PublicPlanValidator(_services).Bind(plan), request, principal, context, enforceSecurity, ct);
+
+    internal ValueTask<MaterializedQuery> MaterializeBoundAsync(
+        PlanNode            plan,
+        QueryInsightRequest request,
+        ClaimsPrincipal?    principal,
+        AdviceContext       context,
+        bool                enforceSecurity = true,
+        CancellationToken   ct = default
     ) {
-        new PublicPlanValidator(_services).Validate(plan);
         var root = plan is LimitNode limit ? limit.Input : plan;
         if (root.SourceSet.Count > 1) {
             return ValueTask.FromResult(new MaterializedQuery(
@@ -129,6 +144,35 @@ public sealed class PlanExecutor
         }
 
         return MaterializeSingleAsync(root, request, principal, enforceSecurity, context, ct);
+    }
+
+    private async ValueTask<(SourceNode Source, IReadOnlyList<PlanNode> LocalStages, ISourceResult Result)> OpenAndExecuteSourceAsync(
+        PlanNode            root,
+        QueryInsightRequest request,
+        ClaimsPrincipal?    principal,
+        bool                enforceSecurity,
+        bool                allowPaging,
+        int                 skip,
+        int                 pageSize,
+        TotalSizeMode       mode,
+        AdviceContext       context,
+        CancellationToken   ct
+    ) {
+        var source = FindSource(root);
+        if (source is null) {
+            throw new InsightValidationException(InsightConstants.Reasons.InvalidArgument, InsightResources.INSIGHT_SOURCE_REQUIRED);
+        }
+
+        var driver = await OpenSourceAsync(source, request, principal, context, ct);
+        var (pushable, localStages) = Split(root, driver.Capabilities);
+        var subPlan = new SubPlan(pushable, source.Alias, source.Config) {
+            EnforceSecurity = enforceSecurity,
+            Page = allowPaging && localStages.Count == 0
+                ? new(new LimitNode(pushable, skip, pageSize + 1) { SourceSet = pushable.SourceSet }, mode) : null,
+        };
+
+        var result = await driver.ExecuteAsync(subPlan, request, principal, ct);
+        return (source, localStages, result);
     }
 
     private async ValueTask<QueryInsightResponse> ExecuteSingleAsync(
@@ -144,27 +188,17 @@ public sealed class PlanExecutor
         AdviceContext       context,
         CancellationToken   ct
     ) {
-        var source = FindSource(root);
-        if (source is null) {
-            throw new InsightValidationException(InsightReasons.InvalidArgument, InsightResources.INSIGHT_SOURCE_REQUIRED);
-        }
-
-        var driver = await OpenSourceAsync(source, request, principal, context, ct);
-        var (pushable, localStages) = Split(root, driver.Capabilities);
-        var subPlan = new SubPlan(pushable, source.Alias, source.Config) { EnforceSecurity = enforceSecurity };
-
-        await using var result = localStages.Count == 0 && driver is RepositoryDriver repository
-            ? await repository.ExecutePageAsync(subPlan, request, principal, new LimitNode(pushable, skip, pageSize + 1), mode, ct)
-            : await driver.ExecuteAsync(subPlan, request, principal, ct);
-        var appliedPage = result is RepositorySourceResult { PageApplied: true };
-        var backendTotal = result is RepositorySourceResult pageResult ? pageResult.TotalSize : null;
+        var (source, localStages, executed) = await OpenAndExecuteSourceAsync(
+            root, request, principal, enforceSecurity, true, skip, pageSize, mode, context, ct);
+        await using var result = executed;
+        var appliedPage = result.Page;
         var scanCap    = LocalScanCap(localStages);
         var sourceRows = SourceRows(result.Rows, result.Schema, scanCap, ct);
 
         // An Estimated total over a local pipeline is the pushed-superset size: an upper bound on the
         // post-local row count, never the exact final count. The driver rows are buffered once so the
         // bound and the page come from a single drive of the source.
-        var estimateSuperset = mode is TotalSizeMode.Estimated && localStages.Count > 0;
+        var estimateSuperset = appliedPage is null && mode is TotalSizeMode.Estimated && localStages.Count > 0;
 
         IAsyncEnumerable<IReadOnlyDictionary<string, object?>> rows;
         int?                                                   estimate = null;
@@ -183,12 +217,12 @@ public sealed class PlanExecutor
                 : _local.RunAsync(sourceRows, source.Alias, localStages, ct);
         }
 
-        var countExact = !appliedPage && (mode is TotalSizeMode.Exact || (mode is TotalSizeMode.Estimated && !estimateSuperset));
+        var countExact = appliedPage is null && (mode is TotalSizeMode.Exact || (mode is TotalSizeMode.Estimated && !estimateSuperset));
 
         var (page, hasMore, total) = await ResidualPage.ScanAsync(
                                                rows,
                                                static _ => true,
-                                               appliedPage ? 0 : skip,
+                                               appliedPage is null ? skip : 0,
                                                pageSize,
                                                int.MaxValue,
                                                countExact,
@@ -200,7 +234,7 @@ public sealed class PlanExecutor
             NextPageToken = hasMore
                 ? (continuation ?? InsightPageToken.Bind(request, principal, initialSkip, pageSize, _options, _services.GetRequiredService<IOptions<JsonSerializerOptions>>().Value))
                     .Encode(Protector, InsightPageToken.Advance(skip, pageSize)) : null,
-            TotalSize     = backendTotal ?? estimate ?? total,
+            TotalSize     = mode is TotalSizeMode.None ? null : appliedPage is not null ? appliedPage.TotalSize : estimate ?? total,
         });
     }
 
@@ -212,15 +246,8 @@ public sealed class PlanExecutor
         AdviceContext       context,
         CancellationToken   ct
     ) {
-        var source = FindSource(root);
-        if (source is null) {
-            throw new InsightValidationException(InsightReasons.InvalidArgument, InsightResources.INSIGHT_SOURCE_REQUIRED);
-        }
-
-        var driver = await OpenSourceAsync(source, request, principal, context, ct);
-        var (pushable, localStages) = Split(root, driver.Capabilities);
-        var subPlan = new SubPlan(pushable, source.Alias, source.Config) { EnforceSecurity = enforceSecurity };
-        var result = await driver.ExecuteAsync(subPlan, request, principal, ct);
+        var (source, localStages, result) = await OpenAndExecuteSourceAsync(
+            root, request, principal, enforceSecurity, false, 0, 0, TotalSizeMode.Default, context, ct);
         try {
             var rows = localStages.Count == 0
                 ? SourceRows(result.Rows, result.Schema, null, ct)
@@ -315,7 +342,7 @@ public sealed class PlanExecutor
     ) {
         var source = FindSource(node);
         if (source is null) {
-            throw new InsightValidationException(InsightReasons.InvalidArgument, InsightResources.INSIGHT_JOIN_SOURCE_REQUIRED);
+            throw new InsightValidationException(InsightConstants.Reasons.InvalidArgument, InsightResources.INSIGHT_JOIN_SOURCE_REQUIRED);
         }
 
         var driver = await OpenSourceAsync(source, request, principal, context, ct);
@@ -388,7 +415,7 @@ public sealed class PlanExecutor
         var driver = _services.GetKeyedService<ISourceDriver>(source.Config.DriverName);
         if (driver is null) {
             throw new InsightValidationException(
-                InsightReasons.Unimplemented,
+                InsightConstants.Reasons.Unimplemented,
                 InsightResources.INSIGHT_DRIVER_UNREGISTERED, new Dictionary<string, string?> { ["driver"] = source.Config.DriverName }
             );
         }
@@ -408,29 +435,20 @@ public sealed class PlanExecutor
             }
         }
 
-        return new(alias, alias);
+        return new() { Alias = alias, Name = alias };
     }
 
-    // Built before the lazy per-source drivers open; field descriptors stay generic and follow
-    // the local Select output's names and order.
+    // Local transformations declare output columns before the lazy join drivers open.
     private static ImmutableArray<FieldDescriptor> TerminalSchema(PlanNode root) {
-        if (FindSelection(root) is not { Items.IsDefaultOrEmpty: false } selection) {
-            return [];
+        var stages = new List<PlanNode>();
+        for (var node = root; node.SourceSet.Count > 1 && node is not JoinNode; node = Child(node)) {
+            if (node is ComputeNode or GroupNode or SelectionNode { Items.IsDefaultOrEmpty: false }) {
+                stages.Add(node);
+            }
         }
 
-        return SchemaBuilder.Transform([], [selection]);
-    }
-
-    private static SelectionNode? FindSelection(PlanNode node) {
-        return node switch {
-            SelectionNode selection => selection,
-            FilterNode filter       => FindSelection(filter.Input),
-            OrderNode order         => FindSelection(order.Input),
-            LimitNode limit         => FindSelection(limit.Input),
-            ComputeNode compute     => FindSelection(compute.Input),
-            GroupNode group         => FindSelection(group.Input),
-            var _                   => null,
-        };
+        stages.Reverse();
+        return SchemaBuilder.Transform([], stages);
     }
 
     /// <summary>
@@ -447,10 +465,15 @@ public sealed class PlanExecutor
             node = Child(node);
         }
 
-        var source = FindSource(root)!;
+        var source = FindSource(root)
+                  ?? throw new InsightValidationException(InsightConstants.Reasons.InvalidArgument, InsightResources.INSIGHT_SOURCE_REQUIRED);
 
+        // With flat driver rows, the empty terminal selection only unwraps the alias introduced
+        // by the local pipeline. Retain it when a preceding stage actually needs that pipeline.
+        var implicitSelection = root as SelectionNode;
+        if (implicitSelection is { Items.IsDefaultOrEmpty: false }) implicitSelection = null;
         var barrier = -1;
-        for (var i = chain.Count - 1; i >= 0; i--) {
+        for (var i = chain.Count - 1; i >= (implicitSelection is null ? 0 : 1); i--) {
             if (!CanPush(chain[i], capabilities)) {
                 barrier = i;
                 break;
@@ -458,7 +481,7 @@ public sealed class PlanExecutor
         }
 
         if (barrier < 0) {
-            return (root, []);
+            return (implicitSelection?.Input ?? root, []);
         }
 
         var terminalSelection = FindTerminalSelection(chain, barrier);
@@ -515,7 +538,7 @@ public sealed class PlanExecutor
             GroupNode   => DriverCapabilities.Group,
             OrderNode   => DriverCapabilities.Order,
             var stage   => throw new InsightValidationException(
-                               InsightReasons.Unimplemented,
+                               InsightConstants.Reasons.Unimplemented,
                                InsightResources.INSIGHT_SINGLE_SOURCE_STAGE_REQUIRED, new Dictionary<string, string?> { ["stage"] = stage.GetType().Name }),
         };
 
@@ -573,7 +596,7 @@ public sealed class PlanExecutor
             LimitNode limit         => limit with { Input = input },
             SelectionNode selection => selection with { Input = input },
             var stage               => throw new InsightValidationException(
-                                           InsightReasons.Unimplemented,
+                                           InsightConstants.Reasons.Unimplemented,
                                            InsightResources.INSIGHT_SINGLE_SOURCE_STAGE_REQUIRED, new Dictionary<string, string?> { ["stage"] = stage.GetType().Name }),
         };
     }
@@ -598,7 +621,7 @@ public sealed class PlanExecutor
             SelectionNode selection => selection.Input,
             ComputeNode compute     => compute.Input,
             GroupNode group         => group.Input,
-            var _ => throw new InsightValidationException(InsightReasons.Unimplemented,
+            var _ => throw new InsightValidationException(InsightConstants.Reasons.Unimplemented,
                                                          InsightResources.INSIGHT_SINGLE_SOURCE_STAGE_REQUIRED, new Dictionary<string, string?> { ["stage"] = node.GetType().Name }),
         };
     }
@@ -618,7 +641,9 @@ public sealed class PlanExecutor
 
     private static int ClampPageSize(int? requested) {
         return requested switch {
-            null or <= 0 => DefaultPageSize,
+            < 0           => throw new InsightValidationException(InsightConstants.Reasons.InvalidArgument,
+                                 SchemataResources.INVALID_ARGUMENT, new Dictionary<string, string?> { ["field"] = "page_size" }),
+            null or 0     => DefaultPageSize,
             > MaxPageSize => MaxPageSize,
             var size      => size.Value,
         };

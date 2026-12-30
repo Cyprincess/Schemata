@@ -17,14 +17,24 @@
         <target state="new">Specify exactly one report name or inline query.</target>
         <note />
       </trans-unit>
+      <trans-unit id="REPORT_SNAPSHOT_CHUNK_NOT_APPLIED">
+        <source>The report snapshot chunk write at index {index} was not applied.</source>
+        <target state="new">The report snapshot chunk write at index {index} was not applied.</target>
+        <note />
+      </trans-unit>
+      <trans-unit id="REPORT_SNAPSHOT_HEADER_NOT_APPLIED">
+        <source>The report snapshot header write for state '{state}' was not applied.</source>
+        <target state="new">The report snapshot header write for state '{state}' was not applied.</target>
+        <note />
+      </trans-unit>
       <trans-unit id="REPORT_SNAPSHOT_NAME_REQUIRED">
         <source>Snapshot name is required.</source>
         <target state="new">Snapshot name is required.</target>
         <note />
       </trans-unit>
       <trans-unit id="REPORT_PAGE_SIZE_INVALID">
-        <source>Page size must be greater than zero.</source>
-        <target state="new">Page size must be greater than zero.</target>
+        <source>Page size must be non-negative.</source>
+        <target state="new">Page size must be non-negative.</target>
         <note />
       </trans-unit>
       <trans-unit id="REPORT_SNAPSHOT_NOT_FOUND">
@@ -35,6 +45,16 @@
       <trans-unit id="REPORT_NOT_FOUND">
         <source>Report '{name}' was not found.</source>
         <target state="new">Report '{name}' was not found.</target>
+        <note />
+      </trans-unit>
+      <trans-unit id="REPORT_SNAPSHOT_OWNER_REQUIRED">
+        <source>Specify an owning report to persist a snapshot.</source>
+        <target state="new">Specify an owning report to persist a snapshot.</target>
+        <note />
+      </trans-unit>
+      <trans-unit id="REPORT_SNAPSHOT_RETENTION_NOT_APPLIED">
+        <source>A required deletion during report snapshot retention was not applied.</source>
+        <target state="new">A required deletion during report snapshot retention was not applied.</target>
         <note />
       </trans-unit>
     </body>

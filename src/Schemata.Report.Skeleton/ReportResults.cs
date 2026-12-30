@@ -26,13 +26,13 @@ public static class ReportResults
 
         if (!operation.Done) {
             throw new ReportException(
-                ReportReasons.OperationNotComplete,
+                ReportConstants.Reasons.OperationNotComplete,
                 "The report operation has not completed.");
         }
 
         if (operation.Error is { } error) {
             throw new ReportException(
-                ReportReasons.OperationFailed,
+                ReportConstants.Reasons.OperationFailed,
                 error.Message ?? "The report operation failed.",
                 new Dictionary<string, string?> {
                     ["code"] = error.Code.ToString(CultureInfo.InvariantCulture),
@@ -66,7 +66,7 @@ public static class ReportResults
 
     private static ReportException InvalidOutput() {
         return new(
-            ReportReasons.InvalidOperationOutput,
+            ReportConstants.Reasons.InvalidOperationOutput,
             "The completed report operation contains an invalid output payload.");
     }
 }

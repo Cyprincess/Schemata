@@ -32,16 +32,28 @@
   <data name="REPORT_NAME_OR_QUERY_REQUIRED" xml:space="preserve">
     <value>Specify exactly one report name or inline query.</value>
   </data>
+  <data name="REPORT_SNAPSHOT_OWNER_REQUIRED" xml:space="preserve">
+    <value>Specify an owning report to persist a snapshot.</value>
+  </data>
   <data name="REPORT_SNAPSHOT_NAME_REQUIRED" xml:space="preserve">
     <value>Snapshot name is required.</value>
   </data>
   <data name="REPORT_PAGE_SIZE_INVALID" xml:space="preserve">
-    <value>Page size must be greater than zero.</value>
+    <value>Page size must be non-negative.</value>
   </data>
   <data name="REPORT_SNAPSHOT_NOT_FOUND" xml:space="preserve">
     <value>Report snapshot was not found.</value>
   </data>
   <data name="REPORT_NOT_FOUND" xml:space="preserve">
     <value>Report '{name}' was not found.</value>
+  </data>
+  <data name="REPORT_SNAPSHOT_HEADER_NOT_APPLIED" xml:space="preserve">
+    <value>The report snapshot header write for state '{state}' was not applied.</value>
+  </data>
+  <data name="REPORT_SNAPSHOT_CHUNK_NOT_APPLIED" xml:space="preserve">
+    <value>The report snapshot chunk write at index {index} was not applied.</value>
+  </data>
+  <data name="REPORT_SNAPSHOT_RETENTION_NOT_APPLIED" xml:space="preserve">
+    <value>A required deletion during report snapshot retention was not applied.</value>
   </data>
 </root>

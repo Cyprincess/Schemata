@@ -7,7 +7,7 @@ namespace Schemata.Report.Skeleton;
 public sealed class ReportException : Exception
 {
     /// <summary>Creates a report failure.</summary>
-    /// <param name="reason">A well-known <see cref="ReportReasons" /> code.</param>
+    /// <param name="reason">A well-known <see cref="ReportConstants.Reasons" /> code.</param>
     /// <param name="message">The human-readable description.</param>
     /// <param name="metadata">Key/value pairs describing the failure context.</param>
     public ReportException(
@@ -19,7 +19,7 @@ public sealed class ReportException : Exception
         Metadata = metadata;
     }
 
-    /// <summary>A <see cref="ReportReasons" /> code or a host-defined code.</summary>
+    /// <summary>A <see cref="ReportConstants.Reasons" /> code or a host-defined code.</summary>
     public string Reason { get; }
 
     /// <summary>Key/value pairs describing the failure context.</summary>

@@ -40,17 +40,17 @@ public sealed class ReadSnapshotHandler<TSnapshot>(
             throw new InvalidArgumentException(ReportResources.REPORT_SNAPSHOT_NAME_REQUIRED);
         }
 
-        var requested = request.PageSize ?? DefaultPageSize;
-        if (requested <= 0) {
+        var requested = request.PageSize.GetValueOrDefault();
+        if (requested < 0) {
             throw new InvalidArgumentException(ReportResources.REPORT_PAGE_SIZE_INVALID);
         }
 
         var maxPageSize = options.Value.MaxReadPageSize > 0 ? options.Value.MaxReadPageSize : DefaultPageSize;
-        var pageSize    = requested > maxPageSize ? maxPageSize : requested;
+        var pageSize    = Math.Min(requested == 0 ? DefaultPageSize : requested, maxPageSize);
 
         var header = await snapshots.GetAsync(snapshotName, ct)
                      ?? throw new NotFoundException(ReportResources.REPORT_SNAPSHOT_NOT_FOUND);
-        var binding = ReportReadPageToken.Bind(snapshotName, header.Uid, pageSize, request.Principal);
+        var binding = ReportReadPageToken.Bind(snapshotName, header.Uid, request.Principal);
         var token = string.IsNullOrWhiteSpace(request.PageToken)
             ? binding
             : binding.Decode(_protector, request.PageToken);

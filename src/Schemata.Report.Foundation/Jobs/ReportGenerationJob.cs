@@ -1,20 +1,22 @@
+#nullable enable
 using System;
-using System.Runtime.ExceptionServices;
 using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Options;
-using Schemata.Common;
+using Schemata.Abstractions.Advisors;
+using Schemata.Abstractions.Exceptions;
 using Schemata.Dispatch;
 using Schemata.Report.Foundation.Commands;
+using Schemata.Report.Foundation.Runtime;
 using Schemata.Report.Skeleton;
 using Schemata.Report.Skeleton.Entities;
 using Schemata.Report.Skeleton.Enums;
 using Schemata.Report.Skeleton.Models;
-using Schemata.Abstractions.Advisors;
 using Schemata.Scheduling.Skeleton;
 using Schemata.Scheduling.Skeleton.Attributes;
+using Schemata.Scheduling.Skeleton.Entities;
 
 namespace Schemata.Report.Foundation.Jobs;
 
@@ -22,63 +24,50 @@ namespace Schemata.Report.Foundation.Jobs;
 /// <typeparam name="TReport">Persisted report-definition entity type.</typeparam>
 /// <typeparam name="TSnapshot">Persisted snapshot-header entity type.</typeparam>
 /// <typeparam name="TChunk">Persisted snapshot-chunk entity type.</typeparam>
-[ScheduledJob("schemata.report.generate")]
+[ScheduledJob(ReportJobKeyResolver.Key)]
 public sealed class ReportGenerationJob<TReport, TSnapshot, TChunk>(
-    IMessageExecutionScopeFactory  scopes,
-    IOptions<SchemataReportOptions> options,
-    ReportRegistration             registration
+    IOptions<SchemataReportOptions> options
 ) : IScheduledJob
     where TReport : SchemataReport, new()
     where TSnapshot : SchemataReportSnapshot, new()
     where TChunk : SchemataReportSnapshotChunk, new()
 {
-    public async Task ExecuteAsync(JobContext context, AdviceContext advice, CancellationToken ct) {
-        registration.EnsureSingleTriple<TReport>();
-        var message = new MessageContext(context.Execution?.MessageContext ?? new());
-        var scope = await scopes.CreateAsync(message, ct);
-        Exception? failure = null;
-        try {
-            var serializerOptions = scope.Services.GetRequiredService<IOptions<JsonSerializerOptions>>().Value;
-            var (request, kind) = ReadRequest(context, serializerOptions);
-            await scope.RestoreAsync(message, ct);
-            Func<CancellationToken, ValueTask<bool>>? isCancelled = null;
-            if (context.ExecutionUid is { } uid && scope.Services.GetService<IJobExecutionState>() is { } state) {
-                isCancelled = token => state.IsCancelledAsync(uid, message, token);
-            }
+    public async Task ExecuteAsync(JobContext context, AdviceContext parent, CancellationToken ct) {
+        ArgumentNullException.ThrowIfNull(context);
+        ArgumentNullException.ThrowIfNull(parent);
 
-            var dispatcher = scope.Services.GetRequiredService<IRequestDispatcher>();
-            var runRequest = new RunReportRequest(request, null) {
-                Kind        = kind,
-                Operation   = context.Execution?.CanonicalName,
-                IsCancelled = isCancelled,
-            };
-            var result = await dispatcher.SendAsync<RunReportRequest, ReportResult>(runRequest, ct);
-            if (context.Execution is { } scheduled) {
-                scheduled.Output = JsonSerializer.Serialize(Output(result), serializerOptions);
-            }
-        } catch (Exception error) {
-            failure = error;
-            throw;
-        } finally {
-            Exception? cleanup = null;
-            try { await scope.DisposeAsync(); } catch (Exception error) { cleanup = error; }
-            if (cleanup is not null) {
-                if (failure is not null) throw new AggregateException(failure, cleanup);
-                ExceptionDispatchInfo.Capture(cleanup).Throw();
-            }
+        var services          = parent.ServiceProvider;
+        var serializerOptions = services.GetRequiredService<IOptions<JsonSerializerOptions>>().Value;
+        var (request, kind)   = ReadRequest(context, serializerOptions);
+        SchemataJob? periodic = null;
+        if (kind == ReportRunKind.Scheduled && context.Execution is { OccurrenceTime: not null } occurrence
+         && context.OccurrenceJob is { } origin && ReportScheduleProjection.IsReportJob(origin)
+         && services.GetService<ReportSchedulingRegistration>() is { ReadJob: not null }
+         && string.Equals(origin.JobKey, ReportJobKeyResolver.ResolveEffectiveKey(services), StringComparison.Ordinal)) {
+            if (origin.ScheduleVersion != occurrence.ScheduleVersion) throw new FailedPreconditionException();
+            periodic = origin;
         }
-    }
-
-    private ReportOperationOutput Output(ReportResult result) {
-        if (!string.IsNullOrWhiteSpace(result.Snapshot)) {
-            return new() { Snapshot = result.Snapshot };
+        Func<CancellationToken, ValueTask<bool>>? isCancelled = null;
+        if (context.ExecutionUid is { } uid && services.GetService<IJobExecutionState>() is { } state) {
+            var message = await MessageContexts.CaptureAsync(services, ct);
+            isCancelled = token => state.IsCancelledAsync(uid, message, token);
         }
 
-        if (result.Response.Rows.Count > options.Value.MaxInlineRows) {
-            throw new ReportException("INLINE_ROW_LIMIT", "Report exceeds MaxInlineRows; rerun with Persist=true.");
-        }
+        var executor = services.GetRequiredService<IRequestExecutor>();
+        var runRequest = new RunReportRequest(request, null) {
+            Kind        = kind,
+            Operation   = context.Execution?.CanonicalName,
+            IsCancelled = isCancelled,
+            PeriodicJob = periodic,
+        };
+        var result = await executor.ExecuteAsync<RunReportRequest, ReportResult>(runRequest, parent, ct);
+        if (context.Execution is { } scheduled) {
+            if (string.IsNullOrWhiteSpace(result.Snapshot) && result.Response.Rows.Count > options.Value.MaxInlineRows) {
+                throw new ReportException("INLINE_ROW_LIMIT", "Report exceeds MaxInlineRows; rerun with Persist=true.");
+            }
 
-        return new() { Response = result.Response };
+            scheduled.Output = ReportOperationResult.Serialize(result, services);
+        }
     }
 
     private static (ReportRequest Request, ReportRunKind Kind) ReadRequest(JobContext context, JsonSerializerOptions serializerOptions) {
@@ -94,5 +83,4 @@ public sealed class ReportGenerationJob<TReport, TSnapshot, TChunk>(
 
         throw new JsonException("Report generation arguments are missing.");
     }
-
 }

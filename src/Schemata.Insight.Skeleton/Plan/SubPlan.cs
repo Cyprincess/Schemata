@@ -1,3 +1,4 @@
+using Schemata.Abstractions.Resource;
 using Schemata.Insight.Skeleton.Catalog;
 
 namespace Schemata.Insight.Skeleton.Plan;
@@ -16,4 +17,12 @@ public sealed record SubPlan(PlanNode Root, string SourceAlias, SourceConfig Con
     ///     execution.
     /// </summary>
     public bool EnforceSecurity { get; init; } = true;
+
+    /// <summary>Optional paging after all stages of <see cref="Root" /> and row entitlement.</summary>
+    public SourcePageRequest? Page { get; init; }
 }
+
+/// <summary>A requested window over a fully evaluated source plan.</summary>
+/// <param name="Limit">The offset and take over the plan, including one lookahead row in the take.</param>
+/// <param name="Mode">The requested total-size mode before applying the window.</param>
+public sealed record SourcePageRequest(LimitNode Limit, TotalSizeMode Mode);

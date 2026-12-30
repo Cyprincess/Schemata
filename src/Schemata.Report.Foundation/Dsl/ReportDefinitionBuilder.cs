@@ -27,7 +27,7 @@ public sealed class ReportDefinitionBuilder
     /// <param name="alias">Request-unique source alias.</param>
     /// <returns>This definition builder.</returns>
     public ReportDefinitionBuilder From(string source, string alias) {
-        _sources.Add(new(RequireText(alias, nameof(alias)), RequireText(source, nameof(source))));
+        _sources.Add(new() { Alias = RequireText(alias, nameof(alias)), Name = RequireText(source, nameof(source)) });
         return this;
     }
 
@@ -37,7 +37,7 @@ public sealed class ReportDefinitionBuilder
     /// <returns>This definition builder.</returns>
     public ReportDefinitionBuilder Where(string expression, string? language = null) {
         _transformations.Add(new() {
-            Filter = new(new(RequireText(expression, nameof(expression)), language)),
+            Filter = new() { Source = RequireText(expression, nameof(expression)), Language = language },
         });
         return this;
     }
@@ -62,7 +62,7 @@ public sealed class ReportDefinitionBuilder
         var aggregations = new ReportAggregationBuilder();
         configure(aggregations);
         _transformations.Add(new() {
-            GroupBy = new(groupKeys.ToImmutable(), aggregations.ToImmutable()),
+            GroupBy = new() { Keys = groupKeys.ToImmutable(), Aggregations = aggregations.ToImmutable() },
         });
         return this;
     }
@@ -82,7 +82,7 @@ public sealed class ReportDefinitionBuilder
     /// <returns>This definition builder.</returns>
     public ReportDefinitionBuilder SelectExpression(string expression, string alias, string? language = null) {
         _selections.Add(new() {
-            Expression = new(RequireText(expression, nameof(expression)), language),
+            Expression = new() { Source = RequireText(expression, nameof(expression)), Language = language },
             Alias      = RequireText(alias, nameof(alias)),
         });
         return this;
@@ -141,10 +141,7 @@ public sealed class ReportDefinitionBuilder
     }
 
     internal QueryInsightRequest Build() {
-        var request = new QueryInsightRequest();
-        foreach (var source in _sources) {
-            request.Sources.Add(new(source.Alias, source.Name));
-        }
+        var request = new QueryInsightRequest { Sources = [.._sources] };
 
         foreach (var transformation in _transformations) {
             request.Transformations.Add(Clone(transformation));
@@ -174,25 +171,21 @@ public sealed class ReportDefinitionBuilder
 
     private static TransformationSpec Clone(TransformationSpec source) {
         if (source.Filter is { } filter) {
-            return new() { Filter = new(new(filter.Predicate.Source, filter.Predicate.Language)) };
+            return new() { Filter = filter };
         }
 
         if (source.GroupBy is not { } group) {
             throw new ArgumentException("A transformation must define a filter or a grouping.", nameof(source));
         }
 
-        return new() {
-            GroupBy = new(group.Keys, ImmutableArray.CreateRange(group.Aggregations)),
-        };
+        return new() { GroupBy = group };
     }
 
     private static SelectionSpec Clone(SelectionSpec source) {
         return new() {
             Field      = source.Field,
             Alias      = source.Alias,
-            Expression = source.Expression is { } expression
-                ? new(expression.Source, expression.Language)
-                : null,
+            Expression = source.Expression,
         };
     }
 

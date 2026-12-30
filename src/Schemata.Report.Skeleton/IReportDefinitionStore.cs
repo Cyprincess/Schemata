@@ -8,9 +8,9 @@ namespace Schemata.Report.Skeleton;
 
 /// <summary>Resolves named report definitions and enumerates reports with periodic schedules.</summary>
 /// <remarks>
-///     The single public registration is a composite over ordered internal stores: the configuration/DSL store
-///     precedes the database store. <see cref="ResolveAsync" /> returns the first match. <see cref="ListPeriodicAsync" />
-///     concatenates both sources while de-duplicating by report name, preserving the first source's report.
+///     The default store checks configuration before the database. <see cref="ResolveAsync" /> and
+///     <see cref="ListPeriodicAsync" /> on a replacement store must describe the same effective definitions:
+///     a higher-precedence nonperiodic definition suppresses a periodic definition of the same name.
 /// </remarks>
 public interface IReportDefinitionStore
 {
@@ -22,7 +22,7 @@ public interface IReportDefinitionStore
         string            name,
         CancellationToken ct = default);
 
-    /// <summary>Streams periodic report definitions in composite precedence order.</summary>
+    /// <summary>Streams the effective periodic report definitions.</summary>
     /// <param name="ct">The cancellation token.</param>
     /// <returns>Periodic reports de-duplicated by name.</returns>
     IAsyncEnumerable<SchemataReport> ListPeriodicAsync(CancellationToken ct = default);

@@ -1,14 +1,15 @@
+#nullable enable
+
 using System;
+using System.Linq;
 using Microsoft.Extensions.DependencyInjection.Extensions;
 using Schemata.Abstractions.Resource;
 using Schemata.Common;
 using Schemata.Core;
 using Schemata.Dispatch;
-using Schemata.Dispatch.Advisors;
+using Schemata.Resource.Skeleton;
 using Schemata.Resource.Skeleton.Commands;
 using Schemata.Report.Foundation;
-using Schemata.Report.Foundation.Advisors;
-using Schemata.Resource.Skeleton.Advisors;
 using Schemata.Report.Foundation.Commands;
 using Schemata.Report.Foundation.Definitions;
 using Schemata.Report.Foundation.Handlers;
@@ -29,9 +30,8 @@ namespace Microsoft.Extensions.DependencyInjection;
 public static class ServiceCollectionExtensions
 {
     /// <summary>
-    ///     Registers the Report options, services, definition stores and generation job. Fails the host
-    ///     build when the entities lost their canonical patterns; a later conflicting triple is guarded
-    ///     off instead of installing a second set of closures.
+    ///     Registers the Report options, services, definition stores and generation job.
+    ///     Rejects conflicting entity triples before installing any registrations for them.
     /// </summary>
     /// <typeparam name="TReport">Report entity type.</typeparam>
     /// <typeparam name="TSnapshot">Snapshot entity type.</typeparam>
@@ -50,27 +50,30 @@ public static class ServiceCollectionExtensions
         ValidateResourceName(typeof(TSnapshot), "reports/{report}/snapshots/{snapshot}", "reports/{report}/snapshots", "Snapshot");
         ValidateResourceName(typeof(TChunk), "reports/{report}/snapshots/{snapshot}/chunks/{chunk}", "reports/{report}/snapshots/{snapshot}/chunks", "Chunk");
 
-        AddCapabilityGuards<TReport, TSnapshot>(services);
-
-
-        var registration = schemata.Get<ReportRegistration>(ReportRegistration.SelectionKey);
-        if (registration is not null) {
-            schemata.Set(ReportRegistration.SelectionKey, registration.Select(typeof(TReport), typeof(TSnapshot), typeof(TChunk)));
+        var registration = ReportRegistration.Select(schemata, typeof(TReport), typeof(TSnapshot), typeof(TChunk));
+        if (services.Any(descriptor => !descriptor.IsKeyedService
+                                   && ReferenceEquals(descriptor.ImplementationInstance, registration))) {
             return services;
         }
 
-        registration = new(typeof(TReport), typeof(TSnapshot), typeof(TChunk));
-        schemata.Set(ReportRegistration.SelectionKey, registration);
         services.AddDataProtection();
-        services.TryAddSingleton(_ => schemata.Get<ReportRegistration>(ReportRegistration.SelectionKey)!);
+        services.AddDispatch();
+        services.AddRequestContract<ResourceMethodRequest<TReport, RunReportRequest, ReportResult>, ReportResult>(ReportConstants.Contracts.Run);
+        services.TryAddEnumerable(ServiceDescriptor.Singleton<IRequestContractContributor, ReportContractContributor<TReport>>());
+        services.TryAddScoped<
+            IRequestCodec<ResourceMethodRequest<TReport, RunReportRequest, ReportResult>, ReportResult>,
+            RunReportMethodRequestCodec<TReport>>();
+        services.TryAddScoped<GenerateReportMethodRequestCodec<TReport>>();
+        services.TryAddScoped<IRequestCodec<ResourceMethodRequest<TReport, GenerateReportRequest, Operation>, Operation>>(sp =>
+            sp.GetKeyedService<IRequestCodec<ResourceMethodRequest<TReport, GenerateReportRequest, Operation>, Operation>>(ResourceConstants.Handlers.Default)
+            ?? sp.GetRequiredService<GenerateReportMethodRequestCodec<TReport>>());
         AddReportExecution<TReport, TSnapshot, TChunk>(services, registration);
 
         services.Configure<SchemataReportOptions>(_ => { });
-        services.TryAddEnumerable(ServiceDescriptor.Scoped<IRequestPipelineAdvisor<RunReportRequest, ReportResult>, ReportCommandPipelineAdvisor<TReport, RunReportRequest, ReportResult>>());
-        services.TryAddEnumerable(ServiceDescriptor.Scoped<IRequestPipelineAdvisor<GenerateReportRequest, Operation>, ReportCommandPipelineAdvisor<TReport, GenerateReportRequest, Operation>>());
-        services.TryAddEnumerable(ServiceDescriptor.Scoped<IRequestPipelineAdvisor<ReadSnapshotRequest, ReadSnapshotResponse>, ReportCommandPipelineAdvisor<TSnapshot, ReadSnapshotRequest, ReadSnapshotResponse>>());
         services.TryAddEnumerable(ServiceDescriptor.Singleton<IReportDefinitionSource, ConfigurationReportDefinitionStore>());
-        services.TryAddEnumerable(ServiceDescriptor.Singleton<IReportDefinitionSource, DatabaseReportDefinitionStore<TReport>>());
+        services.TryAddSingleton<DatabaseReportDefinitionStore<TReport>>();
+        services.AddSingleton<IReportMutationSource<TReport>>(sp => sp.GetRequiredService<DatabaseReportDefinitionStore<TReport>>());
+        services.AddSingleton<IReportDefinitionSource>(sp => sp.GetRequiredService<IReportMutationSource<TReport>>());
         services.TryAddSingleton<IReportDefinitionStore, CompositeReportDefinitionStore>();
         services.AddScheduledJob<ReportGenerationJob<TReport, TSnapshot, TChunk>>();
         services.TryAddEnumerable(ServiceDescriptor.Singleton<IScheduledJobKeyResolver, ReportJobKeyResolver<TReport, TSnapshot, TChunk>>());
@@ -79,13 +82,9 @@ public static class ServiceCollectionExtensions
     }
 
     /// <summary>
-    ///     Registers the closed Report execution graph for one entity triple — the in-process
-    ///     dispatcher, the execution context, the handler, snapshot-store, service, and writer
-    ///     slots, the retention enforcer, and the selected-triple registration singleton — into
-    ///     <paramref name="services" />. The global registration calls this entry, and a tenant
-    ///     execution configure calls the same entry so tenant requests resolve these services from
-    ///     the tenant boundary; the advisors, capability guards, definition stores, and generation
-    ///     job stay host-owned because they are shared collaborators, not per-tenant executions.
+    ///     Registers the execution context, handlers, snapshot store, report service, writer and
+    ///     retention enforcer for the selected entity types. The host owns the dispatcher, definition
+    ///     stores and generation job.
     /// </summary>
     /// <typeparam name="TReport">Report entity type.</typeparam>
     /// <typeparam name="TSnapshot">Snapshot entity type.</typeparam>
@@ -102,61 +101,30 @@ public static class ServiceCollectionExtensions
         ReportLocalization.EnsureRegistered();
         ArgumentNullException.ThrowIfNull(services);
         ArgumentNullException.ThrowIfNull(registration);
-        registration.EnsureSingleTriple<TReport>();
-        if (registration.Report != typeof(TReport)
-         || registration.Snapshot != typeof(TSnapshot)
-         || registration.Chunk != typeof(TChunk)) {
-            throw new InvalidOperationException(
-                $"Report execution requires the registered triple ({registration.Report.Name}, {registration.Snapshot.Name}, {registration.Chunk.Name}); "
-                + $"the requested ({typeof(TReport).Name}, {typeof(TSnapshot).Name}, {typeof(TChunk).Name}) does not match it.");
-        }
+        registration.EnsureMatches(typeof(TReport), typeof(TSnapshot), typeof(TChunk));
 
         services.TryAddSingleton(registration);
-        services.AddDispatch();
 
         services.TryAddScoped<GenerateHandler<TReport, TSnapshot, TChunk>>();
         AddHandler<RunReportRequest, ReportResult, RunReportHandler<TReport, TSnapshot, TChunk>>(services);
         AddHandler<GenerateReportRequest, Operation, GenerateHandler<TReport, TSnapshot, TChunk>>(services);
 
-        // Method envelopes preserve verb policy and principal forwarding; the command pipeline
-        // owns the guard before the lazy handler is resolved.
         services.TryAddTransient<IRequestHandler<ResourceMethodRequest<TReport, RunReportRequest, ReportResult>, ReportResult>, ResourceMethodForwardHandler<TReport, RunReportRequest, ReportResult>>();
-        services.TryAddTransient<IRequestHandler<ResourceMethodRequest<TReport, GenerateReportRequest, Operation>, Operation>, ResourceMethodForwardHandler<TReport, GenerateReportRequest, Operation>>();
+        services.TryAddScoped<ResourceMethodForwardHandler<TReport, GenerateReportRequest, Operation>>();
+        services.TryAddScoped<IRequestHandler<ResourceMethodRequest<TReport, GenerateReportRequest, Operation>, Operation>>(sp =>
+            sp.GetKeyedService<IRequestHandler<ResourceMethodRequest<TReport, GenerateReportRequest, Operation>, Operation>>(ResourceConstants.Handlers.Default)
+            ?? sp.GetRequiredService<ResourceMethodForwardHandler<TReport, GenerateReportRequest, Operation>>());
         services.TryAddScoped<ReadSnapshotHandler<TSnapshot>>();
         AddHandler<ReadSnapshotRequest, ReadSnapshotResponse, ReadSnapshotHandler<TSnapshot>>(services);
 
-        services.TryAddKeyedScoped<IReportSnapshotStore, DefaultReportSnapshotStore<TReport, TSnapshot, TChunk>>(ReportConstants.Services.Default);
-        services.TryAddScoped<IReportSnapshotStore, ReportSnapshotStoreFacade<TSnapshot>>();
-        services.TryAddKeyedScoped<IReportService, DefaultReportService<TReport, TSnapshot, TChunk>>(ReportConstants.Services.Default);
-        services.TryAddScoped<IReportService, ReportServiceFacade<TReport, TSnapshot, TChunk>>();
+        services.TryAddScoped<IReportSnapshotStore, DefaultReportSnapshotStore<TReport, TSnapshot, TChunk>>();
+        services.TryAddScoped<IReportService, DefaultReportService<TReport, TSnapshot, TChunk>>();
 
         services.TryAddSingleton<ReportRetentionEnforcer<TSnapshot, TChunk>>();
         services.TryAddScoped<ReportSnapshotWriter<TReport, TSnapshot, TChunk>>();
 
         return services;
     }
-
-    // Guards apply to every encountered triple — including a conflicting later one whose
-    // business closures are skipped — so its resource pipeline also rejects before repository
-    // I/O. TryAddEnumerable keeps repeated same-triple calls single.
-    private static void AddCapabilityGuards<TReport, TSnapshot>(IServiceCollection services)
-        where TReport : SchemataReport
-        where TSnapshot : SchemataReportSnapshot {
-        services.TryAddEnumerable(ServiceDescriptor.Scoped(typeof(IResourceCreateRequestAdvisor<TReport, TReport, TReport>), typeof(ReportEntityCrudRequestAdvisor<TReport, TReport, TReport>)));
-        services.TryAddEnumerable(ServiceDescriptor.Scoped(typeof(IResourceUpdateRequestAdvisor<TReport, TReport, TReport>), typeof(ReportEntityCrudRequestAdvisor<TReport, TReport, TReport>)));
-        services.TryAddEnumerable(ServiceDescriptor.Scoped(typeof(IResourceGetRequestAdvisor<TReport, TReport>), typeof(ReportEntityRequestAdvisor<TReport, TReport>)));
-        services.TryAddEnumerable(ServiceDescriptor.Scoped(typeof(IResourceListRequestAdvisor<TReport, TReport>), typeof(ReportEntityRequestAdvisor<TReport, TReport>)));
-        services.TryAddEnumerable(ServiceDescriptor.Scoped(typeof(IResourceDeleteRequestAdvisor<TReport, TReport>), typeof(ReportEntityRequestAdvisor<TReport, TReport>)));
-        services.TryAddEnumerable(ServiceDescriptor.Scoped(typeof(IResourceCreateRequestAdvisor<TSnapshot, TSnapshot, TSnapshot>), typeof(ReportEntityCrudRequestAdvisor<TSnapshot, TSnapshot, TSnapshot>)));
-        services.TryAddEnumerable(ServiceDescriptor.Scoped(typeof(IResourceUpdateRequestAdvisor<TSnapshot, TSnapshot, TSnapshot>), typeof(ReportEntityCrudRequestAdvisor<TSnapshot, TSnapshot, TSnapshot>)));
-        services.TryAddEnumerable(ServiceDescriptor.Scoped(typeof(IResourceGetRequestAdvisor<TSnapshot, TSnapshot>), typeof(ReportEntityRequestAdvisor<TSnapshot, TSnapshot>)));
-        services.TryAddEnumerable(ServiceDescriptor.Scoped(typeof(IResourceListRequestAdvisor<TSnapshot, TSnapshot>), typeof(ReportEntityRequestAdvisor<TSnapshot, TSnapshot>)));
-        services.TryAddEnumerable(ServiceDescriptor.Scoped(typeof(IResourceDeleteRequestAdvisor<TSnapshot, TSnapshot>), typeof(ReportEntityRequestAdvisor<TSnapshot, TSnapshot>)));
-        services.TryAddEnumerable(ServiceDescriptor.Scoped(typeof(IResourceMethodRequestAdvisor<TReport, RunReportRequest, ReportResult>), typeof(ReportEntityMethodRequestAdvisor<TReport, RunReportRequest, ReportResult>)));
-        services.TryAddEnumerable(ServiceDescriptor.Scoped(typeof(IResourceMethodRequestAdvisor<TReport, GenerateReportRequest, Operation>), typeof(ReportEntityMethodRequestAdvisor<TReport, GenerateReportRequest, Operation>)));
-        services.TryAddEnumerable(ServiceDescriptor.Scoped(typeof(IResourceMethodRequestAdvisor<TSnapshot, ReadSnapshotRequest, ReadSnapshotResponse>), typeof(ReportEntityMethodRequestAdvisor<TSnapshot, ReadSnapshotRequest, ReadSnapshotResponse>)));
-    }
-
 
     private static void AddHandler<TRequest, TResponse, THandler>(IServiceCollection services)
         where TRequest : IRequest<TResponse>

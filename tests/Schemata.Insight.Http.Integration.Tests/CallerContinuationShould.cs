@@ -15,6 +15,7 @@ using Microsoft.AspNetCore.Hosting;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
 using Schemata.Abstractions.Advisors;
+using Schemata.Dispatch.RabbitMq.Integration.Tests.Fixtures;
 using Schemata.Insight.Http.Integration.Tests.Fixtures;
 using Schemata.Insight.Skeleton.Advisors;
 using Schemata.Insight.Skeleton.Catalog;
@@ -92,6 +93,67 @@ public sealed class CallerContinuationShould
         } finally { keys.Delete(true); }
     }
 
+    [Theory]
+    [InlineData(InsightHttpDispatchMode.Default)]
+    [InlineData(InsightHttpDispatchMode.RabbitMqAfter)]
+    public async Task Preserves_Caller_Bound_Page_Token_Continuation_And_Rejects_Wrong_Caller_Across_Hosts(
+        InsightHttpDispatchMode dispatchMode
+    ) {
+        var keys = Directory.CreateTempSubdirectory("insight-caller-r6-");
+        try {
+            var reads = new ReadProbe();
+            var factory = new WebAppFactory()
+                .WithDispatchMode(dispatchMode)
+                .WithClientServices(services => {
+                    services.Insert(0, ServiceDescriptor.Singleton<IStartupFilter>(new CallerFilter()));
+                    if (dispatchMode == InsightHttpDispatchMode.Default) {
+                        services.AddDataProtection().PersistKeysToFileSystem(keys).SetApplicationName("InsightCallerContinuations");
+                        services.TryAddEnumerable(ServiceDescriptor.Singleton<IInsightSourceAdvisor>(reads));
+                    }
+                })
+                .WithWorkerServices(services => {
+                    services.TryAddEnumerable(ServiceDescriptor.Singleton<IInsightSourceAdvisor>(reads));
+                });
+            await factory.RunAsync(async unusedToken => {
+
+                using var client = factory.CreateClient();
+                SetCaller(client, "alice");
+                var first = await Page(client);
+                Assert.Equal("Bob", Assert.Single(first.GetProperty("rows").EnumerateArray()).GetProperty("full_name").GetString());
+                Assert.Equal(1, reads.Count);
+                var token = first.GetProperty("next_page_token").GetString()!;
+
+                // Wrong caller must be rejected BEFORE any worker repository read!
+                SetCaller(client, "bob");
+                var before = reads.Count;
+                using (var rejected = await client.PostAsJsonAsync("/v1/insight:query", Request(token))) {
+                    Assert.Equal(HttpStatusCode.BadRequest, rejected.StatusCode);
+                }
+                Assert.Equal(before, reads.Count);
+
+                // Original caller continues through remaining pages cleanly.
+                var names = new List<string?> { "Bob" };
+                string? nextToken = token;
+                while (nextToken is not null) {
+                    SetCaller(client, "alice-shadow");
+                    var page = await Page(client, nextToken);
+                    foreach (var row in page.GetProperty("rows").EnumerateArray()) {
+                        names.Add(row.GetProperty("full_name").GetString());
+                    }
+
+                    nextToken = page.TryGetProperty("next_page_token", out var next) ? next.GetString() : null;
+                }
+
+                Assert.Equal(["Bob", "Cleo", "Ada"], names);
+                if (factory.IsRemote) {
+                    Assert.NotEmpty(factory.Broker!.Requests);
+                }
+            });
+        } finally {
+            keys.Delete(true);
+        }
+    }
+
     private static WebAppFactory Factory(DirectoryInfo keys, ReadProbe reads) => new WebAppFactory().WithServices(services => {
         services.AddDataProtection().PersistKeysToFileSystem(keys).SetApplicationName("InsightCallerContinuations");
         services.TryAddEnumerable(ServiceDescriptor.Singleton<IInsightSourceAdvisor>(reads));
@@ -100,7 +162,7 @@ public sealed class CallerContinuationShould
 
     private static object Request(string? token = null, int size = 1) => new {
         sources = new[] { new { alias = "s", name = "students" } },
-        transformations = new[] { new { order_by = new { order_by = "age" } } },
+        transformations = new[] { new { order_by = "age" } },
         page_size = size, page_token = token,
     };
 

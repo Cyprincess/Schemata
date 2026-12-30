@@ -33,20 +33,24 @@ Insight result; request paging fields do not limit a report's top-level rows.
 `Sync = true` generation. Background generation begins with `null`; Scheduling persists generic
 message-context strings and request arguments, not a `ClaimsPrincipal`.
 
-The job creates an execution scope from the persisted message context and restores it before
-resolving the dispatcher. If protected source access requires a background identity, the
-application can carry an identity reference through an `IMessageContextPropagator`. Register an
-`IReportGenerateAdvisor` to revalidate that reference in the execution scope and assign
-`ReportGenerateContext.Principal`. Reject missing or revoked identities before definition
-resolution and snapshot publication. The framework does not create a background principal.
+Scheduling restores the persisted message context into the job's execution scope before passing
+that `AdviceContext` to `ReportGenerationJob<TReport, TSnapshot, TChunk>`, which invokes
+`RunReportRequest` through the local `IRequestExecutor`. If protected source access requires a
+background identity, the application can carry an identity reference through an
+`IMessageContextPropagator`. Register an `IReportGenerateAdvisor` to revalidate that reference in
+the execution scope and assign `ReportGenerateContext.Principal`. Reject missing or revoked
+identities before definition resolution and snapshot publication. The framework does not create a
+background principal.
 
 ## `GenerateAsync` and operations
 
 `GenerateAsync` dispatches `GenerateReportRequest` through a resource-method envelope, with
 `Sync = false`. For asynchronous generation,
-`GenerateHandler<TReport, TSnapshot, TChunk>` resolves `IScheduler`, serializes the `ReportRequest`
-into a `JobContext`, triggers `ReportGenerationJob<TReport, TSnapshot, TChunk>`, and returns the
-pending `Operation`. The job writes the eventual snapshot reference or inline response.
+`GenerateHandler<TReport, TSnapshot, TChunk>` resolves `IScheduler` from the current `AdviceContext`,
+serializes the `ReportRequest` into a `JobContext`, triggers
+`ReportGenerationJob<TReport, TSnapshot, TChunk>` on the execution side, and returns the pending
+`Operation` mapped from the persisted server execution row. The job writes the eventual snapshot
+reference or inline response.
 
 For `Sync = true`, the handler calls `IOperationService.ExecuteAsync`. That service commits a
 `Running` execution before invoking inline work. The callback receives the persisted operation,
@@ -84,14 +88,16 @@ with `GenerateReportRequest`:
 | `Persist` | Writes a snapshot when `true`. |
 | `Sync` | Runs immediately and returns a terminal `Operation` when `true`; otherwise dispatches a pending operation. |
 
-The handler resolves `IOperationService` before either sync or asynchronous generation. An absent
-operation service raises `FailedPreconditionException`, which the HTTP transport returns as 412. See
-the [Error Model](../core/error-model.md) for the full exception and status table, including where
+The asynchronous branch (`Sync = false`) resolves `IScheduler` and raises
+`FailedPreconditionException` (`REPORT_SCHEDULER_REQUIRED`) when Scheduling is absent, without
+running generation synchronously. The synchronous branch (`Sync = true`) resolves
+`IOperationService` and raises `FailedPreconditionException` (`REPORT_OPERATION_SERVICE_REQUIRED`)
+when absent. HTTP maps `FailedPreconditionException` to 412; see the
+[Error Model](../core/error-model.md) for the full exception and status table, including where
 Schemata's HTTP codes diverge from `google.rpc.Code`.
 
-The asynchronous handler also resolves `IScheduler`. Enable Scheduling on the host builder for
-operation-backed generation. The Report builder's periodic scheduling feature is a separate
-activation; see [Report scheduling](scheduling.md).
+Enable Scheduling on the host builder for operation-backed generation. The Report builder's
+periodic scheduling feature is a separate activation; see [Report scheduling](scheduling.md).
 
 ## See also
 
