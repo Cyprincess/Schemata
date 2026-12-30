@@ -1,0 +1,41 @@
+<Project Sdk="Microsoft.NET.Sdk.Web">
+
+  <PropertyGroup>
+    <DefineConstants>$(DefineConstants);SCHEDULING_HTTP</DefineConstants>
+    <GenerateProgramFile>false</GenerateProgramFile>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Microsoft.AspNetCore.Mvc.Testing" />
+    <PackageReference Include="Microsoft.EntityFrameworkCore.Sqlite" />
+    <PackageReference Include="Microsoft.Extensions.TimeProvider.Testing" />
+    <PackageReference Include="Moq" />
+    <PackageReference Include="SQLitePCLRaw.bundle_e_sqlite3" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <Compile Include="..\Schemata.Dispatch.RabbitMq.Integration.Tests\Fixtures\BrokerPair.cs;
+                      ..\Shared\BrokerWebAppFactory.cs;
+                      ..\Shared\SchedulingTransport\Program.cs;
+                      ..\Shared\SchedulingTransport\SchedulingAuthentication.cs;
+                      ..\Shared\SchedulingTransport\SchedulingDispatchFactory.cs;
+                      ..\Shared\SchedulingTransport\SchedulingManagementSeed.cs;
+                      ..\Shared\SchedulingTransport\SelectedScheduler.cs" Link="Fixtures\%(Filename)%(Extension)" />
+    <Compile Include="..\Shared\LinqToDbSchedulingDatabase.cs;
+                      ..\Shared\SchedulingTransport\NestedSchedulingEntities.cs;
+                      ..\Shared\SchedulingTransport\PackagedSchedulingEntities.cs;
+                      ..\Shared\SchedulingTransport\SchedulingLinkSeed.cs;
+                      ..\Schemata.Scheduling.Foundation.Integration.Tests\Fixtures\AdviceAddResourceName.cs;
+                      ..\Schemata.Scheduling.Foundation.Integration.Tests\Fixtures\SchedulingDbContext.cs" Link="Fixtures\%(Filename)%(Extension)" />
+    <ProjectReference Include="..\..\src\Schemata.Dispatch.RabbitMq\Schemata.Dispatch.RabbitMq.csproj" />
+    <ProjectReference Include="..\..\src\Schemata.Entity.EntityFrameworkCore\Schemata.Entity.EntityFrameworkCore.csproj" />
+    <ProjectReference Include="..\..\src\Schemata.Entity.LinqToDB\Schemata.Entity.LinqToDB.csproj" />
+    <ProjectReference Include="..\..\src\Schemata.Expressions.Aip\Schemata.Expressions.Aip.csproj" />
+    <ProjectReference Include="..\..\src\Schemata.Expressions.Order\Schemata.Expressions.Order.csproj" />
+    <ProjectReference Include="..\..\src\Schemata.Mapping.Mapster\Schemata.Mapping.Mapster.csproj" />
+    <ProjectReference Include="..\..\src\Schemata.Security.Foundation\Schemata.Security.Foundation.csproj" />
+    <ProjectReference Include="..\..\src\Schemata.Scheduling.Grpc\Schemata.Scheduling.Grpc.csproj" />
+    <ProjectReference Include="..\..\src\Schemata.Scheduling.Http\Schemata.Scheduling.Http.csproj" />
+  </ItemGroup>
+
+</Project>

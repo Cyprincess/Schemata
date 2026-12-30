@@ -2,6 +2,7 @@
 using System.Collections.Generic;
 using System.Threading;
 using System.Threading.Tasks;
+using Schemata.Entity.Repository;
 using Schemata.Scheduling.Skeleton.Entities;
 
 namespace Schemata.Scheduling.Skeleton;
@@ -39,15 +40,39 @@ public interface IJobExecutionStore<TJob, TExecution>
     IAsyncEnumerable<TJob> ListActiveJobsAsync(CancellationToken ct);
 
     /// <summary>
+    ///     Enlists this store in the supplied unit of work. Returns false without enlisting when
+    ///     the execution storage cannot share that transaction. After enlistment, reads and writes
+    ///     use the supplied unit; its owner alone commits or rolls it back.
+    /// </summary>
+    bool TryJoin(IUnitOfWork unitOfWork);
+
+    /// <summary>Persists a new execution, using the current transaction if enlisted.</summary>
+    Task<MutationResult> CreateAsync(TExecution execution, CancellationToken ct);
+
+    /// <summary>Finds the authoritative operation by resource name or canonical name.</summary>
+    ValueTask<TExecution?> FindAsync(string operation, CancellationToken ct);
+
+    /// <summary>Finds an execution by its persistent identifier.</summary>
+    ValueTask<TExecution?> FindAsync(Guid uid, CancellationToken ct);
+
+    /// <summary>
+    ///     Reads Pending and Running occurrences for the job and optional schedule version,
+    ///     regardless of lease expiry or a staged settlement. Explicit runs are excluded.
+    /// </summary>
+    IAsyncEnumerable<TExecution> ListActiveOccurrencesAsync(string job, Guid? version, CancellationToken ct);
+
+    /// <summary>
     ///     Lists the claimable execution rows: due <see cref="ExecutionState.Pending" /> rows and
     ///     <see cref="ExecutionState.Running" /> rows whose
     ///     <see cref="SchemataJobExecution.LeaseExpireTime" /> is at or before
-    ///     <paramref name="asOfUtc" />.
+    ///     <paramref name="asOfUtc" />, ordered by start time and execution UID.
     /// </summary>
     /// <param name="asOfUtc">Instant against which due times and lease expiries are compared.</param>
     /// <param name="batchSize">Maximum number of rows to yield.</param>
+    /// <param name="after">Exclusive start-time and UID cursor from the prior page, or null for the first page.</param>
     /// <param name="ct">Cancellation token.</param>
-    IAsyncEnumerable<TExecution> ListDueAsync(DateTime asOfUtc, int batchSize, CancellationToken ct);
+    IAsyncEnumerable<TExecution> ListDueAsync(
+        DateTime asOfUtc, int batchSize, (DateTime StartTime, Guid Uid)? after, CancellationToken ct);
 
     /// <summary>
     ///     Atomically claims <paramref name="execution" /> for this dispatcher: the row transitions
@@ -95,16 +120,22 @@ public interface IJobExecutionStore<TJob, TExecution>
     /// <summary>
     ///     Persists the terminal state the caller assigned to <paramref name="execution" />
     ///     (<see cref="ExecutionState.Succeeded" />, <see cref="ExecutionState.Failed" />,
-    ///     <see cref="ExecutionState.Blocked" />, or <see cref="ExecutionState.Skipped" />) and
-    ///     clears <see cref="SchemataJobExecution.LeaseExpireTime" />.
+    ///     <see cref="ExecutionState.Blocked" />, <see cref="ExecutionState.Skipped" />, or
+    ///     <see cref="ExecutionState.Cancelled" />) and clears <see cref="SchemataJobExecution.LeaseExpireTime" />.
     /// </summary>
-    /// <param name="execution">The claimed row with its terminal fields assigned, carrying its expected concurrency token.</param>
-    /// <param name="ct">Cancellation token.</param>
+    /// <param name="execution">The execution with its terminal fields assigned, carrying its expected concurrency token.</param>
+    /// <param name="ct">Cancellation token for the settlement write.</param>
+    /// <param name="onCommitted">
+    ///     Callback to invoke exactly once after the settlement commit is confirmed and before other
+    ///     post-commit callbacks, even if cancellation was requested after the commit. For a joined
+    ///     write, the callback runs when the unit owner commits. A lost write, rollback, or unknown
+    ///     outcome never invokes it. Forwarding stores pass the callback to the underlying store.
+    /// </param>
     /// <returns>
-    ///     <see langword="true" /> when the settlement committed; <see langword="false" /> when the
-    ///     row moved on under another worker, in which case the caller honours that transition.
+    ///     <see langword="true" /> when the settlement was staged in the joined unit or committed
+    ///     independently; <see langword="false" /> when another worker already transitioned the row.
     /// </returns>
-    Task<bool> TrySettleAsync(TExecution execution, CancellationToken ct);
+    Task<bool> TrySettleAsync(TExecution execution, CancellationToken ct, Action? onCommitted = null);
 
     /// <summary>
     ///     Returns a failed execution to the pending set for another attempt: the row transitions

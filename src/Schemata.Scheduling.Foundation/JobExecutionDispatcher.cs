@@ -90,62 +90,87 @@ public sealed class JobExecutionDispatcher<TJob, TExecution>(
         }
     }
 
-    /// <summary>Drains productive full batches without waiting for another notification.</summary>
+    /// <summary>Drains due executions in ordered, bounded batches.</summary>
     public async Task DispatchPendingAsync(CancellationToken ct) {
+        var asOf = _time.GetUtcNow().UtcDateTime;
         long? lastSweep = null;
-        while (true) {
+        (DateTime StartTime, Guid Uid)? after = null;
+        do {
             var now = _time.GetTimestamp();
             var sweep = lastSweep is not { } previous || _time.GetElapsedTime(previous, now) >= Interval;
             if (sweep) lastSweep = now;
-            if (!await DispatchBatchAsync(sweep, ct)) return;
-        }
+            after = await DispatchBatchAsync(asOf, after, sweep, ct);
+        } while (after is not null);
     }
 
-    private async Task<bool> DispatchBatchAsync(bool sweep, CancellationToken ct) {
+    private async Task<(DateTime StartTime, Guid Uid)?> DispatchBatchAsync(
+        DateTime asOf, (DateTime StartTime, Guid Uid)? after, bool sweep, CancellationToken ct
+    ) {
         ct.ThrowIfCancellationRequested();
-        var due = new List<TExecution>();
+        List<(TExecution Row, MessageContext Context)>? due = null;
+        (DateTime StartTime, Guid Uid) last = default;
+        var count = 0;
         await using (var scope = services.CreateAsyncScope()) {
             var store = scope.ServiceProvider.GetRequiredService<IJobExecutionStore<TJob, TExecution>>();
-            var now = _time.GetUtcNow().UtcDateTime;
-            if (sweep) await store.FailOrphanedRunningAsync(now, ct);
-            await foreach (var row in store.ListDueAsync(now, BatchSize, ct)) {
-                due.Add(row);
+            if (sweep) await store.FailOrphanedRunningAsync(_time.GetUtcNow().UtcDateTime, ct);
+            await foreach (var row in store.ListDueAsync(asOf, BatchSize, after, ct)) {
+                // Snapshot the cursor before claiming; a retry can rewrite StartTime on the row.
+                last = (row.StartTime, row.Uid);
+                count++;
+                try {
+                    var context = CaptureExecutionContext(scope.ServiceProvider, row);
+                    (due ??= []).Add((row, context));
+                } catch (Exception error) when (!ct.IsCancellationRequested) {
+                    logger?.LogWarning(error, "Could not bind context for execution '{ExecutionUid}'.", row.Uid);
+                }
             }
         }
 
-        if (due.Count == 0) return false;
-
-        var limit = Math.Clamp(services.GetService<IOptions<SchemataSchedulingOptions>>()?.Value.MaxConcurrentExecutions ?? 4, 1, due.Count);
-        using var gate = new SemaphoreSlim(limit, limit);
-        var progressed = await Task.WhenAll(due.Select(RunAsync));
+        if (due is not null) {
+            var limit = Math.Clamp(services.GetService<IOptions<SchemataSchedulingOptions>>()?.Value.MaxConcurrentExecutions ?? 4, 1, due.Count);
+            var factory = services.GetRequiredService<IMessageExecutionScopeFactory>();
+            var runner = services.GetRequiredService<IMessageExecutionScopeRunner>();
+            using var gate = new SemaphoreSlim(limit, limit);
+            await Task.WhenAll(due.Select(async pending => {
+                await gate.WaitAsync(ct);
+                ValueTask<Unit>? dispatch = null;
+                try {
+                    ct.ThrowIfCancellationRequested();
+                    await runner.RunAsync(pending.Context, (provider, token) => {
+                        var work = DispatchAsync(provider, factory, runner, pending.Context, pending.Row, token);
+                        dispatch = work;
+                        return work;
+                    }, ct);
+                } catch (Exception error) when (dispatch is null && !ct.IsCancellationRequested) {
+                    // Before the runner hands off work, there is no possible claim to account for.
+                    logger?.LogWarning(error, "Could not restore claim context for execution '{ExecutionUid}'.", pending.Row.Uid);
+                } finally {
+                    gate.Release();
+                }
+            }));
+        }
         ct.ThrowIfCancellationRequested();
-        return due.Count >= BatchSize && progressed.Contains(true);
-
-        async Task<bool> RunAsync(TExecution row) {
-            await gate.WaitAsync(ct);
-            try {
-                ct.ThrowIfCancellationRequested();
-                await using var rowScope = services.CreateAsyncScope();
-                var store = rowScope.ServiceProvider.GetRequiredService<IJobExecutionStore<TJob, TExecution>>();
-                return await DispatchAsync(rowScope.ServiceProvider, store, row, ct);
-            } finally {
-                gate.Release();
-            }
-        }
+        return count >= BatchSize ? last : null;
     }
 
-    private async Task<bool> DispatchAsync(
-        IServiceProvider                     serviceProvider,
-        IJobExecutionStore<TJob, TExecution> store,
-        TExecution                           execution,
-        CancellationToken                    ct
+    private async ValueTask<Unit> DispatchAsync(
+        IServiceProvider              serviceProvider,
+        IMessageExecutionScopeFactory factory,
+        IMessageExecutionScopeRunner runner,
+        MessageContext               executionContext,
+        TExecution                   execution,
+        CancellationToken            ct
     ) {
+        ct.ThrowIfCancellationRequested();
+        var store = serviceProvider.GetRequiredService<IJobExecutionStore<TJob, TExecution>>();
         if (execution.SettlementState is not null) {
-            return await RecoverSettlementAsync(serviceProvider, store, execution, ct);
+            await RecoverSettlementAsync(serviceProvider, store, runner, executionContext, execution, ct);
+            return Unit.Value;
         }
 
         if (string.IsNullOrWhiteSpace(execution.JobKey)) {
-            return await MarkFailedAsync(store, execution, "Job execution is missing its JobKey.", ct);
+            await MarkFailedAsync(store, execution, "Job execution is missing its JobKey.", ct);
+            return Unit.Value;
         }
 
         var registry = serviceProvider.GetService<IScheduledJobRegistry>();
@@ -154,40 +179,34 @@ public sealed class JobExecutionDispatcher<TJob, TExecution>(
         // A misconfigured policy condemns only this execution; the pass continues for other rows.
         ExecutionPolicy policy;
         try {
-            policy = ResolvePolicy(jobType);
+            policy = ResolvePolicy(serviceProvider, jobType);
         } catch (Exception error) {
-            return await MarkFailedAsync(store, execution, error.Message, ct);
+            await MarkFailedAsync(store, execution, error.Message, ct);
+            return Unit.Value;
         }
 
         // Claim the row before execution to serialize competing dispatchers; the lease bounds how
         // long a crashed claimant can hold the row. A lost race means another dispatcher won.
         var leaseExpire = _time.GetUtcNow().UtcDateTime.Add(policy.Lease);
         if (!await store.TryClaimAsync(execution, leaseExpire, ct)) {
-            return false;
+            return Unit.Value;
         }
 
-        var runner = services.GetRequiredService<IMessageExecutionScopeRunner>();
-        await using var lease = new JobExecutionLease<TJob, TExecution>(runner, CaptureExecutionContext(serviceProvider, execution), execution,
+        await using var lease = new JobExecutionLease<TJob, TExecution>(runner, executionContext, execution,
             policy.Lease, _time, _executions, ct);
         try {
             await lease.VerifyClaimAsync();
+            await RunPipelineAsync(serviceProvider, factory, executionContext, jobType, execution, policy, lease);
         } catch (OperationCanceledException) when (lease.Token.IsCancellationRequested) {
-            return true;
         }
-        try {
-            await RunPipelineAsync(serviceProvider, execution, policy, lease);
-        } catch (OperationCanceledException) when (lease.Token.IsCancellationRequested) {
-            return true;
-        } catch (Exception error) {
-            await lease.TransitionAsync(current => MarkFailedAsync(current, execution, error.Message, lease.Token), lease.Token);
-            throw;
-        }
-        return true;
+        return Unit.Value;
     }
 
-    private async Task<bool> RecoverSettlementAsync(
+    private async Task RecoverSettlementAsync(
         IServiceProvider                     serviceProvider,
         IJobExecutionStore<TJob, TExecution> store,
+        IMessageExecutionScopeRunner         runner,
+        MessageContext                       executionContext,
         TExecution                           execution,
         CancellationToken                    ct
     ) {
@@ -195,17 +214,17 @@ public sealed class JobExecutionDispatcher<TJob, TExecution>(
         var jobType = execution.JobKey is null ? null : registry?.Resolve(execution.JobKey);
         ExecutionPolicy policy;
         try {
-            policy = ResolvePolicy(jobType);
+            policy = ResolvePolicy(serviceProvider, jobType);
         } catch (Exception error) {
             logger?.LogWarning(error,
                 "Execution settlement '{ExecutionUid}' retains its envelope until the execution policy is repaired.",
                 execution.Uid);
-            return false;
+            return;
         }
 
         var leaseExpire = _time.GetUtcNow().UtcDateTime.Add(policy.Lease);
         if (!await store.TryReclaimSettlementAsync(execution, leaseExpire, ct)) {
-            return false;
+            return;
         }
 
         JobExecutionResult<TJob> result;
@@ -215,21 +234,20 @@ public sealed class JobExecutionDispatcher<TJob, TExecution>(
             logger?.LogWarning(error,
                 "Execution settlement '{ExecutionUid}' retains its envelope; the settlement envelope is incomplete.",
                 execution.Uid);
-            return true;
+            return;
         }
-        var runner = services.GetRequiredService<IMessageExecutionScopeRunner>();
+        var observePersistedJob = execution.OccurrenceTime is null || execution.SettlementOriginalJobState is not null;
         await using var lease = new JobExecutionLease<TJob, TExecution>(
-            runner, CaptureExecutionContext(serviceProvider, execution), execution,
+            runner, executionContext, execution,
             policy.Lease, _time, _executions, ct);
+        SettlementOutcome outcome;
         try {
             await lease.VerifyClaimAsync();
+            var settlement = serviceProvider.GetRequiredService<IJobSettlement<TJob, TExecution>>();
+            outcome = await settlement.SettleAsync(lease, null, lease.Token);
         } catch (OperationCanceledException) when (lease.Token.IsCancellationRequested) {
-            return true;
+            return;
         }
-        var outcome = await lease.RecoverAsync(async (provider, current, token) => {
-            var settlement = provider.GetRequiredService<IJobSettlement<TJob, TExecution>>();
-            return await settlement.SettleAsync(lease, null, token);
-        }, lease.Token);
         if (!outcome.ExecutionSettled || !outcome.ScheduleSettled) {
             if (outcome.Failure is not null) {
                 logger?.LogWarning(outcome.Failure,
@@ -241,17 +259,22 @@ public sealed class JobExecutionDispatcher<TJob, TExecution>(
                 ExceptionDispatchInfo.Capture(outcome.Failure).Throw();
             }
 
-            return true;
+            return;
         }
 
-        var job = await LoadOrSynthesizeJobAsync(serviceProvider, execution, lease.Token);
+        var job = observePersistedJob
+            ? await LoadOrSynthesizeJobAsync(serviceProvider, execution, lease.Token)
+            : result.Job;
+        if (execution.OccurrenceTime is not null && job.ScheduleVersion != execution.ScheduleVersion) {
+            job = result.Job;
+        }
+
         var context = BuildContext(execution);
-        var observers = serviceProvider.GetServices<IJobLifecycleObserver>().ToList();
+        var observers = serviceProvider.GetServices<IJobLifecycleObserver>();
         var exception = result.State == ExecutionState.Failed
             ? new InvalidOperationException(result.Error ?? "Job execution failed.")
             : null;
         await NotifyObserversAsync(job, context, observers, result.State, exception, lease.Token);
-        return true;
     }
 
     /// <summary>
@@ -266,28 +289,46 @@ public sealed class JobExecutionDispatcher<TJob, TExecution>(
     ///     <see cref="IJobLifecycleObserver.OnFailedAsync" />.
     /// </summary>
     private async Task RunPipelineAsync(
-        IServiceProvider                     serviceProvider,
-        TExecution                           execution,
-        ExecutionPolicy                      policy,
-        JobExecutionLease<TJob, TExecution>  lease
+        IServiceProvider                    claimServices,
+        IMessageExecutionScopeFactory       factory,
+        MessageContext                      executionContext,
+        Type?                               jobType,
+        TExecution                          execution,
+        ExecutionPolicy                     policy,
+        JobExecutionLease<TJob, TExecution> lease
     ) {
         var ct = lease.Token;
-        var registry = serviceProvider.GetRequiredService<IScheduledJobRegistry>();
-        var jobType  = execution.JobKey is { } key ? registry.Resolve(key) : null;
         if (jobType is null) {
             await lease.TransitionAsync(current => MarkFailedAsync(current, execution, $"Job key '{execution.JobKey}' is not registered.", ct), ct);
             return;
         }
 
-        var observers = serviceProvider.GetServices<IJobLifecycleObserver>().ToList();
+        MessageExecutionScope? rowScope = null;
+        try {
+            rowScope = await factory.CreateAsync(executionContext, ct);
+            await rowScope.RestoreAsync(executionContext, ct);
+        } catch (Exception ex) {
+            await using var failedScope = rowScope;
+            if (ex is OperationCanceledException && ct.IsCancellationRequested) throw;
+
+            var failedJob = await LoadOrSynthesizeJobAsync(claimServices, execution, ct);
+            await FinalizeAsync(claimServices, failedJob, execution, ExecutionState.Failed, ex, ex,
+                null, BuildContext(execution), lease, ct);
+            return;
+        }
+        await using var bodyScope = rowScope;
+        var serviceProvider = bodyScope.Services;
 
         TJob?       job     = null;
         JobContext? context = null;
+        IEnumerable<IJobLifecycleObserver> observers = [];
         AdviseResult advise;
         var adviceCtx = new AdviceContext(serviceProvider);
         try {
+            lease.ThrowIfOwnershipLost();
+            observers = serviceProvider.GetServices<IJobLifecycleObserver>();
             job     = await LoadOrSynthesizeJobAsync(serviceProvider, execution, ct);
-            context = BuildContext(execution);
+            context = BuildContext(execution, job);
 
             advise = await Advisor.For<IJobExecutionAdvisor>().RunAsync(adviceCtx, context, ct);
             if (advise == AdviseResult.Continue) {
@@ -299,12 +340,9 @@ public sealed class JobExecutionDispatcher<TJob, TExecution>(
             // Host shutdown mid-setup leaves the claimed row Running for a later pass to reclaim.
             throw;
         } catch (Exception ex) {
-            // Job resolution, advisor, or publication failed after the claim and the body never
-            // ran, so no job-outcome observer fires; settle the row Failed and let the staging
-            // writer advance a recurring schedule.
             job     ??= SynthesizeJob(execution);
             context ??= BuildContext(execution);
-            await FinalizeAsync(serviceProvider, job, execution, ExecutionState.Failed, ex, null, observers, context, lease, ct);
+            await FinalizeAsync(serviceProvider, job, execution, ExecutionState.Failed, ex, ex, observers, context, lease, ct);
             return;
         }
 
@@ -313,8 +351,6 @@ public sealed class JobExecutionDispatcher<TJob, TExecution>(
                 break;
             case AdviseResult.Handle:
             default:
-                // An advisor handled or blocked the fire before it ran; leave no terminal row churn
-                // beyond the claim and advance the schedule so the next occurrence is materialized.
                 await FinalizeAsync(serviceProvider, job, execution, ExecutionState.Skipped, null, null, observers,
                     context, lease, ct);
                 return;
@@ -328,7 +364,7 @@ public sealed class JobExecutionDispatcher<TJob, TExecution>(
         try {
             var scheduledJob = (IScheduledJob)serviceProvider.GetRequiredService(jobType);
             lease.ThrowIfOwnershipLost();
-            await scheduledJob.ExecuteAsync(context, ct);
+            await scheduledJob.ExecuteAsync(context, adviceCtx, ct);
             lease.ThrowIfOwnershipLost();
             execution.Output = context.Execution?.Output;
         } catch (OperationCanceledException) when (ct.IsCancellationRequested) {
@@ -370,7 +406,7 @@ public sealed class JobExecutionDispatcher<TJob, TExecution>(
         ExecutionState                       state,
         Exception?                           settlementError,
         Exception?                           notificationException,
-        List<IJobLifecycleObserver>          observers,
+        IEnumerable<IJobLifecycleObserver>?  observers,
         JobContext                           context,
         JobExecutionLease<TJob, TExecution>  lease,
         CancellationToken                    ct
@@ -393,13 +429,14 @@ public sealed class JobExecutionDispatcher<TJob, TExecution>(
             return;
         }
 
-        await NotifyObserversAsync(job, context, observers, state, notificationException, ct);
+        await NotifyObserversAsync(job, context, observers ?? serviceProvider.GetServices<IJobLifecycleObserver>(),
+            state, notificationException, ct);
     }
 
     private async Task NotifyObserversAsync(
         TJob                            job,
         JobContext                      context,
-        List<IJobLifecycleObserver>     observers,
+        IEnumerable<IJobLifecycleObserver> observers,
         ExecutionState                  state,
         Exception?                      notificationException,
         CancellationToken               ct
@@ -431,11 +468,11 @@ public sealed class JobExecutionDispatcher<TJob, TExecution>(
         TExecution       execution,
         CancellationToken ct
     ) {
-        var jobs      = serviceProvider.GetRequiredService<IRepository<TJob>>();
         var canonical = execution.Job;
         if (!string.IsNullOrWhiteSpace(canonical)) {
+            var jobs = serviceProvider.GetRequiredService<IRepository<TJob>>();
             var existing = await jobs.FirstOrDefaultAsync(
-                q => q.Where(j => j.CanonicalName == canonical), ct);
+                q => q.Where(j => j.CanonicalName == canonical), ct, new(IgnoreCache: true));
             if (existing is not null) {
                 return existing;
             }
@@ -461,17 +498,11 @@ public sealed class JobExecutionDispatcher<TJob, TExecution>(
     }
 
     private static MessageContext CaptureExecutionContext(IServiceProvider serviceProvider, TExecution execution) {
-        var items = execution.MessageContext is { Count: > 0 } existing
-            ? new Dictionary<string, string?>(existing)
-            : new Dictionary<string, string?>();
-        foreach (var propagator in serviceProvider.GetServices<IMessageContextPropagator>()) {
-            propagator.Capture(items, serviceProvider);
-        }
-
-        return new(items);
+        var saved = new MessageContext(execution.MessageContext ?? new());
+        return serviceProvider.GetRequiredService<IMessageExecutionScopeFactory>().BindToCurrentScope(serviceProvider, saved);
     }
 
-    private static JobContext BuildContext(TExecution execution) {
+    private static JobContext BuildContext(TExecution execution, TJob? job = null) {
         return new() {
             Job          = execution.Job,
             Subject      = execution.Subject,
@@ -482,6 +513,7 @@ public sealed class JobExecutionDispatcher<TJob, TExecution>(
             ArgsJson     = execution.ArgsJson,
             Variables    = execution.Variables ?? new Dictionary<string, string?>(),
             Execution    = execution,
+            OccurrenceJob = execution.OccurrenceTime is not null && job is { Key: not null } ? job : null,
         };
     }
 
@@ -508,9 +540,19 @@ public sealed class JobExecutionDispatcher<TJob, TExecution>(
     ///     <see cref="JobRegistration" /> on <see cref="SchemataSchedulingOptions.Jobs" />, falling
     ///     back to one attempt and the option defaults when the job has no registration.
     /// </summary>
-    private ExecutionPolicy ResolvePolicy(Type? jobType) {
-        var options      = services.GetService<IOptions<SchemataSchedulingOptions>>()?.Value;
-        var registration = jobType is null ? null : options?.Jobs.FirstOrDefault(j => j.JobType == jobType);
+    private static ExecutionPolicy ResolvePolicy(IServiceProvider provider, Type? jobType) {
+        var options = provider.GetService<IOptions<SchemataSchedulingOptions>>()?.Value;
+        JobRegistration? registration = null;
+        if (jobType is not null && options is not null) {
+            foreach (var candidate in options.Jobs) {
+                if (candidate.JobType != jobType) continue;
+                if (candidate.Schedule is not null) {
+                    registration = candidate;
+                    break;
+                }
+                registration ??= candidate;
+            }
+        }
 
         var lease = registration?.Lease ?? options?.ExecutionLease ?? DefaultLease;
         if (lease <= TimeSpan.Zero) {

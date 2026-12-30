@@ -2,8 +2,8 @@
 
 `Schemata.Scheduling.Event` bridges the scheduler to the event bus. `EventPublishingJobLifecycleObserver`
 implements `IJobLifecycleObserver` and publishes configured schedule and execution notifications
-through `IEventBus`. Terminal execution notifications run after settlement; see
-[job lifecycle observers](jobs.md#ijoblifecycleobserver).
+through `IEventBus`. Each notification reports a specific stage; see
+[observation timing](#observation-timing) and [job lifecycle observers](jobs.md#ijoblifecycleobserver).
 Per-job behavior comes from `SchemataSchedulingEventOptions`, then a `[PublishEvent]` attribute, then
 a global default.
 
@@ -28,8 +28,10 @@ builder.UseSchemata(schema => {
 `UseEvent()` on `SchedulingBuilder` adds `SchemataSchedulingEventFeature` (Priority
 `SchemataSchedulingFeature.DefaultPriority + 100_000` = 460,100,000). The feature declares
 `[DependsOn<SchemataSchedulingFeature>]` and `[DependsOn<SchemataEventFeature>]`, so both are pulled
-in if not already present. Pass an `Action<SchemataSchedulingEventOptions>` to configure defaults and
-per-job overrides.
+in if not already present. Repeated installation registers `EventPublishingJobLifecycleObserver` once
+(`TryAddEnumerable`) and emits one notification per lifecycle event. `UseEvent()` does not select an
+event producer transport, start a queue, or install repository subscriptions. Pass an
+`Action<SchemataSchedulingEventOptions>` to configure defaults and per-job overrides.
 
 ## Feature registration
 
@@ -61,10 +63,20 @@ and a publish gate before acting:
 - `OnSucceededAsync` — publishes `JobCompleted` unless the gate is `Block`.
 - `OnFailedAsync` — publishes `JobFailed` unless the gate is `Block`.
 
-## Execution gating
+## Observation timing
 
-`IJobLifecycleObserver` only publishes notifications. Execution advisors decide whether a
-job runs: `Continue` runs it, `Block` writes `Blocked`, and `Handle` writes `Skipped`.
+- **After commit:** `JobScheduled` and `JobUnscheduled` report the persisted schedule change.
+  `JobScheduled` also reports recovery and the next occurrence when a recurring schedule is rearmed.
+- **Before the body:** `JobTriggered` runs after the execution claim, when execution advisors return
+  `Continue`. An exception from this observer fails the claimed execution before the body runs.
+- **After settlement:** `JobCompleted`, `JobFailed`, `JobBlocked`, and `JobSkipped` report terminal outcomes.
+  If recovery finds a [settlement envelope](persistence.md#advancing-nextruntime), it can report the
+  terminal outcome without another `JobTriggered` or body invocation.
+
+The publish gate controls notifications. Execution advisors own the decision to run the body:
+`Continue` proceeds to trigger observation, `Block` settles `Blocked`, and `Handle` settles `Skipped`.
+Schedule and terminal observers run after their corresponding writes; publication failure does not
+undo those writes. See [Event providers](../event/providers.md) for transport completion semantics.
 
 ## Configuration resolution
 
@@ -91,10 +103,16 @@ public sealed class PublishEventAttribute : Attribute
 ```
 
 ```csharp
+using System.Threading;
+using System.Threading.Tasks;
+using Schemata.Abstractions.Advisors;
+using Schemata.Scheduling.Event.Attributes;
+using Schemata.Scheduling.Skeleton;
+
 [PublishEvent(AdviseResult.Block)]
 public sealed class QuietJob : IScheduledJob
 {
-    public Task ExecuteAsync(JobContext context, CancellationToken ct) => Task.CompletedTask;
+    public Task ExecuteAsync(JobContext context, AdviceContext advice, CancellationToken ct) => Task.CompletedTask;
 }
 ```
 
@@ -200,12 +218,13 @@ public sealed class JobSkipped : IEvent
 
 ## Caveats
 
-- The seven lifecycle event types are registered in `IEventTypeRegistry` by the feature. Consumers
-  reach them through the event bus by their wire names; a bare `IEventHandler<T>` registration without
-  the wire-name registration would not route.
+- Local static `IEventHandler<T>` handlers route by runtime event type without requiring wire-name
+  registration. The seven wire names registered by `SchemataSchedulingEventFeature` in
+  `IEventTypeRegistry` are available to RabbitMQ and dynamic subscription matching. See [Event overview](../event/overview.md#stable-wire-names).
+- Installing `UseEvent()` on `SchedulingBuilder` does not select a producer transport (`UseInProcess`
+  or `UseRabbitMq`) or enable repository subscriptions. Configure the host’s event producer separately.
 
 ## See also
-
 - [Jobs](jobs.md)
 - [Overview](overview.md)
 - [Event Overview](../event/overview.md)

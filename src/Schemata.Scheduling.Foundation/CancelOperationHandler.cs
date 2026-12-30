@@ -21,6 +21,6 @@ public sealed class CancelOperationHandler(IOperationService operations)
         AdviceContext          context,
         CancellationToken      ct = default
     ) {
-        return await operations.CancelAsync(request.CanonicalName ?? string.Empty, ct);
+        return await operations.CancelAsync(request.CanonicalName ?? string.Empty, context, ct);
     }
 }

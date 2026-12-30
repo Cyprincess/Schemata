@@ -14,7 +14,7 @@ public interface IJobLifecycleObserver
     /// <summary>Fires after <see cref="IScheduler" /> records or advances an entry.</summary>
     Task OnScheduledAsync(SchemataJob job, CancellationToken ct = default);
 
-    /// <summary>Fires after <see cref="IScheduler.UnscheduleAsync" /> removes an entry.</summary>
+    /// <summary>Fires after <see cref="IScheduler.UnscheduleAsync(string, CancellationToken)" /> commits the schedule change.</summary>
     Task OnUnscheduledAsync(SchemataJob job, CancellationToken ct = default);
 
     /// <summary>

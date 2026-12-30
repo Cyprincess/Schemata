@@ -16,13 +16,14 @@ using System;
 using System.Threading;
 using System.Threading.Tasks;
 using Microsoft.Extensions.Logging;
+using Schemata.Abstractions.Advisors;
 using Schemata.Scheduling.Skeleton;
 using Schemata.Scheduling.Skeleton.Attributes;
 
 [ScheduledJob("reports.daily")]
 public sealed class ReportJob(ILogger<ReportJob> logger) : IScheduledJob
 {
-    public Task ExecuteAsync(JobContext context, CancellationToken ct)
+    public Task ExecuteAsync(JobContext context, AdviceContext parent, CancellationToken ct)
     {
         logger.LogInformation("Generating report at {Now}", DateTime.UtcNow);
         return Task.CompletedTask;
@@ -89,6 +90,7 @@ Execution advisors return `Handle` to settle `Skipped` or `Block` to settle `Blo
 - **The cron settings use UTC.** Supply five fields (`minute hour day-of-month month day-of-week`); a six-field seconds expression is invalid in this wrapper. For a sub-minute interval, use `PeriodicSchedule`.
 - **Missed-fire replay is work.** A high-frequency job that has been offline may have many missed occurrences. Choose `Skip` or `FireOnce` unless each missed fire has business value.
 - **Keys serve different roles.** `Key` identifies a schedule slot, `JobKey` identifies the job type, and resource identity comes from the repository. Keep dispatch keys stable while unprocessed executions refer to them.
+- **Cancelling one fire is different from pausing the schedule.** Cancel the operation to stop that execution; use `IScheduler.UnscheduleAsync` to pause the slot and cancel its pending occurrences. See [Scheduling persistence](../documents/scheduling/persistence.md#row-writers-and-lock-order).
 
 ## See also
 

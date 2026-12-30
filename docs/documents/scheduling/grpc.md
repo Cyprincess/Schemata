@@ -24,15 +24,17 @@ schema.UseScheduling()
 
 `SchemataSchedulingGrpcFeature.ConfigureServices` performs two steps:
 
-1. Registers the three custom-method handlers as scoped services — `RunJobHandler`,
+1. Registers the three custom-method handlers as scoped services — `RunJobHandler<TJob, TExecution>`,
    `CancelOperationHandler`, `WaitOperationHandler` — plus the mapper that projects
    `SchemataJobExecution` to Scheduling's `Operation` DTO (`OperationMapper.FromExecution`).
 2. Registers two resources tagged with `GrpcResourceAttribute.Name`:
    - `SchemataJob` (entity = request = detail = summary), with the `Run` custom method on
-     `RunJobHandler`.
+     `RunJobHandler<TJob, TExecution>`, which executes `TriggerJobRequest<TExecution>` directly
+     through `IRequestExecutor` in the current `AdviceContext`.
    - `SchemataJobExecution` projected through the `Operation` DTO (request = detail = summary =
      `Operation`), with `Operations = [Get, List, Delete]` and the `Cancel` / `Wait` custom
-     methods.
+     methods (`CancelOperationHandler` passes the current `AdviceContext` to
+     `IOperationService.CancelAsync`).
 
 The resource registrations route through `SchemataResourceFeature`, so all service synthesis and
 method binding happen in the Resource gRPC pipeline.
@@ -64,8 +66,9 @@ descriptor.
 | `OperationService` | `WaitOperation`                                                 | `WaitOperationHandler`   |
 
 `Operations` on the execution resource is set to `[Get, List, Delete]`; `Create` and `Update` are
-not exposed. `RunJob` returns an `Operation` representing the queued execution; the caller polls
-`GetOperation` or calls `WaitOperation` for the terminal state.
+not exposed. `RunJob` returns a Schemata `Operation` for the persisted submission. Clients can
+poll `GetOperation`, call unary `WaitOperation`, or request cancellation through `CancelOperation`.
+These RPCs belong to the synthesized resource service shown above.
 
 ## Request and response wire format
 
@@ -88,7 +91,7 @@ dispatch.
 
 Scheduling.Foundation supplies the same domain relations to the gRPC link projector. Each projected target contains the full RPC path. For the default execution resource, a job's `executions` relation targets `/Schemata.Scheduling.Skeleton.Entities.OperationService/ListOperations` with a `filter` attribute equal to `job="jobs/example"`. An execution's `job` relation targets `/Schemata.Scheduling.Skeleton.Entities.JobService/GetJob` with `name="jobs/example"`. The resource package, or its CLR namespace when no package is declared, qualifies the service name; host-selected job and execution entity types determine the registered RPCs.
 
-The `subject` relation carries the referenced resource's full Get RPC and its canonical `name` input. It is emitted only for an explicitly supplied Subject resolving to a registered addressable resource with an enabled gRPC Get operation. Null Subject emits no subject relation. Report jobs use the report canonical name, Flow timer jobs use the process canonical name, and scheduled Push sends use `PushContext.Subject`. Subject comes from the persisted association. Core supplies standard relations; unregistered or unavailable RPCs produce no projected link. Sources: `src/Schemata.Scheduling.Foundation/Linking/SchedulingLinkContributor.cs`, `src/Schemata.Resource.Grpc/Runtime/ResourceGrpcLinkTargetResolver.cs`, and `src/Schemata.Transport.Grpc/Linking/GrpcLinkProjector.cs`.
+The `subject` relation carries the referenced resource's full Get RPC and its canonical `name` input. It is emitted only for an explicitly supplied Subject resolving to a registered addressable resource with an enabled gRPC Get operation. Null Subject emits no subject relation. Report jobs use the report canonical name, Flow timer jobs use the process canonical name, and scheduled Push sends use `PushNotification.Subject`. Subject comes from the persisted association. Core supplies standard relations; unregistered or unavailable RPCs produce no projected link. Sources: `src/Schemata.Scheduling.Foundation/Linking/SchedulingLinkContributor.cs`, `src/Schemata.Resource.Grpc/Runtime/ResourceGrpcLinkTargetResolver.cs`, and `src/Schemata.Transport.Grpc/Linking/GrpcLinkProjector.cs`.
 
 ## Error mapping
 
@@ -97,7 +100,10 @@ call. `RpcStatusBuilder.MapFromCanonical` maps all canonical codes to their gRPC
 and falls back to `Internal` for unrecognized values. Mapped details ride the
 `grpc-status-details-bin` trailer as `google.protobuf.Any` values.
 
+`RunJob` returns the operation name and subject from the selected `IScheduler<TJob, TExecution>`.
+A missing target returns `NOT_FOUND`; an unrunnable job returns `FAILED_PRECONDITION`.
 `WaitOperation` returns the current operation on terminal settlement or at its wait limit.
+`CancelOperation` returns `FAILED_PRECONDITION` for a terminal execution.
 A cancelled execution is terminal and remains readable while its row is visible. `Blocked`
 and `Skipped` also settle with `done = true`; all three carry the error payload described
 in [execution state](persistence.md#executionstate). A missing or deleted execution is not found.
@@ -114,8 +120,10 @@ marshals the calls; descriptor syntax does not change the message bytes.
 | Requirement | HTTP | gRPC |
 | --- | --- | --- |
 | [AIP-152](https://google.aip.dev/152), [AIP-131](https://google.aip.dev/131)–[AIP-135](https://google.aip.dev/135): configure through standard job methods | Partial: Job CRUD and list use Resource endpoints with Schemata binding and envelopes; see the [standard-method requirements](../resource/aip-interactions.md). | Partial: Job CRUD and list use generated Resource RPCs and reflected messages, with the same [Resource constraints](../resource/aip-interactions.md). |
-| AIP-152 and [AIP-136](https://google.aip.dev/136): scheduled job `Run` custom method | Partial: POST `:run` queues one occurrence and returns an operation. The leaf route name is expanded by the adapter rather than bound by a full-name HTTP annotation. | Partial: generated `RunJob` returns a Schemata operation projection rather than the standard operation response. |
-| [AIP-151](https://google.aip.dev/151): long-running operation envelope and Operations service | Partial: poll or wait for a durable result; operation metadata and result/error payloads are Schemata DTOs. | Partial: resource RPCs expose operation lifecycle methods but not `google.longrunning.Operations`, standard `Any` metadata and result oneof, or `operation_info` on `RunJob`. |
+| AIP-152 and [AIP-136](https://google.aip.dev/136): scheduled job `Run` custom method | Partial: POST `:run` queues an immediate manual execution and returns an operation. The leaf route name is expanded by the adapter rather than bound by a full-name HTTP annotation. | Partial: generated `RunJob` returns a Schemata operation projection rather than the standard operation response. |
+| [AIP-151 guidance](https://google.aip.dev/151#guidance): standard operation response and declared types | Partial: `:run` returns a durable operation name and Schemata JSON metadata and result rather than the standard projection. | Partial: `RunJob` is unary and returns the Schemata operation projection. It does not return `google.longrunning.Operation` with `Any` metadata and a result oneof, or declare `operation_info`. |
+| [AIP-151 guidance](https://google.aip.dev/151#guidance): shared Operations service | Not implemented: Scheduling routes query, wait for, and cancel executions; `:wait` is a Schemata HTTP binding. | Not implemented: Scheduling RPCs query, wait for, and cancel executions on its generated resource service. `CancelOperation` returns the Schemata operation, not the standard `Empty`. |
+| [AIP-151 errors](https://google.aip.dev/151#errors): distinguish submission errors and execution failures | Partial: submission failures use the HTTP error response; terminal execution failures use the Schemata operation's `error` field. | Partial: submission failures use the mapped RPC status; terminal execution failures use the Schemata operation's `error` field rather than the standard `google.rpc.Status` field. |
 | [AIP-127](https://google.aip.dev/127): `google.api.http` annotations | Not implemented: routes are mapped independently. | Not implemented: reflected descriptors do not declare HTTP bindings. |
 | [AIP-193](https://google.aip.dev/193): canonical errors and details | Partial: the shared exception handler maps dispatched errors, while failures in a finished execution appear in Scheduling's operation error projection. | Partial: the shared interceptor maps request failures to `google.rpc.Status`; a finished execution carries a Schemata operation status instead. |
 
@@ -123,7 +131,8 @@ marshals the calls; descriptor syntax does not change the message bytes.
 
 - Register an `[ResourceMethod]`-style advisor against `SchemataJob` or the `Operation` projection
   to intercept `RunJob` / `CancelOperation` / `WaitOperation`.
-- Subclass any handler and replace the registration before `MapGrpc()` to change verb behavior.
+- Replace `IScheduler<TJob, TExecution>` for Run or `IOperationService` for Cancel and Wait. To
+  replace the action itself, register its closed handler keyed by the entity type and verb.
 - To customize a standard RPC while keeping its mapping, register a scoped subclass of the
   closed `ResourceService<,,,>` as described in [Resource gRPC Transport](../resource/grpc-transport.md).
 - `[ResourcePackage("scheduler")]` on `SchemataJob` sets the gRPC service-name prefix.

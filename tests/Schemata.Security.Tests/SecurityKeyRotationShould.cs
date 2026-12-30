@@ -217,7 +217,7 @@ public sealed class SecurityKeyRotationShould
 
         await using var scope = host.Services.CreateAsyncScope();
         await scope.ServiceProvider.GetRequiredService<SecurityKeyRotationJob<SchemataSecurity>>()
-            .ExecuteAsync(new(), default);
+            .ExecuteAsync(new(), new global::Schemata.Abstractions.Advisors.AdviceContext(new global::Microsoft.Extensions.DependencyInjection.ServiceCollection().BuildServiceProvider()), default);
 
         var store = scope.ServiceProvider.GetRequiredService<ISecurityStore<SchemataSecurity>>();
         var signing = await ActiveAsync(store, SecurityConstants.Usages.Signing);

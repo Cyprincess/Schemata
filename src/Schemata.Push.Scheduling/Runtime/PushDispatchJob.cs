@@ -9,6 +9,7 @@ using Schemata.Common;
 using Schemata.Dispatch;
 using Schemata.Push.Foundation.Commands;
 using Schemata.Push.Skeleton;
+using Schemata.Abstractions.Advisors;
 using Schemata.Scheduling.Skeleton;
 using Schemata.Scheduling.Skeleton.Attributes;
 
@@ -35,7 +36,7 @@ public sealed class PushDispatchJob : IScheduledJob
 
     #region IScheduledJob Members
 
-    public async Task ExecuteAsync(JobContext context, CancellationToken ct) {
+    public async Task ExecuteAsync(JobContext context, AdviceContext advice, CancellationToken ct) {
         var serializerOptions = _services.GetRequiredService<IOptions<JsonSerializerOptions>>().Value;
         var pushContext = context.ArgsJson is { } json
             ? JsonSerializer.Deserialize<PushContext>(json, serializerOptions)

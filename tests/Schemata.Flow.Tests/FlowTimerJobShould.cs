@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.Collections.Generic;
 using System.Linq;
 using System.Text.Json;
@@ -21,6 +21,7 @@ using Schemata.Flow.Skeleton.Entities;
 using Schemata.Flow.Skeleton.Models;
 using Schemata.Dispatch;
 using Schemata.Scheduling.Skeleton;
+using Schemata.Scheduling.Skeleton.Commands;
 using Schemata.Scheduling.Skeleton.Entities;
 using Xunit;
 using SystemTask = System.Threading.Tasks.Task;
@@ -35,10 +36,10 @@ public class FlowTimerJobShould
     public async SystemTask Timer_Job_Carries_Process_Canonical_Subject() {
         ScheduleJobRequest<SchemataJob>? scheduled = null;
         var dispatcher = new Mock<IRequestDispatcher>();
-        dispatcher.Setup(value => value.SendAsync<ScheduleJobRequest<SchemataJob>, Unit>(
+        dispatcher.Setup(value => value.SendAsync<ScheduleJobRequest<SchemataJob>, SchemataJob>(
                 It.IsAny<ScheduleJobRequest<SchemataJob>>(), It.IsAny<CancellationToken>()))
             .Callback<ScheduleJobRequest<SchemataJob>, CancellationToken>((request, _) => scheduled = request)
-            .ReturnsAsync(Unit.Value);
+            .ReturnsAsync(new SchemataJob());
         using var services = new ServiceCollection().AddSingleton(dispatcher.Object)
             .AddSingleton(Mock.Of<IScheduler<SchemataJob, SchemataJobExecution>>())
             .AddSingleton<IScheduledJobRegistry, DefaultScheduledJobRegistry>().BuildServiceProvider();
@@ -63,7 +64,7 @@ public class FlowTimerJobShould
         var job = new FlowTimerJob<SchemataJob>(new ServiceCollection().BuildServiceProvider());
 
         await Assert.ThrowsAsync<FailedPreconditionException>(() => job.ExecuteAsync(
-            new() { Variables = new Dictionary<string, string?>() }, CancellationToken.None));
+            new() { Variables = new Dictionary<string, string?>() }, new global::Schemata.Abstractions.Advisors.AdviceContext(new global::Microsoft.Extensions.DependencyInjection.ServiceCollection().BuildServiceProvider()), CancellationToken.None));
     }
 
     [Fact]
@@ -74,7 +75,7 @@ public class FlowTimerJobShould
             Variables = new Dictionary<string, string?> { ["processName"] = "processes/p1" },
         };
 
-        await Assert.ThrowsAsync<FailedPreconditionException>(() => job.ExecuteAsync(context, CancellationToken.None));
+        await Assert.ThrowsAsync<FailedPreconditionException>(() => job.ExecuteAsync(context, new global::Schemata.Abstractions.Advisors.AdviceContext(new global::Microsoft.Extensions.DependencyInjection.ServiceCollection().BuildServiceProvider()), CancellationToken.None));
     }
 
     [Fact]
@@ -88,7 +89,7 @@ public class FlowTimerJobShould
             },
         };
 
-        await Assert.ThrowsAsync<FailedPreconditionException>(() => job.ExecuteAsync(context, CancellationToken.None));
+        await Assert.ThrowsAsync<FailedPreconditionException>(() => job.ExecuteAsync(context, new global::Schemata.Abstractions.Advisors.AdviceContext(new global::Microsoft.Extensions.DependencyInjection.ServiceCollection().BuildServiceProvider()), CancellationToken.None));
     }
 
     [Fact]
@@ -97,7 +98,7 @@ public class FlowTimerJobShould
         var context = Firing(Guid.NewGuid());
         context.Variables = new Dictionary<string, string?>(context.Variables.Where(pair => pair.Key != "elementName"));
 
-        await Assert.ThrowsAsync<FailedPreconditionException>(() => job.ExecuteAsync(context, CancellationToken.None));
+        await Assert.ThrowsAsync<FailedPreconditionException>(() => job.ExecuteAsync(context, new global::Schemata.Abstractions.Advisors.AdviceContext(new global::Microsoft.Extensions.DependencyInjection.ServiceCollection().BuildServiceProvider()), CancellationToken.None));
     }
 
     [Fact]
@@ -105,7 +106,7 @@ public class FlowTimerJobShould
         var job = new FlowTimerJob<SchemataJob>(new ServiceCollection().BuildServiceProvider());
 
         var exception = await Assert.ThrowsAsync<FailedPreconditionException>(
-            () => job.ExecuteAsync(Firing(Guid.NewGuid(), job: null), CancellationToken.None));
+            () => job.ExecuteAsync(Firing(Guid.NewGuid(), job: null), new global::Schemata.Abstractions.Advisors.AdviceContext(new global::Microsoft.Extensions.DependencyInjection.ServiceCollection().BuildServiceProvider()), CancellationToken.None));
 
         AssertStale(exception);
     }
@@ -115,7 +116,7 @@ public class FlowTimerJobShould
         var job = new FlowTimerJob<SchemataJob>(ProviderReturning(null));
 
         var exception = await Assert.ThrowsAsync<FailedPreconditionException>(
-            () => job.ExecuteAsync(Firing(Guid.NewGuid()), CancellationToken.None));
+            () => job.ExecuteAsync(Firing(Guid.NewGuid()), new global::Schemata.Abstractions.Advisors.AdviceContext(new global::Microsoft.Extensions.DependencyInjection.ServiceCollection().BuildServiceProvider()), CancellationToken.None));
 
         AssertStale(exception);
     }
@@ -126,7 +127,7 @@ public class FlowTimerJobShould
         var job     = new FlowTimerJob<SchemataJob>(ProviderReturning(Registration(JobState.Paused, version)));
 
         var exception = await Assert.ThrowsAsync<FailedPreconditionException>(
-            () => job.ExecuteAsync(Firing(version), CancellationToken.None));
+            () => job.ExecuteAsync(Firing(version), new global::Schemata.Abstractions.Advisors.AdviceContext(new global::Microsoft.Extensions.DependencyInjection.ServiceCollection().BuildServiceProvider()), CancellationToken.None));
 
         AssertStale(exception);
     }
@@ -136,7 +137,7 @@ public class FlowTimerJobShould
         var job = new FlowTimerJob<SchemataJob>(ProviderReturning(Registration(JobState.Active, Guid.NewGuid())));
 
         var exception = await Assert.ThrowsAsync<FailedPreconditionException>(
-            () => job.ExecuteAsync(Firing(Guid.NewGuid()), CancellationToken.None));
+            () => job.ExecuteAsync(Firing(Guid.NewGuid()), new global::Schemata.Abstractions.Advisors.AdviceContext(new global::Microsoft.Extensions.DependencyInjection.ServiceCollection().BuildServiceProvider()), CancellationToken.None));
 
         AssertStale(exception);
     }
@@ -155,7 +156,7 @@ public class FlowTimerJobShould
         var version = Guid.NewGuid();
         var job     = new FlowTimerJob<SchemataJob>(ProviderReturning(Registration(JobState.Active, version), runEvent));
 
-        await job.ExecuteAsync(Firing(version), CancellationToken.None);
+        await job.ExecuteAsync(Firing(version), new global::Schemata.Abstractions.Advisors.AdviceContext(new global::Microsoft.Extensions.DependencyInjection.ServiceCollection().BuildServiceProvider()), CancellationToken.None);
 
         var request = Assert.Single(fired);
         Assert.Equal("processes/p1", request.ProcessCanonicalName);

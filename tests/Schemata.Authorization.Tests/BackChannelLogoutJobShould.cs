@@ -43,7 +43,7 @@ public class BackChannelLogoutJobShould
         var context = Context(new());
 
         clock.Advance(TimeSpan.FromMinutes(1));
-        await job.ExecuteAsync(context, CancellationToken.None);
+        await job.ExecuteAsync(context, new global::Schemata.Abstractions.Advisors.AdviceContext(new global::Microsoft.Extensions.DependencyInjection.ServiceCollection().BuildServiceProvider()), CancellationToken.None);
 
         Assert.NotNull(handler.Request);
         Assert.Equal(HttpMethod.Post, handler.Request.Method);
@@ -75,7 +75,7 @@ public class BackChannelLogoutJobShould
                 ? SigningAlgorithms.EcdsaSha256
                 : pair.Value);
 
-        await job.ExecuteAsync(context, CancellationToken.None);
+        await job.ExecuteAsync(context, new global::Schemata.Abstractions.Advisors.AdviceContext(new global::Microsoft.Extensions.DependencyInjection.ServiceCollection().BuildServiceProvider()), CancellationToken.None);
 
         Assert.NotNull(handler.Request);
         var jwt = new JsonWebTokenHandler().ReadJsonWebToken(FormValue(handler.Body, Parameters.LogoutToken));
@@ -95,7 +95,7 @@ public class BackChannelLogoutJobShould
                 : pair.Value);
 
         var failure = await Assert.ThrowsAsync<InvalidOperationException>(
-            () => job.ExecuteAsync(context, CancellationToken.None));
+            () => job.ExecuteAsync(context, new global::Schemata.Abstractions.Advisors.AdviceContext(new global::Microsoft.Extensions.DependencyInjection.ServiceCollection().BuildServiceProvider()), CancellationToken.None));
 
         Assert.Contains(SigningAlgorithms.EcdsaSha512, failure.Message);
         Assert.Null(handler.Request);
@@ -110,7 +110,7 @@ public class BackChannelLogoutJobShould
                                    .Where(pair => pair.Key != BackChannelLogoutService.VariableKeys.Uri)
                                    .ToDictionary(pair => pair.Key, pair => pair.Value);
 
-        await Assert.ThrowsAsync<InvalidOperationException>(() => job.ExecuteAsync(context, CancellationToken.None));
+        await Assert.ThrowsAsync<InvalidOperationException>(() => job.ExecuteAsync(context, new global::Schemata.Abstractions.Advisors.AdviceContext(new global::Microsoft.Extensions.DependencyInjection.ServiceCollection().BuildServiceProvider()), CancellationToken.None));
         Assert.Null(handler.Request);
     }
 
@@ -123,7 +123,7 @@ public class BackChannelLogoutJobShould
                                    .Where(pair => pair.Key != BackChannelLogoutService.VariableKeys.Audience)
                                    .ToDictionary(pair => pair.Key, pair => pair.Value);
 
-        await Assert.ThrowsAsync<InvalidOperationException>(() => job.ExecuteAsync(context, CancellationToken.None));
+        await Assert.ThrowsAsync<InvalidOperationException>(() => job.ExecuteAsync(context, new global::Schemata.Abstractions.Advisors.AdviceContext(new global::Microsoft.Extensions.DependencyInjection.ServiceCollection().BuildServiceProvider()), CancellationToken.None));
         Assert.Null(handler.Request);
     }
 
@@ -132,7 +132,7 @@ public class BackChannelLogoutJobShould
         var handler = new StubHandler(_ => new(HttpStatusCode.BadGateway));
         var job     = CreateJob(handler, new());
 
-        await Assert.ThrowsAsync<HttpRequestException>(() => job.ExecuteAsync(Context(), CancellationToken.None));
+        await Assert.ThrowsAsync<HttpRequestException>(() => job.ExecuteAsync(Context(), new global::Schemata.Abstractions.Advisors.AdviceContext(new global::Microsoft.Extensions.DependencyInjection.ServiceCollection().BuildServiceProvider()), CancellationToken.None));
     }
 
     [Fact]
@@ -141,7 +141,7 @@ public class BackChannelLogoutJobShould
         var job     = CreateJob(handler, new());
 
         var failure = await Assert.ThrowsAsync<HttpRequestException>(
-            () => job.ExecuteAsync(Context(), CancellationToken.None));
+            () => job.ExecuteAsync(Context(), new global::Schemata.Abstractions.Advisors.AdviceContext(new global::Microsoft.Extensions.DependencyInjection.ServiceCollection().BuildServiceProvider()), CancellationToken.None));
         Assert.Equal("connection refused", failure.Message);
     }
 
@@ -151,7 +151,7 @@ public class BackChannelLogoutJobShould
         var job     = CreateJob(handler, new());
 
         await Assert.ThrowsAnyAsync<OperationCanceledException>(
-            () => job.ExecuteAsync(Context(), new(canceled: true)));
+            () => job.ExecuteAsync(Context(), new global::Schemata.Abstractions.Advisors.AdviceContext(new global::Microsoft.Extensions.DependencyInjection.ServiceCollection().BuildServiceProvider()), new(canceled: true)));
     }
 
     [Fact]
@@ -164,7 +164,7 @@ public class BackChannelLogoutJobShould
                                                             and not BackChannelLogoutService.VariableKeys.SessionId)
                                    .ToDictionary(pair => pair.Key, pair => pair.Value);
 
-        await Assert.ThrowsAsync<InvalidOperationException>(() => job.ExecuteAsync(context, CancellationToken.None));
+        await Assert.ThrowsAsync<InvalidOperationException>(() => job.ExecuteAsync(context, new global::Schemata.Abstractions.Advisors.AdviceContext(new global::Microsoft.Extensions.DependencyInjection.ServiceCollection().BuildServiceProvider()), CancellationToken.None));
         Assert.Null(handler.Request);
     }
 
@@ -180,7 +180,7 @@ public class BackChannelLogoutJobShould
                 ? "   "
                 : pair.Value);
 
-        await Assert.ThrowsAsync<InvalidOperationException>(() => job.ExecuteAsync(context, CancellationToken.None));
+        await Assert.ThrowsAsync<InvalidOperationException>(() => job.ExecuteAsync(context, new global::Schemata.Abstractions.Advisors.AdviceContext(new global::Microsoft.Extensions.DependencyInjection.ServiceCollection().BuildServiceProvider()), CancellationToken.None));
         Assert.Null(handler.Request);
     }
 
@@ -193,7 +193,7 @@ public class BackChannelLogoutJobShould
                                    .Where(pair => pair.Key != BackChannelLogoutService.VariableKeys.SessionId)
                                    .ToDictionary(pair => pair.Key, pair => pair.Value);
 
-        await job.ExecuteAsync(context, CancellationToken.None);
+        await job.ExecuteAsync(context, new global::Schemata.Abstractions.Advisors.AdviceContext(new global::Microsoft.Extensions.DependencyInjection.ServiceCollection().BuildServiceProvider()), CancellationToken.None);
 
         Assert.NotNull(handler.Request);
         var jwt = new JsonWebTokenHandler().ReadJsonWebToken(FormValue(handler.Body, Parameters.LogoutToken));
@@ -210,7 +210,7 @@ public class BackChannelLogoutJobShould
                                    .Where(pair => pair.Key != BackChannelLogoutService.VariableKeys.Subject)
                                    .ToDictionary(pair => pair.Key, pair => pair.Value);
 
-        await job.ExecuteAsync(context, CancellationToken.None);
+        await job.ExecuteAsync(context, new global::Schemata.Abstractions.Advisors.AdviceContext(new global::Microsoft.Extensions.DependencyInjection.ServiceCollection().BuildServiceProvider()), CancellationToken.None);
 
         Assert.NotNull(handler.Request);
         var jwt = new JsonWebTokenHandler().ReadJsonWebToken(FormValue(handler.Body, Parameters.LogoutToken));
@@ -227,7 +227,7 @@ public class BackChannelLogoutJobShould
         };
 
         var deniedJob = CreateJob(handler, new());
-        await Assert.ThrowsAsync<InvalidOperationException>(() => deniedJob.ExecuteAsync(context, CancellationToken.None));
+        await Assert.ThrowsAsync<InvalidOperationException>(() => deniedJob.ExecuteAsync(context, new global::Schemata.Abstractions.Advisors.AdviceContext(new global::Microsoft.Extensions.DependencyInjection.ServiceCollection().BuildServiceProvider()), CancellationToken.None));
         Assert.Null(handler.Request);
 
         var allowedOptions = new SchemataAuthorizationOptions { Issuer = Issuer, AllowHttpUris = true };
@@ -235,7 +235,7 @@ public class BackChannelLogoutJobShould
             new StubFactory(handler),
             TestSecurityKeys.CreateTokenService(allowedOptions),
             Options.Create(allowedOptions));
-        await allowedJob.ExecuteAsync(context, CancellationToken.None);
+        await allowedJob.ExecuteAsync(context, new global::Schemata.Abstractions.Advisors.AdviceContext(new global::Microsoft.Extensions.DependencyInjection.ServiceCollection().BuildServiceProvider()), CancellationToken.None);
         Assert.NotNull(handler.Request);
     }
 
@@ -251,7 +251,7 @@ public class BackChannelLogoutJobShould
             TestSecurityKeys.CreateTokenService(options),
             Options.Create(options));
 
-        await job.ExecuteAsync(Context(), CancellationToken.None);
+        await job.ExecuteAsync(Context(), new global::Schemata.Abstractions.Advisors.AdviceContext(new global::Microsoft.Extensions.DependencyInjection.ServiceCollection().BuildServiceProvider()), CancellationToken.None);
 
         Assert.Equal(TimeSpan.FromSeconds(42), client.Timeout);
     }

@@ -12,6 +12,7 @@ using Schemata.Report.Skeleton;
 using Schemata.Report.Skeleton.Entities;
 using Schemata.Report.Skeleton.Enums;
 using Schemata.Report.Skeleton.Models;
+using Schemata.Abstractions.Advisors;
 using Schemata.Scheduling.Skeleton;
 using Schemata.Scheduling.Skeleton.Attributes;
 
@@ -31,7 +32,7 @@ public sealed class ReportGenerationJob<TReport, TSnapshot, TChunk>(
     where TSnapshot : SchemataReportSnapshot, new()
     where TChunk : SchemataReportSnapshotChunk, new()
 {
-    public async Task ExecuteAsync(JobContext context, CancellationToken ct) {
+    public async Task ExecuteAsync(JobContext context, AdviceContext advice, CancellationToken ct) {
         registration.EnsureSingleTriple<TReport>();
         var message = new MessageContext(context.Execution?.MessageContext ?? new());
         var scope = await scopes.CreateAsync(message, ct);

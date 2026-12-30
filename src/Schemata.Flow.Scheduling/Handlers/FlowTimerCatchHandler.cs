@@ -18,6 +18,7 @@ using Schemata.Flow.Skeleton;
 using Schemata.Dispatch;
 using Schemata.Scheduling.Foundation.Commands;
 using Schemata.Scheduling.Skeleton;
+using Schemata.Scheduling.Skeleton.Commands;
 using Schemata.Scheduling.Skeleton.Entities;
 
 namespace Schemata.Flow.Scheduling.Handlers;
@@ -111,7 +112,7 @@ public sealed class FlowTimerCatchHandler<TJob, TExecution> : IFlowCatchHandler
                 var job = await jobs.FirstOrDefaultAsync(query => query.Where(row => row.Key == previousTimerJob), ct);
                 if (job is not null) {
                     await dispatcher.SendAsync<UnscheduleJobRequest, Unit>(
-                        new(job.CanonicalName!) { UnitOfWork = context.UnitOfWork }, ct);
+                        new(job.CanonicalName!), ct);
                 }
             }
         }
@@ -119,8 +120,8 @@ public sealed class FlowTimerCatchHandler<TJob, TExecution> : IFlowCatchHandler
         var jobKey = _services.GetRequiredService<IScheduledJobRegistry>().ResolveKey(typeof(FlowTimerJob<TJob>));
         foreach (var (elementName, timerDefinition) in timers) {
             var (timerJob, timerVariables) = CreateTimerJob(process, token.CanonicalName, elementName, timerDefinition, jobKey);
-            await dispatcher.SendAsync<ScheduleJobRequest<TJob>, Unit>(
-                new(timerJob, timerVariables, ReplaceVariables: true) { UnitOfWork = context.UnitOfWork }, ct);
+            await dispatcher.SendAsync<ScheduleJobRequest<TJob>, TJob>(
+                new(timerJob, timerVariables.ToArray(), ReplaceVariables: true), ct);
         }
     }
 

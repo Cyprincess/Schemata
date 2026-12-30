@@ -7,7 +7,7 @@ Every scheduled unit is an `IScheduledJob`. The scheduler persists a `SchemataJo
 | Package                          | Key files                                                                                                                                                                                                                                                                                                             |
 | -------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `Schemata.Scheduling.Skeleton`   | `IScheduledJob.cs`, `JobContext.cs`, `JobRegistration.cs`, `IScheduledJobRegistry.cs`, `IScheduledJobKeyResolver.cs`, `Attributes/ScheduledJobAttribute.cs`, `IJobLifecycleObserver.cs`, `Advisors/IJobExecutionAdvisor.cs`, `Entities/SchemataJobExecution.cs`, `Entities/ExecutionState.cs` |
-| `Schemata.Scheduling.Foundation` | `JobExecutionDispatcher.cs`, `JobExecutionLease.cs`, `Settlement/JobSettlement.cs`, `Runtime/DefaultScheduler.Trigger.cs`, `Runtime/DefaultScheduledJobRegistry.cs`, `Runtime/SchemataJobWriteGate.cs`, `RunJobHandler.cs`, `SchedulingResourceRegistration.cs` |
+| `Schemata.Scheduling.Foundation` | `JobExecutionDispatcher.cs`, `JobExecutionLease.cs`, `Settlement/JobSettlement.cs`, `Runtime/DefaultScheduler.Trigger.cs`, `Runtime/DefaultScheduledJobRegistry.cs`, `RunJobHandler.cs`, `SchedulingResourceRegistration.cs` |
 | `Schemata.Resource.Foundation`   | `PurgeJob.cs`, `PurgeJobKeyResolver.cs`, `PurgeHandler.cs`, `PurgeOperationArgs.cs`                                                                                                                                                                                                                                   |
 
 ## IScheduledJob
@@ -15,14 +15,18 @@ Every scheduled unit is an `IScheduledJob`. The scheduler persists a `SchemataJo
 ```csharp
 public interface IScheduledJob
 {
-    Task ExecuteAsync(JobContext context, CancellationToken ct);
+    Task ExecuteAsync(JobContext context, AdviceContext parent, CancellationToken ct);
 }
 ```
 
-The dispatcher creates a scope per selected execution row and rebuilds `JobContext` from durable
-data. It resolves the execution's `JobKey` through the registry. Lease and recovery writes use
-execution scopes separate from the body. The job can set `context.Execution.Output` to expose
-output in Scheduling's operation response.
+The dispatcher binds the persisted propagation snapshot to the execution boundary that listed the row.
+The registered scope factory selects the body scope. The dispatcher restores that scope before
+resolving the job, execution advisors and lifecycle observers, and passes the same `AdviceContext`
+to the advisors and the job. Claim, lease verification, renewal and settlement use the same bound
+snapshot in separate scopes. Recovery of a staged settlement restores the snapshot and completes
+settlement without rerunning the body. Jobs that invoke domain requests use `IRequestExecutor`
+with `parent` rather than calling the public dispatcher again. The job can set
+`context.Execution.Output` to expose output in Scheduling's operation response.
 
 ```csharp
 public sealed class ReportJob : IScheduledJob
@@ -31,7 +35,7 @@ public sealed class ReportJob : IScheduledJob
 
     public ReportJob(IReportService reports) { _reports = reports; }
 
-    public async Task ExecuteAsync(JobContext context, CancellationToken ct) {
+    public async Task ExecuteAsync(JobContext context, AdviceContext parent, CancellationToken ct) {
         var result = await _reports.GenerateDailyReportAsync(ct);
         if (context.Execution is not null) {
             context.Execution.Output = JsonSerializer.Serialize(result);
@@ -69,13 +73,23 @@ Register an on-demand job without a schedule through `WithJob<T>()`. That record
 | `JobKey`         | Stable key used by `IScheduledJobRegistry` to resolve the job type.                                                                         |
 | `ArgsJson`       | Serialized typed arguments replayed by the job body. `PurgeJob<TEntity>` deserializes this into `PurgeOperationArgs`.                       |
 | `Execution`      | The `SchemataJobExecution` row currently being run. Jobs set `Execution.Output` before returning to persist an operation response.          |
+| `OccurrenceJob`  | The originating job instance passed to execution observers for a scheduled occurrence. This reference is available in-process and can differ from the current row in storage. |
 
 `ArgsJson` is for typed, restart-durable work. Resource purge stores the request filter, language, and force flag there, then `PurgeJob<TEntity>` deserializes the payload when the dispatcher runs the job. `Variables` remains the dictionary channel for caller-supplied values on ordinary job runs.
 
+`RunJobHandler<TJob, TExecution>` validates the stored job's canonical identity, registered key,
+and runnable job service. It merges variables with Ordinal keys, with request values overriding
+stored values for that fire only, then calls the selected `IScheduler<TJob, TExecution>` with the
+current `AdviceContext`. The default scheduler submits the trigger through the current executor,
+and `OperationMapper` projects the returned execution row.
+
 Read operation identity from the execution returned by `TriggerAsync` after repository add advisors
-have run. `OperationMapper.FromExecution` copies its `Name` and `CanonicalName`; it never substitutes
-the UID. Applications supply names for `SchemataJob` and `SchemataJobExecution` through repository
-add advisors before canonical-name derivation. See [Persistence](persistence.md#resource-naming).
+have run. `DefaultScheduler` populates `Job`, `JobKey`, `ExecutionUid`, `StartTime`, and
+`Execution` on `JobContext` only after receiving the server execution row; failure, cancellation,
+or a missing reply leaves `JobContext` unchanged. `OperationMapper.FromExecution` copies its
+`Name` and `CanonicalName`; it never substitutes the UID. Applications supply names for
+`SchemataJob` and `SchemataJobExecution` through repository add advisors before canonical-name
+derivation. See [Persistence](persistence.md#resource-naming).
 
 ## Stable job keys
 
@@ -86,23 +100,34 @@ job type. Resource `Name` is a third, consumer-owned identity. Multiple schedule
 the same job type without sharing a resource name. The schedule handler matches a supplied `Key`
 first and preserves the existing row's name when updating that slot.
 
-At startup, `SchedulingInitializer` registers the configured types through `RegisterAll`, which
-calls `ResolveKey`. A configured schedule uses `registration:{jobKey}` as its slot. `ResolveKey`
-uses the following order both at startup and when resolving a previously unseen type:
+Calls that reconcile an observed schedule through the current `AdviceContext` can supply a
+`ScheduleRevision` to `ScheduleAsync` or `UnscheduleAsync`. Scheduling compares the job UID and
+schedule version before writing. A mismatch raises `ScheduleRevisionConflictException` and leaves
+the current job and its occurrences unchanged. A matching `ScheduleAsync` revision replaces the
+schedule generation even for equivalent inputs. The zero revision expects an empty slot.
+Without a revision, equivalent inputs and execution context retain the existing generation.
 
-1. An existing registry entry for that type.
-2. The first non-null answer from the registered `IScheduledJobKeyResolver` implementations.
-3. The declared `[ScheduledJob]` key, or a derived key using the type's full name without generic
-   arity and dotted short names for generic arguments.
+At startup (and when `DefaultScheduledJobRegistry` is constructed with `IOptions<SchemataSchedulingOptions>`),
+configured job types are registered through `RegisterAll`, which computes the key from the first
+matching `IScheduledJobKeyResolver`, else the declared `[ScheduledJob]` key, else a derived key
+using the type's full name without generic arity and dotted short names for generic arguments.
+A configured schedule uses `registration:{jobKey}` as its slot.
 
-A successful lookup registers the pair in both directions. An explicit `Register<T>()` using no
-key takes the declared or derived key directly. Registration rejects conflicting type/key pairs.
-The derivation avoids assembly-qualified generic arguments; it does not truncate or enforce a
-maximum length.
+`TriggerAsync<TJob>()` uses the caller's `ResolveKey(type)` result to address the job. The executor
+decides whether the key is eligible: `Resolve(key)` matches registered names case-sensitively and
+allows resolvers to supply concrete, closed `IScheduledJob` types. This applies both locally and
+through RabbitMQ. A schedule may omit its job key; a trigger requires it. A trigger for a persisted
+plan must also match that plan's key. Key derivation avoids assembly-qualified generic arguments
+and does not truncate the result.
 
-`Resolve(key)` walks the same registry in reverse: a registered key returns its type, and a miss falls through to the resolvers. A key that satisfies neither fails the execution row.
+An explicit `Register<TJob>(key)` changes the key for that closed type and releases its old key.
+A key already owned by a different type is rejected without changing either mapping. Default
+registration and resolver lookups preserve accepted mappings and do not create aliases for them.
 
-A key change re-identifies every future row. Rows persisted under a previous key resolve to nothing and their executions fail; the framework carries no translation for them.
+Future submissions use the new key. A producer that reconciles an existing slot can replace its
+pending occurrence without changing the slot's resource name. Other persisted executions retain
+their original keys: an unbound key fails to dispatch, and a reused key addresses its new owner.
+Reconcile or retire outstanding work before reusing a key for a different type.
 
 Use `[ScheduledJob("reports.daily")]` to pin the declared key across a type rename. The
 [cron recipe](../../cookbook/cron-jobs.md#step-1-implement-the-job) shows the declaration.
@@ -154,7 +179,17 @@ public interface IJobLifecycleObserver
 }
 ```
 
-`OnScheduledAsync` and `OnUnscheduledAsync` run when a schedule is recorded, advanced, paused, or removed. `OnTriggeredAsync` runs after the execution advisors return `Continue` and before the body runs; it returns a plain `Task` and carries no gating result. `OnBlockedAsync` and `OnSkippedAsync` run when an execution advisor blocks or handles the fire; both ship default no-op bodies. Finalization selects the terminal callback from `ExecutionState` after both the schedule and execution settle. A pre-body setup failure persists `Failed` and `RecentError` without an outcome callback; a terminal body failure supplies its exception to both `RecentError` and `OnFailedAsync`. A schedule-stage failure leaves a Running settlement envelope and defers the outcome observer until recovery completes both writes. Terminal observer callbacks are caught, logged at `Warning`, and do not stop the remaining callbacks. `OnTriggeredAsync` runs before the job body's exception boundary, so an observer implementation must return successfully.
+`OnScheduledAsync` reports committed scheduling, startup re-arms, and each recurring settlement
+that arms the next occurrence, including recovered settlement. A recurring cancellation reports
+`OnScheduledAsync` only when it owns and rearms a successor. `OnUnscheduledAsync` reports an explicit
+committed pause, not retirement of a terminal timer. `OnTriggeredAsync` runs after execution advisors
+permit the fire and before the body, with the same `JobContext` instance the job receives. Use an
+execution advisor for admission; the observer has no admission result. A pre-body setup or
+notification failure can settle
+the fire as Failed without entering the body. `OnSucceededAsync`, `OnFailedAsync`, `OnBlockedAsync`,
+and `OnSkippedAsync` run only after both execution and schedule settlement succeed. A staged
+settlement awaiting recovery defers the outcome notification. A body error that will be retried
+does not emit a terminal notification.
 
 ### Advisor outcomes
 
@@ -187,7 +222,7 @@ IJobLifecycleObserver.OnTriggeredAsync notifications (no gating)
   |
   v
 resolve IScheduledJob from JobKey
-call ExecuteAsync(context, linkedToken)
+call ExecuteAsync(context, adviceCtx, linkedToken)
   |-- returns: settle Succeeded and persist Output
   |-- throws: requeue with backoff if attempts remain, otherwise settle Failed
   |-- host shutdown cancellation: Running remains eligible for lease recovery
@@ -203,11 +238,17 @@ The dispatcher and inline operations register every in-flight body with the sing
 `IActiveExecutionRegistry` (`ActiveExecutionRegistry`), keyed by execution UID and holding the
 lease's linked source. `JobExecutionLease` registers on start, releases the registration when it
 disposes, and the registry disposes the source that the winning removal took ownership of.
-`IOperationService.CancelAsync` on a `Running` execution cancels that registered source without
-removing it — the job body observes `OperationCanceledException` on its linked token — then marks
-the row `Cancelled`. Cancellation runs the token's callbacks synchronously on the calling thread;
-`CancellationTokenSource` aggregates their failures into an `AggregateException` that surfaces at the
-caller. A body cancelled by host shutdown is left `Running` so a later pass reclaims and reruns it.
+`IOperationService.CancelAsync` first commits the guarded `Cancelled` transition. The winning
+commit signals only the matching execution UID before timer work or lifecycle notifications.
+Scheduling passes the signal as `IJobExecutionStore.TrySettleAsync`'s `onCommitted` callback for
+both scheduled occurrences and independent executions. For an occurrence, the store joins the job's
+unit of work and registers the callback on that unit. For an independent execution, the selected
+store owns any transaction it needs. The callback runs once after a confirmed commit, before
+repository committed advisors. Store decorators forward `onCommitted`. A lost write, rollback,
+or unknown commit outcome does not invoke the callback.
+The registration stays in place until the lease disposes it. Token callbacks run synchronously; callback failures
+surface at the caller without undoing the commit or preventing required timer work. Host shutdown
+instead leaves a scheduled body `Running` for lease recovery.
 
 ## Extension points
 
@@ -221,9 +262,12 @@ caller. A body cancelled by host shutdown is left `Running` so a later pass recl
 
 - Advisor `Handle` finalizes the execution as `Skipped`; advisor `Block` finalizes it as `Blocked`.
   Both prevent the job body from running.
-- Terminal and schedule-transition observer callbacks are caught, logged at `Warning`, and
-  swallowed; a throwing observer does not stop other observers or fail the job. `OnTriggeredAsync`
-  runs before that boundary and must return successfully.
+- Ordinary terminal and schedule-transition observer failures are logged at `Warning` and
+  isolated from later observers. Committed execution cancellation and unscheduling run timer work
+  and their scheduling notifications independently of the request token; a restored scope's
+  effective cancellation token still applies. A repository commit advisor can report request
+  cancellation to the caller after the write is committed. A failure from `OnTriggeredAsync`
+  prevents the body from running.
 - An exhausted body attempt settles `Failed`. If the execution still owns schedule progress,
   a recurring job can advance and a one-time job becomes `Failed`.
 - `JobExecutionDispatcher` resolves the job type from `JobKey`; a missing registration fails the execution row instead of loading a CLR type from persisted data.

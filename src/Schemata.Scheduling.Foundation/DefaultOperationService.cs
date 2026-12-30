@@ -1,15 +1,16 @@
-using System;
+﻿using System;
 using System.Collections.Generic;
-using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Options;
 using Schemata.Abstractions;
+using Schemata.Abstractions.Advisors;
 using Schemata.Abstractions.Exceptions;
 using Schemata.Abstractions.Resource;
 using Schemata.Entity.Repository;
 using Schemata.Dispatch;
+using Schemata.Scheduling.Foundation.Settlement;
 using Schemata.Scheduling.Skeleton;
 using Schemata.Scheduling.Skeleton.Entities;
 using Schemata.Scheduling.Skeleton.Services;
@@ -22,7 +23,7 @@ namespace Schemata.Scheduling.Foundation;
 /// <typeparam name="TJob">The persisted job entity type registered by the host.</typeparam>
 /// <typeparam name="TExecution">The persisted execution entity type registered by the host.</typeparam>
 public sealed class DefaultOperationService<TJob, TExecution> : IOperationService
-    where TJob : SchemataJob
+    where TJob : SchemataJob, new()
     where TExecution : SchemataJobExecution, new()
 {
     static DefaultOperationService() {
@@ -32,53 +33,71 @@ public sealed class DefaultOperationService<TJob, TExecution> : IOperationServic
     private readonly IServiceProvider _services;
     private readonly IMessageExecutionScopeRunner _runner;
     private readonly IOptions<SchemataSchedulingOptions> _options;
-    private readonly IScheduler _scheduler;
     private readonly IActiveExecutionRegistry _executions;
     private readonly TimeProvider _time;
 
     /// <summary>Initializes the service with scoped execution storage and scheduler coordination.</summary>
     /// <param name="services">Provider used to capture and restore operation execution context.</param>
     /// <param name="options">Scheduling options that configure the polling interval.</param>
-    /// <param name="scheduler">Scheduler used to remove cancelled jobs.</param>
     /// <param name="time">Clock used for terminal execution timestamps.</param>
     public DefaultOperationService(
         IServiceProvider services,
         IOptions<SchemataSchedulingOptions> options,
-        IScheduler scheduler,
         TimeProvider? time = null
     ) {
         _services = services;
         _runner = services.GetRequiredService<IMessageExecutionScopeRunner>();
         _options = options;
-        _scheduler = scheduler;
         _executions = services.GetRequiredService<IActiveExecutionRegistry>();
         _time = time ?? TimeProvider.System;
     }
 
-    public async ValueTask<Operation> GetAsync(string operation, CancellationToken ct = default) {
+    public ValueTask<Operation> GetAsync(string operation, CancellationToken ct = default) {
+        return GetCoreAsync(operation, _services, ct);
+    }
+
+    private async ValueTask<Operation> GetCoreAsync(string operation, IServiceProvider source, CancellationToken ct) {
         ArgumentException.ThrowIfNullOrWhiteSpace(operation);
-        var context = await MessageContexts.CaptureAsync(_services, ct);
+        var context = await MessageContexts.CaptureAsync(source, ct);
         return await _runner.RunAsync(context, async (services, token) => {
-            var executions = services.GetRequiredService<IRepository<TExecution>>();
+            var executions = services.GetRequiredService<IJobExecutionStore<TJob, TExecution>>();
             var execution = await FindAsync(executions, operation, token);
             return OperationMapper.FromExecution(execution);
         }, ct);
     }
 
-    public async ValueTask<Operation> WaitAsync(string operation, CancellationToken ct = default) {
+    public ValueTask<Operation> WaitAsync(string operation, CancellationToken ct = default) {
+        return WaitCoreAsync(operation, _services, ct);
+    }
+
+    public ValueTask<Operation> WaitAsync(string operation, AdviceContext parent, CancellationToken ct) {
+        ArgumentNullException.ThrowIfNull(parent);
+        return WaitCoreAsync(operation, parent.ServiceProvider, ct);
+    }
+
+    private async ValueTask<Operation> WaitCoreAsync(string operation, IServiceProvider source, CancellationToken ct) {
         while (true) {
             ct.ThrowIfCancellationRequested();
-            var current = await GetAsync(operation, ct);
+            var current = await GetCoreAsync(operation, source, ct);
             if (current.Done) return current;
             await Task.Delay(PollInterval, _time, ct);
         }
     }
 
-    public async ValueTask<Operation> CancelAsync(string operation, CancellationToken ct = default) {
+    public ValueTask<Operation> CancelAsync(string operation, CancellationToken ct = default) {
+        return CancelCoreAsync(operation, _services, ct);
+    }
+
+    public ValueTask<Operation> CancelAsync(string operation, AdviceContext parent, CancellationToken ct = default) {
+        ArgumentNullException.ThrowIfNull(parent);
+        return CancelCoreAsync(operation, parent.ServiceProvider, ct);
+    }
+
+    private async ValueTask<Operation> CancelCoreAsync(string operation, IServiceProvider source, CancellationToken ct) {
         ArgumentException.ThrowIfNullOrWhiteSpace(operation);
-        var context = await MessageContexts.CaptureAsync(_services, ct);
+        var context = await MessageContexts.CaptureAsync(source, ct);
         var execution = await _runner.RunAsync(context, async (services, token) =>
-            await FindAsync(services.GetRequiredService<IRepository<TExecution>>(), operation, token), ct);
+            await FindAsync(services.GetRequiredService<IJobExecutionStore<TJob, TExecution>>(), operation, token), ct);
         if (execution.State.IsTerminal()) {
             throw new FailedPreconditionException(SchedulingResources.OPERATION_ALREADY_FINISHED,
                 new Dictionary<string, string?> { ["name"] = execution.CanonicalName });
@@ -86,26 +105,20 @@ public sealed class DefaultOperationService<TJob, TExecution> : IOperationServic
         context = new MessageContext(execution.MessageContext ?? new());
         for (var attempt = 0; attempt < 2; attempt++) {
             var result = await _runner.RunAsync<Operation?>(context, async (services, token) => {
-                if (attempt == 0) {
-                    if (execution.State == ExecutionState.Pending && !string.IsNullOrEmpty(execution.Job)) {
-                        await _scheduler.UnscheduleAsync(execution.Job, token);
-                        return await GetAsync(operation, token);
-                    }
-                    _executions.Cancel(execution.Uid.ToString("n"));
-                } else {
-                    execution = await FindAsync(services.GetRequiredService<IRepository<TExecution>>(), operation, token);
+                var store = services.GetRequiredService<IJobExecutionStore<TJob, TExecution>>();
+                if (attempt != 0) {
+                    execution = await FindAsync(store, operation, token);
                     if (execution.State.IsTerminal()) return OperationMapper.FromExecution(execution);
                 }
-                execution.State = ExecutionState.Cancelled;
-                execution.EndTime = _time.GetUtcNow().UtcDateTime;
-                if (await services.GetRequiredService<IJobExecutionStore<TJob, TExecution>>().TrySettleAsync(execution, token)) {
+                if (await JobSettlement<TJob, TExecution>.CancelAsync(services, store, execution,
+                    _time.GetUtcNow().UtcDateTime, () => _executions.Cancel(execution.Uid.ToString("n")), token)) {
                     return OperationMapper.FromExecution(execution);
                 }
                 return null;
             }, ct);
             if (result is not null) return result;
         }
-        var winner = await GetAsync(operation, ct);
+        var winner = await GetCoreAsync(operation, source, ct);
         if (winner.Done) return winner;
         throw new AbortedException("Operation cancellation lost its concurrent transition.");
     }
@@ -131,8 +144,8 @@ public sealed class DefaultOperationService<TJob, TExecution> : IOperationServic
         JobExecutionLease<TJob, TExecution>? lease = null;
         try {
             await _runner.RunAsync(context, (services, token) => {
-                var mutation = services.GetRequiredService<IResourceMutation<TExecution>>();
-                return CreateLeaseAsync(mutation, token);
+                var store = services.GetRequiredService<IJobExecutionStore<TJob, TExecution>>();
+                return CreateLeaseAsync(store, token);
             }, ct);
         } catch (Exception creationFailure) {
             if (lease is null) throw;
@@ -189,8 +202,8 @@ public sealed class DefaultOperationService<TJob, TExecution> : IOperationServic
         }
         return OperationMapper.FromExecution(execution);
 
-        async ValueTask<bool> CreateLeaseAsync(IResourceMutation<TExecution> mutation, CancellationToken token) {
-            if (await mutation.CreateAsync(execution, null, token) != MutationResult.Applied) {
+        async ValueTask<bool> CreateLeaseAsync(IJobExecutionStore<TJob, TExecution> store, CancellationToken token) {
+            if (await store.CreateAsync(execution, token) != MutationResult.Applied) {
                 throw new InvalidOperationException("Inline execution creation was not applied.");
             }
             lease = new JobExecutionLease<TJob, TExecution>(
@@ -209,12 +222,11 @@ public sealed class DefaultOperationService<TJob, TExecution> : IOperationServic
     }
 
     private static async ValueTask<TExecution> FindAsync(
-        IRepository<TExecution> executions,
+        IJobExecutionStore<TJob, TExecution> executions,
         string operation,
         CancellationToken ct
     ) {
-        var execution = await executions.FirstOrDefaultAsync<TExecution>(
-            query => query.Where(e => e.CanonicalName == operation || e.Name == operation), ct);
+        var execution = await executions.FindAsync(operation, ct);
 
         return execution ?? throw new NotFoundException(
             SchedulingResources.OPERATION_NOT_FOUND,

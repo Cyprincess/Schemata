@@ -222,7 +222,7 @@ public class ReportCapabilityConflictShould
 
         // The guard fires before the job even reads its staged request variables.
         await Assert.ThrowsAsync<FailedPreconditionException>(
-            () => job.ExecuteAsync(new(), CancellationToken.None));
+            () => job.ExecuteAsync(new(), new global::Schemata.Abstractions.Advisors.AdviceContext(new global::Microsoft.Extensions.DependencyInjection.ServiceCollection().BuildServiceProvider()), CancellationToken.None));
     }
 
     [Fact]

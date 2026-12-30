@@ -81,7 +81,7 @@ public class ReportGenerationJobShould
 
         await job.ExecuteAsync(new() {
             ArgsJson = JsonSerializer.Serialize(request, SchemataJson.Default),
-        }, CancellationToken.None);
+        }, new global::Schemata.Abstractions.Advisors.AdviceContext(new global::Microsoft.Extensions.DependencyInjection.ServiceCollection().BuildServiceProvider()), CancellationToken.None);
 
         runHandler.VerifyAll();
     }
@@ -102,7 +102,7 @@ public class ReportGenerationJobShould
         await job.ExecuteAsync(new() {
             ArgsJson  = JsonSerializer.Serialize(ReportTestHost.InlineRequest(persist: true), SchemataJson.Default),
             Execution = execution,
-        }, CancellationToken.None);
+        }, new global::Schemata.Abstractions.Advisors.AdviceContext(new global::Microsoft.Extensions.DependencyInjection.ServiceCollection().BuildServiceProvider()), CancellationToken.None);
 
         Assert.NotNull(execution.Output);
         var output = JsonSerializer.Deserialize<ReportOperationOutput>(execution.Output!, SchemataJson.Default);
@@ -131,7 +131,7 @@ public class ReportGenerationJobShould
             await job.ExecuteAsync(new() {
                 ArgsJson  = JsonSerializer.Serialize(ReportTestHost.InlineRequest(), SchemataJson.Default),
                 Execution = new(),
-            }, CancellationToken.None);
+            }, new global::Schemata.Abstractions.Advisors.AdviceContext(new global::Microsoft.Extensions.DependencyInjection.ServiceCollection().BuildServiceProvider()), CancellationToken.None);
         });
 
         Assert.Contains("Persist=true", exception.Message, StringComparison.Ordinal);
@@ -158,7 +158,7 @@ public class ReportGenerationJobShould
             ExecutionUid = uid,
             ArgsJson     = JsonSerializer.Serialize(ReportTestHost.InlineRequest(persist: true), SchemataJson.Default),
             Execution    = state.Execution,
-        }, CancellationToken.None);
+        }, new global::Schemata.Abstractions.Advisors.AdviceContext(new global::Microsoft.Extensions.DependencyInjection.ServiceCollection().BuildServiceProvider()), CancellationToken.None);
 
         Assert.Equal(ExecutionState.Cancelled, state.Execution!.State);
         Assert.Equal(SnapshotState.Cancelled, Assert.Single(state.Snapshots).State);
@@ -194,7 +194,7 @@ public class ReportGenerationJobShould
             ExecutionUid = uid,
             ArgsJson     = JsonSerializer.Serialize(ReportTestHost.InlineRequest(persist: true), SchemataJson.Default),
             Execution    = state.Execution,
-        }, CancellationToken.None);
+        }, new global::Schemata.Abstractions.Advisors.AdviceContext(new global::Microsoft.Extensions.DependencyInjection.ServiceCollection().BuildServiceProvider()), CancellationToken.None);
 
         var snapshot = Assert.Single(state.Snapshots);
         Assert.Equal(SnapshotState.Cancelled, snapshot.State);
@@ -229,7 +229,7 @@ public class ReportGenerationJobShould
             await job.ExecuteAsync(new() {
                 ArgsJson  = "{bad",
                 Execution = execution,
-            }, CancellationToken.None);
+            }, new global::Schemata.Abstractions.Advisors.AdviceContext(new global::Microsoft.Extensions.DependencyInjection.ServiceCollection().BuildServiceProvider()), CancellationToken.None);
         });
 
         Assert.Equal(ExecutionState.Running, execution.State);
@@ -245,7 +245,7 @@ public class ReportGenerationJobShould
         await job.ExecuteAsync(new() {
             ArgsJson  = JsonSerializer.Serialize(ReportTestHost.InlineRequest(persist: true), SchemataJson.Default),
             Execution = new(),
-        }, CancellationToken.None);
+        }, new global::Schemata.Abstractions.Advisors.AdviceContext(new global::Microsoft.Extensions.DependencyInjection.ServiceCollection().BuildServiceProvider()), CancellationToken.None);
 
         Assert.Equal(ReportRunKind.ImmediatePersisted, Assert.Single(state.Snapshots).RunKind);
     }
@@ -260,7 +260,7 @@ public class ReportGenerationJobShould
         await job.ExecuteAsync(new() {
             Variables = new Dictionary<string, string?> { ["report"] = "daily" },
             Execution = new(),
-        }, CancellationToken.None);
+        }, new global::Schemata.Abstractions.Advisors.AdviceContext(new global::Microsoft.Extensions.DependencyInjection.ServiceCollection().BuildServiceProvider()), CancellationToken.None);
 
         Assert.Equal(ReportRunKind.Scheduled, Assert.Single(state.Snapshots).RunKind);
     }

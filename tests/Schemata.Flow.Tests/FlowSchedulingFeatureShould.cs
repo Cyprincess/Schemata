@@ -14,6 +14,7 @@ using Schemata.Dispatch;
 using Schemata.Scheduling.Foundation.Commands;
 using Schemata.Scheduling.Foundation.Runtime;
 using Schemata.Scheduling.Skeleton;
+using Schemata.Scheduling.Skeleton.Commands;
 using Schemata.Scheduling.Skeleton.Entities;
 using Xunit;
 
@@ -62,11 +63,11 @@ public sealed class FlowSchedulingFeatureShould
         var services = new ServiceCollection();
         services.AddSingleton(scheduler.Object);
         var dispatcher = new Mock<IRequestDispatcher>();
-        dispatcher.Setup(d => d.SendAsync<ScheduleJobRequest<SchemataJob>, Unit>(
+        dispatcher.Setup(d => d.SendAsync<ScheduleJobRequest<SchemataJob>, SchemataJob>(
                        It.IsAny<ScheduleJobRequest<SchemataJob>>(), It.IsAny<CancellationToken>()))
                   .Returns(async (ScheduleJobRequest<SchemataJob> request, CancellationToken ct) => {
-                       await scheduler.Object.ScheduleAsync(request.Job, request.Variables, ct);
-                       return Unit.Value;
+                       await scheduler.Object.ScheduleAsync(request.Job, request.Variables is null ? null : global::System.Linq.Enumerable.ToDictionary(request.Variables, pair => pair.Key, pair => pair.Value, global::System.StringComparer.Ordinal), ct);
+                       return request.Job;
                    });
         services.AddSingleton(dispatcher.Object);
         services.AddSingleton<IScheduledJobRegistry, DefaultScheduledJobRegistry>();

@@ -10,6 +10,7 @@ using Schemata.Abstractions.Entities;
 using Schemata.Abstractions.Resource;
 using Schemata.Common;
 using Schemata.Entity.Repository;
+using Schemata.Abstractions.Advisors;
 using Schemata.Scheduling.Skeleton;
 
 namespace Schemata.Resource.Foundation;
@@ -42,7 +43,7 @@ public sealed class PurgeJob<TEntity> : IScheduledJob
 
     #region IScheduledJob Members
 
-    public async Task ExecuteAsync(JobContext context, CancellationToken ct) {
+    public async Task ExecuteAsync(JobContext context, AdviceContext advice, CancellationToken ct) {
         var serializerOptions = _services.GetRequiredService<IOptions<JsonSerializerOptions>>().Value;
         var args = context.ArgsJson is { } json
             ? JsonSerializer.Deserialize<PurgeOperationArgs>(json, serializerOptions)

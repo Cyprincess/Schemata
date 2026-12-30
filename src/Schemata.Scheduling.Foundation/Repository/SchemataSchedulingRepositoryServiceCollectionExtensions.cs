@@ -24,15 +24,15 @@ public static class SchemataSchedulingRepositoryServiceCollectionExtensions
     ///     <see cref="IJobExecutionStore{TJob,TExecution}" /> the Scheduling core dispatches
     ///     through. The store rides on the application's <c>IRepository&lt;TExecution&gt;</c>
     ///     registration, so the persistence engine is whichever repository provider the
-    ///     application installed. Install a different store instead to replace the backend; job
-    ///     registrations and handlers are unaffected.
+    ///     application installed. Each resolution gives the default store its own transaction
+    ///     participation. A host-provided store retains its registration and lifetime.
     /// </summary>
     /// <param name="services">The service collection.</param>
     /// <returns>The service collection for chaining.</returns>
     public static IServiceCollection AddSchemataSchedulingRepositoryStore<TJob, TExecution>(this IServiceCollection services)
         where TJob : SchemataJob
         where TExecution : SchemataJobExecution {
-        services.TryAddScoped<IJobExecutionStore<TJob, TExecution>, RepositoryJobExecutionStore<TJob, TExecution>>();
+        services.TryAddTransient<IJobExecutionStore<TJob, TExecution>, RepositoryJobExecutionStore<TJob, TExecution>>();
         return services;
     }
 }

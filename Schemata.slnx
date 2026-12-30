@@ -119,7 +119,7 @@
     <Project Path="tests/Schemata.Actor.Event.Integration.Tests/Schemata.Actor.Event.Integration.Tests.csproj" />
     <Project Path="tests/Schemata.Actor.Foundation.Integration.Tests/Schemata.Actor.Foundation.Integration.Tests.csproj" />
     <Project Path="tests/Schemata.Actor.Foundation.Tests/Schemata.Actor.Foundation.Tests.csproj" />
-    <Project Path="tests/Schemata.Actor.Scheduling.Tests/Schemata.Actor.Scheduling.Tests.csproj" />
+    <Project Path="tests/Schemata.Actor.Scheduling.Integration.Tests/Schemata.Actor.Scheduling.Integration.Tests.csproj" />
     <Project Path="tests/Schemata.Advice.Generator.Integration.Tests/Schemata.Advice.Generator.Integration.Tests.csproj" />
     <Project Path="tests/Schemata.Authorization.Integration.Tests/Schemata.Authorization.Integration.Tests.csproj" />
     <Project Path="tests/Schemata.Authorization.Scim.Integration.Tests/Schemata.Authorization.Scim.Integration.Tests.csproj" />
@@ -179,8 +179,12 @@
     <Project Path="tests/Schemata.Resource.Grpc.Integration.Tests/Schemata.Resource.Grpc.Integration.Tests.csproj" />
     <Project Path="tests/Schemata.Resource.Http.Integration.Tests/Schemata.Resource.Http.Integration.Tests.csproj" />
     <Project Path="tests/Schemata.Resource.Tests/Schemata.Resource.Tests.csproj" />
-    <Project Path="tests/Schemata.Scheduling.Integration.Tests/Schemata.Scheduling.Integration.Tests.csproj" />
-    <Project Path="tests/Schemata.Scheduling.Tests/Schemata.Scheduling.Tests.csproj" />
+    <Project Path="tests/Schemata.Scheduling.Event.Integration.Tests/Schemata.Scheduling.Event.Integration.Tests.csproj" />
+    <Project Path="tests/Schemata.Scheduling.Foundation.Integration.Tests/Schemata.Scheduling.Foundation.Integration.Tests.csproj" />
+    <Project Path="tests/Schemata.Scheduling.Foundation.Tests/Schemata.Scheduling.Foundation.Tests.csproj" />
+    <Project Path="tests/Schemata.Scheduling.Grpc.Integration.Tests/Schemata.Scheduling.Grpc.Integration.Tests.csproj" />
+    <Project Path="tests/Schemata.Scheduling.Http.Integration.Tests/Schemata.Scheduling.Http.Integration.Tests.csproj" />
+    <Project Path="tests/Schemata.Scheduling.Skeleton.Tests/Schemata.Scheduling.Skeleton.Tests.csproj" />
     <Project Path="tests/Schemata.Scim.Tests/Schemata.Scim.Tests.csproj" />
     <Project Path="tests/Schemata.Modular.Integration.Tests/Schemata.Modular.Integration.Tests.csproj" />
     <Project Path="tests/Schemata.Modular.Tests/Schemata.Modular.Tests.csproj" />

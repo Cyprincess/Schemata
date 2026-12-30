@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.Collections.Generic;
 using System.Linq;
 using System.Text.Json;
@@ -82,7 +82,7 @@ public class PurgeJobShould
 
         var error = await Assert.ThrowsAsync<ValidationException>(() => job.ExecuteAsync(new() {
             ArgsJson = "{\"filter\":\"age = 'hello'\",\"language\":\"aip\",\"force\":false}",
-        }, CancellationToken.None));
+        }, new global::Schemata.Abstractions.Advisors.AdviceContext(new global::Microsoft.Extensions.DependencyInjection.ServiceCollection().BuildServiceProvider()), CancellationToken.None));
 
         var detail    = Assert.Single(error.Details!.OfType<BadRequestDetail>());
         var violation = Assert.Single(detail.FieldViolations!);
@@ -117,7 +117,7 @@ public class PurgeJobShould
         await job.ExecuteAsync(new() {
             ArgsJson = "{\"filter\":\"*\",\"parent\":\"schools/one\",\"force\":false}",
             Execution = execution,
-        }, CancellationToken.None);
+        }, new global::Schemata.Abstractions.Advisors.AdviceContext(new global::Microsoft.Extensions.DependencyInjection.ServiceCollection().BuildServiceProvider()), CancellationToken.None);
 
         Assert.NotNull(execution.Output);
         var result = JsonSerializer.Deserialize<PurgeResponse>(execution.Output, SchemataJson.Default);

@@ -239,22 +239,22 @@ public class QuotaExpiryShould
 
         using var scope = fixture.CreateScope();
         var job = new QuotaExpiryJob(scope.ServiceProvider.GetRequiredService<IQuotaAccounting>());
-        await Assert.ThrowsAsync<InvalidOperationException>(async () => await job.ExecuteAsync(new(), default));
+        await Assert.ThrowsAsync<InvalidOperationException>(async () => await job.ExecuteAsync(new(), new global::Schemata.Abstractions.Advisors.AdviceContext(new global::Microsoft.Extensions.DependencyInjection.ServiceCollection().BuildServiceProvider()), default));
         var context = new JobContext { Variables = new Dictionary<string, string?> {
             [QuotaConstants.Jobs.ReservationUidVariable] = Guid.Empty.ToString(),
         } };
-        await Assert.ThrowsAsync<InvalidOperationException>(async () => await job.ExecuteAsync(context, default));
+        await Assert.ThrowsAsync<InvalidOperationException>(async () => await job.ExecuteAsync(context, new global::Schemata.Abstractions.Advisors.AdviceContext(new global::Microsoft.Extensions.DependencyInjection.ServiceCollection().BuildServiceProvider()), default));
         Assert.Empty(await fixture.LedgerAsync());
 
         await job.ExecuteAsync(new() { Variables = new Dictionary<string, string?> {
             [QuotaConstants.Jobs.ReservationUidVariable] = targeted.Uid.ToString(),
-        } }, default);
+        } }, new global::Schemata.Abstractions.Advisors.AdviceContext(new global::Microsoft.Extensions.DependencyInjection.ServiceCollection().BuildServiceProvider()), default);
         Assert.Equal(targeted.Uid, Assert.Single(await fixture.LedgerAsync()).ReservationUid);
         Assert.Equal(QuotaReservationState.Pending, (await fixture.ReservationAsync(untouched.Uid))?.State);
 
         await job.ExecuteAsync(new() { Variables = new Dictionary<string, string?> {
             [QuotaConstants.Jobs.SweepVariable] = "true",
-        } }, default);
+        } }, new global::Schemata.Abstractions.Advisors.AdviceContext(new global::Microsoft.Extensions.DependencyInjection.ServiceCollection().BuildServiceProvider()), default);
         Assert.Equal(QuotaReservationState.Expired, (await fixture.ReservationAsync(untouched.Uid))?.State);
         Assert.Equal(2, (await fixture.LedgerAsync()).Count);
     }

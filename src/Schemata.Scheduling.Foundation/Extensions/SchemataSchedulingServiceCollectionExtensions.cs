@@ -1,8 +1,10 @@
 ﻿using Microsoft.Extensions.DependencyInjection.Extensions;
 using Schemata.Abstractions;
 using Schemata.Dispatch;
+using Schemata.Entity.Repository;
 using Schemata.Scheduling.Foundation;
 using Schemata.Scheduling.Foundation.Commands;
+using Schemata.Scheduling.Skeleton.Commands;
 using Schemata.Scheduling.Foundation.Handlers;
 using Schemata.Scheduling.Foundation.Runtime;
 using Schemata.Scheduling.Foundation.Settlement;
@@ -36,6 +38,12 @@ public static class SchemataSchedulingServiceCollectionExtensions
         where TJob : SchemataJob, new()
         where TExecution : SchemataJobExecution, new() {
         services.AddDispatch();
+        services.AddRequestContract<TriggerJobRequest<TExecution>, TExecution>(SchedulingConstants.Contracts.Trigger);
+        services.AddRequestContract<ScheduleJobRequest<TJob>, TJob>(SchedulingConstants.Contracts.Schedule);
+        services.AddRequestContract<UnscheduleJobRequest, Unit>(SchedulingConstants.Contracts.Unschedule);
+        services.TryAddScoped<IRequestCodec<TriggerJobRequest<TExecution>, TExecution>, TriggerJobRequestCodec<TExecution>>();
+        services.TryAddScoped<IRequestCodec<ScheduleJobRequest<TJob>, TJob>, ScheduleJobRequestCodec<TJob>>();
+        services.TryAddScoped<IRequestCodec<UnscheduleJobRequest, Unit>, UnscheduleJobRequestCodec>();
         services.AddSchedulingExecution<TJob, TExecution>();
         services.AddHostedService<SchedulingInitializer<TJob, TExecution>>();
         services.AddHostedService(provider => provider.GetRequiredService<JobExecutionDispatcher<TJob, TExecution>>());
@@ -58,18 +66,20 @@ public static class SchemataSchedulingServiceCollectionExtensions
         services.TryAddSingleton<IScheduler<TJob, TExecution>>(provider => provider.GetRequiredService<DefaultScheduler<TJob, TExecution>>());
         services.TryAddSingleton<IScheduler>(provider => provider.GetRequiredService<IScheduler<TJob, TExecution>>());
         services.TryAddSingleton<IOperationService, DefaultOperationService<TJob, TExecution>>();
-        services.TryAddSingleton<IJobExecutionState, JobExecutionState<TExecution>>();
+        services.TryAddSingleton<IJobExecutionState, JobExecutionState<TJob, TExecution>>();
         services.TryAddTransient<SchedulingHandlerSupport<TJob, TExecution>>();
         services.TryAddTransient<DefaultScheduleJobHandler<TJob, TExecution>>();
+        services.TryAddTransient<DefaultUnscheduleJobHandler<TJob, TExecution>>();
+        services.TryAddScoped<IScheduleTransaction<TJob, TExecution, IUnitOfWork>, ScheduleTransaction<TJob, TExecution>>();
 
-        services.TryAddKeyedTransient<IRequestHandler<ScheduleJobRequest<TJob>, Unit>>(
+        services.TryAddKeyedTransient<IRequestHandler<ScheduleJobRequest<TJob>, TJob>>(
             SchedulingConstants.Handlers.Default, (provider, _) => provider.GetRequiredService<DefaultScheduleJobHandler<TJob, TExecution>>());
-        services.TryAddTransient<IRequestHandler<ScheduleJobRequest<TJob>, Unit>>(provider =>
-            provider.GetRequiredKeyedService<IRequestHandler<ScheduleJobRequest<TJob>, Unit>>(
+        services.TryAddTransient<IRequestHandler<ScheduleJobRequest<TJob>, TJob>>(provider =>
+            provider.GetRequiredKeyedService<IRequestHandler<ScheduleJobRequest<TJob>, TJob>>(
                 SchedulingConstants.Handlers.Default));
 
-        services.TryAddKeyedTransient<IRequestHandler<UnscheduleJobRequest, Unit>, DefaultUnscheduleJobHandler<TJob, TExecution>>(
-            SchedulingConstants.Handlers.Default);
+        services.TryAddKeyedTransient<IRequestHandler<UnscheduleJobRequest, Unit>>(
+            SchedulingConstants.Handlers.Default, (provider, _) => provider.GetRequiredService<DefaultUnscheduleJobHandler<TJob, TExecution>>());
         services.TryAddTransient<IRequestHandler<UnscheduleJobRequest, Unit>>(provider =>
             provider.GetRequiredKeyedService<IRequestHandler<UnscheduleJobRequest, Unit>>(
                 SchedulingConstants.Handlers.Default));

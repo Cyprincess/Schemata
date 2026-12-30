@@ -8,6 +8,7 @@ using Microsoft.Extensions.Options;
 using Microsoft.IdentityModel.JsonWebTokens;
 using Schemata.Authorization.Foundation.Authentication;
 using Schemata.Security.Skeleton.Entities;
+using Schemata.Abstractions.Advisors;
 using Schemata.Scheduling.Skeleton;
 using Schemata.Scheduling.Skeleton.Attributes;
 using static Schemata.Abstractions.SchemataConstants;
@@ -41,7 +42,7 @@ public sealed class BackChannelLogoutJob<TSecurity>(
 
     #region IScheduledJob Members
 
-    public async Task ExecuteAsync(JobContext context, CancellationToken ct) {
+    public async Task ExecuteAsync(JobContext context, AdviceContext advice, CancellationToken ct) {
         ct.ThrowIfCancellationRequested();
 
         var uri      = Require(context, BackChannelLogoutService.VariableKeys.Uri);

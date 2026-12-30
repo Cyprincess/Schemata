@@ -32,7 +32,12 @@ public sealed class SchedulingBuilder<TJob, TExecution> : IResourceBuilder
         Schemata.Set(nameof(ResourceSecurityRegistration), registrations);
         registrations[this] = new(
             services => SchedulingAuthorizationRegistration<TJob, TExecution>.AddSchedulingAuthentication(services),
-            services => SchedulingAuthorizationRegistration<TJob, TExecution>.AddSchedulingAuthorization(services),
+            services => {
+                SchedulingAuthorizationRegistration<TJob, TExecution>.AddSchedulingAuthorization(services);
+                var resources = ResourceRegistry.GetOrAdd(Schemata, services);
+                resources.ActivateAuthorization(typeof(TJob));
+                resources.ActivateAuthorization(typeof(TExecution));
+            },
             scheme => Schemata.Set(SchedulingResourceRegistration<TJob, TExecution>.AuthenticationSchemeKey, scheme));
     }
 

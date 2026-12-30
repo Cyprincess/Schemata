@@ -22,14 +22,14 @@ internal static class SchedulingResourceRegistration<TJob, TExecution>
 {
     /// <summary>
     ///     Options-bag key carrying the authentication scheme set through
-    ///     <c>SchedulingBuilder.WithAuthorization</c>, read by the transport packages when they
+    ///     <c>WithAuthentication</c>, read by the transport packages when they
     ///     register the Scheduling resources.
     /// </summary>
     internal const string AuthenticationSchemeKey = "Scheduling:AuthenticationScheme";
 
     /// <summary>The AIP-136 <c>:run</c> custom method on <typeparamref name="TJob" />.</summary>
     internal static readonly ResourceMethodAttribute[] JobMethods = [
-        new(Verbs.Run, typeof(RunJobHandler<TJob>)),
+        new(Verbs.Run, typeof(RunJobHandler<TJob, TExecution>)),
     ];
 
     /// <summary>
@@ -46,7 +46,7 @@ internal static class SchedulingResourceRegistration<TJob, TExecution>
     internal static readonly Operations[] ExecutionOperations = [Operations.Get, Operations.List, Operations.Delete];
 
     internal static void RegisterHandlers(IServiceCollection services) {
-        services.TryAddScoped<RunJobHandler<TJob>>();
+        services.TryAddScoped<RunJobHandler<TJob, TExecution>>();
         services.TryAddScoped<CancelOperationHandler>();
         services.TryAddScoped<WaitOperationHandler>();
         services.Map<TExecution, Operation>(map => map.With(e => OperationMapper.FromExecution(e)));

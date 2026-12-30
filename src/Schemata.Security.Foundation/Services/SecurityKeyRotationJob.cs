@@ -1,6 +1,7 @@
 using System.Threading;
 using System.Threading.Tasks;
 using Microsoft.Extensions.Options;
+using Schemata.Abstractions.Advisors;
 using Schemata.Scheduling.Skeleton;
 using Schemata.Scheduling.Skeleton.Attributes;
 using Schemata.Security.Skeleton.Entities;
@@ -19,7 +20,7 @@ public sealed class SecurityKeyRotationJob<TSecurity>(
     public const string JobKey = "schemata.security.keys.rotate";
 
     /// <inheritdoc />
-    public async Task ExecuteAsync(JobContext context, CancellationToken ct) {
+    public async Task ExecuteAsync(JobContext context, AdviceContext advice, CancellationToken ct) {
         foreach (var configured in options.Value.Rotations) {
             await rotation.RotateAsync(configured.Parent, configured.Usage, configured.Algorithm, ct);
         }

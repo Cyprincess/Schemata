@@ -1,5 +1,7 @@
 using System;
 using System.Collections.Generic;
+using System.Text.Json.Serialization;
+using System.Threading;
 using Schemata.Abstractions.Resource;
 using Schemata.Scheduling.Skeleton.Entities;
 
@@ -11,7 +13,8 @@ public class JobContext
     /// <summary>
     ///     AIP-122 canonical name of the originating <see cref="Entities.SchemataJob" /> for
     ///     this fire, or <see langword="null" /> when the fire was raised through
-    ///     <see cref="IScheduler.TriggerAsync{TJob}" /> with no persistent scheduler entry.
+    ///     <see cref="IScheduler.TriggerAsync{TJobType}(JobContext, CancellationToken)" />
+    ///     without an associated job.
     /// </summary>
     public string? Job { get; set; }
 
@@ -45,12 +48,17 @@ public class JobContext
     public string? ArgsJson { get; set; }
 
     /// <summary>
-    ///     Scheduler-built <see cref="SchemataJobExecution" /> row for this fire.
-    ///     Set by <see cref="IScheduler.TriggerAsync{TJob}" /> and by the timer
-    ///     fire path; consumed by <see cref="IJobLifecycleObserver" /> instances
-    ///     (e.g. audit observer) as the source of truth for persistence. Reserved
-    ///     for scheduler assignment.
+    ///     <see cref="IScheduler.TriggerAsync{TJobType}(JobContext, CancellationToken)" />
+    ///     populates this property after receiving the persisted execution.
+    ///     During execution, the job can set <see cref="SchemataJobExecution.Output" />
+    ///     on the row supplied by the dispatcher.
     /// </summary>
     public SchemataJobExecution? Execution { get; set; }
 
+    /// <summary>
+    ///     The originating persisted job instance that the dispatcher passes to execution observers.
+    ///     Available for scheduled occurrences with an originating job.
+    /// </summary>
+    [JsonIgnore]
+    public SchemataJob? OccurrenceJob { get; init; }
 }

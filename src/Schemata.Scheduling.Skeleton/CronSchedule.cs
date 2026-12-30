@@ -17,8 +17,13 @@ public sealed class CronSchedule : IScheduleDefinition
     public bool IsRecurring => true;
 
     public DateTime? GetNextRunTime(DateTime from) {
+        var fromUtc = from.Kind switch {
+            DateTimeKind.Utc   => from,
+            DateTimeKind.Local => from.ToUniversalTime(),
+            var _              => DateTime.SpecifyKind(from, DateTimeKind.Utc),
+        };
         var expr = CronExpression.Parse(Expression);
-        return expr.GetNextOccurrence(from, TimeZoneInfo.Utc);
+        return expr.GetNextOccurrence(fromUtc, TimeZoneInfo.Utc);
     }
 
     #endregion

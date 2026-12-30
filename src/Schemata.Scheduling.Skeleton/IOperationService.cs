@@ -1,6 +1,7 @@
 using System;
 using System.Threading;
 using System.Threading.Tasks;
+using Schemata.Abstractions.Advisors;
 using Schemata.Abstractions.Resource;
 
 namespace Schemata.Scheduling.Skeleton;
@@ -16,16 +17,19 @@ public interface IOperationService
     /// <returns>The current operation snapshot.</returns>
     ValueTask<Operation> GetAsync(string operation, CancellationToken ct = default);
 
-    /// <summary>Waits until an operation reaches a terminal state.</summary>
+    /// <summary>Observes execution snapshots until the operation reaches a terminal state.</summary>
     /// <param name="operation">The canonical or leaf operation name.</param>
     /// <param name="ct">Cancellation token controlling the wait duration.</param>
     /// <returns>The terminal operation snapshot.</returns>
     ValueTask<Operation> WaitAsync(string operation, CancellationToken ct = default);
 
-    /// <summary>Cancels a pending operation and removes its scheduler entry when one exists.</summary>
+    /// <summary>Observes an operation to completion in the caller's execution scope.</summary>
+    ValueTask<Operation> WaitAsync(string operation, AdviceContext parent, CancellationToken ct);
+
+    /// <summary>Commits cancellation of one pending or running operation without unscheduling the job.</summary>
     /// <remarks>
-    ///     Cancelling a running execution invokes its cancellation callbacks synchronously on the
-    ///     calling thread; <see cref="CancellationTokenSource" /> aggregates their failures into an
+    ///     A confirmed cancellation signals the matching local execution before timer updates.
+    ///     Token callbacks run synchronously; <see cref="CancellationTokenSource" /> aggregates their failures into an
     ///     <see cref="AggregateException" />. Failures raised while disposing the scopes used by the
     ///     cancellation may be aggregated with it as well.
     /// </remarks>
@@ -33,6 +37,13 @@ public interface IOperationService
     /// <param name="ct">Cancellation token for the cancellation request.</param>
     /// <returns>The terminal cancelled operation snapshot.</returns>
     ValueTask<Operation> CancelAsync(string operation, CancellationToken ct = default);
+
+    /// <summary>Cancels a pending or running operation using the current execution context.</summary>
+    /// <param name="operation">The canonical or leaf operation name.</param>
+    /// <param name="parent">The calling advice context on the execution side.</param>
+    /// <param name="ct">Cancellation token for the cancellation request.</param>
+    /// <returns>The terminal cancelled operation snapshot.</returns>
+    ValueTask<Operation> CancelAsync(string operation, AdviceContext parent, CancellationToken ct = default);
 
     /// <summary>Runs inline work after persisting its operation identity, then records the terminal outcome.</summary>
     /// <param name="method">The custom method executing the operation.</param>

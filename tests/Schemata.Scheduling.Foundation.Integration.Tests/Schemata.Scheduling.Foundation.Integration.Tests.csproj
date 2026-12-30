@@ -1,0 +1,38 @@
+<Project Sdk="Microsoft.NET.Sdk.Web">
+
+  <PropertyGroup>
+    <GenerateProgramFile>false</GenerateProgramFile>
+    <SignAssembly>true</SignAssembly>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Microsoft.AspNetCore.Mvc.Testing" />
+    <PackageReference Include="Microsoft.EntityFrameworkCore.Sqlite" />
+    <PackageReference Include="Microsoft.Extensions.TimeProvider.Testing" />
+    <PackageReference Include="Moq" />
+    <PackageReference Include="SQLitePCLRaw.bundle_e_sqlite3" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\..\src\Schemata.Entity.EntityFrameworkCore\Schemata.Entity.EntityFrameworkCore.csproj" />
+    <ProjectReference Include="..\..\src\Schemata.Entity.LinqToDB\Schemata.Entity.LinqToDB.csproj" />
+    <ProjectReference Include="..\..\src\Schemata.Event.Skeleton\Schemata.Event.Skeleton.csproj" />
+    <ProjectReference Include="..\..\src\Schemata.Expressions.Aip\Schemata.Expressions.Aip.csproj" />
+    <ProjectReference Include="..\..\src\Schemata.Expressions.Order\Schemata.Expressions.Order.csproj" />
+    <ProjectReference Include="..\..\src\Schemata.Mapping.Mapster\Schemata.Mapping.Mapster.csproj" />
+    <ProjectReference Include="..\..\src\Schemata.Resource.Foundation\Schemata.Resource.Foundation.csproj" />
+    <ProjectReference Include="..\..\src\Schemata.Security.Foundation\Schemata.Security.Foundation.csproj" />
+    <ProjectReference Include="..\..\src\Schemata.Scheduling.Foundation\Schemata.Scheduling.Foundation.csproj" />
+    <ProjectReference Include="..\..\src\Schemata.Dispatch.RabbitMq\Schemata.Dispatch.RabbitMq.csproj" />
+    <ProjectReference Include="..\..\src\Schemata.Tenancy.Dispatch\Schemata.Tenancy.Dispatch.csproj" />
+    <Compile Include="..\Shared\TenantSchedulingEntities.cs" Link="Fixtures\TenantSchedulingEntities.cs" />
+    <Compile Include="..\Schemata.Dispatch.RabbitMq.Integration.Tests\Fixtures\BrokerPair.cs;..\Schemata.Dispatch.RabbitMq.Integration.Tests\Fixtures\ControllableTime.cs" Link="Fixtures\%(Filename)%(Extension)" />
+    <Compile Include="..\Shared\DomainRequestFixture.cs;..\Shared\DomainRepositoryAdvisors.cs" Link="Fixtures\%(Filename)%(Extension)" />
+    <Compile Include="..\Shared\BrokerWebAppFactory.cs;
+                      ..\Shared\SchedulingTransport\Program.cs;
+                      ..\Shared\SchedulingTransport\SchedulingAuthentication.cs;
+                      ..\Shared\SchedulingTransport\SchedulingDispatchFactory.cs;
+                      ..\Shared\SchedulingTransport\SchedulingManagementSeed.cs" Link="Fixtures\%(Filename)%(Extension)" />
+  </ItemGroup>
+
+</Project>

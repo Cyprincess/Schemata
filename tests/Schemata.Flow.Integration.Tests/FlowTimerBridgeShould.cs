@@ -212,7 +212,7 @@ public sealed class FlowTimerBridgeShould : IClassFixture<TimerBridgeFixture>
             Job       = job.CanonicalName,
             Variables = job.Variables ?? new Dictionary<string, string?>(),
             Execution = new() { ScheduleVersion = version },
-        }, CancellationToken.None));
+        }, new global::Schemata.Abstractions.Advisors.AdviceContext(new global::Microsoft.Extensions.DependencyInjection.ServiceCollection().BuildServiceProvider()), CancellationToken.None));
         var info = Assert.Single(exception.Details!.OfType<ErrorInfoDetail>());
         Assert.Equal(FlowResources.FLOW_TIMER_STALE_FIRING, info.Reason);
     }

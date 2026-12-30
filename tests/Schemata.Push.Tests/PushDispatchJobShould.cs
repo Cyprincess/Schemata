@@ -37,7 +37,7 @@ public class PushDispatchJobShould
             Execution = new(),
         };
 
-        await new PushDispatchJob(provider).ExecuteAsync(context, CancellationToken.None);
+        await new PushDispatchJob(provider).ExecuteAsync(context, new global::Schemata.Abstractions.Advisors.AdviceContext(new global::Microsoft.Extensions.DependencyInjection.ServiceCollection().BuildServiceProvider()), CancellationToken.None);
 
         Assert.NotNull(sent);
         Assert.Equal("hello", Assert.IsType<JsonElement>(sent.Message).GetString());
@@ -57,7 +57,7 @@ public class PushDispatchJobShould
         using var provider = Provider(dispatcher.Object);
         var context = Context(new("ping", new RecipientTarget("user-2")));
 
-        await new PushDispatchJob(provider).ExecuteAsync(context, cts.Token);
+        await new PushDispatchJob(provider).ExecuteAsync(context, new global::Schemata.Abstractions.Advisors.AdviceContext(new global::Microsoft.Extensions.DependencyInjection.ServiceCollection().BuildServiceProvider()), cts.Token);
 
         dispatcher.VerifyAll();
     }
@@ -76,7 +76,7 @@ public class PushDispatchJobShould
         var execution = new SchemataJobExecution();
         var context = Context(new("ordered", new RecipientTarget("user-3")), execution);
 
-        await new PushDispatchJob(provider).ExecuteAsync(context, CancellationToken.None);
+        await new PushDispatchJob(provider).ExecuteAsync(context, new global::Schemata.Abstractions.Advisors.AdviceContext(new global::Microsoft.Extensions.DependencyInjection.ServiceCollection().BuildServiceProvider()), CancellationToken.None);
 
         Assert.NotNull(execution.Output);
         var output = JsonSerializer.Deserialize<List<TransportResult>>(execution.Output!, SchemataJson.Default);
@@ -90,7 +90,7 @@ public class PushDispatchJobShould
         using var provider = Provider(dispatcher.Object);
 
         var exception = await Assert.ThrowsAsync<InvalidOperationException>(() =>
-            new PushDispatchJob(provider).ExecuteAsync(new(), CancellationToken.None));
+            new PushDispatchJob(provider).ExecuteAsync(new(), new global::Schemata.Abstractions.Advisors.AdviceContext(new global::Microsoft.Extensions.DependencyInjection.ServiceCollection().BuildServiceProvider()), CancellationToken.None));
 
         Assert.Contains("missing its dispatch context", exception.Message);
         dispatcher.VerifyNoOtherCalls();
@@ -103,7 +103,7 @@ public class PushDispatchJobShould
 
         await Assert.ThrowsAsync<JsonException>(() =>
             new PushDispatchJob(provider).ExecuteAsync(
-                new() { ArgsJson = string.Empty }, CancellationToken.None));
+                new() { ArgsJson = string.Empty }, new global::Schemata.Abstractions.Advisors.AdviceContext(new global::Microsoft.Extensions.DependencyInjection.ServiceCollection().BuildServiceProvider()), CancellationToken.None));
 
         dispatcher.VerifyNoOtherCalls();
     }

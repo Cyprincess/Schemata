@@ -13,6 +13,7 @@ using Schemata.Dispatch;
 using Schemata.Scheduling.Foundation.Commands;
 using Schemata.Scheduling.Foundation.Runtime;
 using Schemata.Scheduling.Skeleton;
+using Schemata.Scheduling.Skeleton.Commands;
 using Schemata.Scheduling.Skeleton.Entities;
 using Xunit;
 using SystemTask = System.Threading.Tasks.Task;
@@ -290,11 +291,11 @@ public class FlowTimerObserverShould
 
     private static IRequestDispatcher Dispatcher(IScheduler<SchemataJob, SchemataJobExecution> scheduler) {
         var dispatcher = new Mock<IRequestDispatcher>();
-        dispatcher.Setup(d => d.SendAsync<ScheduleJobRequest<SchemataJob>, Unit>(
+        dispatcher.Setup(d => d.SendAsync<ScheduleJobRequest<SchemataJob>, SchemataJob>(
                        It.IsAny<ScheduleJobRequest<SchemataJob>>(), It.IsAny<CancellationToken>()))
                   .Returns(async (ScheduleJobRequest<SchemataJob> request, CancellationToken ct) => {
-                       await scheduler.ScheduleAsync(request.Job, request.Variables, ct);
-                       return Unit.Value;
+                       await scheduler.ScheduleAsync(request.Job, request.Variables?.ToDictionary(pair => pair.Key, pair => pair.Value, StringComparer.Ordinal), ct);
+                       return request.Job;
                    });
         dispatcher.Setup(d => d.SendAsync<UnscheduleJobRequest, Unit>(
                        It.IsAny<UnscheduleJobRequest>(), It.IsAny<CancellationToken>()))

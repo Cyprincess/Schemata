@@ -277,7 +277,7 @@ public class ReportActorConcurrencyShould
                                   };
                                   ready.SignalAndWait();
                                   try {
-                                      await job.ExecuteAsync(context, CancellationToken.None);
+                                      await job.ExecuteAsync(context, new global::Schemata.Abstractions.Advisors.AdviceContext(new global::Microsoft.Extensions.DependencyInjection.ServiceCollection().BuildServiceProvider()), CancellationToken.None);
                                       return (Exception?)null;
                                   }
                                   catch (AbortedException ex) {
@@ -304,6 +304,6 @@ public class ReportActorConcurrencyShould
         var context = new JobContext {
             Variables = new Dictionary<string, string?> { ["report"] = ReportActorConcurrencyHarness.ReportName },
         };
-        await job.ExecuteAsync(context, CancellationToken.None);
+        await job.ExecuteAsync(context, new global::Schemata.Abstractions.Advisors.AdviceContext(new global::Microsoft.Extensions.DependencyInjection.ServiceCollection().BuildServiceProvider()), CancellationToken.None);
     }
 }

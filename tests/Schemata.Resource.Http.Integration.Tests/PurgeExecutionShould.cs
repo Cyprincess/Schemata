@@ -103,7 +103,7 @@ public class PurgeExecutionShould
         await job.ExecuteAsync(new JobContext {
             ArgsJson = JsonSerializer.Serialize(new PurgeOperationArgs { Filter = "*", Parent = "folders/owner", Force = force }, SchemataJson.Default),
             Execution = execution,
-        }, ct);
+        }, new global::Schemata.Abstractions.Advisors.AdviceContext(new global::Microsoft.Extensions.DependencyInjection.ServiceCollection().BuildServiceProvider()), ct);
         return JsonSerializer.Deserialize<PurgeResponse>(execution.Output!, SchemataJson.Default)!;
     }
 

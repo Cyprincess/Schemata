@@ -36,7 +36,7 @@ public class ReportScheduleLifecycleIntegrationShould
         await CreateAsync(host, report);
         var active = await AssertActiveAsync(host, report, report.IntervalTicks!.Value);
         barrier.Target = active.CanonicalName;
-        var recovery = host.Services.GetRequiredService<IScheduler<SchemataJob, SchemataJobExecution>>().RescheduleAsync(active, null, CancellationToken.None);
+        var recovery = host.Services.GetRequiredService<IScheduler<SchemataJob, SchemataJobExecution>>().RescheduleAsync(active, CancellationToken.None);
         try {
             await captured.Task.WaitAsync(TimeSpan.FromSeconds(30));
             await host.Services.GetRequiredService<IScheduler<SchemataJob, SchemataJobExecution>>().UnscheduleAsync(active.CanonicalName!, CancellationToken.None);
@@ -60,7 +60,7 @@ public class ReportScheduleLifecycleIntegrationShould
         public int Order => 0;
         public async Task<Unit> AdviseAsync(AdviceContext context, RescheduleJobRequest<SchemataJob> request,
             RequestHandlerContinuation<Unit> next, CancellationToken ct) {
-            if (Target is not null && request.JobCanonicalName == Target) {
+            if (Target is not null && request.Job.CanonicalName == Target) {
                 captured.TrySetResult();
                 await release.Task.WaitAsync(ct);
             }

@@ -18,11 +18,12 @@ Create `StudentReportJob.cs`:
 using System;
 using System.Threading;
 using System.Threading.Tasks;
+using Schemata.Abstractions.Advisors;
 using Schemata.Scheduling.Skeleton;
 
 public sealed class StudentReportJob : IScheduledJob
 {
-    public Task ExecuteAsync(JobContext context, CancellationToken ct)
+    public Task ExecuteAsync(JobContext context, AdviceContext parent, CancellationToken ct)
     {
         Console.WriteLine($"[{DateTime.UtcNow:u}] Running student report...");
         return Task.CompletedTask;
@@ -46,7 +47,7 @@ builder.UseSchemata(schema => {
 });
 ```
 
-This fires every five minutes in UTC. `WithJob<T>(string)` supplies a `CronSchedule`, which computes occurrences with Cronos's standard format (`minute hour day-of-month month day-of-week`). The wrapper does not select the six-field format. Use a [periodic or one-time schedule](../documents/scheduling/triggers.md) when your job needs a different cadence.
+This fires every five minutes in UTC using `CronSchedule` and Cronos's standard five-field format (`minute hour day-of-month month day-of-week`). Use a [periodic or one-time schedule](../documents/scheduling/triggers.md) when your job needs a different cadence.
 
 The scheduler writes a pending execution for the next fire. Configured jobs use `registration:{jobKey}` as their schedule slot; `JobKey` resolves the executable type and the resource name is independent. See [stable job keys](../documents/scheduling/jobs.md#stable-job-keys) for the resolution rules.
 

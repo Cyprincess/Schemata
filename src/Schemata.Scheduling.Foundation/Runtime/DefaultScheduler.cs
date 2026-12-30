@@ -12,7 +12,7 @@ namespace Schemata.Scheduling.Foundation.Runtime;
 
 /// <summary>
 ///     In-memory <see cref="IScheduler{TJob,TExecution}" /> acting as a materializer and timer.
-///     Every fire — cron, periodic, one-time, <see cref="IScheduler.TriggerAsync{TJob}" />, or
+///     Every fire — cron, periodic, one-time, <see cref="IScheduler.TriggerAsync{TJobType}(JobContext, CancellationToken)" />, or
 ///     durable operation — persists an <see cref="ExecutionState.Pending" />
 ///     <typeparamref name="TExecution" /> row up front, carrying its due time in
 ///     <see cref="SchemataJobExecution.StartTime" />. An in-memory timer signals
@@ -77,15 +77,10 @@ public sealed partial class DefaultScheduler<TJob, TExecution> : IScheduler<TJob
         await _lock.WaitAsync(CancellationToken.None);
         try {
             _stopped = true;
-            foreach (var entry in _entries.Values) {
-                try {
-                    await entry.Cts.CancelAsync();
-                } catch (ObjectDisposedException) {
-                    // Another path already disposed this entry; safe to swallow.
-                }
-                entry.Cts.Dispose();
+            foreach (var entry in _entries) {
+                if (!_entries.TryRemove(entry)) continue;
+                await entry.Value.CancelAsync();
             }
-            _entries.Clear();
         } finally {
             _lock.Release();
         }
@@ -100,15 +95,19 @@ public sealed partial class DefaultScheduler<TJob, TExecution> : IScheduler<TJob
 
     internal sealed class ScheduledEntry
     {
-        public ScheduledEntry(TJob job, CancellationTokenSource cts, int replayedMisses = 0, string? key = null) {
+        public ScheduledEntry(TJob job, CancellationTokenSource cts, int replayedMisses = 0, string? key = null,
+            Guid? executionUid = null) {
             Job            = job;
             Cts            = cts;
             Token          = cts.Token;
             ReplayedMisses = replayedMisses;
             Key            = key;
+            ExecutionUid   = executionUid;
         }
 
         public TJob                    Job { get; }
+
+        public Guid?                   ExecutionUid { get; }
 
         public CancellationTokenSource Cts { get; }
 
@@ -121,5 +120,13 @@ public sealed partial class DefaultScheduler<TJob, TExecution> : IScheduler<TJob
         ///     <see langword="null" /> for entries built outside the timer-arming support.
         /// </summary>
         public string? Key { get; }
+
+        internal async Task CancelAsync() {
+            try {
+                await Cts.CancelAsync();
+            } finally {
+                Cts.Dispose();
+            }
+        }
     }
 }

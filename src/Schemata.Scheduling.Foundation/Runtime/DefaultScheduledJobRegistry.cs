@@ -1,7 +1,9 @@
 using System;
 using System.Collections.Generic;
+using System.Linq;
 using System.Reflection;
 using System.Text;
+using Microsoft.Extensions.Options;
 using Schemata.Scheduling.Skeleton;
 using Schemata.Scheduling.Skeleton.Attributes;
 
@@ -15,31 +17,36 @@ public sealed class DefaultScheduledJobRegistry : IScheduledJobRegistry
     private readonly Dictionary<Type, string> _byType = new();
     private readonly IReadOnlyList<IScheduledJobKeyResolver> _resolvers;
 
-    public DefaultScheduledJobRegistry(IEnumerable<IScheduledJobKeyResolver>? resolvers = null) {
+    public DefaultScheduledJobRegistry(
+        IEnumerable<IScheduledJobKeyResolver>? resolvers = null,
+        IOptions<SchemataSchedulingOptions>?   options   = null
+    ) {
         _resolvers = resolvers is null ? Array.Empty<IScheduledJobKeyResolver>() : [..resolvers];
+        if (options is not null) {
+            RegisterAll(options.Value.Jobs.Select(job => job.JobType));
+        }
     }
 
     public void Register(Type jobType, string key) {
         ArgumentNullException.ThrowIfNull(jobType);
         ArgumentException.ThrowIfNullOrWhiteSpace(key);
 
-        if (!typeof(IScheduledJob).IsAssignableFrom(jobType) || jobType is { IsAbstract: true } or { IsInterface: true }) {
+        if (!IsConcreteJob(jobType)) {
             return;
         }
 
         lock (_gate) {
-            if (_byKey.TryGetValue(key, out var registered) && registered != jobType
-                || _byType.TryGetValue(jobType, out var existing) && existing != key) {
-                throw new InvalidOperationException($"Job type '{jobType}' and key '{key}' conflict with an existing registration.");
-            }
-            _byKey[key] = jobType;
-            _byType[jobType] = key;
+            Bind(jobType, key);
         }
     }
 
     public void Register<T>(string? key = null)
         where T : class, IScheduledJob {
-        Register(typeof(T), key ?? DeclaredKey(typeof(T)));
+        if (key is null) {
+            RegisterDefault(typeof(T));
+        } else {
+            Register(typeof(T), key);
+        }
     }
 
     public Type? Resolve(string key) {
@@ -49,8 +56,13 @@ public sealed class DefaultScheduledJobRegistry : IScheduledJobRegistry
         }
 
         foreach (var resolver in _resolvers) {
-            if (resolver.ResolveType(key) is { } resolved) {
-                Register(resolved, key);
+            if (resolver.ResolveType(key) is not { } resolved || !IsConcreteJob(resolved)) continue;
+
+            lock (_gate) {
+                if (_byKey.TryGetValue(key, out var registered)) return registered;
+                if (_byType.ContainsKey(resolved)) continue;
+
+                Bind(resolved, key);
                 return resolved;
             }
         }
@@ -60,32 +72,69 @@ public sealed class DefaultScheduledJobRegistry : IScheduledJobRegistry
 
     public string? ResolveKey(Type jobType) {
         ArgumentNullException.ThrowIfNull(jobType);
+        if (!IsConcreteJob(jobType)) return null;
         lock (_gate) {
             if (_byType.TryGetValue(jobType, out var key)) return key;
         }
 
-        foreach (var resolver in _resolvers) {
-            if (resolver.ResolveKey(jobType) is { } resolved) {
-                Register(jobType, resolved);
-                return resolved;
-            }
-        }
+        if (ResolveFromResolvers(jobType) is not { } resolved) return null;
 
-        var declared = DeclaredKey(jobType);
-        Register(jobType, declared);
-        return declared;
+        lock (_gate) {
+            if (_byType.TryGetValue(jobType, out var registered)) return registered;
+
+            ArgumentException.ThrowIfNullOrWhiteSpace(resolved, "key");
+            Bind(jobType, resolved);
+            return resolved;
+        }
     }
 
     public void RegisterAll(IEnumerable<Type> jobTypes) {
         ArgumentNullException.ThrowIfNull(jobTypes);
 
         foreach (var jobType in jobTypes) {
-            if (!typeof(IScheduledJob).IsAssignableFrom(jobType) || jobType is { IsAbstract: true } or { IsInterface: true }) {
-                continue;
-            }
-
-            ResolveKey(jobType);
+            RegisterDefault(jobType);
         }
+    }
+
+    private void RegisterDefault(Type jobType) {
+        if (!IsConcreteJob(jobType)) return;
+        lock (_gate) {
+            if (_byType.ContainsKey(jobType)) return;
+        }
+
+        var resolved = ResolveFromResolvers(jobType);
+        var key = resolved ?? DeclaredKey(jobType);
+        lock (_gate) {
+            if (_byType.ContainsKey(jobType)) return;
+            if (resolved is not null) ArgumentException.ThrowIfNullOrWhiteSpace(key);
+            Bind(jobType, key);
+        }
+    }
+
+    private void Bind(Type jobType, string key) {
+        if (_byKey.TryGetValue(key, out var registered) && registered != jobType) {
+            throw new InvalidOperationException($"Job type '{jobType}' and key '{key}' conflict with an existing registration.");
+        }
+
+        if (_byType.TryGetValue(jobType, out var previous) && previous != key) {
+            _byKey.Remove(previous);
+        }
+
+        _byKey[key] = jobType;
+        _byType[jobType] = key;
+    }
+
+    private static bool IsConcreteJob(Type type) =>
+        type.IsClass && !type.IsAbstract && !type.ContainsGenericParameters && typeof(IScheduledJob).IsAssignableFrom(type);
+
+    private string? ResolveFromResolvers(Type jobType) {
+        foreach (var resolver in _resolvers) {
+            if (resolver.ResolveKey(jobType) is { } resolved) {
+                return resolved;
+            }
+        }
+
+        return null;
     }
 
     /// <summary>

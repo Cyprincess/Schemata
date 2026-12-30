@@ -18,11 +18,11 @@ namespace Schemata.Scheduling.Foundation;
 internal sealed class SchedulingAccessPolicy(IPermissionResolver permissions, IPermissionMatcher matcher) : IResourceTargetPolicy
 {
     public Task<AccessDecision> EvaluateAsync(ResourceTarget target, ClaimsPrincipal? principal, CancellationToken ct = default) {
-        if (principal is null || !principal.Identities.Any(identity => identity.IsAuthenticated)) {
+        if (principal is null || !principal.Identities.Any(identity => identity.IsAuthenticated) || target.Entity is not { } entity) {
             return Task.FromResult(AccessDecision.Denied);
         }
 
-        var allowed = matcher.IsMatch(principal, permissions.Resolve(target.Operation, target.Entity!));
+        var allowed = matcher.IsMatch(principal, permissions.Resolve(target.Operation, entity));
         return Task.FromResult(allowed ? AccessDecision.Allowed : AccessDecision.Denied);
     }
 }

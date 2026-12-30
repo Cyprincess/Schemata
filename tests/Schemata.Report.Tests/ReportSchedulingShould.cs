@@ -245,7 +245,7 @@ public class ReportSchedulingShould
 
         await job.ExecuteAsync(new() {
             Variables = new Dictionary<string, string?> { ["report"] = "daily" },
-        }, CancellationToken.None);
+        }, new global::Schemata.Abstractions.Advisors.AdviceContext(new global::Microsoft.Extensions.DependencyInjection.ServiceCollection().BuildServiceProvider()), CancellationToken.None);
 
         handler.VerifyAll();
     }

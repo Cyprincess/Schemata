@@ -14,6 +14,7 @@ using Schemata.Flow.Skeleton.Entities;
 using Schemata.Flow.Skeleton.Models;
 using Schemata.Flow.Skeleton;
 using Schemata.Dispatch;
+using Schemata.Abstractions.Advisors;
 using Schemata.Scheduling.Skeleton;
 using Schemata.Scheduling.Skeleton.Attributes;
 using Schemata.Scheduling.Skeleton.Entities;
@@ -45,7 +46,7 @@ public sealed class FlowTimerJob<TJob> : IScheduledJob
 
     #region IScheduledJob Members
 
-    public async Task ExecuteAsync(JobContext context, CancellationToken ct) {
+    public async Task ExecuteAsync(JobContext context, AdviceContext advice, CancellationToken ct) {
         var processName = RequireVariable(context, "processName");
         var tokenName   = RequireVariable(context, "tokenName");
         var timerDef    = RequireTimerDefinition(context);

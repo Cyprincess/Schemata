@@ -90,8 +90,9 @@ public sealed class OneTimeSchedule : IScheduleDefinition
 }
 ```
 
-After the fire, `GetNextRunTime` returns `null` and the job transitions to `JobState.Completed`. The
-`SchedulingBuilder` `DateTime` overload schedules at an absolute UTC time; the `TimeSpan` overload
+A one-time schedule has no successor. Terminal [settlement](persistence.md#advancing-nextruntime)
+retires its timer; only an explicit unschedule pauses the registration.
+The `SchedulingBuilder` `DateTime` overload schedules at an absolute UTC time; the `TimeSpan` overload
 schedules a single fire at `UtcNow + delay` (it is one-time, not recurring):
 
 ```csharp

@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.ComponentModel.DataAnnotations;
 using System.ComponentModel.DataAnnotations.Schema;
 using System.Text.Json.Serialization;
+using System.Threading;
 using Schemata.Abstractions.Entities;
 using Schemata.Abstractions.Resource;
 
@@ -56,9 +57,9 @@ public class SchemataJob : IIdentifier, ICanonicalName, IConcurrency, ITimestamp
     public virtual Dictionary<string, string?>? Variables { get; set; }
 
     /// <summary>
-    ///     Whether the scheduler may re-fire this job after a missed window or
-    ///     a host restart.  <see cref="IScheduler.TriggerAsync{TJob}" /> sets
-    ///     this to <c>false</c> for fire-once audit semantics.
+    ///     Whether the scheduler may re-fire this job after a missed window or a host restart.
+    ///     <see cref="IScheduler.TriggerAsync{TJobType}(JobContext, CancellationToken)" />
+    ///     sets this to <c>false</c> for its one-shot job.
     /// </summary>
     public virtual bool Replay { get; set; } = true;
 

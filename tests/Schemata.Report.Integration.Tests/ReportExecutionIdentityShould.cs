@@ -79,12 +79,12 @@ public class ReportExecutionIdentityShould
             var job = ActivatorUtilities.CreateInstance<ReportGenerationJob<SchemataReport, SchemataReportSnapshot, SchemataReportSnapshotChunk>>(restarted);
             var context = new JobContext { ExecutionUid = uid, Execution = execution, ArgsJson = execution.ArgsJson };
             if (subject is null || !active) {
-                await Assert.ThrowsAsync<PermissionDeniedException>(() => job.ExecuteAsync(context, CancellationToken.None));
+                await Assert.ThrowsAsync<PermissionDeniedException>(() => job.ExecuteAsync(context, new global::Schemata.Abstractions.Advisors.AdviceContext(new global::Microsoft.Extensions.DependencyInjection.ServiceCollection().BuildServiceProvider()), CancellationToken.None));
                 Assert.Null(execution.Output);
                 Assert.Empty(await database.ReportSnapshots.AsNoTracking().ToListAsync());
                 Assert.Empty(await database.ReportSnapshotChunks.AsNoTracking().ToListAsync());
             } else {
-                await job.ExecuteAsync(context, CancellationToken.None);
+                await job.ExecuteAsync(context, new global::Schemata.Abstractions.Advisors.AdviceContext(new global::Microsoft.Extensions.DependencyInjection.ServiceCollection().BuildServiceProvider()), CancellationToken.None);
                 var output = JsonSerializer.Deserialize<ReportOperationOutput>(execution.Output!, SchemataJson.Default)!;
                 Assert.NotNull(output.Snapshot);
                 var rows = new List<int>();

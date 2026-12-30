@@ -14,7 +14,7 @@ internal sealed class DefaultRescheduleJobHandler<TJob, TExecution>(DefaultSched
     where TExecution : SchemataJobExecution, new()
 {
     public async Task<Unit> HandleAsync(RescheduleJobRequest<TJob> request, AdviceContext context, CancellationToken ct = default) {
-        await schedule.ScheduleCoreAsync(request.Job, ct, request.Job.ScheduleVersion);
+        await schedule.ScheduleCoreAsync(request.Job, ct, request.Job.ScheduleVersion, callingScope: context.ServiceProvider);
         return Unit.Value;
     }
 }

@@ -94,10 +94,6 @@ internal sealed class ReportActorIdentityFixture(IHost host, string path) : IAsy
             }
             await db.SaveChangesAsync();
             await host.StartAsync();
-            var initializer = host.Services.GetServices<IHostedService>().OfType<SchedulingInitializer<SchemataJob, SchemataJobExecution>>().Single();
-            var startup = initializer.ExecuteTask
-                          ?? throw new InvalidOperationException("Scheduling startup did not create its initialization task.");
-            await startup;
             return fixture;
         } catch (Exception failure) {
             try {

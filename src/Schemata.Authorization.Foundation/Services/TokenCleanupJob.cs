@@ -2,6 +2,7 @@ using System.Threading;
 using System.Threading.Tasks;
 using Schemata.Security.Skeleton.Entities;
 using Schemata.Security.Skeleton.Services;
+using Schemata.Abstractions.Advisors;
 using Schemata.Scheduling.Skeleton;
 using Schemata.Scheduling.Skeleton.Attributes;
 
@@ -21,7 +22,7 @@ public sealed class TokenCleanupJob<TToken>(ITokenStore<TToken> tokens) : ISched
 
     #region IScheduledJob Members
 
-    public Task ExecuteAsync(JobContext context, CancellationToken ct) {
+    public Task ExecuteAsync(JobContext context, AdviceContext advice, CancellationToken ct) {
         return tokens.PruneAsync(ct);
     }
 

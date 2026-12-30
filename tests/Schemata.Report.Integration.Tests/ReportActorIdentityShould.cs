@@ -152,7 +152,7 @@ public sealed class ReportActorIdentityShould
             Execution = execution,
         };
         await fixture.Services.GetRequiredService<ReportGenerationJob<SchemataReport, SchemataReportSnapshot, SchemataReportSnapshotChunk>>()
-            .ExecuteAsync(context, ct);
+            .ExecuteAsync(context, new global::Schemata.Abstractions.Advisors.AdviceContext(new global::Microsoft.Extensions.DependencyInjection.ServiceCollection().BuildServiceProvider()), ct);
         var output = JsonSerializer.Deserialize<ReportOperationOutput>(execution.Output!, SchemataJson.Default)!;
         return new() { Snapshot = output.Snapshot };
     }
